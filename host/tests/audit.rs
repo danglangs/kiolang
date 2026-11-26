@@ -189,7 +189,8 @@ fn report_check_holds_without_a_log() {
 #[test]
 fn dir_methods_are_logged() {
     let src = "fn main(d: Dir) -> Result<Bool, IoErr> { \
-        d.write(\"f\", \"abc\".to_bytes())?; let n = d.list(\"\")?; d.remove(\"f\")?; d.exists(\"f\") }";
+        d.write(\"f\", \"abc\".to_bytes())?; let n = d.list(\"\")?; d.remove(\"f\")?; let e = d.exists(\"f\"); \
+        d.create_dir(\"new\")?; let x = d.create_dir(\"new\"); e }";
     let t = tempfile::tempdir().unwrap();
     std::fs::create_dir(t.path().join("sub")).unwrap();
     let run = |hide: Option<&str>| {
@@ -215,7 +216,13 @@ fn dir_methods_are_logged() {
     assert_eq!(lines[2], call(2, "list", "", 5));
     assert_eq!(lines[3], call(3, "remove", "f", 0));
     assert_eq!(lines[4], call(4, "exists", "f", 0));
-    for m in ["list", "write", "remove", "exists"] {
+    assert_eq!(lines[5], call(5, "create_dir", "new", 0));
+    assert_eq!(
+        lines[6],
+        call(6, "create_dir", "new", 0).replace(r#""result":"ok""#, r#""result":"exists""#)
+    );
+    for m in ["list", "write", "remove", "exists", "create_dir"] {
+        let _ = std::fs::remove_dir(t.path().join("new"));
         let (lines, stopped) = run(Some(m));
         assert!(stopped, "{m}");
         assert!(

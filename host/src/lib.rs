@@ -1581,8 +1581,8 @@ impl State {
         g.0.try_clone().ok()
     }
 
-    /// Whether the directory behind a guest handle is granted `:ro`: `write`, `create`, `append`
-    /// and `remove` are then `denied`.
+    /// Whether the directory behind a guest handle is granted `:ro`: `write`, `create`, `append`,
+    /// `remove` and `create_dir` are then `denied`.
     fn read_only(&self, h: &Resource<kio::caps::fs::Dir>) -> bool {
         let g = self.table.get(&Resource::<Granted>::new_borrow(h.rep()));
         g.is_ok_and(|g| g.1)
@@ -1723,6 +1723,28 @@ impl kio::caps::fs::HostDir for State {
             false => s.append_file(&d, path, data),
         };
         self.call(d.rep(), "append", &arg, append, outcome)
+    }
+
+    fn create_dir(&mut self, d: Resource<kio::caps::fs::Dir>, path: String) -> Result<Result<(), IoErr>> {
+        let arg = path.clone();
+        // No check first: cap-std resolves the parent beneath the root and issues one `mkdirat`,
+        // which never follows a symlink at the last name, so any existing name is `exists`.
+        // `a/` is `denied`, as for `write`, so the kernel never reads a trailing slash.
+        let work = |dir: &RealDir, path: &str| {
+            if path.ends_with('/') {
+                return Err(IoErr::Denied);
+            }
+            match dir.create_dir(path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(IoErr::Exists),
+                Err(e) => Err(io_err(&e)),
+            }
+        };
+        let create_dir = |s: &mut Self| match s.read_only(&d) {
+            true => Ok(Err(IoErr::Denied)),
+            false => s.on_dir(&d, path, work),
+        };
+        self.call(d.rep(), "create_dir", &arg, create_dir, outcome)
     }
 
     fn drop(&mut self, d: Resource<kio::caps::fs::Dir>) -> Result<()> {
@@ -2739,11 +2761,11 @@ impl ValueText {
     }
 }
 
-/// The first write (`write`, `create`, `append`, `remove`) an authority report's `main` line
-/// shows on the `Dir` `name`: a `:ro` grant of `name` is then refused (H27).
+/// The first write (`write`, `create`, `append`, `remove`, `create_dir`) an authority report's
+/// `main` line shows on the `Dir` `name`: a `:ro` grant of `name` is then refused (H27).
 pub fn dir_write_in_report(report: &str, name: &str) -> Option<&'static str> {
     let calls = main_calls(report);
-    ["write", "create", "append", "remove"]
+    ["write", "create", "append", "remove", "create_dir"]
         .into_iter()
         .find(|m| calls.contains(&(name.to_string(), m.to_string())))
 }

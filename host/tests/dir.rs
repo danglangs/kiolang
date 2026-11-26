@@ -24,11 +24,15 @@ fn remove(root: &Path, p: &str) -> String {
 fn exists(root: &Path, p: &str) -> String {
     on(root, "Bool", &format!("d.exists(\"{p}\")"))
 }
+fn create_dir(root: &Path, p: &str) -> String {
+    on(root, "()", &format!("d.create_dir(\"{p}\")"))
+}
 
 const OK: &str = "Ok(())";
 const NOT_FOUND: &str = "IoErr::NotFound";
 const DENIED: &str = "IoErr::Denied";
 const INVALID: &str = "IoErr::InvalidPath";
+const EXISTS: &str = "IoErr::Exists";
 
 fn mkfifo(p: &Path) {
     assert!(std::process::Command::new("mkfifo").arg(p).status().unwrap().success());
@@ -194,6 +198,9 @@ fn escapes_are_invalid_path() {
         long.as_str(),
     ];
     for p in bad {
+        // `rel` is a symlink at the last name, which `mkdirat` never follows: `Exists`.
+        let made = if p == "rel" { EXISTS } else { INVALID };
+        assert_eq!(create_dir(&root, p), made, "create_dir {p}");
         assert_eq!(write(&root, p, "x"), INVALID, "write {p}");
         assert_eq!(remove(&root, p), INVALID, "remove {p}");
         assert_eq!(exists(&root, p), INVALID, "exists {p}");
@@ -202,6 +209,7 @@ fn escapes_are_invalid_path() {
         assert_eq!(list(&root, p), INVALID, "list {p}");
     }
     for p in ["", "\u{0}"] {
+        assert_eq!(create_dir(&root, p), INVALID);
         assert_eq!(write(&root, p, "x"), INVALID);
         assert_eq!(remove(&root, p), INVALID);
         assert_eq!(exists(&root, p), INVALID);
@@ -209,16 +217,161 @@ fn escapes_are_invalid_path() {
     assert_eq!(fs::read(outer.path().join("secret")).unwrap(), b"s");
     assert_eq!(names(&outer.path().join("outside")), ["x"]);
     assert_eq!(names(outer.path()), ["outside", "root", "secret"]);
+    assert_eq!(names(&root), ["dir", "in", "rel"]);
+}
+
+#[test]
+fn create_dir_then_write_and_list() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    fs::write(r.join("f"), "").unwrap();
+    assert_eq!(create_dir(r, "sub"), OK);
+    assert!(fs::symlink_metadata(r.join("sub")).unwrap().is_dir());
+    assert_eq!(write(r, "sub/digest.md", "x"), OK);
+    assert_eq!(create_dir(r, "sub/deeper"), OK);
+    assert_eq!(list(r, ""), r#"Ok(["f", "sub/"])"#);
+    assert_eq!(list(r, "sub"), r#"Ok(["deeper/", "digest.md"])"#);
+    assert_eq!(exists(r, "sub"), "Ok(true)");
+}
+
+/// Any existing name is `Exists`: nothing is replaced, and no symlink is followed, even one to a
+/// directory outside the root.
+#[test]
+fn create_dir_on_an_existing_name_is_exists() {
+    let outer = tempfile::tempdir().unwrap();
+    fs::create_dir(outer.path().join("outside")).unwrap();
+    let root = outer.path().join("root");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("f"), "keep").unwrap();
+    symlink("f", root.join("flink")).unwrap();
+    symlink("nowhere", root.join("dangling")).unwrap();
+    symlink(outer.path().join("outside"), root.join("out")).unwrap();
+    mkfifo(&root.join("fifo"));
+    for p in ["sub", "f", "flink", "dangling", "out", "fifo", ".", "sub/.", "sub/.."] {
+        assert_eq!(create_dir(&root, p), EXISTS, "{p}");
+    }
+    assert_eq!(fs::read(root.join("f")).unwrap(), b"keep");
+    assert!(fs::symlink_metadata(root.join("dangling")).unwrap().is_symlink());
+    assert!(!root.join("nowhere").exists());
+    assert_eq!(names(&root), ["dangling", "f", "fifo", "flink", "out", "sub"]);
+    assert_eq!(names(&root.join("sub")), Vec::<String>::new());
+    assert_eq!(names(&outer.path().join("outside")), Vec::<String>::new());
+    assert_eq!(names(outer.path()), ["outside", "root"]);
+}
+
+#[test]
+fn create_dir_without_a_parent_is_not_found() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    fs::write(r.join("f"), "").unwrap();
+    assert_eq!(create_dir(r, "a/b"), NOT_FOUND);
+    assert_eq!(create_dir(r, "f/b"), NOT_FOUND);
+    assert_eq!(names(r), ["f"]);
+}
+
+/// `a/` is refused before the kernel sees it, as for `write`, including on a symlink.
+#[test]
+fn create_dir_with_a_trailing_slash_is_denied() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    fs::create_dir(r.join("sub")).unwrap();
+    symlink("sub", r.join("dlink")).unwrap();
+    symlink("nowhere", r.join("dangling")).unwrap();
+    for p in ["a/", "a//", "sub/", "dlink/", "dangling/", "sub/b/"] {
+        assert_eq!(create_dir(r, p), DENIED, "{p}");
+    }
+    assert_eq!(names(r), ["dangling", "dlink", "sub"]);
+    assert_eq!(names(&r.join("sub")), Vec::<String>::new());
+}
+
+/// Every entry under `p`, depth first, not following symlinks.
+fn tree(p: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(p).unwrap() {
+        let e = e.unwrap();
+        out.push(e.path().display().to_string());
+        if e.file_type().unwrap().is_dir() {
+            out.extend(tree(&e.path()));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A thread swaps `p` between a real directory and a symlink to a directory outside the root
+/// (by `rename`) while `create_dir` makes a fresh name under it in a loop, first with `p` the
+/// parent (`p/n7`), then a middle component (`p/mid/n7`; `outside/mid` exists too). Nothing is
+/// ever created outside the root; each call is `Ok` (made inside), `InvalidPath` (the walk met
+/// the symlink) or `NotFound` (between renames).
+#[test]
+fn create_dir_under_a_swapped_symlink_stays_inside() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    for prefix in ["p/", "p/mid/"] {
+        let outer = tempfile::tempdir().unwrap();
+        let o = outer.path();
+        let outside = o.join("outside");
+        fs::create_dir_all(outside.join("mid")).unwrap();
+        let root = o.join("root");
+        fs::create_dir_all(root.join("p/mid")).unwrap();
+        symlink(&outside, root.join("link")).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let swapper = {
+            let (stop, root) = (stop.clone(), root.clone());
+            std::thread::spawn(move || {
+                let mut swaps = 0u32;
+                while !stop.load(Ordering::Relaxed) {
+                    fs::rename(root.join("p"), root.join("real")).unwrap();
+                    fs::rename(root.join("link"), root.join("p")).unwrap();
+                    fs::rename(root.join("p"), root.join("link")).unwrap();
+                    fs::rename(root.join("real"), root.join("p")).unwrap();
+                    swaps += 1;
+                }
+                swaps
+            })
+        };
+        let src = format!(
+            r#"fn main(d: Dir) -> Str {{
+  let mut ok = 0;
+  let mut invalid = 0;
+  let mut other = 0;
+  for i in 0..2000 {{
+    match d.create_dir("{prefix}n" + i.to_str()) {{
+      Ok(_) => {{ ok = ok + 1; }},
+      Err(IoErr::InvalidPath) => {{ invalid = invalid + 1; }},
+      Err(_) => {{ other = other + 1; }},
+    }}
+  }}
+  ok.to_str() + " " + invalid.to_str() + " " + other.to_str()
+}}"#
+        );
+        let d = kio_host::open_dir(&root).unwrap();
+        let out = Kio::new(Limits::default()).unwrap().run(&src, vec![("d".into(), d)]);
+        stop.store(true, Ordering::Relaxed);
+        let swaps = swapper.join().unwrap();
+        let value = out.unwrap().unwrap().value;
+        let n: Vec<u32> = value.trim_matches('"').split(' ').map(|x| x.parse().unwrap()).collect();
+        assert_eq!(n.iter().sum::<u32>(), 2000, "{value}");
+        assert!(swaps > 0 && n[0] > 0 && n[1] > 0, "{prefix}: {value}, {swaps} swaps");
+        assert_eq!(tree(&outside), [outside.join("mid").display().to_string()], "{prefix}");
+        assert_eq!(names(o), ["outside", "root"]);
+        // Every `Ok` is a directory inside the root.
+        let made = fs::read_dir(root.join("p").join(&prefix[2..])).unwrap().count() as u32;
+        let below = if prefix == "p/" { 1 } else { 0 };
+        assert_eq!(made, n[0] + below, "{prefix}: {value}");
+    }
 }
 
 #[test]
 fn report_lists_the_new_methods() {
     let t = tempfile::tempdir().unwrap();
     let src = "fn main(d: Dir) -> Result<Bool, IoErr> { \
-        d.write(\"f\", \"x\".to_bytes())?; let n = d.list(\"\")?; d.remove(\"f\")?; d.exists(\"f\") }";
+        d.write(\"f\", \"x\".to_bytes())?; let n = d.list(\"\")?; d.remove(\"f\")?; \
+        d.create_dir(\"s\")?; d.exists(\"f\") }";
     let d = kio_host::open_dir(t.path()).unwrap();
     let out = Kio::new(Limits::default()).unwrap().run(src, vec![("d".into(), d)]);
     let out = out.unwrap().unwrap();
     assert_eq!(out.value, "Ok(false)");
-    assert_eq!(out.report.lines, ["main : d exists list remove write"]);
+    assert_eq!(out.report.lines, ["main : d create_dir exists list remove write"]);
 }

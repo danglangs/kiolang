@@ -1132,9 +1132,19 @@ fn capability_methods_are_typed() {
         (msg.as_str(), hint.as_str()),
         (
             "no method `delete` on Dir",
-            "Dir has: read, create, list, write, remove, exists, append"
+            "Dir has: read, create, list, write, remove, exists, append, create_dir"
         )
     );
+    for m in ["mkdir", "make_dir", "create_dir_all"] {
+        let (msg, hint, _) = reject_cap(&format!("fn main(d: Dir) {{ d.{m}(\"x\"); }}"));
+        assert_eq!(
+            (msg.as_str(), hint.as_str()),
+            (
+                format!("no method `{m}` on Dir").as_str(),
+                "use `create_dir`, one level at a time"
+            )
+        );
+    }
     let (msg, hint, _) = reject_cap("fn main(d: Dir) { d.read(); }");
     assert_eq!(msg, "`read` takes 1 arguments, found 0");
     assert_eq!(hint, "`Dir.read` is declared as `read(Str) -> Result<Bytes, IoErr>`");

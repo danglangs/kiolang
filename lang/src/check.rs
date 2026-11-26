@@ -3595,6 +3595,8 @@ impl<'a> Checker<'a> {
                 format!(
                     "`{t}` is a type parameter, which has no methods; take a function for it, like `f: fn({t}) -> Str`"
                 )
+            } else if matches!((&recv_ty, name), (Ty::Cap(c), "mkdir" | "make_dir" | "create_dir_all") if c == "Dir") {
+                "use `create_dir`, one level at a time".to_string()
             } else if names.is_empty() {
                 format!("{recv_ty} has no methods")
             } else {

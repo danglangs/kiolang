@@ -50,7 +50,7 @@ Errors (exit 2): a malformed line (`kio.deps:3: ... is not a dependency line`: a
 
 | Type | Flag | Grants |
 |---|---|---|
-| `Dir` | `--dir name=path`, `name=path:ro` | a directory: `read`, `create`, `list`, `write`, `append`, `remove`, `exists` |
+| `Dir` | `--dir name=path`, `name=path:ro` | a directory: `read`, `create`, `list`, `write`, `append`, `remove`, `exists`, `create_dir` |
 | `Http` | `--http name=host`, `--http-methods name=POST,..`, `--http-header name=Header:env:VAR` | one host over HTTPS, GET unless more methods are granted; `--http name=http://127.0.0.1:9000` plain HTTP, for local testing |
 | `Kv` | `--kv name=path`, `name=path:ro`, `name=:memory:` | a key-value store |
 | `Db` | `--db name=path`, `name=path:ro`, `name=:memory:` | a SQLite database: `query` (reads), `exec`, `exec_rows`, `transaction`, `transaction_rows` |
@@ -74,9 +74,9 @@ error: IoErr::InvalidPath
 
 `write` replaces a file atomically (a reader sees the old or the new file); `append(path, data)` creates the file if missing and adds `data` at its end in one `O_APPEND` write, so the concurrent requests of a `--listen` server never interleave within a call (a log file). Both charge `data` to `--io`; `append` on a directory, a symlink or a path ending in `/` is `Denied`, as `write` is.
 
-`write`, `append` and `create` never create parent directories: `out.write("2026/11/a.json", ..)` is `Err(IoErr::NotFound)` unless `2026/11` exists, and a `Dir` has no `mkdir`. Use flat names (`2026-11-a.json`) or grant a tree made beforehand.
+`write`, `append` and `create` never create parent directories: `out.write("2026/11/a.json", ..)` is `Err(IoErr::NotFound)` unless `2026/11` exists. `create_dir` makes one level; parents first: `out.create_dir("2026")?; out.create_dir("2026/11")?;`. Any existing name (a directory, a file, a symlink, even a dangling one) is `Err(IoErr::Exists)`, so a program learns the directory was already there (another run's, perhaps); nothing is replaced and no symlink is followed. A missing parent is `NotFound`, a path ending in `/` `Denied`, and `..`, an absolute path or a symlink out `InvalidPath`, as for every method. Each call takes one `--calls` and no `--io`: `--calls` bounds the creation attempts of one run, not the directories kept across runs (each holds an inode and metadata that no kio limit counts), and is not a disk bound.
 
-`path:ro` is read-only: `write`, `create`, `append` and `remove` are `Err(IoErr::Denied)` (audited `denied`), and a program whose report shows any of them on that grant is refused at startup, under `--listen` and by `kio check --grants`. The audit header shows the grant as `path:ro`.
+`path:ro` is read-only: `write`, `create`, `append`, `remove` and `create_dir` are `Err(IoErr::Denied)` (audited `denied`), and a program whose report shows any of them on that grant is refused at startup, under `--listen` and by `kio check --grants`. The audit header shows the grant as `path:ro`.
 
 A writable `--dir` that contains the program's own source (the root file or a module file, also through any link of a symlink chain or a symlinked directory) is refused by `kio run`, `--listen` and `kio check --grants`: the program could rewrite itself for the next run. Keep the program outside every granted directory, or grant that directory `:ro`. A source file that changes between being read and being checked (`app.kio` changed while kio was starting) is refused too; run again.
 

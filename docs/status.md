@@ -148,6 +148,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | R1d | `kio review` of a new entry (OLD's directory's modules under an empty `main`) and of a change across entries (each entry's tests run and merge, a shared module's once; grants per run after `--grants`; OLD's tests run without a record only NEW's tests take; unmutated, fake, limit and `:ro` lines); review-a-change.md 7d, 7e (#368-#372) |
 | R1e | R1d's review follow-ups: the static fallback for OLD's tests (no trigger: after the retry OLD sets up unless its program does not check) deleted, review.rs -22 lines; a paired shared test one name on every line (`failed in old:`); a mutant that does not check in another program a `not checked` line (#372) |
 | H45 | host RSS on repeated `Dir.read`: freed doubling buffers stayed in macOS's large-allocation cache; one buffer of the file's size, 100 reads of 9.5 MB 1,101 MB to 69 MB RSS (guest 11 MB); limits unchanged |
+| H43 | `Dir.create_dir(path)` (maintainer-approved caps.wit change): one level, one `mkdirat` through cap-std with no check first; any existing name (a symlink, dangling or out of the root, included) is `Exists`; `:ro` refused in the host and at startup; one `--calls`, no `--io`; standalone in `kio check --base`. Both paths; a concurrent parent and middle-component symlink swap creates nothing outside the root |
 
 ## Next
 
@@ -170,7 +171,6 @@ Releases: v0.1.0 to v0.1.12, 2026-11-12 to 2026-11-26; each release's contents i
 | A `--listen` startup step for migrations | wait for a second app; guide.md documents running migrations separately |
 | Signing the macOS binary (#232) | needs an Apple account |
 | An `Http` grant for several origins (A5 #13) | wait for a second app that fetches arbitrary hosts; today one grant per host |
-| Directories in `Dir` (`mkdir`, or `write` creating parents; A5 #14; a caps.wit change) | recommend `Dir.create_dir(path)`, audited like `create`; flat names work meanwhile |
 
 ## Speed
 

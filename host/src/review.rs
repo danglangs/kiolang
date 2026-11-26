@@ -34,7 +34,7 @@ const BLIND_SPOTS: [(&str, &[&str], &str); 8] = [
     ),
     (
         "Dir",
-        &["write", "create", "append", "remove"],
+        &["write", "create", "append", "remove", "create_dir"],
         "what is written or removed",
     ),
     ("Kv", &["set", "swap", "delete", "add"], "the values"),

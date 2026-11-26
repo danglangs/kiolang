@@ -2,6 +2,12 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
+## Unreleased
+
+None breaking.
+
+- `Dir.create_dir(path)` (H43) is a new method: one directory, the parent must exist, any existing name is `Exists`. On a `:ro` grant it is refused as `write` is. A program adding it shows `~ out: Dir (+create_dir)` in `kio check --base` (no other method covers it).
+
 ## 0.1.12
 
 - **`parse_iso_utc` accepts more** (L35): `2026-11-20T10:00:00Z` (no fraction), 1-9 fraction digits, and `+HH:MM`/`-HH:MM` offsets now give `Some` (UTC), where 0.1.11 gave `None`; a date an offset carries outside years 0000-9999 is `None`. A program that relied on `None` to reject those forms: `grep -rn 'parse_iso_utc' --include='*.kio' .`.

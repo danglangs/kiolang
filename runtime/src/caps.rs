@@ -245,6 +245,13 @@ pub unsafe extern "C" fn rt_cap_dir_append(ret: u32, h: u32, path: u32, data: u3
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn rt_cap_dir_create_dir(ret: u32, h: u32, path: u32) -> u32 {
+    // SAFETY: the contract above.
+    let (d, path) = unsafe { (handle(h, Dir::from_handle), text(path)) };
+    result(ret, in_place(|| d.create_dir(path)), unit, io_err)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn rt_cap_dir_remove(ret: u32, h: u32, path: u32) -> u32 {
     // SAFETY: the contract above.
     let (d, path) = unsafe { (handle(h, Dir::from_handle), text(path)) };
