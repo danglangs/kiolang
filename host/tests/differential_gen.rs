@@ -1,5 +1,6 @@
 //! Generated programs (tools/kiogen) give the same result compiled as interpreted: kiogen's
-//! general programs and its programs over one-slot enums with pointer payloads (`enums`).
+//! general programs, its programs over one-slot enums with pointer payloads (`enums`) and its
+//! programs over small structs (`structs`).
 //! `KIO_GEN_N` programs (default 250) from seed `KIO_GEN_SEED` (default fixed) on; a mismatch
 //! prints the seed and the source, so `KIO_GEN_SEED=<seed> KIO_GEN_N=1` reruns it alone.
 
@@ -103,6 +104,11 @@ fn generated_enum_programs_agree() {
 }
 
 #[test]
+fn generated_struct_programs_agree() {
+    on_big_stack(kiogen::structs::program);
+}
+
+#[test]
 fn same_seed_same_source() {
     let f = Features::default();
     for seed in 0..20 {
@@ -111,4 +117,6 @@ fn same_seed_same_source() {
     assert_ne!(kiogen::program(1, &f), kiogen::program(2, &f));
     assert_eq!(kiogen::enums::program(7), kiogen::enums::program(7));
     assert_ne!(kiogen::enums::program(1), kiogen::enums::program(2));
+    assert_eq!(kiogen::structs::program(7), kiogen::structs::program(7));
+    assert_ne!(kiogen::structs::program(1), kiogen::structs::program(2));
 }

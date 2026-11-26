@@ -24,6 +24,7 @@
 //! `PARAM_MAX` bytes and a helper's result at most `RET_MAX`.
 
 pub mod enums;
+pub mod structs;
 
 /// What programs may contain. Int and Bool expressions with every operator and L29's `Int`
 /// methods (`checked_*` with `unwrap_or`, `pow`, `abs`, `bit_*`, `shl`, `shr`), `let`, `let mut`,

@@ -119,7 +119,7 @@ pub extern "C" fn rt_live_count() -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn rt_inc(p: u32) {
     // SAFETY: the caller's guarantee.
-    unsafe { obj::inc(ptr(p)) }
+    unsafe { obj::inc(checked(p)) }
 }
 
 /// # Safety
@@ -127,7 +127,7 @@ pub unsafe extern "C" fn rt_inc(p: u32) {
 #[no_mangle]
 pub unsafe extern "C" fn rt_dec(p: u32) {
     // SAFETY: the caller's guarantee.
-    unsafe { obj::dec(table(), ptr(p)) }
+    unsafe { obj::dec(table(), checked(p)) }
 }
 
 /// # Safety
@@ -1131,4 +1131,35 @@ pub unsafe extern "C" fn rt_sort_finish(s: u32, l: u32) {
         let s = alloc::boxed::Box::from_raw(sort_state(s));
         coll::list_permute(ptr(l), &s.order());
     }
+}
+
+/// `ptr(p)` for `rt_inc` and `rt_dec`. On the test heap (C8c2b) a non-zero `p` must be an
+/// object's header: 8-aligned, in memory above the stack, a descriptor in the table, and a
+/// count that is pinned (a static: the runtime's or the program's) or, for an object in the
+/// heap (from `__heap_base` on), not 0 or poisoned (`obj::inc`/`obj::dec` check that). So a
+/// stale word taken for a pointer (a `()` payload, which `Masks::unit` trusts to be 0) traps
+/// instead of being used. At the end of the file, so a release build's panic locations above
+/// do not move.
+#[inline(always)]
+fn checked(p: u32) -> *mut Header {
+    #[cfg(all(target_arch = "wasm32", feature = "test-heap"))]
+    if p != 0 {
+        extern "C" {
+            // wasm-ld's start of static data, which follows the stack, and of the heap.
+            static __global_base: u8;
+            static __heap_base: u8;
+        }
+        let low = (&raw const __global_base).addr() as u64;
+        let heap = (&raw const __heap_base).addr() as u64;
+        let high = core::arch::wasm32::memory_size(0) as u64 * 65536;
+        let a = p as u64;
+        assert!(a.is_multiple_of(8) && a >= low && a + 8 <= high, "not an object");
+        // SAFETY: 8 bytes inside memory.
+        let h = unsafe { &*ptr(p) };
+        assert!(
+            (h.rc == obj::PINNED || a >= heap) && (h.desc as usize) < table().descs.len(),
+            "not an object"
+        );
+    }
+    ptr(p)
 }
