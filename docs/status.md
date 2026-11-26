@@ -147,13 +147,14 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | T8 | A5's test-grant and hint gaps: `--http-record` binds per test (one test grants file serves two entries); a `main` or test capability parameter hiding a function says to rename the function; guide.md says `Dir` never creates parents (#367) |
 | R1d | `kio review` of a new entry (OLD's directory's modules under an empty `main`) and of a change across entries (each entry's tests run and merge, a shared module's once; grants per run after `--grants`; OLD's tests run without a record only NEW's tests take; unmutated, fake, limit and `:ro` lines); review-a-change.md 7d, 7e (#368-#372) |
 | R1e | R1d's review follow-ups: the static fallback for OLD's tests (no trigger: after the retry OLD sets up unless its program does not check) deleted, review.rs -22 lines; a paired shared test one name on every line (`failed in old:`); a mutant that does not check in another program a `not checked` line (#372) |
+| H45 | host RSS on repeated `Dir.read`: freed doubling buffers stayed in macOS's large-allocation cache; one buffer of the file's size, 100 reads of 9.5 MB 1,101 MB to 69 MB RSS (guest 11 MB); limits unchanged |
 
 ## Next
 
 Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", set 2026-11-21):
 
 1. W1 with outside developers on the sealed change set (the milestone). The participant packet is prepared outside the repo (kio 0.1.12); recruiting is the maintainer's.
-2. A6's findings ([proposals/a6-findings.md](proposals/a6-findings.md)): H45 (host memory outside `--memory`), H44 (ranged reads, a proposal for the maintainer), H46, P10.
+2. A6's findings ([proposals/a6-findings.md](proposals/a6-findings.md)): H44 (ranged reads, a proposal for the maintainer), H46, P10.
 3. C8c2b (struct generator in CI, test-heap pointer checks), then P7b (fewer `send_all *`). Instantiation trimming stays deferred (8-10 µs, under C28's bar).
 4. G1 (a deterministic gate over `kio review --json`, policy written before the run) on the 24 classified changes, then G3: the generator / reviewer / gate / approver workflow simulated on a new sealed set against Python.
 

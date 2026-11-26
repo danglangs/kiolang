@@ -1747,8 +1747,13 @@ impl State {
                 std::thread::sleep(Duration::from_secs(10));
             }
             let mut data = Vec::new();
-            let read = open_regular(&dir, &path, OpenOptions::new().read(true))
-                .and_then(|f| f.take(READ_CAP + 1).read_to_end(&mut data));
+            let read = open_regular(&dir, &path, OpenOptions::new().read(true)).and_then(|f| {
+                // One buffer of the file's size, not a doubling series: macOS's allocator kept
+                // the freed blocks of each series resident, 1.1 GB over 100 reads of 9.5 MB (H45).
+                let len = f.metadata()?.len().min(READ_CAP);
+                data.reserve_exact(len as usize + 1);
+                f.take(READ_CAP + 1).read_to_end(&mut data)
+            });
             (data, read)
         })?;
         // Charge what was read, even when it is refused.

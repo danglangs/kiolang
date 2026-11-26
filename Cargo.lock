@@ -993,6 +993,7 @@ dependencies = [
  "kio",
  "kiogen",
  "lang",
+ "libc",
  "playground",
  "rand_chacha",
  "rusqlite",

@@ -51,6 +51,8 @@ kio = { path = ".", features = ["test-hooks"] }
 kiogen = { path = "../tools/kiogen" }
 playground = { path = "../tools/playground" }
 tempfile = "3"
+# H45 test: a child's peak RSS (`wait4`); already in the tree.
+libc = "0.2"
 tokio-tungstenite = { version = "0.30", features = ["connect"] }
 # Builds the core module the pool reset test runs (already in the tree through codegen).
 wasm-encoder = "0.261"
