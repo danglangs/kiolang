@@ -63,3 +63,7 @@ Safe but rarely autonomous: 0 accepts, 17 of 24 escalated. M4 decided 11: most s
 ## Gaps in kio's JSON (pinned as R1f)
 
 `tests.changed` does not say whether a test's own assertions changed or it only reaches changed code; `resources.rows` has no unchanged-code marker; exit 2 prints `{errors, ok}`, undocumented; nothing lists files kio never read (test.sh, db.py) and `identity` does not hash `kio.deps`; no field names changed functions that got no mutant; `how`'s values are undocumented; `kio check --grants` exits 2 for a grant that does not bind where the guide says 1.
+
+## Frozen for G3 (2026-11-29)
+
+Edits 1, 3, 4 applied (#375); tag `policy-frozen-g3` (1d8826a), policy commit 994f4e3. Re-run: ACCEPT 0, REJECT 7, ESCALATE 17, BLOCKED 0; e3c 11 moved BLOCKED to REJECT (K1), nothing else moved. 19 fail-closed tests. sha256 gate.sh 666dc9cb.., gate.py ffe74be7.., policy.md e54a1725.. (full hashes in ~/kio-g1/FROZEN.md).
