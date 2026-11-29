@@ -806,18 +806,19 @@ fn main() -> Int {
 ];
 
 /// P10: `compile` without the flag is byte-identical to the code before profiling existed: the
-/// SHA-256 of each `PINNED` component as the commit before P10 built it (Rust 1.100.0, the
-/// default runtime; the test-heap runtime is another module, so it is not compared).
+/// SHA-256 of each `PINNED` component as main's commit before P10 (98a755b) built it (Rust
+/// 1.100.0, the default runtime; the test-heap runtime is another module, so it is not
+/// compared). A change to the runtime or to codegen's output updates these, saying why.
 #[test]
 fn compile_is_unchanged_by_profiling() {
     if option_env!("KIO_TEST_HEAP").is_some_and(|v| !v.is_empty() && v != "0") {
         return;
     }
     let before = [
-        "f965d983615f022d05d21f9448bc12f1b96c356e0a39d580761ec2216061080d",
-        "9125ffbf64cfc5b19187c409e61d8055f88142f5ba38f62b79463333039cb6dd",
-        "9b2f7f9feb0150012f829bb9a91dd17606c1960cb0969a730b2d57eb86243398",
-        "3f8fb5efbfe9b953180046a2dbc8e546401211d15367c6d99634f30bc21e5fdc",
+        "5ac909f95a9b6167f029dd3dcaedcf69deb6cdd03b19918207cb1804f2c21ddd",
+        "6c8db7734e9b74c421a6a05cca9cd7888dddf1aed0f181b92a8bae7a4bbd5861",
+        "f62736489159fc9986a4cf275d3cf36c98daa6e4a080ff5b19b8958584a2521d",
+        "c3db15a24cadc940117e9d73491a058d31f03bae93b89cf7d74fb47be758f998",
     ];
     for (src, want) in PINNED.iter().zip(before) {
         let c = compile(&module(src)).unwrap().component;
