@@ -423,6 +423,50 @@ fn oversized_read_is_too_large() {
     assert_eq!(out.value, "11");
 }
 
+/// H46: a refused `TooLarge` read returns nothing and charges nothing to `--io`; once charged
+/// 10 MB, the first refusal alone passed a 1 MB `--io`.
+#[test]
+fn refused_read_charges_no_io() {
+    let (_t, d) = dir(&[("big", &vec![b'x'; (10 << 20) + 1]), ("ok", &vec![b'x'; 600 << 10])]);
+    let src = "fn main(d: Dir) -> Int { \
+        let mut n = 0; \
+        for i in 0..3 { n = n + match d.read(\"big\") { Err(TooLarge) => 1, _ => 100 }; } \
+        match d.read(\"ok\") { Ok(b) => n + b.len(), Err(_) => -1 } }";
+    let limits = Limits {
+        io: 1 << 20,
+        ..Limits::default()
+    };
+    let out = Kio::new(limits)
+        .unwrap()
+        .run(src, vec![("d".into(), d)])
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.value, (3 + (600 << 10)).to_string());
+}
+
+/// H46: a file that grows past 10 MB between the size check and the read (the `grows` hook
+/// appends 10 MB + 1) is `TooLarge`, and what the host read is charged: no refusal escapes `--io`.
+#[test]
+fn read_that_grows_past_the_cap_is_charged() {
+    let src = "fn main(d: Dir) -> Int { match d.read(\"grows\") { Err(TooLarge) => 1, _ => 2 } }";
+    // Each run on a fresh one-byte file: the hook leaves it over the cap, refused unread after.
+    let run = |io| {
+        let (_t, d) = dir(&[("grows", b"x")]);
+        let mut kio = Kio::new(Limits {
+            io,
+            ..Limits::default()
+        })
+        .unwrap();
+        let out = kio.run(src, vec![("d".into(), d)]);
+        out.map(|o| o.unwrap().value).map_err(|e| kio.explain(&e).unwrap())
+    };
+    assert_eq!(run(100 << 20), Ok("1".to_string()));
+    assert_eq!(
+        run(1 << 20),
+        Err("too much I/O (limit 1 MB; raise it with --io)".to_string())
+    );
+}
+
 /// H4: a write that fails after the file is created leaves no file, so a retry works.
 #[test]
 fn failed_write_removes_the_file() {

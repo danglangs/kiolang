@@ -1762,30 +1762,44 @@ impl State {
         let Some(dir) = self.dir(d) else {
             return Ok(Err(IoErr::Denied));
         };
-        // One byte past the cap tells a too-large file from an exact fit, even if it is growing.
-        let (data, read) = self.within(move || {
+        // The result and the bytes the host read, which `--io` is charged even when refused.
+        let (read, moved) = self.within(move || {
             // Test only: stands in for a read that blocks, since a FIFO is now refused at once.
             #[cfg(feature = "test-hooks")]
             if path == "pipe" {
                 std::thread::sleep(Duration::from_secs(10));
             }
+            let file = match open_regular(&dir, &path, OpenOptions::new().read(true)) {
+                Ok(f) => f,
+                Err(e) => return (Err(io_err(&e)), 0),
+            };
+            // A file over the cap is refused before any of it is read, so nothing is charged.
+            let len = match file.metadata() {
+                Ok(m) if m.len() > READ_CAP => return (Err(IoErr::TooLarge), 0),
+                Ok(m) => m.len(),
+                Err(e) => return (Err(io_err(&e)), 0),
+            };
+            // Test only: the file grows past the cap between the size check and the read.
+            #[cfg(feature = "test-hooks")]
+            if path == "grows" {
+                let grow = dir.open_with(&path, OpenOptions::new().append(true));
+                let _ = grow.and_then(|mut f| f.write_all(&vec![b'x'; READ_CAP as usize + 1]));
+            }
+            // One buffer of the file's size, not a doubling series: macOS's allocator kept
+            // the freed blocks of each series resident, 1.1 GB over 100 reads of 9.5 MB (H45).
             let mut data = Vec::new();
-            let read = open_regular(&dir, &path, OpenOptions::new().read(true)).and_then(|f| {
-                // One buffer of the file's size, not a doubling series: macOS's allocator kept
-                // the freed blocks of each series resident, 1.1 GB over 100 reads of 9.5 MB (H45).
-                let len = f.metadata()?.len().min(READ_CAP);
-                data.reserve_exact(len as usize + 1);
-                f.take(READ_CAP + 1).read_to_end(&mut data)
-            });
-            (data, read)
+            data.reserve_exact(len as usize + 1);
+            // One byte past the cap tells a file that grew past it from an exact fit.
+            let read = file.take(READ_CAP + 1).read_to_end(&mut data);
+            let moved = data.len();
+            match read {
+                Ok(_) if moved as u64 > READ_CAP => (Err(IoErr::TooLarge), moved),
+                Ok(_) => (Ok(data), moved),
+                Err(e) => (Err(io_err(&e)), moved),
+            }
         })?;
-        // Charge what was read, even when it is refused.
-        self.spend_io(data.len())?;
-        Ok(match read {
-            Ok(_) if data.len() as u64 > READ_CAP => Err(IoErr::TooLarge),
-            Ok(_) => Ok(data),
-            Err(e) => Err(io_err(&e)),
-        })
+        self.spend_io(moved)?;
+        Ok(read)
     }
 
     /// Validate `path`, then run `work` on the granted directory under the run's deadline.

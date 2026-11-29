@@ -1110,6 +1110,25 @@ fn scan_over_eight_megabytes_is_too_large() {
     assert_eq!(both(main, 16 << 20), "too-large too-large 7 7");
 }
 
+/// H46: a refused page returns nothing and charges nothing to `--io`; once charged the 8 MB
+/// looked at, three refusals passed a 20 MB `--io` that the writes and one page fit in.
+#[test]
+fn refused_scan_charges_no_io() {
+    let main = r#"fn main(store: Kv) -> Str {
+      let v = big(20);
+      for i in 0..9 { let r = store.set("v/" + i.to_str(), v.to_bytes()); }
+      let mut out = "";
+      for i in 0..3 { out = out + count(store.scan("v/", None, 8)) + " "; }
+      out + count(store.scan("v/", None, 7))
+    }"#;
+    let limits = Limits {
+        io: 20 << 20,
+        ..Limits::default()
+    };
+    let src = format!("{SHOW2}{main}");
+    assert_eq!(run(&src, 16 << 20, limits), "too-large too-large too-large 7");
+}
+
 #[test]
 fn add_reads_and_writes_decimal_text() {
     let main = r#"fn main(store: Kv) -> Str {

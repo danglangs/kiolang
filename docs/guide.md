@@ -521,6 +521,19 @@ Every run is bounded; each limit's error names the flag that raises it. Under `-
 | A request body a server reads | | 1 MB | none |
 | A `Kv` value; a `Log` line; `Log` per run; WebSocket sends per event | 1 MB; 64 KB; 1 MB; 1 MB | same | none |
 
+`--io` counts the bytes a run moves through its grants: what the program hands the host and what the host returns to it.
+
+| Capability | Charged |
+|---|---|
+| `Dir` | `read`: the bytes read; `list`: the names' bytes; `write`, `append`, `create`: `data`, before the write, refused or not |
+| `Kv` | `get`: the value returned; `set`: the value; `swap`: both values; `add`: 20 bytes; `keys`: the keys' bytes; `scan`: the keys' and values' bytes. Keys passed in are not charged |
+| `Db` | every parameter's bytes, before the statement runs, refused or not; the result's bytes |
+| `Http` | the request body, before sending; the response body as read, a `TooLarge` one included; a fake's record beyond the body |
+| `Incoming`, `Outgoing`, WebSocket | a request body read; a response body sent; a message's data read; a frame sent |
+| `Log`, `Hmac`, `Secret`, `Value`, `Rng` | the line as written (escaped); the message (and the MAC for `verify`); the presented string; the value; `bytes(n)`'s `n` |
+
+`--io` charges every byte the host moves, refused or not, so no refusal escapes it; a refusal the host makes before moving anything charges nothing. A `Dir.read` of a file over 10 MB is refused on its size, unread (one that grows past 10 MB during the read is charged what was read), and a `Kv.scan` page over 8 MB is sized before anything is copied. A refused `Dir.list` or `Kv.keys` charges 10,000 bytes, for the entries the host walked. An HTTP response body is charged as it arrives, since it crossed the network: that charge is what bounds a `send_all` batch's memory.
+
 ```
 $ kio run examples/tour/forever.kio
 out of fuel (limit 10000000000; raise it with --fuel)

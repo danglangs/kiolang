@@ -149,13 +149,14 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | R1e | R1d's review follow-ups: the static fallback for OLD's tests (no trigger: after the retry OLD sets up unless its program does not check) deleted, review.rs -22 lines; a paired shared test one name on every line (`failed in old:`); a mutant that does not check in another program a `not checked` line (#372) |
 | H45 | host RSS on repeated `Dir.read`: freed doubling buffers stayed in macOS's large-allocation cache; one buffer of the file's size, 100 reads of 9.5 MB 1,101 MB to 69 MB RSS (guest 11 MB); limits unchanged |
 | H43 | `Dir.create_dir(path)` (maintainer-approved caps.wit change): one level, one `mkdirat` through cap-std with no check first; any existing name (a symlink, dangling or out of the root, included) is `Exists`; `:ro` refused in the host and at startup; one `--calls`, no `--io`; standalone in `kio check --base`. Both paths; a concurrent parent and middle-component symlink swap creates nothing outside the root |
+| H46 | A6 #6, #8: a `TooLarge` `Dir.read` or `Kv.scan` refused before reading or copying charges 0 to `--io`; a file that grows mid-read is charged what was read; guide.md lists what `--io` counts per capability; `--db` under a missing directory names it with a `mkdir -p` hint |
 
 ## Next
 
 Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", set 2026-11-21):
 
 1. W1 with outside developers on the sealed change set (the milestone). The participant packet is prepared outside the repo (kio 0.1.12); recruiting is the maintainer's.
-2. A6's findings ([proposals/a6-findings.md](proposals/a6-findings.md)): H44 (ranged reads, a proposal for the maintainer), H46, P10.
+2. A6's findings ([proposals/a6-findings.md](proposals/a6-findings.md)): H44 (ranged reads, a proposal for the maintainer), P10 (H45, H46 done).
 3. C8c2b (struct generator in CI, test-heap pointer checks), then P7b (fewer `send_all *`). Instantiation trimming stays deferred (8-10 µs, under C28's bar).
 4. G1 (a deterministic gate over `kio review --json`, policy written before the run) on the 24 classified changes, then G3: the generator / reviewer / gate / approver workflow simulated on a new sealed set against Python.
 

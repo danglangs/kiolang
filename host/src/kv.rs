@@ -287,9 +287,9 @@ impl Store {
     }
 
     /// The entries whose key starts with `prefix` and is greater than `after`, in key order, at
-    /// most `limit` of them; and the key and value bytes looked at, which a refused call still
-    /// cost. `too-large` for a limit outside 1 to `SCAN_MAX`, a prefix over `KEY_MAX`, or
-    /// entries past `SCAN_BYTES_MAX` in all.
+    /// most `limit` of them; and their key and value bytes, 0 for a refused call. `too-large` for
+    /// a limit outside 1 to `SCAN_MAX`, a prefix over `KEY_MAX`, or entries past `SCAN_BYTES_MAX`
+    /// in all.
     fn scan(&self, prefix: &str, after: Option<&str>, limit: u32) -> io::Result<(Result<Vec<KvEntry>, KvErr>, usize)> {
         // No key is longer than KEY_MAX, so a longer `after` is a mistake: refuse it as a long prefix.
         if prefix.len() > KEY_MAX || after.is_some_and(|a| a.len() > KEY_MAX) || !(1..=SCAN_MAX).contains(&limit) {
@@ -304,17 +304,17 @@ impl Store {
         let found = (inner.map.range::<str, _>((from, Bound::Unbounded)))
             .take_while(|(k, _)| k.starts_with(prefix))
             .take(limit as usize);
-        let (mut out, mut bytes) = (Vec::new(), 0);
-        for (k, v) in found {
-            bytes += k.len() + v.len();
-            if bytes > SCAN_BYTES_MAX {
-                return Ok((Err(KvErr::TooLarge), bytes));
-            }
-            out.push(KvEntry {
+        // Sized before anything is copied: a refused page returns nothing and costs no `--io`.
+        let bytes: usize = found.clone().map(|(k, v)| k.len() + v.len()).sum();
+        if bytes > SCAN_BYTES_MAX {
+            return Ok((Err(KvErr::TooLarge), 0));
+        }
+        let out = found
+            .map(|(k, v)| KvEntry {
                 key: k.clone(),
                 value: v.clone(),
-            });
-        }
+            })
+            .collect();
         Ok((Ok(out), bytes))
     }
 

@@ -152,6 +152,27 @@ impl Db {
                 "{shown} is a symbolic link\n  hint: grant the file it points to"
             ));
         }
+        // SQLite's own error for these is `unable to open database file`, naming neither.
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        match std::fs::metadata(parent) {
+            Err(e) if !ro && e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!(
+                    "{shown}: the directory {} does not exist\n  hint: create it first (`mkdir -p {}`)",
+                    parent.display(),
+                    parent.display()
+                ))
+            }
+            Ok(m) if !m.is_dir() => {
+                return Err(format!(
+                    "{shown}: {} is not a directory\n  hint: name a database inside a directory",
+                    parent.display()
+                ))
+            }
+            _ => {}
+        }
         let mut flags = OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         if ro {
             if !path.exists() {

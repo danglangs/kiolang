@@ -716,6 +716,36 @@ fn too_large_names_the_limit_in_the_audit() {
     assert_eq!(limits, want, "{text}");
 }
 
+/// H46: a database in a directory that does not exist, or under a file, names it with a hint,
+/// where SQLite says only `unable to open database file`; nothing is created.
+#[test]
+fn missing_directory_is_named() {
+    let t = tempfile::tempdir().unwrap();
+    let prog = write(t.path(), "d.kio", "fn main(db: Db) -> Int { 1 }");
+    let missing = t.path().join("nope");
+    let (code, _, err) = kio(&["run", &prog, "--db", &format!("db={}/x.db", missing.display())]);
+    assert_eq!(code, 2);
+    assert_eq!(
+        err,
+        format!(
+            "kio: --db db={m}/x.db: {m}/x.db: the directory {m} does not exist\n  hint: create it first (`mkdir -p {m}`)\n",
+            m = missing.display()
+        )
+    );
+    assert!(!missing.exists());
+    let file = t.path().join("f");
+    std::fs::write(&file, "").unwrap();
+    let (code, _, err) = kio(&["run", &prog, "--db", &format!("db={}/x.db", file.display())]);
+    assert_eq!(code, 2);
+    assert!(
+        err.ends_with(&format!(
+            "{} is not a directory\n  hint: name a database inside a directory\n",
+            file.display()
+        )),
+        "{err}"
+    );
+}
+
 /// Each refusal of a read-only grant at startup, exit 2 with a hint, as `--kv`'s (H12); and a
 /// `query` that writes a read-only database is `denied` at the call.
 #[test]
