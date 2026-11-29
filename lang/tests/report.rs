@@ -706,7 +706,11 @@ fn http_send_all_follows_locals() {
         (r#"reqs[0].method = "PATCH";"#.to_string(), "PATCH POST"),
         (r#"reqs[0].method = "PA" + "TCH";"#.to_string(), "*"),
         ("reqs[0].path = \"/b\";".to_string(), "POST"),
-        ("reqs = reqs.filter(|r: HttpRequest| r.path != \"\");".to_string(), "*"),
+        // P7b: a filter is a subset.
+        (
+            "reqs = reqs.filter(|r: HttpRequest| r.path != \"\");".to_string(),
+            "POST",
+        ),
     ] {
         let src = format!("let mut reqs = [{post}]; {change} let _a = api.send_all(reqs);");
         assert_eq!(http(&src), format!("main : api send_all {want}"), "{change}");
@@ -753,6 +757,137 @@ fn http_send_all_follows_locals() {
     // A request built but never sent covers nothing.
     let dead = format!("let _r = {}; {}", req(r#""DELETE""#), send_all(&[r#""POST""#]));
     assert_eq!(http(&dead), "main : api send_all POST");
+}
+
+// P7b: fewer `send_all *`.
+
+/// `fn build() -> List<HttpRequest>` making POSTs (and a PATCH through `mk`), then `main`.
+fn built(main: &str) -> String {
+    format!(
+        "fn mk() -> HttpRequest {{ {} }} fn build() -> List<HttpRequest> {{ let mut out = [{}]; out.push(mk()); out }} fn main(api: Http) {{ {main} }}",
+        req(r#""PATCH""#),
+        req(r#""POST""#)
+    )
+}
+
+#[test]
+fn http_send_all_follows_list_functions() {
+    let want = "build : none\nmain  : api send_all PATCH POST\nmk    : none";
+    assert_eq!(rep(&built("let _a = api.send_all(build());")), want);
+    assert_eq!(rep(&built("let reqs = build(); let _a = api.send_all(reqs);")), want);
+    // A list function that takes something carrying a request stays `*`.
+    let src = format!(
+        "fn build(r: HttpRequest) -> List<HttpRequest> {{ [r, {}] }} fn main(api: Http) {{ let _a = api.send_all(build({})); }}",
+        req(r#""POST""#),
+        req(r#""PUT""#)
+    );
+    assert_eq!(rep(&src), "build : none\nmain  : api send_all *");
+}
+
+#[test]
+fn http_send_all_follows_index() {
+    let want = "build : none\nmain  : api send_all PATCH POST\nmk    : none";
+    assert_eq!(
+        rep(&built("let reqs = build(); let _a = api.send_all([reqs[0]]);")),
+        want
+    );
+    let retry = "let reqs = build(); let mut again: List<HttpRequest> = []; for i in 0..reqs.len() { again.push(reqs[i]); } let _a = api.send_all(again);";
+    assert_eq!(rep(&built(retry)), want);
+    assert_eq!(
+        http(&format!(
+            "let r = [{}][0]; let _a = api.send_all([r]);",
+            req(r#""PUT""#)
+        )),
+        "main : api send_all PUT"
+    );
+    // An element of a parameter's list stays `*`.
+    let param = format!(
+        "fn go(api: Http, rs: List<HttpRequest>) {{ let _a = api.send_all([rs[0]]); }} fn main(api: Http) {{ go(api, [{}]); }}",
+        req(r#""POST""#)
+    );
+    assert_eq!(rep(&param), "go   : api send_all *\nmain : api send_all *");
+}
+
+#[test]
+fn http_send_all_follows_closure_literals() {
+    let lit = req(r#""PUT""#).replace(r#"path: "/""#, "path: p");
+    let src = format!(
+        r#"let tag = "x: y"; let _a = api.send_all(["/a"].map(|p| {}));"#,
+        lit.replace("headers: []", "headers: [tag]")
+    );
+    assert_eq!(http(&src), "main : api send_all PUT");
+    // A block body, a named function called in it, and a `.method =` in it.
+    let body = format!(
+        r#"fn mk() -> HttpRequest {{ {} }} fn main(api: Http) {{ let _a = api.send_all(["/a"].map(|p| {{ let mut r = mk(); r.path = p; r.method = "PATCH"; r }})); }}"#,
+        req(r#""DELETE""#)
+    );
+    assert_eq!(rep(&body), "main : api send_all DELETE PATCH\nmk   : none");
+    // Stays `*`: a parameter carrying a request, a captured request, a captured function, an
+    // unseen verb.
+    for (pre, closure) in [
+        (
+            format!("let rs = [{}];", req(r#""POST""#)),
+            "rs.map(|r| HttpRequest { path: \"/b\", ..r })".to_string(),
+        ),
+        (
+            format!("let r = {};", req(r#""POST""#)),
+            "[\"/a\"].map(|p| HttpRequest { path: p, ..r })".to_string(),
+        ),
+        (
+            format!("let r = {};", req(r#""POST""#)),
+            "[\"/a\"].map(|p| { let q = r; q })".to_string(),
+        ),
+        (
+            format!("let f = |p: Str| {};", lit.replace("PUT", "POST")),
+            "[\"/a\"].map(|p| f(p))".to_string(),
+        ),
+        (
+            r#"let m = "PO" + "ST";"#.to_string(),
+            format!("[\"/a\"].map(|p| {})", lit.replace(r#""PUT""#, "m")),
+        ),
+    ] {
+        let src = format!("{pre} let _a = api.send_all({closure});");
+        assert_eq!(http(&src), "main : api send_all *", "{closure}");
+    }
+}
+
+#[test]
+fn http_send_all_allows_reordering() {
+    let post = req(r#""POST""#);
+    for change in [
+        "reqs.sort_by(|a, b| a.path < b.path);",
+        "reqs.sort_by_key(|r| r.path);",
+        "reqs.reverse();",
+        "let _n = reqs.filter(|r| r.path == \"/\").len();",
+    ] {
+        let src = format!("let mut reqs = [{post}]; {change} let _a = api.send_all(reqs);");
+        assert_eq!(http(&src), "main : api send_all POST", "{change}");
+        let filtered =
+            format!("let mut reqs = [{post}]; {change} let _a = api.send_all(reqs.filter(|r| r.path != \"\"));");
+        assert_eq!(http(&filtered), "main : api send_all POST", "{change}");
+    }
+    // Another method given a request still makes the local `*`.
+    let src = format!("let mut reqs = [{post}]; let _c = reqs.contains({post}); let _a = api.send_all(reqs);");
+    assert_eq!(http(&src), "main : api send_all *");
+}
+
+#[test]
+fn http_send_all_review_programs() {
+    // P7's reviewer's programs were not committed; these are written from P7b's shapes.
+    for (src, want) in [
+        (include_str!("p7b/p3.kio"), "input read, api send_all POST"),
+        (include_str!("p7b/p16.kio"), "input read, api send_all PUT"),
+        (include_str!("p7b/p18.kio"), "input read, api send_all DELETE"),
+        (include_str!("p7b/m5.kio"), "input read, api send_all POST"),
+        (include_str!("p7b/m7.kio"), "input read, api send_all PATCH"),
+    ] {
+        let got = rep(src);
+        let main = got
+            .lines()
+            .find_map(|l| l.strip_prefix("main"))
+            .map(|l| l.trim_start_matches([' ', ':']));
+        assert_eq!(main, Some(want), "{src}");
+    }
 }
 
 #[test]

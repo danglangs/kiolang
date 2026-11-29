@@ -531,8 +531,8 @@ fn main(api: Http, now: Clock, m: Str) { let e = 1; }
     let want = "a    : env.api send PUT
 b    : env.api send POST
 c    : env.api send *
-d    : env.api send_all *, env.c now_ms
-main : api send * POST PUT send_all *, now now_ms
+d    : env.api send_all GET, env.c now_ms
+main : api send * POST PUT send_all GET, now now_ms
 reqs : env.c now_ms";
     assert_eq!(rep(&group), want);
 }

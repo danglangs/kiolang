@@ -1,0 +1,9 @@
+// P7b: a followed local filtered and reversed before it is sent.
+fn main(input: Dir, api: Http) -> Result<Int, IoErr> {
+  let ids = input.read("ids.txt")?.to_str().lines();
+  let reqs = ids.map(|id| HttpRequest { method: "PATCH", path: "/users/" + id, headers: [], body: "".to_bytes(), timeout_ms: 0 });
+  let mut batch = reqs.filter(|r| r.path != "/users/");
+  batch.reverse();
+  let answers = api.send_all(batch);
+  Ok(answers.len())
+}

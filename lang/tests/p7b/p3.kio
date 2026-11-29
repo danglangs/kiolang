@@ -1,0 +1,15 @@
+// P7b: send_all of a call to a named function returning List<HttpRequest>.
+fn build(ids: List<Str>) -> List<HttpRequest> {
+  let mut out: List<HttpRequest> = [];
+  for id in ids {
+    out.push(HttpRequest { method: "POST", path: "/orders/" + id, headers: ["content-type: application/json"],
+                           body: "{}".to_bytes(), timeout_ms: 2000 });
+  }
+  out
+}
+
+fn main(input: Dir, api: Http) -> Result<Int, IoErr> {
+  let ids = input.read("ids.txt")?.to_str().lines();
+  let answers = api.send_all(build(ids));
+  Ok(answers.len())
+}

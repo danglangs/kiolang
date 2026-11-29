@@ -1,0 +1,19 @@
+// P7b: a local filled by a named function, and `reqs[i]` of it in a retry list.
+fn build(ids: List<Str>) -> List<HttpRequest> {
+  ids.map(|id| HttpRequest { method: "PUT", path: "/records/" + id, headers: [], body: id.to_bytes(), timeout_ms: 0 })
+}
+
+fn main(input: Dir, api: Http) -> Result<Int, IoErr> {
+  let ids = input.read("ids.txt")?.to_str().lines();
+  let reqs = build(ids);
+  let answers = api.send_all(reqs);
+  let mut retry: List<HttpRequest> = [];
+  for i in 0..answers.len() {
+    match answers[i] {
+      Ok(r) => if r.status >= 500 { retry.push(reqs[i]); },
+      Err(_) => retry.push(reqs[i]),
+    }
+  }
+  let again = api.send_all(retry);
+  Ok(again.len())
+}

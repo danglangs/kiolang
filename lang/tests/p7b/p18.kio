@@ -1,0 +1,8 @@
+// P7b: a closure literal building the requests in `xs.map(..)`.
+fn main(input: Dir, api: Http) -> Result<Int, IoErr> {
+  let ids = input.read("ids.txt")?.to_str().lines();
+  let auth = "x-team: ops";
+  let answers = api.send_all(ids.map(|id| HttpRequest { method: "DELETE", path: "/items/" + id, headers: [auth],
+                                                        body: "".to_bytes(), timeout_ms: 1000 }));
+  Ok(answers.len())
+}

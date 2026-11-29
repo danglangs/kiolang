@@ -1,0 +1,13 @@
+// P7b: a followed local sorted in place before it is sent.
+fn post(path: Str) -> HttpRequest {
+  HttpRequest { method: "POST", path: path, headers: [], body: "".to_bytes(), timeout_ms: 0 }
+}
+
+fn main(input: Dir, api: Http) -> Result<Int, IoErr> {
+  let paths = input.read("paths.txt")?.to_str().lines();
+  let mut reqs = paths.map(post);
+  reqs.sort_by_key(|r| r.path);
+  reqs.sort_by(|a, b| a.body.len() < b.body.len());
+  let answers = api.send_all(reqs);
+  Ok(answers.len())
+}

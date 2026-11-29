@@ -90,7 +90,7 @@ kio: `out` is granted `:ro` but the program can write it (`out write`)
 
 `--http api=api.example` grants one host over HTTPS, GET only; `--http api=http://127.0.0.1:9000` allows plain HTTP for local testing. `--http-methods api=POST,PUT,PATCH,DELETE` adds methods (also `HEAD`, `OPTIONS`).
 
-The report names each call's method when it is a literal or a constant: `api send PUT`, `api send_all POST` (every request that call sends is a POST: its argument is built from `HttpRequest` literals, named functions that build them (`xs.map(f)` too) and locals filled with those), `api send *` when the checker cannot see it (a variable, a parameter, a computed string). A program whose report shows a literal method the grant does not allow, or capitals that are not a method (`"PUTX"`), is refused at startup, under `--listen` and by `kio check --grants`; a `*` is checked per request, as every request is.
+The report names each call's method when it is a literal or a constant: `api send PUT`, `api send_all POST` (every request that call sends is a POST: its argument is built from `HttpRequest` literals, named functions that build them or their list (`xs.map(f)`, `build()`), closures in `xs.map(|x| ..)` that neither take nor capture a request, `reqs[i]`, `filter`, and locals filled with those, sorted or reversed), `api send *` when the checker cannot see it (a variable, a parameter, a computed string). A program whose report shows a literal method the grant does not allow, or capitals that are not a method (`"PUTX"`), is refused at startup, under `--listen` and by `kio check --grants`; a `*` is checked per request, as every request is.
 
 ```
 $ kio run push.kio --http crm=api.crm.example --http-methods crm=POST    # main : crm send PUT

@@ -991,12 +991,22 @@ impl<'a> Cx<'a> {
         self.verbs.insert("*".into());
     }
 
-    /// A `List<HttpRequest>`: a list literal of requests, `xs.map(f)` with `f` a named function,
-    /// or a local of `home`; `*` for anything else.
+    /// A `List<HttpRequest>`: a list literal of requests, `xs.map(f)` with `f` a named function
+    /// or a closure literal, what a named function returns, `ys.filter(..)` of one, or a local
+    /// of `home`; `*` for anything else.
     fn list_verbs(&mut self, e: &'a Expr) {
         match &e.kind {
             ExprKind::List(items) => items.iter().for_each(|e| self.request_verbs(e)),
-            ExprKind::Method(_, m, args) if m == "map" && args.len() == 1 => match named_fn(self.p, &args[0]) {
+            ExprKind::Method(_, m, args) if m == "map" && args.len() == 1 => {
+                match (named_fn(self.p, &args[0]), &args[0].kind) {
+                    (Some(f), _) => fn_verbs(self.p, f, &mut self.verbs, &mut self.fns),
+                    (None, ExprKind::Closure(..)) => closure_verbs(self.p, &args[0], &mut self.verbs, &mut self.fns),
+                    _ => self.star(),
+                }
+            }
+            // A subset of the receiver's requests.
+            ExprKind::Method(recv, m, args) if m == "filter" && args.len() == 1 => self.list_verbs(recv),
+            ExprKind::Call(callee, _) => match named_fn(self.p, callee) {
                 Some(f) => fn_verbs(self.p, f, &mut self.verbs, &mut self.fns),
                 None => self.star(),
             },
@@ -1005,8 +1015,8 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// An `HttpRequest`: a literal's `method` (or its base's), what a named function returns, or
-    /// a local of `home`; `*` for anything else.
+    /// An `HttpRequest`: a literal's `method` (or its base's), what a named function returns,
+    /// `xs[i]` of a list, or a local of `home`; `*` for anything else.
     fn request_verbs(&mut self, e: &'a Expr) {
         match &e.kind {
             ExprKind::StructLit(_, fields, base) => match (fields.iter().find(|(f, _)| f == "method"), base) {
@@ -1018,6 +1028,7 @@ impl<'a> Cx<'a> {
                 Some(f) => fn_verbs(self.p, f, &mut self.verbs, &mut self.fns),
                 None => self.star(),
             },
+            ExprKind::Index(list, _) => self.list_verbs(list),
             ExprKind::Name(n) if !self.p.item_uses.contains_key(&e.span) => self.local_verbs(n, false),
             _ => self.star(),
         }
@@ -1026,8 +1037,9 @@ impl<'a> Cx<'a> {
     /// Local `name` of `home` (a `List<HttpRequest>` if `list`, else an `HttpRequest`): every
     /// `let name = ..`, assignment to it or into it, and `name.push(..)` in `home`, whichever
     /// variable of that name each is. `*` if a parameter or a pattern, `for` or closure binds the
-    /// name, or another method that could add a request is called on it. Values are copied, so
-    /// nothing else can change it.
+    /// name, or another method that could add a request is called on it (`sort_by`,
+    /// `sort_by_key`, `reverse` and `filter` cannot). Values are copied, so nothing else can
+    /// change it.
     fn local_verbs(&mut self, name: &'a str, list: bool) {
         if !self.locals.insert((name, list)) {
             return;
@@ -1066,6 +1078,7 @@ impl<'a> Cx<'a> {
                 let carry = |a: &Expr| p.types.get(&a.span).is_none_or(|t| carries(p, t, &mut BTreeSet::new()));
                 match (m.as_str(), args.as_slice()) {
                     ("push", [v]) if list => found.push(Src::Elem(v)),
+                    ("sort_by" | "sort_by_key" | "reverse" | "filter", _) if list => {}
                     _ if args.iter().any(carry) => found.push(Src::Star),
                     _ => {}
                 }
@@ -1105,7 +1118,44 @@ fn fn_verbs<'a>(p: &'a Program, k: &'a str, verbs: &mut BTreeSet<String>, seen: 
         return;
     }
     let mut named = Vec::new();
-    walk_block(&p.funcs[k].body, &mut |n| match n {
+    walk_block(&p.funcs[k].body, &mut |n| body_verbs(p, n, verbs, &mut named));
+    for g in named {
+        fn_verbs(p, g, verbs, seen);
+    }
+}
+
+/// As `fn_verbs`, for closure literal `c`: a closure can also get a request from what it
+/// captures, so `*` if a captured local, or a parameter, could carry one.
+fn closure_verbs<'a>(p: &'a Program, c: &'a Expr, verbs: &mut BTreeSet<String>, seen: &mut BTreeSet<&'a str>) {
+    let carry = |e: &Expr| p.types.get(&e.span).is_none_or(|t| carries(p, t, &mut BTreeSet::new()));
+    let (ExprKind::Closure(_, body), Some(Ty::Fn(params, _)), Some(captures)) =
+        (&c.kind, p.types.get(&c.span), p.captures.get(&c.span))
+    else {
+        verbs.insert("*".into());
+        return;
+    };
+    // Each capture is used by its name at least once in the body, so a carrying one is seen.
+    let mut captured = false;
+    walk(body, &mut |n| {
+        if let Node::Expr(e) = n {
+            captured |= matches!(&e.kind, ExprKind::Name(x) if captures.contains(x)) && carry(e);
+        }
+    });
+    if captured || params.iter().any(|t| carries(p, t, &mut BTreeSet::new())) {
+        verbs.insert("*".into());
+        return;
+    }
+    let mut named = Vec::new();
+    walk(body, &mut |n| body_verbs(p, n, verbs, &mut named));
+    for g in named {
+        fn_verbs(p, g, verbs, seen);
+    }
+}
+
+/// One node of a body as `fn_verbs` reads it: the verbs of a request literal or of an
+/// assignment to a request's `method`, and the function the node names, into `named`.
+fn body_verbs<'a>(p: &'a Program, n: Node<'a>, verbs: &mut BTreeSet<String>, named: &mut Vec<&'a str>) {
+    match n {
         Node::Expr(e) => {
             if let (ExprKind::StructLit(_, fields, _), true) = (&e.kind, is_request(p, e)) {
                 verbs.extend(fields.iter().filter(|(f, _)| f == "method").map(|(_, v)| verb(p, v)));
@@ -1120,9 +1170,6 @@ fn fn_verbs<'a>(p: &'a Program, k: &'a str, verbs: &mut BTreeSet<String>, seen: 
             }
         }
         Node::Let(..) | Node::Bind(_) => {}
-    });
-    for g in named {
-        fn_verbs(p, g, verbs, seen);
     }
 }
 

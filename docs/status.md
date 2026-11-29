@@ -75,6 +75,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | H23 | `Http.send(method, path, headers, body, timeout_ms)`: `send_all`'s per-request limit on one call (0 the 10 s, negative `Invalid`); a 4-argument call's hint names `timeout_ms`. Every caller updated, kio-web included (#189) |
 | C8c1b | C8c1 review follow-ups: kiogen generates programs over `Option<Str>`, `Result<Str, Int>`, a mixed one-slot enum, `Option<Option<Str>>`, `List<Option<Str>>` and `Map<Str, Option<Str>>`, through helpers and closures (250 per CI run; 2,000 agree on both runtimes, no mismatch); 7 review programs in compiled.rs; the runtime is built under `OUT_DIR` (`KIO_TEST_HEAP=1` for test-heap) |
 | C8c2b | C8c2 review follow-ups: kiogen generates programs over small structs (copies, field and nested-field writes, `..base`, helpers, closures, `Option<R>`, `List<R>`; 250 per CI run; 2,000 agree, no mismatch); 13 review programs in unboxed_structs.rs; on the test heap `rt_inc`/`rt_dec` trap on a non-zero word that is not an object's header (release runtime.wasm byte-identical) |
+| P7b | fewer `send_all *`: the report follows a named function returning the list (`send_all(build())`, `let reqs = build()`), `reqs[i]`, a closure literal in `xs.map(..)` (`*` if it takes or captures something that could carry a request) and `sort_by`/`sort_by_key`/`reverse`/`filter`; 5 programs of the shapes go from `send_all *` to their verb |
 | P4 | `--grants app.grants`: `kio run`'s flags one per line (split at the first space, `#` comments), ahead of the command line's; a once-only flag in both is refused; a file the program could change (inside a `--dir`, a log or store, hard-linked) is refused. `kio check app.kio --grants app.grants` binds them without running or reading a secret, for CI. payhook and links ship `app.grants` (guide.md "Grants file", #189-#192) |
 | H25 | every HTTP hop, each redirect and each `send_all` request included, reserves a call before it is sent: a run sends at most `--calls` requests (before: up to six per call). A server counting requests through five redirects gets exactly `--calls` |
 | H26 | `kio mcp` reads each message with a 2 MB limit before parsing: a longer line is refused (`-32600`) and skipped without being held, and the server answers the next; `kio_check` sums source sizes before copying them |
@@ -158,10 +159,10 @@ Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", set 2026
 
 1. W1 with outside developers on the sealed change set (the milestone). The participant packet is prepared outside the repo (kio 0.1.12); recruiting is the maintainer's.
 2. A6's findings ([proposals/a6-findings.md](proposals/a6-findings.md)): H44 (ranged reads, a proposal for the maintainer), P10 (H45, H46 done).
-3. C8c2b (struct generator in CI, test-heap pointer checks), then P7b (fewer `send_all *`). Instantiation trimming stays deferred (8-10 µs, under C28's bar).
+3. Instantiation trimming stays deferred (8-10 µs, under C28's bar).
 4. G1 (a deterministic gate over `kio review --json`, policy written before the run) on the 24 classified changes, then G3: the generator / reviewer / gate / approver workflow simulated on a new sealed set against Python.
 
-Open, pinned: T7's 30 s target (38 s with a Db; no higher SQLite heap without a measured review memory budget, #361), P7b (fewer `send_all *`), F1.3/F1.4 (flow's API and CLI), L18/L19 (concurrency stages 2 and 3, when a program needs them). Not taken: C8c9 (per-loop fuel), C8c5, C8c6. Tuples stay a hint (L20) unless an eval shows models reach for them.
+Open, pinned: T7's 30 s target (38 s with a Db; no higher SQLite heap without a measured review memory budget, #361), F1.3/F1.4 (flow's API and CLI), L18/L19 (concurrency stages 2 and 3, when a program needs them). Not taken: C8c9 (per-loop fuel), C8c5, C8c6. Tuples stay a hint (L20) unless an eval shows models reach for them.
 
 Releases: v0.1.0 to v0.1.12, 2026-11-12 to 2026-11-26; each release's contents in its GitHub notes, breaking changes in [upgrading.md](upgrading.md).
 
