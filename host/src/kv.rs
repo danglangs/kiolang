@@ -159,6 +159,7 @@ impl Store {
                 "{shown} is a symbolic link\n  hint: grant the file it points to"
             ));
         }
+        crate::db::check_parent(path, true, "store")?;
         let (log, map) = read_log(path).map_err(|(e, _)| e)?;
         Ok(Store::new(shown.to_string(), limit, map, Some(log), true))
     }
@@ -181,6 +182,7 @@ impl Store {
                 "{shown} is a symbolic link\n  hint: grant the file it points to"
             ));
         }
+        crate::db::check_parent(path, false, "store")?;
         let Some(mut file) = lock(path).map_err(io)? else {
             return Err(format!(
                 "{shown} is in use by another process (it holds the file's lock)\n  hint: stop the other kio, or grant another file"

@@ -153,6 +153,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | H46 | A6 #6, #8: a `TooLarge` `Dir.read` or `Kv.scan` refused before reading or copying charges 0 to `--io`; a file that grows mid-read is charged what was read; guide.md lists what `--io` counts per capability; `--db` under a missing directory names it with a `mkdir -p` hint |
 | R1f | G1's review JSON gaps closed, additively: why a test changed (`own`, `reaches`), unchanged-code resource rows, changed functions with no mutant and why, `kio.deps` hashed, files under NEW kio never read; exit 2's `{errors, ok}` and `how`'s values documented; `check --grants` exit codes documented as the code has them (#378) |
 | P10 | `--fuel-profile FILE` on `kio run` and `kio test`: fuel per function and built-in, self and inclusive, top 20 on stderr; A6's `split` on a line's tail is the top line (39.6% of 10.2 M); value and fuel equal unprofiled; hooks only in a separate codegen mode (#381) |
+| H47 | HTTP bodies sized once from `Content-Length` (capped at 10 MB), as H45 did for `Dir.read`: 100 GETs of 9.5 MB 650 MB to 70 MB RSS (a body with no length still grows by chunks); `--kv` under a missing directory or a file names it with `--db`'s hint |
 
 ## Next
 

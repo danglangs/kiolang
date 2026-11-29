@@ -134,6 +134,28 @@ fn heap_limit() {
     });
 }
 
+/// `path`'s directory, named with a hint when it is missing (unless `ro`: a read-only grant then
+/// says the file is missing) or is not a directory (H46, H47). `what` is "database" or "store".
+pub(crate) fn check_parent(path: &Path, ro: bool, what: &str) -> std::result::Result<(), String> {
+    let shown = path.display();
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    match std::fs::metadata(parent) {
+        Err(e) if !ro && e.kind() == std::io::ErrorKind::NotFound => Err(format!(
+            "{shown}: the directory {} does not exist\n  hint: create it first (`mkdir -p {}`)",
+            parent.display(),
+            parent.display()
+        )),
+        Ok(m) if !m.is_dir() => Err(format!(
+            "{shown}: {} is not a directory\n  hint: name a {what} inside a directory",
+            parent.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
 impl Db {
     /// A database lost when the process exits, of at most `mb` MB.
     pub fn memory(mb: u64) -> std::result::Result<Self, String> {
@@ -153,26 +175,7 @@ impl Db {
             ));
         }
         // SQLite's own error for these is `unable to open database file`, naming neither.
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        match std::fs::metadata(parent) {
-            Err(e) if !ro && e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(format!(
-                    "{shown}: the directory {} does not exist\n  hint: create it first (`mkdir -p {}`)",
-                    parent.display(),
-                    parent.display()
-                ))
-            }
-            Ok(m) if !m.is_dir() => {
-                return Err(format!(
-                    "{shown}: {} is not a directory\n  hint: name a database inside a directory",
-                    parent.display()
-                ))
-            }
-            _ => {}
-        }
+        check_parent(path, ro, "database")?;
         let mut flags = OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         if ro {
             if !path.exists() {

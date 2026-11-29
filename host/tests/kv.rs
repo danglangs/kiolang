@@ -1354,3 +1354,35 @@ fn kv_entry_is_an_ordinary_struct() {
         assert!(err.contains("`KvEntry` is a built-in type"), "{err}");
     }
 }
+
+/// H47: a store in a directory that does not exist, or under a file, names it with a hint, as
+/// `--db` does (H46), where the OS said only `No such file or directory`; nothing is created.
+#[test]
+fn missing_directory_is_named() {
+    let t = tempfile::tempdir().unwrap();
+    let prog = write(t.path(), "k.kio", "fn main(store: Kv) -> Int { 1 }");
+    let missing = t.path().join("nope");
+    let (code, _, err) = kio(&["run", &prog, "--kv", &format!("store={}/x.kv", missing.display())]);
+    assert_eq!(code, 2);
+    assert_eq!(
+        err,
+        format!(
+            "kio: --kv store={m}/x.kv: {m}/x.kv: the directory {m} does not exist\n  hint: create it first (`mkdir -p {m}`)\n",
+            m = missing.display()
+        )
+    );
+    assert!(!missing.exists());
+    let file = t.path().join("f");
+    std::fs::write(&file, "").unwrap();
+    for spec in ["x.kv", "x.kv:ro"] {
+        let (code, _, err) = kio(&["run", &prog, "--kv", &format!("store={}/{spec}", file.display())]);
+        assert_eq!(code, 2);
+        assert!(
+            err.ends_with(&format!(
+                "{} is not a directory\n  hint: name a store inside a directory\n",
+                file.display()
+            )),
+            "{err}"
+        );
+    }
+}

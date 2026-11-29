@@ -915,7 +915,12 @@ fn perform(origin: &Origin, req: &Outbound, deadline: Instant, budget: &AtomicI6
         let headers = (resp.headers().iter())
             .map(|(n, v)| format!("{}: {}", n.as_str(), String::from_utf8_lossy(v.as_bytes())))
             .collect();
-        let mut body = Vec::new();
+        // One buffer of the declared size (capped), not a doubling series, as `Dir.read` (H45):
+        // 100 GETs of 9.5 MB reached 650 MB RSS (H47). Without the header, the buffer grows.
+        let declared = (resp.headers().get("content-length"))
+            .and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let mut body = Vec::with_capacity(declared.min(READ_CAP) as usize);
         let read = read_body(resp.into_body().into_reader(), budget, &mut body);
         done.read = body.len();
         origin.read.fetch_add(body.len() as u64, Relaxed);
