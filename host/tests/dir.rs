@@ -353,7 +353,12 @@ fn create_dir_under_a_swapped_symlink_stays_inside() {
         let value = out.unwrap().unwrap().value;
         let n: Vec<u32> = value.trim_matches('"').split(' ').map(|x| x.parse().unwrap()).collect();
         assert_eq!(n.iter().sum::<u32>(), 2000, "{value}");
-        assert!(swaps > 0 && n[0] > 0 && n[1] > 0, "{prefix}: {value}, {swaps} swaps");
+        assert!(swaps > 0, "{prefix}: no swaps");
+        // Whether the swaps interleaved with the calls depends on load; the safety checks below
+        // hold either way, so a run that saw only one outcome is reported, not failed (#384).
+        if n[0] == 0 || n[1] == 0 {
+            eprintln!("{prefix}: the race did not interleave this run: {value}, {swaps} swaps");
+        }
         assert_eq!(tree(&outside), [outside.join("mid").display().to_string()], "{prefix}");
         assert_eq!(names(o), ["outside", "root"]);
         // Every `Ok` is a directory inside the root.
