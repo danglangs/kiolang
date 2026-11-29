@@ -12,6 +12,7 @@ pub mod json;
 pub mod lex;
 pub mod lower;
 pub mod parse;
+pub mod profile;
 pub mod prop;
 pub mod report;
 pub mod sort;

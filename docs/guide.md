@@ -6,9 +6,9 @@ The operator's and user's reference: every grant, limit and output of `kio run`.
 kio check <prog.kio> [--all]     the authority report of what main reaches (--all: every function), or errors with hints
 kio check <new.kio> --base <old.kio> [--detail]   grants new adds or drops; exit 3 if any added
 kio check <prog.kio> --grants <file> [flags]   bind the file's grants to main without running
-kio run <prog.kio> [--grants file] [grants] [limits] [--audit log] [--listen addr]
+kio run <prog.kio> [--grants file] [grants] [limits] [--audit log] [--fuel-profile file] [--listen addr]
 ... --json                       one JSON object on stdout (JSON output, below)
-kio test <prog.kio> [--grants file] [--filter substr] [--cases n] [--seed s] [--verbose] [limits]   run the #[test] functions (Tests, below)
+kio test <prog.kio> [--grants file] [--filter substr] [--cases n] [--seed s] [--verbose] [--fuel-profile file] [limits]   run the #[test] functions (Tests, below)
 kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--json]   one labelled page for a change (Reviewing a change, below)
 kio deps pin [<prog.kio>]        rewrite the hashes in kio.deps beside prog (default ./kio.deps) (Dependencies, below)
 kio mcp                          the MCP server (README, "Use from an agent")
@@ -539,6 +539,29 @@ $ kio run examples/tour/forever.kio
 out of fuel (limit 10000000000; raise it with --fuel)
 ```
 
+### Where fuel goes
+
+`--fuel-profile FILE` (`kio run` and `kio test`, on the command line) writes the run's fuel per function and per built-in to FILE and prints the top 20 to stderr, by self fuel:
+
+```
+$ kio run a6.kio --fuel-profile prof.txt
+fuel profile (prof.txt has every row): 10,222,358 fuel; 6 of 6 functions and built-ins by self
+           self      %       inclusive      %       calls  function
+      4,051,626  39.6%       4,051,626  39.6%       2,000  Str.split
+      2,622,092  25.7%       3,497,708  34.2%       2,000  line
+      1,934,000  18.9%       6,371,406  62.3%       2,000  fields
+        875,616   8.6%         875,616   8.6%       4,000  Int.to_str
+        385,780   3.8%         385,780   3.8%       2,000  Str.slice
+        340,013   3.3%      10,209,127  99.9%           1  main
+16000
+```
+
+- Self is the fuel inside a row, less what the rows it called used; inclusive is from entry to exit (a recursive function's outermost call only). A built-in's row is every call to it, from any function. The total also counts the entry's own work (binding grants, showing `main`'s value): `main`'s inclusive is the rest.
+- A row is each function, inlined or not, and each built-in whose work grows with its operands (`split`, `slice`, `to_str`, `parse_json`, ..); `len`, arithmetic and `Option`'s and `Result`'s methods are a few instructions in their caller, and `for c in s.chars()` walks the string in place.
+- The value and the fuel are the run's without the flag: the code gets a hook at each end of each row's calls, and the host gives back each hook's fuel. A run is slower with it (a host call per hook); without it the code has no hooks.
+- A run stopped by a limit or an error is profiled up to the stop. `kio test` profiles every compiled run (each example, each property case) as one.
+- Refused: with `--listen`, in a grants file, on the program's or the grants file's own file; for `kio run`, also as `--audit` is (a store's or a log's file, inside a granted `--dir`, other hard links). FILE is replaced, never followed through a symlink.
+
 ### Fast forms
 
 Fuel counts instructions, so the form of a loop sets the cost. Each program below runs in CI (host/tests/docs_examples.rs) on a 2,000-line access log (113 KB, lines like `2026-11-20T10:00:07 GET /api/items/7 status=200 ms=49`) or 500 orders as JSON (19 KB); its first line has the whole run's fuel with `main` calling each function, and the test fails when a number drifts 5% from it. A loop over `s.chars()` that builds a `Str` with `+` is the slow shape; a built-in that does the scanning is the fast one.
@@ -697,7 +720,7 @@ $ kio run spin.kio --fuel 1000 --json
 
 ## Tests
 
-`kio test prog.kio [--grants file] [--filter substr] [--cases n] [--seed s] [--json] [--verbose] [limits]` runs every `#[test]` function ([language.md](language.md#tests)) whose name contains `--filter`, sorted by name (`util::t` for one in `util.kio`). The program needs no `main`. Each test is compiled as the entry and runs in a fresh instance with the default limits (or the limit flags given). Each parameter gets the grants file's grant of its name and type (`--kv k=..` is for `k: Kv`, `--hmac k=..` for `k: Hmac`, `--secret k=..` for `k: Secret`, `--value k=..` for `k: Value`; a [capability struct](#capability-structs) parameter's fields each by the field's name); the file's other grants are ignored for that test, and a test is held to its own authority as `kio run` holds `main` (`:ro`, `:verify`, the source and grants-file checks). A parameter the file does not name gets, by type:
+`kio test prog.kio [--grants file] [--filter substr] [--cases n] [--seed s] [--json] [--verbose] [--fuel-profile file] [limits]` runs every `#[test]` function ([language.md](language.md#tests)) whose name contains `--filter`, sorted by name (`util::t` for one in `util.kio`). The program needs no `main`. Each test is compiled as the entry and runs in a fresh instance with the default limits (or the limit flags given). Each parameter gets the grants file's grant of its name and type (`--kv k=..` is for `k: Kv`, `--hmac k=..` for `k: Hmac`, `--secret k=..` for `k: Secret`, `--value k=..` for `k: Value`; a [capability struct](#capability-structs) parameter's fields each by the field's name); the file's other grants are ignored for that test, and a test is held to its own authority as `kio run` holds `main` (`:ro`, `:verify`, the source and grants-file checks). A parameter the file does not name gets, by type:
 
 | Type | Default |
 |---|---|

@@ -24,6 +24,11 @@ pub trait Caps {
     fn tick(&mut self) -> Result<(), String> {
         Ok(())
     }
+    /// The profile to record calls in (P10), if the host asked for one. Its cost counter is the
+    /// expressions and statements evaluated so far.
+    fn profile(&mut self) -> Option<&mut crate::profile::Profile> {
+        None
+    }
 }
 
 /// The error `assume(false)` stops a run with; `kio test` discards that case. Compiled code
@@ -186,8 +191,15 @@ pub fn run_module(m: &Module, caps: &mut dyn Caps) -> Result<Value, RunErr> {
         base: 0,
         calls: 0,
         path: Vec::new(),
+        evaluated: 0,
     };
-    match returned(it.block(&main.body)) {
+    let row = it.enter_row(&main.name);
+    let r = returned(it.block(&main.body));
+    it.exit_row(row);
+    if let Some(p) = it.caps.profile() {
+        p.finish(it.evaluated);
+    }
+    match r {
         Ok(v) => Ok(v),
         Err(s) => match *s {
             Stop::Err(e) => Err(e),
@@ -278,11 +290,37 @@ struct Interp<'a> {
     /// The evaluated steps of places being read or written, innermost last: a field's index
     /// or an index's value.
     path: Vec<i64>,
+    /// Expressions and statements evaluated: a profile's cost (P10).
+    evaluated: u64,
 }
 
 impl<'a> Interp<'a> {
     fn tick(&mut self, span: Span) -> Result<(), Box<Stop>> {
         self.caps.tick().map_err(|msg| fail(span, &msg))
+    }
+
+    /// Enters profile row `name`, when profiling: its number.
+    fn enter_row(&mut self, name: &str) -> Option<usize> {
+        let at = self.evaluated;
+        let p = self.caps.profile()?;
+        let row = p.row(name);
+        p.enter(row, at);
+        Some(row)
+    }
+
+    /// Enters profile row `row`, if any.
+    fn enter_at(&mut self, row: Option<usize>) {
+        let at = self.evaluated;
+        if let (Some(row), Some(p)) = (row, self.caps.profile()) {
+            p.enter(row, at);
+        }
+    }
+
+    fn exit_row(&mut self, row: Option<usize>) {
+        let at = self.evaluated;
+        if let (Some(row), Some(p)) = (row, self.caps.profile()) {
+            p.exit(row, at);
+        }
     }
 
     fn local(&mut self, id: LocalId) -> &mut Value {
@@ -313,6 +351,7 @@ impl<'a> Interp<'a> {
 
     #[inline(never)]
     fn stmt(&mut self, s: &'a Stmt) -> Result<(), Box<Stop>> {
+        self.evaluated += 1;
         match &s.kind {
             StmtKind::Let(id, init) => self.let_stmt(*id, init),
             StmtKind::Assign(place, op, value) => self.assign(place, *op, value, s.span),
@@ -369,7 +408,15 @@ impl<'a> Interp<'a> {
     /// Runs `x` over `xs` as it was when the loop started.
     #[inline(never)]
     fn for_list(&mut self, x: LocalId, xs: &'a Expr, body: &'a Block) -> Result<(), Box<Stop>> {
-        let Value::List(vals) = self.expr(xs)? else {
+        // Compiled code walks `for c in s.chars()` in place, with no `chars` call to profile.
+        let vals = match &xs.kind {
+            ExprKind::Builtin(Builtin::StrChars, recv, args) => {
+                self.evaluated += 1;
+                self.builtin(Builtin::StrChars, recv, args, xs.span)
+            }
+            _ => self.expr(xs),
+        };
+        let Value::List(vals) = vals? else {
             unreachable!("checked list");
         };
         let mut r = Ok(());
@@ -565,6 +612,7 @@ impl<'a> Interp<'a> {
     }
 
     fn expr(&mut self, e: &'a Expr) -> Res {
+        self.evaluated += 1;
         match &e.kind {
             ExprKind::Int(n) => Ok(Value::Int(*n)),
             ExprKind::Float(x) => Ok(Value::Float(*x)),
@@ -588,6 +636,16 @@ impl<'a> Interp<'a> {
                 Ok(Value::Closure(*f, vals))
             }
             ExprKind::CapCall(cap, method, args) => self.cap_call(*cap, *method, args, e.span),
+            ExprKind::Builtin(b, recv, args) if self.profiling(*b) => {
+                // The row is entered once the operands are evaluated, as compiled code's hook is.
+                let row = Some(
+                    self.caps
+                        .profile()
+                        .expect("profiling")
+                        .row(&crate::profile::builtin_name(*b)),
+                );
+                self.builtin_with(*b, recv, args, e.span, row)
+            }
             ExprKind::Builtin(b, recv, args) => self.builtin(*b, recv, args, e.span),
             ExprKind::Mutate(place, op, args) => self.mutate(place, *op, args, e.span),
             ExprKind::List(items) => self.list(items),
@@ -721,7 +779,12 @@ impl<'a> Interp<'a> {
         self.stack.resize(base + func.locals.len(), Value::Unit);
         let caller = std::mem::replace(&mut self.base, base);
         self.calls += 1;
+        let row = self.enter_row(&func.name);
         let r = self.block(&func.body);
+        // A call that stops the run stays open: the run's end closes it, as compiled code's.
+        if r.as_ref().map_or_else(|s| matches!(**s, Stop::Return(_)), |_| true) {
+            self.exit_row(row);
+        }
         self.calls -= 1;
         self.base = caller;
         self.stack.truncate(base);
@@ -794,6 +857,17 @@ impl<'a> Interp<'a> {
     /// arguments could change the local, which a copy taken first would not see.
     #[inline(never)]
     fn builtin(&mut self, b: Builtin, recv: &'a Expr, args: &'a [Expr], span: Span) -> Res {
+        self.builtin_with(b, recv, args, span, None)
+    }
+
+    /// Whether a call to `b` is a profile row now (P10).
+    fn profiling(&mut self, b: Builtin) -> bool {
+        crate::profile::profiled(b) && self.caps.profile().is_some()
+    }
+
+    /// `builtin`, entering profile row `row` once the operands are evaluated and leaving it
+    /// when the built-in returns.
+    fn builtin_with(&mut self, b: Builtin, recv: &'a Expr, args: &'a [Expr], span: Span, row: Option<usize>) -> Res {
         if takes_fn(b) {
             let recv = self.expr(recv)?;
             let f = self.expr(&args[0])?;
@@ -803,10 +877,13 @@ impl<'a> Interp<'a> {
             let Value::Str(s) = self.expr(recv)? else {
                 unreachable!("checked Str");
             };
-            return Ok(match crate::json::parse(&s, self.m.json()) {
+            self.enter_at(row);
+            let v = match crate::json::parse(&s, self.m.json()) {
                 Ok(j) => ok(j),
                 Err(e) => Value::Enum(EnumRef::Result, 1, vec![Value::Str(e.into())]),
-            });
+            };
+            self.exit_row(row);
+            return Ok(v);
         }
         if b == Builtin::JsonWith {
             let Value::Enum(en, i, mut p) = self.expr(recv)? else {
@@ -844,19 +921,33 @@ impl<'a> Interp<'a> {
         }
         if in_place(recv) && args.iter().all(pure) {
             let start = self.path.len();
-            let r = self.builtin_in_place(start, b, recv, args, span);
+            let r = self.builtin_in_place(start, b, recv, args, span, row);
             self.path.truncate(start);
             return r;
         }
         let recv = self.expr(recv)?;
         let args = self.arg(args)?;
-        builtin(&recv, b, args, span)
+        self.enter_at(row);
+        let v = builtin(&recv, b, args, span)?;
+        self.exit_row(row);
+        Ok(v)
     }
 
-    fn builtin_in_place(&mut self, start: usize, b: Builtin, recv: &'a Expr, args: &'a [Expr], span: Span) -> Res {
+    fn builtin_in_place(
+        &mut self,
+        start: usize,
+        b: Builtin,
+        recv: &'a Expr,
+        args: &'a [Expr],
+        span: Span,
+        row: Option<usize>,
+    ) -> Res {
         let root = self.steps(recv, start)?;
         let args = self.arg(args)?;
-        builtin(&self.view(root, &self.path[start..]), b, args, span)
+        self.enter_at(row);
+        let v = builtin(&self.view(root, &self.path[start..]), b, args, span)?;
+        self.exit_row(row);
+        Ok(v)
     }
 
     /// Built-in method `b`, which takes the function value `f`, on `recv`.

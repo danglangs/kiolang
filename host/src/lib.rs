@@ -1224,6 +1224,9 @@ pub struct State {
     trap_c: i64,
     /// Compiled code: the texts of the next runtime error's message (compiled.rs), each capped.
     trap_texts: [Vec<u8>; 2],
+    /// `--fuel-profile` (P10): the run's calls, each entered and left at the fuel used so far
+    /// (`u64::MAX` less the fuel left). Only a profiled program's hooks write it.
+    pub(crate) profile: Option<lang::profile::Profile>,
     /// `calls` when `Outgoing.send` handed over the response; the trailer counts the calls after.
     sent_at: Option<u32>,
     table: ResourceTable,
@@ -1264,6 +1267,7 @@ impl State {
             workers: Arc::default(),
             trap_c: 0,
             trap_texts: Default::default(),
+            profile: None,
             sent_at: None,
             table: ResourceTable::new(),
         }

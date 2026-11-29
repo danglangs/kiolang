@@ -25,7 +25,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use wasmtime::component::{Component, HasSelf, InstancePre, Linker, Resource};
-use wasmtime::{Engine, InstanceAllocationStrategy, PoolingAllocationConfig, Result, Store};
+use wasmtime::{Engine, InstanceAllocationStrategy, PoolingAllocationConfig, Result, Store, StoreContextMut};
 
 /// The runtime's site for objects still alive when `run` ends, a codegen bug
 /// (runtime/src/entry.rs `LEAKED`).
@@ -42,6 +42,25 @@ const TEXT: u32 = u32::MAX - 3;
 /// The most bytes the host keeps of each text: the runtime clips a text to
 /// `ASSERT_TEXT_MAX` bytes and `...` (lang `eval::clip`); a guest sending more is cut off.
 const TEXT_MAX: usize = lang::eval::ASSERT_TEXT_MAX + 3;
+
+/// `trap` for a program compiled with profiling hooks (P10): a hook at `codegen::PROFILE`
+/// records the fuel used in the run's profile and gives back the hook's own fuel, so the run
+/// uses what it would unprofiled; any other site is `trap` as always.
+fn profiling_trap(mut cx: StoreContextMut<State>, (site, a, b): (u32, i64, i64)) -> Result<()> {
+    if site != codegen::PROFILE {
+        return cx.data_mut().trap(site, a, b);
+    }
+    let left = cx.get_fuel()?.saturating_add(codegen::HOOK_FUEL);
+    cx.set_fuel(left)?;
+    if let Some(p) = &mut cx.data_mut().profile {
+        let (row, at) = (usize::try_from(a).unwrap_or(usize::MAX), u64::MAX - left);
+        match b {
+            0 => p.enter(row, at),
+            _ => p.exit(row, at),
+        }
+    }
+    Ok(())
+}
 
 /// A `trap` call: the run stops with the error at `site`.
 #[derive(Debug)]
@@ -95,6 +114,8 @@ struct Program {
     params: grants::Params,
     pre: InstancePre<State>,
     sites: Vec<Site>,
+    /// The profile's row names when compiled with hooks (`codegen::Wasm::profile`).
+    profile: Vec<String>,
 }
 
 /// A program checked and lowered to a component, not yet compiled for an engine.
@@ -113,9 +134,10 @@ fn compile(
     files: &[(String, String)],
     entry: &str,
     limits: &Limits,
+    profile: bool,
     edit: impl FnOnce(&mut lang::ir::Module),
 ) -> Result<std::result::Result<Program, Vec<Diag>>> {
-    match lower(files, entry, limits, edit)? {
+    match lower(files, entry, limits, profile, edit)? {
         Ok(lowered) => Ok(Ok(link(engine, files, lowered)?)),
         Err(diags) => Ok(Err(diags)),
     }
@@ -123,11 +145,13 @@ fn compile(
 
 /// Check and lower `files` to a component with `entry` as its `main`, or the checker's
 /// diagnostics. A test entry's authority report is its line alone, as `main`'s
-/// (`lang::entry_report`), so the report check holds it to its own calls.
+/// (`lang::entry_report`), so the report check holds it to its own calls. With `profile`, the
+/// code has `--fuel-profile`'s hooks (`codegen::compile_profiled`).
 fn lower(
     files: &[(String, String)],
     entry: &str,
     limits: &Limits,
+    profile: bool,
     edit: impl FnOnce(&mut lang::ir::Module),
 ) -> Result<std::result::Result<Lowered, Vec<Diag>>> {
     let pairs: Vec<(&str, &str)> = files.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
@@ -153,7 +177,7 @@ fn lower(
         }
     };
     edit(&mut module);
-    let wasm = generate(&module)?;
+    let wasm = generate(&module, profile)?;
     // Wasmtime's own refusal names pages ("memory minimum size of 18 pages exceeds memory
     // limits"), or the pool's requirements for a server.
     if wasm.memory > limits.memory {
@@ -185,6 +209,10 @@ fn link(engine: &Engine, files: &[(String, String)], lowered: Lowered) -> Result
     let component = Component::new(engine, &wasm.component)?;
     let mut linker = Linker::new(engine);
     World::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)?;
+    if !wasm.profile.is_empty() {
+        linker.allow_shadowing(true);
+        linker.root().func_wrap("trap", profiling_trap)?;
+    }
     Ok(Program {
         files: files.to_vec(),
         allowed: main_calls(&report),
@@ -193,6 +221,7 @@ fn link(engine: &Engine, files: &[(String, String)], lowered: Lowered) -> Result
         params,
         pre: linker.instantiate_pre(&component)?,
         sites: wasm.sites,
+        profile: wasm.profile,
     })
 }
 
@@ -239,8 +268,13 @@ fn pool_needs(component: &[u8]) -> Result<(u32, u32, u32)> {
 
 /// Codegen for `module`. IR that codegen does not handle yet panics there (`unimplemented!`);
 /// that is an error naming what is missing, never a host crash.
-fn generate(module: &lang::ir::Module) -> Result<codegen::Wasm> {
-    match catch_unwind(AssertUnwindSafe(|| codegen::compile(module))) {
+fn generate(module: &lang::ir::Module, profile: bool) -> Result<codegen::Wasm> {
+    let compile = if profile {
+        codegen::compile_profiled
+    } else {
+        codegen::compile
+    };
+    match catch_unwind(AssertUnwindSafe(|| compile(module))) {
         // `{e:#}` keeps the cause (a Wasm limit, say), which the top context alone hides.
         Ok(wasm) => wasm.map_err(|e| wasmtime::Error::msg(format!("{e:#}"))),
         Err(panic) => {
@@ -438,6 +472,10 @@ pub struct Kio {
     used: Option<Used>,
     /// The function the next run compiles as `main`: `main`, or a test's key (`run_test`).
     entry: String,
+    /// `--fuel-profile` (P10): whether runs are compiled with profiling hooks, and the last
+    /// run's profile.
+    profiling: bool,
+    profile: Option<lang::profile::Profile>,
     /// The property case the next run calls the test with (`run_case`), and whether it is
     /// interpreted rather than compiled (`interpret_case`, test only).
     case: Option<(lang::prop::Case, bool)>,
@@ -505,12 +543,26 @@ impl Kio {
             peak_memory: 0,
             used: None,
             entry: "main".into(),
+            profiling: false,
+            profile: None,
             case: None,
             #[cfg(feature = "test-hooks")]
             hidden: None,
             #[cfg(feature = "test-hooks")]
             fail_writes: false,
         }
+    }
+
+    /// Compile the next runs with profiling hooks (`--fuel-profile`, P10): each run's fuel per
+    /// function and built-in, which `take_profile` returns. The run's result and its fuel are
+    /// those of the same run unprofiled.
+    pub fn fuel_profile(&mut self) {
+        self.profiling = true;
+    }
+
+    /// The last profiled run's profile, in fuel, once its grants were bound.
+    pub fn take_profile(&mut self) -> Option<lang::profile::Profile> {
+        self.profile.take()
     }
 
     /// Write the audit log (H8) of the next run to `out`: a header, one line per host call, a
@@ -551,7 +603,7 @@ impl Kio {
     /// with symbols) as this runner compiles it. Never loaded back.
     #[cfg(feature = "test-hooks")]
     pub fn wasm_and_native(&self, files: &[(String, String)]) -> Result<(Vec<u8>, Vec<u8>)> {
-        let Ok(lowered) = lower(files, "main", &self.limits, |_| {})? else {
+        let Ok(lowered) = lower(files, "main", &self.limits, false, |_| {})? else {
             wasmtime::bail!("the program does not check");
         };
         let native = self.engine.precompile_component(&lowered.wasm.component)?;
@@ -803,7 +855,7 @@ impl Kio {
             edit(m)
         };
         // Compiled before the store exists, so compiling is not charged to the run.
-        let checked = compile(&self.engine, files, &self.entry, &self.limits, edit)?;
+        let checked = compile(&self.engine, files, &self.entry, &self.limits, self.profiling, edit)?;
         let start = std::time::Instant::now();
         let mut bound_ok = false;
         let mut store = new_store(&self.engine, &self.limits)?;
@@ -827,6 +879,11 @@ impl Kio {
                     allowed.remove(h);
                 }
                 store.data_mut().allowed = allowed;
+                if self.profiling {
+                    let mut p = lang::profile::Profile::default();
+                    program.profile.iter().for_each(|n| _ = p.row(n));
+                    store.data_mut().profile = Some(p);
+                }
                 match instantiate(&mut store, program, &bound) {
                     Ok(Err(diags)) => Ok(Err(diags)),
                     Ok(Ok((world, grants))) => {
@@ -852,6 +909,11 @@ impl Kio {
             _ => "error",
         };
         let fuel_used = self.limits.fuel.saturating_sub(store.get_fuel().unwrap_or(0));
+        let left = store.get_fuel().unwrap_or(0);
+        self.profile = store.data_mut().profile.take().filter(|_| bound_ok).map(|mut p| {
+            p.finish(u64::MAX - left);
+            p
+        });
         self.used = bound_ok.then(|| Used {
             fuel: fuel_used,
             calls: self.calls,
@@ -1061,7 +1123,7 @@ impl Server {
     /// runs under `limits`; the pool reserves address space for `limits.memory` per memory,
     /// but touches only what the program uses.
     pub fn new(files: Vec<(String, String)>, limits: Limits) -> Result<std::result::Result<Self, Vec<Diag>>> {
-        let lowered = match lower(&files, "main", &limits, |_| {})? {
+        let lowered = match lower(&files, "main", &limits, false, |_| {})? {
             Ok(l) => l,
             Err(diags) => return Ok(Err(diags)),
         };

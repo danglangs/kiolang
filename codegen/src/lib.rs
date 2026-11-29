@@ -32,7 +32,17 @@ pub struct Wasm {
     pub sites: Vec<Site>,
     /// The linear memory the module starts with, in bytes: the runtime's and the program's data.
     pub memory: usize,
+    /// `compile_profiled` only: the profile's row names, by the number each hook passes (P10).
+    pub profile: Vec<String>,
 }
+
+/// The `trap` site a profiling hook calls, which returns: `a` is the row (`Wasm::profile`), `b`
+/// 0 on entering it and 1 on leaving (P10). Only `compile_profiled` emits it.
+pub const PROFILE: u32 = u32::MAX - 4;
+
+/// The fuel one hook's instructions use (`i32.const`, two `i64.const`, `call`), which the host
+/// gives back so that a profiled run uses the fuel an unprofiled one does.
+pub const HOOK_FUEL: u64 = 4;
 
 /// A runtime error the program can raise, by the number generated code passes to `trap`.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,6 +84,17 @@ impl Site {
 /// Compiles `m`. Panics with `unimplemented!("codegen: ..")` on IR that codegen does not handle
 /// yet (none today: a new IR node gets such an arm until its compiler task).
 pub fn compile(m: &Module) -> Result<Wasm> {
+    compile_with(m, None)
+}
+
+/// `compile` with a hook at the entry and exit of every call to a function (inlined too) and
+/// of every built-in `lang::profile::profiled` names, for `--fuel-profile` (P10). The hooks
+/// add instructions only around those calls: `compile`'s code is unchanged without them.
+pub fn compile_profiled(m: &Module) -> Result<Wasm> {
+    compile_with(m, Some(Vec::new()))
+}
+
+fn compile_with(m: &Module, mut prof: Option<Vec<String>>) -> Result<Wasm> {
     let rt = Runtime::scan(RUNTIME)?;
     let sh = Shapes::new(m);
     let data_addr = rt.pages * PAGE;
@@ -84,13 +105,22 @@ pub fn compile(m: &Module) -> Result<Wasm> {
     let lent = moves::borrowed(m, &|t| sh.owns(t));
     let inlined = inline::inlined(m);
     for (i, f) in m.funcs.iter().enumerate() {
-        let (sig, body) = func(&rt, &sh, &mut statics, &mut types, f, &mut sites, (&lent, &inlined, i));
+        let (sig, body) = func(
+            &rt,
+            &sh,
+            &mut statics,
+            &mut types,
+            f,
+            &mut sites,
+            (&lent, &inlined, i, prof.as_mut()),
+        );
         funcs.push((rt.types + type_index(&mut types, sig), body));
     }
     // A wrapper per function used as a value, after the program's functions, in table order.
     let mut elems = Vec::new();
     for &(f, captures) in statics.elems() {
-        let (sig, body) = wrapper(&rt, &sh, f, captures, &lent[f.0 as usize]);
+        let row = prof.as_mut().map(|names| intern(names, &m.funcs[f.0 as usize].name));
+        let (sig, body) = wrapper(&rt, &sh, f, captures, &lent[f.0 as usize], row);
         elems.push(rt.funcs + funcs.len() as u32);
         funcs.push((rt.types + type_index(&mut types, sig), body));
     }
@@ -98,11 +128,12 @@ pub fn compile(m: &Module) -> Result<Wasm> {
     let desc = statics.desc(&main.ret);
     let (data, table) = statics.finish();
     let main_index = rt.funcs + m.main.0;
+    let main_row = prof.as_mut().map(|names| intern(names, &main.name));
     let mut app = Append {
         rt: &rt,
         types,
         funcs,
-        entry: entry(&rt, &sh, table, main_index, main, desc),
+        entry: entry(&rt, &sh, table, main_index, main, desc, main_row),
         entry_desc: entry_desc(desc),
         data: (data_addr, data),
         elems,
@@ -121,6 +152,7 @@ pub fn compile(m: &Module) -> Result<Wasm> {
         component,
         sites,
         memory,
+        profile: prof.unwrap_or_default(),
     })
 }
 
@@ -130,6 +162,8 @@ struct Runtime {
     /// Function count, imports included: the index of the first appended function.
     funcs: u32,
     imported: u32,
+    /// The index of the imported `trap`, which a profiling hook calls directly (P10).
+    trap: u32,
     pages: u32,
     /// The size of the runtime's table, the first entry the program's functions take.
     table: u32,
@@ -148,6 +182,7 @@ impl Runtime {
             types: 0,
             funcs: 0,
             imported: 0,
+            trap: u32::MAX,
             pages: 0,
             table: 0,
             exports: HashMap::new(),
@@ -161,7 +196,13 @@ impl Runtime {
                 Payload::TypeSection(s) => rt.types = s.count(),
                 Payload::ImportSection(s) => {
                     for i in s.into_imports() {
-                        rt.imported += matches!(i?.ty, wasmparser::TypeRef::Func(_)) as u32;
+                        let i = i?;
+                        if matches!(i.ty, wasmparser::TypeRef::Func(_)) {
+                            if i.name == "trap" {
+                                rt.trap = rt.imported;
+                            }
+                            rt.imported += 1;
+                        }
                     }
                 }
                 Payload::FunctionSection(s) => rt.funcs = rt.imported + s.count(),
@@ -196,8 +237,8 @@ impl Runtime {
             }
         }
         anyhow::ensure!(
-            rt.lists != 0 && rt.live != 0 && rt.scratch != 0,
-            "the runtime has no rt_heap_lists, rt_live_count or rt_scratch"
+            rt.lists != 0 && rt.live != 0 && rt.scratch != 0 && rt.trap != u32::MAX,
+            "the runtime has no rt_heap_lists, rt_live_count, rt_scratch or trap"
         );
         Ok(rt)
     }
@@ -229,6 +270,24 @@ fn type_index(types: &mut Vec<FuncSig>, sig: FuncSig) -> u32 {
         types.len() - 1
     });
     i as u32
+}
+
+/// The number of profile row `name`, added if new (P10).
+fn intern(names: &mut Vec<String>, name: &str) -> u32 {
+    let i = names.iter().position(|n| n == name).unwrap_or_else(|| {
+        names.push(name.to_string());
+        names.len() - 1
+    });
+    i as u32
+}
+
+/// A profiling hook: `trap(PROFILE, row, exit)`, which returns (P10). It leaves the stack as it
+/// found it, so it can sit between a call's arguments and the call, or after its results.
+fn hook(s: &mut InstructionSink, trap: u32, row: u32, exit: bool) {
+    s.i32_const(PROFILE as i32)
+        .i64_const(i64::from(row))
+        .i64_const(i64::from(exit))
+        .call(trap);
 }
 
 /// The Wasm type of a call through a `fn(params) -> ret` value: the function object, then the
@@ -865,6 +924,15 @@ fn dec(s: &mut InstructionSink, rt: &Runtime, p: u32, r: u32) {
     s.local_get(p).call(rt.export("rt_dec")).end().end().end();
 }
 
+/// What `func` needs besides its outputs: every function's borrowed locals, which calls
+/// inline, the function's index, and the profile's row names when profiling (P10).
+type FuncCx<'x> = (
+    &'x [Vec<bool>],
+    &'x [inline::Inline],
+    usize,
+    Option<&'x mut Vec<String>>,
+);
+
 fn func<'m>(
     rt: &Runtime,
     sh: &Shapes<'m>,
@@ -872,7 +940,7 @@ fn func<'m>(
     types: &mut Vec<FuncSig>,
     f: &'m ir::Func,
     sites: &mut Vec<Site>,
-    (lent, inlined, index): (&[Vec<bool>], &[inline::Inline], usize),
+    (lent, inlined, index, prof): FuncCx,
 ) -> (FuncSig, Function) {
     // Each IR local with a value gets a Wasm local (two for an unboxed enum): parameters
     // first, as Wasm numbers them, then the others; `()` locals get none. Hidden locals follow.
@@ -924,6 +992,8 @@ fn func<'m>(
         nonneg: bounds::nonneg(f, &[]),
         bounded: Vec::new(),
         code: Vec::new(),
+        prof,
+        prof_op: None,
     };
     // The owned parameters are the call's, as if bound by `let` around the body; the borrowed
     // ones the caller's (C8b4).
@@ -1002,6 +1072,10 @@ struct FuncGen<'a, 'm> {
     nonneg: Vec<bool>,
     bounded: Vec<(ir::LocalId, ir::LocalId)>,
     code: Vec<u8>,
+    /// `compile_profiled` only: the profile's row names (P10).
+    prof: Option<&'a mut Vec<String>>,
+    /// The row of the built-in whose runtime call `rt_op_slots` is about to make, if profiled.
+    prof_op: Option<u32>,
 }
 
 /// What a runtime operation takes before its operands: nothing, or its result's descriptor (a
@@ -1047,6 +1121,27 @@ const WITH_NOT_OBJECT: &str = "`with` on a Json that is not an object: Json::{s0
 impl<'m> FuncGen<'_, 'm> {
     fn sink(&mut self) -> InstructionSink<'_> {
         InstructionSink::new(&mut self.code)
+    }
+
+    /// Profile row `name`'s number, when profiling (P10).
+    fn row(&mut self, name: &str) -> Option<u32> {
+        self.prof.as_mut().map(|names| intern(names, name))
+    }
+
+    /// A profiling hook for `row`, if any.
+    fn hook(&mut self, row: Option<u32>, exit: bool) {
+        if let Some(row) = row {
+            let trap = self.rt.trap;
+            hook(&mut self.sink(), trap, row, exit);
+        }
+    }
+
+    /// The row of built-in `b`'s call, when profiling and `b` is a row.
+    fn builtin_row(&mut self, b: Builtin) -> Option<u32> {
+        match self.prof.is_some() && lang::profile::profiled(b) {
+            true => self.row(&lang::profile::builtin_name(b)),
+            false => None,
+        }
     }
 
     /// Calls runtime export `name`.
@@ -1831,6 +1926,8 @@ impl<'m> FuncGen<'_, 'm> {
         slots: bool,
         unboxed_recv: bool,
     ) {
+        // Taken before the operands, whose own built-ins set their own.
+        let row = self.prof_op.take();
         self.borrowing(xs, |g, temps, borrowed| {
             for &c in pre {
                 g.sink().i32_const(c as i32);
@@ -1854,7 +1951,9 @@ impl<'m> FuncGen<'_, 'm> {
             for &s in sites {
                 g.sink().i32_const(s as i32);
             }
+            g.hook(row, false);
             g.call_rt(name);
+            g.hook(row, true);
             for b in boxes {
                 g.dec(b);
             }
@@ -2967,13 +3066,17 @@ impl<'m> FuncGen<'_, 'm> {
                 if recv.ty != Ty::Never && (!matches!(recv.kind, ExprKind::Local(_)) || self.moves_out(recv)) =>
             {
                 self.expr(recv);
+                let row = self.builtin_row(*b);
                 if *b == Builtin::BytesToStr {
                     let site = self.site(e.span, "invalid UTF-8");
                     self.sink().i32_const(site as i32);
+                    self.hook(row, false);
                     self.call_rt("rt_bytes_to_str_owned");
                 } else {
+                    self.hook(row, false);
                     self.call_rt("rt_str_to_bytes_owned");
                 }
+                self.hook(row, true);
             }
             ExprKind::Builtin(b, recv, args) => {
                 use Pre::{Desc, Nothing};
@@ -3145,6 +3248,7 @@ impl<'m> FuncGen<'_, 'm> {
                         | Builtin::JsonGetBool
                         | Builtin::JsonGetList
                 ) || err_enum.is_some();
+                self.prof_op = self.builtin_row(*b);
                 self.rt_op_slots(name, &pre, &xs, &sites, slots, json);
                 if name.ends_with("_u") {
                     self.scratch_payload();
@@ -3366,6 +3470,9 @@ impl<'m> FuncGen<'_, 'm> {
             _ => None,
         };
         let size = size.filter(|&n| !outer || n <= self.budget);
+        let m = self.m;
+        let row = self.row(&m.funcs[f.0 as usize].name);
+        self.hook(row, false);
         if let Some(n) = size {
             if outer {
                 self.budget -= n;
@@ -3375,6 +3482,7 @@ impl<'m> FuncGen<'_, 'm> {
             let index = self.rt.funcs + f.0;
             self.sink().call(index);
         }
+        self.hook(row, true);
     }
 
     /// The body of `f` in place of a call to it (C8c3), its arguments on the stack: they are
@@ -4757,7 +4865,7 @@ impl<'m> FuncGen<'_, 'm> {
 /// The body of the runtime's `kio_main`: register the descriptor table, run `main` with the
 /// handle of grant `i` (`rt_grant(i, kind)`) as its parameter `i`, return its value as a slot;
 /// an unboxed enum (of descriptor `desc`) boxed, for the runtime to display.
-fn entry(rt: &Runtime, sh: &Shapes, table: u32, index: u32, main: &ir::Func, desc: u32) -> Function {
+fn entry(rt: &Runtime, sh: &Shapes, table: u32, index: u32, main: &ir::Func, desc: u32, row: Option<u32>) -> Function {
     // A tag, an object and a payload, for the boxing; then a local per field of an unboxed
     // struct result.
     let (tag, o, pay) = (0, 1, 2);
@@ -4783,7 +4891,13 @@ fn entry(rt: &Runtime, sh: &Shapes, table: u32, index: u32, main: &ir::Func, des
             .i32_const(kind.0 as i32)
             .call(rt.export("rt_grant"));
     }
+    if let Some(row) = row {
+        hook(&mut s, rt.trap, row, false);
+    }
     s.call(index);
+    if let Some(row) = row {
+        hook(&mut s, rt.trap, row, true);
+    }
     match sh.rep(&main.ret) {
         Rep::One(ValType::I64) => {}
         Rep::One(ValType::F64) => {
@@ -4850,7 +4964,14 @@ fn entry_desc(desc: u32) -> Function {
 /// (`lent`, C8b4) the wrapper adapts: a borrowed capture is passed without a new reference
 /// (the caller holds the object across the call), and a borrowed parameter's argument is
 /// dropped after the call.
-fn wrapper(rt: &Runtime, sh: &Shapes, f: ir::FuncId, captures: usize, lent: &[bool]) -> (FuncSig, Function) {
+fn wrapper(
+    rt: &Runtime,
+    sh: &Shapes,
+    f: ir::FuncId,
+    captures: usize,
+    lent: &[bool],
+    row: Option<u32>,
+) -> (FuncSig, Function) {
     let func = &sh.m.funcs[f.0 as usize];
     let (caps, params) = func.locals[..func.params as usize].split_at(captures);
     let params: Vec<Ty> = params.iter().map(|l| l.ty.clone()).collect();
@@ -4886,7 +5007,13 @@ fn wrapper(rt: &Runtime, sh: &Shapes, f: ir::FuncId, captures: usize, lent: &[bo
     for i in 1..n {
         s.local_get(i);
     }
+    if let Some(row) = row {
+        hook(&mut s, rt.trap, row, false);
+    }
     s.call(rt.funcs + f.0);
+    if let Some(row) = row {
+        hook(&mut s, rt.trap, row, true);
+    }
     // The result stays on the stack under the drops.
     let mut w = 0;
     for (l, &lent) in func.locals[captures..func.params as usize]

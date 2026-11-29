@@ -731,3 +731,45 @@ fn main() -> Int {{ 0 }}"#
         assert_eq!(checks(body), 1, "{body}");
     }
 }
+
+/// The profiling hooks (P10) in `component`: `i32.const PROFILE`, `i64.const row`,
+/// `i64.const 0 or 1`, `call`.
+fn hooks(component: &[u8]) -> usize {
+    let at = |i: usize| component.get(i).copied();
+    (0..component.len())
+        .filter(|&i| at(i) == Some(0x41) && at(i + 1) == Some(0x7b) && at(i + 2) == Some(0x42))
+        .filter(|&i| {
+            let mut j = i + 3;
+            while at(j).is_some_and(|b| b & 0x80 != 0) {
+                j += 1;
+            }
+            at(j + 1) == Some(0x42) && matches!(at(j + 2), Some(0 | 1)) && at(j + 3) == Some(0x10)
+        })
+        .count()
+}
+
+/// `compile` has no hook; `compile_profiled` one at each end of every call to a function
+/// (inlined or not, through a value, `main` from the entry) and to a profiled built-in, and
+/// names the rows.
+#[test]
+fn hooks_only_when_profiling() {
+    let src = r#"
+fn small(x: Int) -> Int { x + 1 }
+fn words(s: Str) -> Int { s.split(" ").len() }
+fn main() -> Int {
+    let f = small;
+    small(1) + f(2) + words("a b c") + "x".len()
+}
+"#;
+    let m = module(src);
+    let plain = compile(&m).unwrap();
+    assert_eq!(hooks(&plain.component), 0);
+    assert!(plain.profile.is_empty());
+    assert_eq!(compile(&m).unwrap().component, plain.component, "deterministic");
+    let profiled = compile_profiled(&m).unwrap();
+    wasmparser::Validator::new().validate_all(&profiled.component).unwrap();
+    assert_eq!(profiled.profile, ["small", "words", "Str.split", "main"]);
+    // small (inlined in main, and in its wrapper), words (inlined), Str.split (in words and in
+    // its copy inlined in main), main; `len` is inline.
+    assert_eq!(hooks(&profiled.component), 2 * 6);
+}

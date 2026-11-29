@@ -7,12 +7,13 @@ use kio_host::{
     listen, open_dir, ClockSpec, Diag, FileId, HmacKey, Kio, Limits, LogSink, Origin, RngSpec, SecretValue, Server,
     Shared, Sources, Used, ValueText,
 };
+use lang::profile::Profile;
 use serde_json::json;
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// `kio run`'s flags.
-const USAGE: &str = "[--grants file] [--dir name=path[:ro]]... [--http name=host]... [--http-methods name=POST,PUT,..]... [--http-header name=Header:env:VAR|file:path]... [--kv name=path[:ro]|:memory:]... [--kv-mb mb] [--db name=path[:ro]|:memory:]... [--db-mb mb] [--rng name[=seed:N]]... [--clock name[=fixed:T]]... [--log name=path|-]... [--hmac name=env:VAR|file:path[:verify]]... [--secret name=env:VAR|file:path]... [--value name=TEXT]... [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb] [--audit log] [--listen addr] [--ws-origin origin]... [--host name]...";
+const USAGE: &str = "[--grants file] [--dir name=path[:ro]]... [--http name=host]... [--http-methods name=POST,PUT,..]... [--http-header name=Header:env:VAR|file:path]... [--kv name=path[:ro]|:memory:]... [--kv-mb mb] [--db name=path[:ro]|:memory:]... [--db-mb mb] [--rng name[=seed:N]]... [--clock name[=fixed:T]]... [--log name=path|-]... [--hmac name=env:VAR|file:path[:verify]]... [--secret name=env:VAR|file:path]... [--value name=TEXT]... [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb] [--audit log] [--fuel-profile file] [--listen addr] [--ws-origin origin]... [--host name]...";
 
 fn main() {
     // The host checks and lowers programs natively, and compiled code runs on this thread's stack
@@ -735,6 +736,8 @@ struct TestRun<'a> {
     fakes: Vec<(String, Origin)>,
     /// The engine every run of this `kio test` compiles on (`Tests::engine`).
     engine: &'a Shared,
+    /// Where a compiled run's profile goes (`Setup::profile`).
+    profile: Option<&'a Mutex<(Profile, u64)>>,
 }
 
 /// `run`'s work once the flags (`grants_file`'s first) and the program, as read, are known.
@@ -761,6 +764,7 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         Limits::default()
     };
     let mut audit = None;
+    let mut fuel_profile: Option<&str> = None;
     let mut listen = None;
     let mut ws_origins = Vec::new();
     let mut hosts: Vec<String> = Vec::new();
@@ -887,6 +891,18 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
                 audit = Some(path.to_string());
                 continue;
             }
+            // A command-line flag of `kio run` only: a grants file holds no output of a run.
+            ["--fuel-profile", path] => {
+                if dry {
+                    return fail(
+                        "`--fuel-profile` is a flag of kio run\n  hint: kio check runs nothing; drop it".into(),
+                    );
+                }
+                if fuel_profile.replace(path).is_some() {
+                    return fail("`--fuel-profile` is given more than once\n  hint: give it once".into());
+                }
+                continue;
+            }
             ["--listen", spec] => {
                 match spec.parse::<std::net::SocketAddr>() {
                     Ok(a) => listen = Some(a),
@@ -949,6 +965,9 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
             Ok(d) => dirs.push((name.to_string(), d)),
             Err(e) => return refuse(format!("--dir {name}={dir}: {e}")),
         }
+    }
+    if fuel_profile.is_some() && listen.is_some() {
+        return fail("`--fuel-profile` profiles one run; `--listen` serves many\n  hint: profile the handler's work from a `main` or a test, or drop --fuel-profile".into());
     }
     // Each grant compared by the directory opened for it, not by its path, which may name
     // another by now. `kio check --grants` opens nothing: what each path names now.
@@ -1230,6 +1249,15 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         files_to_check.push(("--audit".into(), path));
     }
     files_to_check.extend(log_paths.iter().map(|(n, p)| (format!("--log {n}"), p.as_str())));
+    if let Some(path) = fuel_profile {
+        let ours = (prog.paths.iter().map(|p| p.display().to_string())).chain(grants_file.map(String::from));
+        if let Some(src) = ours.into_iter().find(|p| same_file(path, p)) {
+            return refuse(format!(
+                "`--fuel-profile {path}` is the same file as {src}\n  hint: write the profile to its own file"
+            ));
+        }
+        files_to_check.push(("--fuel-profile".into(), path));
+    }
     for (flag, path) in files_to_check {
         if let Some(why) = file_refusal(&flag, path, &stores, &granted, &taken) {
             return refuse(why);
@@ -1273,6 +1301,9 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
     }
     kio.deps(prog.deps.clone());
     kio.grant_kvs(kvs);
+    if fuel_profile.is_some() || test.as_ref().is_some_and(|t| t.profile.is_some()) {
+        kio.fuel_profile();
+    }
     if let Some(t) = &mut test {
         sources.logs.append(&mut t.logs);
     }
@@ -1290,6 +1321,21 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         Some(t) => kio.run_test(files, &t.test.name, dirs, https),
         None => kio.run_files(files, dirs, https),
     };
+    let (profile, total) = (kio.take_profile(), kio.used().map_or(0, |u| u.fuel));
+    if let (Some(sink), Some(p)) = (test.as_ref().and_then(|t| t.profile), &profile) {
+        let mut all = sink.lock().unwrap_or_else(PoisonError::into_inner);
+        all.0.merge(p);
+        all.1 += total;
+    }
+    if let (Some(path), Some(p)) = (fuel_profile, profile) {
+        if let Err(e) = write_new(path, p.table(total, "fuel", None).as_bytes()) {
+            return refuse(format!("--fuel-profile {path}: {e}"));
+        }
+        eprint!(
+            "fuel profile ({path} has every row): {}",
+            p.table(total, "fuel", Some(20))
+        );
+    }
     let served = kio.runtime_cache_served();
     set_json(|o| {
         o.used = kio.used();
@@ -1351,7 +1397,7 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
 
 /// `kio test`'s flags.
 const TEST_USAGE: &str =
-    "[--grants file] [--filter substr] [--cases n] [--seed s] [--json] [--verbose] [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb]";
+    "[--grants file] [--filter substr] [--cases n] [--seed s] [--json] [--verbose] [--fuel-profile file] [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb]";
 
 /// The limit flags `kio test` takes on its command line; grants come from `--grants`.
 const LIMIT_FLAGS: [&str; 6] = ["--fuel", "--timeout", "--memory", "--stack", "--calls", "--io"];
@@ -1413,6 +1459,8 @@ struct Setup {
     jobs: usize,
     /// Tests not run: an entry's that the root runs already (`kio review`, R1d).
     skip: Vec<String>,
+    /// `--fuel-profile` (P10): every compiled run's profile merged, and their fuel.
+    profile: Option<Arc<Mutex<(Profile, u64)>>>,
 }
 
 impl std::ops::Deref for Tests {
@@ -1499,8 +1547,19 @@ fn captured<T>(capture: bool, f: impl FnOnce() -> T) -> (T, JsonOut) {
 /// any fails, 2 for a check error or usage. `verbose` adds each test's fuel and peak memory to
 /// the text (T3).
 fn test(path: &str, flags: &[&str], json: bool, verbose: bool) -> i32 {
-    let (tests, out) = captured(json, || test_setup(path, flags, &[]));
-    let tests = match tests {
+    let mut profile_path = None;
+    let mut rest = Vec::new();
+    for pair in flags.chunks(2) {
+        match pair {
+            ["--fuel-profile", p] if profile_path.replace(*p).is_some() => {
+                return fail("`--fuel-profile` is given more than once\n  hint: give it once".into())
+            }
+            ["--fuel-profile", _] => {}
+            _ => rest.extend(pair),
+        }
+    }
+    let (tests, out) = captured(json, || test_setup(path, &rest, &[]));
+    let mut tests = match tests {
         Ok(t) => t,
         Err(_) => {
             if json {
@@ -1510,7 +1569,26 @@ fn test(path: &str, flags: &[&str], json: bool, verbose: bool) -> i32 {
             return 2;
         }
     };
+    if let Some(p) = profile_path {
+        let ours = (tests.prog.paths.iter().map(|p| p.display().to_string())).chain(tests.grants_file.clone());
+        if let Some(src) = ours.into_iter().find(|s| same_file(p, s)) {
+            return refuse(format!(
+                "`--fuel-profile {p}` is the same file as {src}\n  hint: write the profile to its own file"
+            ));
+        }
+        tests.setup.profile = Some(Arc::default());
+    }
     let results = run_tests(&tests);
+    if let (Some(path), Some(all)) = (profile_path, &tests.profile) {
+        let (p, total) = &*all.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = write_new(path, p.table(*total, "fuel", None).as_bytes()) {
+            return refuse(format!("--fuel-profile {path}: {e}"));
+        }
+        eprint!(
+            "fuel profile of every run ({path} has every row): {}",
+            p.table(*total, "fuel", Some(20))
+        );
+    }
     let failed = results.iter().filter(|r| r.error.is_some()).count();
     let passed = results.len() - failed;
     if json {
@@ -1984,6 +2062,7 @@ fn test_setup_of(
             engine,
             jobs: 1,
             skip: Vec::new(),
+            profile: None,
         },
     })
 }
@@ -2303,6 +2382,7 @@ fn run_once(tests: &Tests, t: &lang::TestFn, case: Option<(lang::prop::Case, boo
                 case,
                 fakes,
                 engine: &tests.engine,
+                profile: tests.profile.as_deref(),
             };
             let grants = tests.grants_file.as_deref();
             run_program(&tests.prog, &flags, grants, false, Some(run))
@@ -2712,7 +2792,11 @@ fn file_refusal(
     dirs: &[Granted],
     taken: &[(String, &str)],
 ) -> Option<String> {
-    let what = if flag == "--audit" { "the audit log" } else { "the log" };
+    let what = match flag {
+        "--audit" => "the audit log",
+        "--fuel-profile" => "the profile",
+        _ => "the log",
+    };
     if kio_host::resolve(path.as_ref()).is_none() {
         return Some(format!(
             "`{flag} {path}` has `.` or `..` past the directories that exist\n  hint: name {what} by a plain path"
@@ -2746,6 +2830,19 @@ fn file_refusal(
         }
     }
     None
+}
+
+/// Write `data` to `path`, replacing the file (`--fuel-profile`); a symlink is never followed.
+fn write_new(path: &str, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(path)?
+        .write_all(data)
 }
 
 /// Open a log (`--audit`, `--log`) to append, creating it: an existing file is never truncated,

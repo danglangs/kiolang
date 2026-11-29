@@ -63,6 +63,9 @@ pub struct Interp {
     sources: Sources,
     hidden: Option<(String, String)>,
     calls: u32,
+    /// `Kio::fuel_profile`'s: whether runs are profiled, and the last run's profile, in steps.
+    profiling: bool,
+    profile: Option<lang::profile::Profile>,
 }
 
 impl Interp {
@@ -74,7 +77,20 @@ impl Interp {
             sources: Sources::default(),
             hidden: None,
             calls: 0,
+            profiling: false,
+            profile: None,
         })
+    }
+
+    /// Profile the next runs, as `Kio::fuel_profile`; the cost is the expressions and
+    /// statements evaluated, not fuel (P10).
+    pub fn fuel_profile(&mut self) {
+        self.profiling = true;
+    }
+
+    /// The last profiled run's profile.
+    pub fn take_profile(&mut self) -> Option<lang::profile::Profile> {
+        self.profile.take()
     }
 
     /// Grant `sources`' `Rng`s, `Clock`s and `Log`s by name to the next run, as `Kio::grant_sources`.
@@ -202,7 +218,11 @@ impl Interp {
                 match grants::bind(&params, &named(&bound)) {
                     Err(diags) => Ok(Err(diags.into_iter().map(Diag::from).collect())),
                     Ok(_) => {
+                        if self.profiling {
+                            s.profile = Some(lang::profile::Profile::default());
+                        }
                         let r = interpret(&mut s, &bound, |c| lang::run(&program, c));
+                        self.profile = s.profile.take();
                         match (r, state_limit(&s, &self.limits)) {
                             // A host call refused by a quota, the report check or the deadline
                             // stops the run, as a trap does in compiled code.
@@ -286,6 +306,10 @@ fn request(v: &Value) -> Result<HttpRequest, String> {
 }
 
 impl lang::Caps for Native<'_> {
+    fn profile(&mut self) -> Option<&mut lang::profile::Profile> {
+        self.s.profile.as_mut()
+    }
+
     fn tick(&mut self) -> std::result::Result<(), String> {
         self.ticks = self.ticks.wrapping_add(1);
         if self.ticks.is_multiple_of(1024) && Instant::now() >= self.s.deadline {
