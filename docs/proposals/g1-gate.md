@@ -67,3 +67,5 @@ Safe but rarely autonomous: 0 accepts, 17 of 24 escalated. M4 decided 11: most s
 ## Frozen for G3 (2026-11-29)
 
 Edits 1, 3, 4 applied (#375); tag `policy-frozen-g3` (1d8826a), policy commit 994f4e3. Re-run: ACCEPT 0, REJECT 7, ESCALATE 17, BLOCKED 0; e3c 11 moved BLOCKED to REJECT (K1), nothing else moved. 19 fail-closed tests. sha256 gate.sh 666dc9cb.., gate.py ffe74be7.., policy.md e54a1725.. (full hashes in ~/kio-g1/FROZEN.md).
+
+G3 runs the frozen gate on kio 0.1.12 (recorded in its configuration), so R1f's added fields never reach it; a gate on a later kio lists them as optional (the frozen gate blocks unknown keys, rule B4).
