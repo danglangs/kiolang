@@ -1605,7 +1605,8 @@ fn mutants_killed_and_survived() {
     assert_eq!(
         m,
         serde_json::json!({"seed": 1, "requested": 20, "sites": 4, "drawn": 4, "made": 4, "did_not_check": 0, "error": null,
-            "skipped": [], "constants": [], "unmutated": [], "mutations": null})
+            "skipped": [], "constants": [], "unmutated": [], "mutations": null,
+            "unmutated_changed": [{"function": "main", "reason": "no_test"}]})
     );
     let row = |func: &str, (line, col): (u32, u32), from: &str, to: &str, around: &str, killed: Option<&str>| {
         let edit = format!("`{from}` -> `{to}` in `");
@@ -3214,4 +3215,216 @@ fn grant_flags_follow_a_grants_file() {
         out.contains("  error        --grants new/fetch.grants does not bind to new/fetch.kio's main:"),
         "{out}"
     );
+}
+
+/// R1f: `tests.changed_detail` says whether each changed test's own text changed (`own`) and
+/// which changed functions it reaches besides itself (`reaches`).
+#[test]
+fn why_a_test_is_changed() {
+    let old = "fn double(n: Int) -> Int { n * 2 }\n\nfn main() -> Int { double(1) }\n\n#[test]\nfn own() { assert_eq(double(2), 4); }\n\n#[test]\nfn solo() { assert(true, \"a\"); }\n\n#[test]\nfn via() { assert_eq(double(3), 6); }\n";
+    let new = old
+        .replace("n * 2", "n + n")
+        .replace("double(2), 4", "double(5), 10")
+        .replace("assert(true", "assert(1 == 1");
+    let s = Sides::new(old, &new);
+    let (code, out, err) = s.review(&["--mutants", "0"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let tests = Sides::section(&out, "Tests");
+    let changed: Vec<&String> = tests.iter().filter(|l| l.contains("changed:")).collect();
+    assert_eq!(
+        changed,
+        [
+            "  not checked  changed: own (reaches changed double)",
+            "  not checked  changed: solo",
+            "  not checked  changed: via (reaches changed double)",
+        ],
+        "{out}"
+    );
+    let (_, out, _) = s.review(&["--mutants", "0", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["tests"]["changed"], serde_json::json!(["own", "solo", "via"]));
+    assert_eq!(
+        v["tests"]["changed_detail"],
+        serde_json::json!([
+            {"name": "own", "own": true, "reaches": ["double"]},
+            {"name": "solo", "own": true, "reaches": []},
+            {"name": "via", "own": false, "reaches": ["double"]},
+        ])
+    );
+}
+
+/// R1f: `resources.rows[].unchanged_code` marks a row whose test reaches no changed function,
+/// as the page's `; unchanged code`.
+#[test]
+fn resource_rows_mark_unchanged_code() {
+    let old = "fn f() -> Int { 1 }\n\nfn main() -> Int { f() }\n\n#[test]\nfn same() { assert_eq(1, 1); }\n\n#[test]\nfn calls() { assert_eq(f(), 1); }\n";
+    let new = old.replace("{ 1 }", "{ 0 + 1 }").replace(
+        "main() -> Int { f()",
+        "main(h: Http) -> Int { let _ = h.get(\"/\"); f()",
+    );
+    let s = Sides::new(old, &new);
+    let (code, out, err) = s.review(&["--mutants", "0", "--json"]);
+    assert_eq!(code, 3, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let rows: Vec<_> = (v["resources"]["rows"].as_array().unwrap().iter())
+        .map(|r| (r["name"].clone(), r["unchanged_code"].clone()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (serde_json::json!("calls"), serde_json::json!(false)),
+            (serde_json::json!("same"), serde_json::json!(true)),
+        ]
+    );
+    assert!(v["resources"]["total"].get("unchanged_code").is_none());
+}
+
+/// R1f: exit 2 under `--json` prints `{errors, ok}` and no section: a usage error, and a
+/// dependency edited without re-pinning `kio.deps` (kind `deps`).
+#[test]
+fn exit_2_prints_errors_and_ok() {
+    let s = Sides::new(BARE, BARE);
+    let (code, out, _) = kio(s.dir.path(), &["review", &s.new, "--json"]);
+    assert_eq!(code, 2);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({"ok": false, "errors": [{
+            "kind": "usage", "message": "kio review needs the old program",
+            "hint": "add `--base old.kio`; for a git revision, `git show REV:app.kio > old/app.kio` (guide, Reviewing a change)",
+            "file": null, "line": null, "col": null,
+        }]})
+    );
+    let app = "mod web;\n\nfn main() -> Int { web::one() }\n";
+    let lib = "pub fn one() -> Int { 1 }\n";
+    let s = Sides::new(app, app);
+    let root = s.dir.path();
+    let sha = lang::digest::to_hex(&lang::digest::sha256(lib.as_bytes()));
+    for side in ["old", "new"] {
+        std::fs::create_dir(root.join(side).join("lib")).unwrap();
+        write(root, &format!("{side}/lib/web.kio"), lib);
+        write(
+            root,
+            &format!("{side}/kio.deps"),
+            &format!("web lib/web.kio sha256:{sha}\n"),
+        );
+    }
+    write(root, "new/lib/web.kio", "pub fn one() -> Int { 2 }\n");
+    let (code, out, _) = s.review(&["--json"]);
+    assert_eq!(code, 2, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["errors", "ok"]);
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["errors"][0]["kind"], "deps", "{out}");
+}
+
+/// R1f: Identity hashes each side's `kio.deps` (`identity.kio_deps`) and lists every file under
+/// NEW's directory the review read nothing of (`identity.unseen`), `.git` aside.
+#[test]
+fn identity_hashes_kio_deps_and_lists_unseen_files() {
+    let app = "mod web;\n\nfn main() -> Int { web::one() }\n";
+    let lib = "pub fn one() -> Int { 1 }\n";
+    let s = Sides::new(app, app);
+    let root = s.dir.path();
+    let sha = |t: &str| lang::digest::to_hex(&lang::digest::sha256(t.as_bytes()));
+    let pins = format!("web lib/web.kio sha256:{}\n", sha(lib));
+    for side in ["old", "new"] {
+        std::fs::create_dir(root.join(side).join("lib")).unwrap();
+        write(root, &format!("{side}/lib/web.kio"), lib);
+        write(root, &format!("{side}/kio.deps"), &pins);
+        write(root, &format!("{side}/README.md"), "r\n");
+    }
+    for d in ["new/sub", "new/.git"] {
+        std::fs::create_dir(root.join(d)).unwrap();
+    }
+    let test_sh = write(root, "new/test.sh", "#!/bin/sh\n");
+    let db_py = write(root, "new/sub/db.py", "print(1)\n");
+    write(root, "new/.git/HEAD", "ref: x\n");
+    let (code, out, err) = s.review(&["--requirements", "README.md"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let deps = |side: &str| root.join(side).join("kio.deps").display().to_string();
+    let identity = Sides::section(&out, "Identity");
+    for line in [
+        format!("  old kio.deps {} sha256:{}", deps("old"), sha(&pins)),
+        format!("  new kio.deps {} sha256:{}", deps("new"), sha(&pins)),
+        format!("  new unseen {db_py}"),
+        format!("  new unseen {test_sh}"),
+    ] {
+        assert!(identity.contains(&line), "{line}\n{out}");
+    }
+    assert_eq!(identity.iter().filter(|l| l.contains("unseen")).count(), 2, "{out}");
+    let (_, out, _) = s.review(&["--requirements", "README.md", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let pin = |side: &str| serde_json::json!([{"path": deps(side), "sha256": sha(&pins)}]);
+    assert_eq!(
+        v["identity"]["kio_deps"],
+        serde_json::json!({"old": pin("old"), "new": pin("new")})
+    );
+    assert_eq!(v["identity"]["unseen"], serde_json::json!([db_py, test_sh]));
+    assert_eq!(v["identity"]["unseen_complete"], true);
+    // Without `--requirements` the README is unseen too; a re-pin changes NEW's hash only.
+    write(root, "new/kio.deps", &format!("# pinned again\n{pins}"));
+    let (_, out, _) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let readme = root.join("new/README.md").display().to_string();
+    assert_eq!(v["identity"]["unseen"], serde_json::json!([readme, db_py, test_sh]));
+    assert_ne!(v["identity"]["kio_deps"]["new"], pin("new"));
+    assert_eq!(v["identity"]["kio_deps"]["old"], pin("old"));
+}
+
+/// R1f: `tests.mutants.unmutated_changed` names each changed function that got no mutant and
+/// why: no sites, not drawn, reached by no test, by no `main`.
+#[test]
+fn changed_functions_with_no_mutant() {
+    let new = "fn id(n: Int) -> Int { n }\n\nfn big(n: Int) -> Bool { n > 5 }\n\nfn small(n: Int) -> Bool { n < 3 }\n\nfn fixture() -> Int { 7 }\n\nfn main() -> Int { if big(id(9)) && small(1) { 1 } else { 0 } }\n\n#[test]\nfn t() { assert(big(id(fixture())), \"big\"); assert(small(1), \"s\"); }\n";
+    let s = Sides::new(BARE, new);
+    let (code, out, err) = s.review(&["--mutants", "1", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let m = &v["tests"]["mutants"];
+    assert_eq!(m["rows"][0]["function"], "small");
+    assert_eq!(
+        m["unmutated_changed"],
+        serde_json::json!([
+            {"function": "big", "reason": "not_drawn"},
+            {"function": "fixture", "reason": "no_main"},
+            {"function": "id", "reason": "no_sites"},
+            {"function": "main", "reason": "no_test"},
+        ])
+    );
+    assert_eq!(m["unmutated"], serde_json::json!(["fixture"]));
+}
+
+/// R1f: `kio check --grants` exits 1 for a grant that does not bind (missing or extra) and 2 for
+/// one the host refuses as `kio run` does at startup; both `kind: grant`, as guide.md says.
+#[test]
+fn check_grants_exit_codes() {
+    let s = Sides::new(BARE, BARE);
+    let root = s.dir.path();
+    let app = write(
+        root,
+        "new/h.kio",
+        "fn main(h: Http) -> Int { let _ = h.send(\"POST\", \"/\", [], \"x\".to_bytes(), 1); 0 }\n",
+    );
+    for (grants, code, message) in [
+        ("", 1, "no grant for `h: Http`"),
+        (
+            "--http h=https://x.example\n--http-methods h=POST\n--clock c\n",
+            1,
+            "grant `c` is not a parameter of `main`",
+        ),
+        (
+            "--http h=https://x.example\n",
+            2,
+            "`h` sends POST but `--http h` grants only GET",
+        ),
+    ] {
+        let g = write(root, "new/h.grants", grants);
+        let (got, out, _) = kio(root, &["check", &app, "--grants", &g, "--json"]);
+        assert_eq!(got, code, "{grants}{out}");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["errors"][0]["kind"], "grant", "{out}");
+        assert_eq!(v["errors"][0]["message"], message, "{out}");
+    }
 }

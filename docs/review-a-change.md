@@ -117,7 +117,7 @@ Checklist:
 4. Do the added tests cover what the requirement diff claims? A `changed:` test (its own code or a function it reaches changed) is read like an added one: it tests something else now. Name tests are a claim too: read the one or two that matter. A `changed, reached by no test:` function ran in no test: read it, or ask for a test that calls it. The converse is weaker: reach is static, so a function named on a test's call path counts as reached even if that path never runs (`if false { risky(d) }`). Mutants: each `survived:` line is an edit to changed code that no test noticed. Read the snippet (the caret marks the edited token): if the edit changes behaviour the requirement cares about, ask for a test that fails on it; if it changes nothing (an equivalent mutant), move on. One test doing all the killing (`killed by:`) is the test to read. `no mutant drawn: F` and `mutants skipped T` say where the sample did not look: raise `--mutants`, or give T a fake host. To ask for evidence of one behaviour, write it as a mutant in a `--mutations` file: the next review kills it (a test now catches it) or shows it `survived:` with exit 3.
 5. Resources: any change you would not accept in production? A row ending `unchanged code` moved on a test that runs no changed function: the program's setup cost moved (a new type `main` uses), not that test's code.
 6. Not checked: for each line, is it covered by a test you trust, or by a function you read? Otherwise ask.
-7. Identity: is this the commit you meant to review?
+7. Identity: is this the commit you meant to review? Each `new unseen` file sits in NEW's directory but nothing on the page covers it: open it.
 
 ## 6. What kio never tells you
 

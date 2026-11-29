@@ -7,6 +7,7 @@ What a program, a grants file or a script must change for each release, newest f
 None breaking.
 
 - `Dir.create_dir(path)` (H43) is a new method: one directory, the parent must exist, any existing name is `Exists`. On a `:ro` grant it is refused as `write` is. A program adding it shows `~ out: Dir (+create_dir)` in `kio check --base` (no other method covers it).
+- `kio review --json` gains fields (R1f): `tests.changed_detail`, `resources.rows[].unchanged_code`, `tests.mutants.unmutated_changed`, `identity.kio_deps`, `identity.unseen`, `identity.unseen_complete`; no field renamed or removed. A consumer that refuses unknown keys must allow these. The text page's Identity gains `old kio.deps ..`/`new kio.deps ..` and `new unseen PATH` lines: `grep -rn 'kio review' --include='*.sh' --include='*.py' .` for scripts that match Identity lines exactly.
 
 ## 0.1.12
 

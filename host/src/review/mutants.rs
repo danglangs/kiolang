@@ -128,6 +128,10 @@ pub(super) fn run(
     // Each function a run's program mutates: one an earlier run mutates as it runs here is not
     // mutated again.
     let mut taken: Vec<(usize, String)> = Vec::new();
+    // Each changed function `main` reaches that gets no mutant, and why (`unmutated_changed`);
+    // each `(run, key)` once, as `taken`.
+    let mut no_mutant: Vec<(String, &str)> = Vec::new();
+    let mut classified: Vec<(usize, String)> = Vec::new();
     for (k, run) in runs.iter().enumerate() {
         let c = &changes[run.suite];
         let (Some(p), (prog, _)) = (&c.new, progs[k]) else {
@@ -135,14 +139,11 @@ pub(super) fn run(
         };
         // The changed functions a program's `main` reaches, where they run here as there
         // (`same_as_root`, as `unreached_changed` relates them).
-        let funcs: BTreeSet<String> = match inputs.mutants {
-            0 => BTreeSet::new(),
-            _ => (changes.iter().enumerate())
-                .flat_map(|(i, ci)| {
-                    (ci.reached(&["main"]).into_iter()).filter(move |f| i == run.suite || same_as_root(c, ci, f))
-                })
-                .collect(),
-        };
+        let funcs: BTreeSet<String> = (changes.iter().enumerate())
+            .flat_map(|(i, ci)| {
+                (ci.reached(&["main"]).into_iter()).filter(move |f| i == run.suite || same_as_root(c, ci, f))
+            })
+            .collect();
         let tests: Vec<String> = p.tests().into_iter().map(|t| t.name).collect();
         let deps: Vec<String> = prog.deps.iter().map(|d| format!("{}.kio", d.name)).collect();
         let prefix = suites[run.suite].prefix();
@@ -152,7 +153,16 @@ pub(super) fn run(
             let at = places(k, (file, span.start, span.end), &f);
             let reached = (0..runs.len()).any(|j| at[j].is_some() && reach[j].iter().any(|(_, r)| r.contains(&f)));
             let before = (taken.iter()).any(|(j, g)| *g == f && at[*j].is_some());
-            if !reached || before || tests.contains(&f) || deps.contains(&prog.files[file].0) {
+            if before || tests.contains(&f) {
+                continue;
+            }
+            let shown = format!("{prefix}{f}");
+            let dep = deps.contains(&prog.files[file].0);
+            if dep || !reached {
+                if !(classified.iter()).any(|(j, g)| *g == f && at[*j].is_some()) {
+                    classified.push((k, f.clone()));
+                    no_mutant.push((shown, if dep { "dependency" } else { "no_test" }));
+                }
                 continue;
             }
             taken.push((k, f.clone()));
@@ -165,10 +175,11 @@ pub(super) fn run(
                 .map(|(l, r, op)| (l.end.saturating_sub(span.start), r.start.saturating_sub(span.start), op))
                 .collect();
             let edits = edits(text, &ops);
-            let shown = format!("{prefix}{f}");
-            if !edits.is_empty() {
-                groups.push((shown.clone(), edits.len()));
+            if edits.is_empty() || inputs.mutants == 0 {
+                no_mutant.push((shown, if edits.is_empty() { "no_sites" } else { "not_drawn" }));
+                continue;
             }
+            groups.push((shown.clone(), edits.len()));
             for (start, end, to) in edits {
                 let (start, end) = (span.start + start, span.start + end);
                 sites.push(Site {
@@ -202,6 +213,8 @@ pub(super) fn run(
     let mut errors: Vec<(String, String)> = Vec::new();
     // Each written mutant of an entry whose tests do not run.
     let mut not_run: Vec<String> = Vec::new();
+    // Each function a written mutant ran in, as the page names it.
+    let mut written_in: Vec<String> = Vec::new();
     // The written mutants first: each names a behaviour the reviewer asked to be constrained.
     let file = inputs.mutations.as_ref().map(|m| (ascii(&m.path), m.inside));
     for w in written {
@@ -272,6 +285,7 @@ pub(super) fn run(
                 );
                 let program = w.program.as_ref().map(|p| ascii(p));
                 let source = json!({"source": source, "written": true, "entry": w.line, "program": program});
+                written_in.push(format!("{}{}", suites[runs[k].suite].prefix(), site.func));
                 out.push(row(
                     source,
                     &site,
@@ -368,10 +382,31 @@ pub(super) fn run(
         let s = if *n == 1 { "site" } else { "sites" };
         rows.push(("not checked", format!("no mutant drawn: {f} ({n} {s})")));
     }
+    let all_no_main = no_main(suites, changes);
     let unmutated = match inputs.mutants {
         0 => Vec::new(),
-        _ => no_main(suites, changes),
+        _ => all_no_main.clone(),
     };
+    // A function drawn whose every mutant did not check, or that the budget left unrun, got
+    // none either; nor did one with sites none of which was drawn.
+    let ran_in: BTreeSet<&str> = (out.iter().filter(|m| m["written"] == false))
+        .filter_map(|m| m["function"].as_str())
+        .chain(written_in.iter().map(String::as_str))
+        .collect();
+    for (f, _) in &groups {
+        let reason = if drawn.contains(f.as_str()) {
+            "not_run"
+        } else {
+            "not_drawn"
+        };
+        no_mutant.push((f.clone(), reason));
+    }
+    no_mutant.extend(all_no_main.iter().map(|f| (f.clone(), "no_main")));
+    no_mutant.retain(|(f, _)| !ran_in.contains(f.as_str()));
+    no_mutant.sort();
+    let unmutated_changed: Vec<_> = (no_mutant.iter())
+        .map(|(f, why)| json!({"function": f, "reason": why}))
+        .collect();
     if !unmutated.is_empty() {
         let n = unmutated.len();
         let fs = if n == 1 { "function" } else { "functions" };
@@ -422,6 +457,7 @@ pub(super) fn run(
         "seed": inputs.seed, "requested": inputs.mutants, "sites": sites.len(), "made": ran,
         "drawn": order.len(), "did_not_check": did_not_check, "error": unfinished.as_ref().map(|u| &u.0), "rows": out,
         "skipped": skipped, "constants": consts.keys().collect::<Vec<_>>(), "unmutated": unmutated, "mutations": mutations,
+        "unmutated_changed": unmutated_changed,
     });
     (value, unfinished.is_some() || !errors.is_empty(), survived)
 }

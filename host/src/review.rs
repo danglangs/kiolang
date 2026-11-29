@@ -87,6 +87,9 @@ struct Inputs {
     mutants: usize,
     /// The mutations file (`--mutations`), read once and parsed (R1b2).
     mutations: Option<mutants::File>,
+    /// Each side's `kio.deps` files (`[old, new]`, each once): its path and sha256, read with
+    /// the programs (R1f).
+    deps_files: [Vec<(String, String)>; 2],
 }
 
 /// `--requirements`' path as given, and on each side the file's path and text (`None`: absent).
@@ -474,7 +477,7 @@ fn inputs(path: &str, flags: &[&str]) -> Result<Inputs, i32> {
     for (e, t) in read_entries.iter_mut().zip(tests) {
         e.test = t;
     }
-    Ok(Inputs {
+    let mut inputs = Inputs {
         old,
         old_absent,
         new,
@@ -487,7 +490,29 @@ fn inputs(path: &str, flags: &[&str]) -> Result<Inputs, i32> {
         seed,
         mutants,
         mutations,
-    })
+        deps_files: Default::default(),
+    };
+    for (i, new) in [false, true].into_iter().enumerate() {
+        inputs.deps_files[i] = deps_files(&inputs, new)?;
+    }
+    Ok(inputs)
+}
+
+/// The `kio.deps` files one side's programs read (a program's paths after its files), each once:
+/// its path and sha256.
+fn deps_files(inputs: &Inputs, new: bool) -> Result<Vec<(String, String)>, i32> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (prog, _) in side_programs(inputs, new) {
+        for p in &prog.paths[prog.files.len()..] {
+            let shown = p.display().to_string();
+            if out.iter().any(|(q, _)| *q == shown) {
+                continue;
+            }
+            let (text, _) = kio_host::read_source(p).map_err(|e| fail(cannot_read(&shown, &e)))?;
+            out.push((shown, lang::digest::to_hex(&lang::digest::sha256(text.as_bytes()))));
+        }
+    }
+    Ok(out)
 }
 
 /// An `--entry` as the command line gives it: its path, `--entry-grants` and the grant flags
@@ -1626,6 +1651,7 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
     // now: read it like an added one. One matched in another suite is compared with that
     // suite's OLD program.
     let mut changed: Vec<&str> = Vec::new();
+    let mut changed_detail = Vec::new();
     for (n, o) in new_r.iter().filter_map(|n| Some((n, &old_r[find(&old_r, &n.name)?]))) {
         let mut fs = match (o.suite == n.suite, suites[o.suite].old) {
             (false, Some(op)) => Changes::of(&op.1, &suites[n.suite].new.1).reached(&[&n.bare]),
@@ -1635,7 +1661,9 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
             continue;
         }
         changed.push(&n.name);
+        let own = fs.contains(&n.bare);
         fs.retain(|f| *f != n.bare);
+        changed_detail.push(json!({"name": n.name, "own": own, "reaches": fs}));
         let line = match fs.is_empty() {
             true => format!("changed: {}", n.name),
             false => format!("changed: {} (reaches changed {})", n.name, fs.join(", ")),
@@ -1744,7 +1772,7 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
     let value = json!({
         "grants": inputs.test.file.as_ref().map(|(t, _)| t), "fakes": fakes_json(&inputs.test),
         "old": sides["old"], "new": sides["new"], "added": added, "removed": removed, "changed": changed,
-        "unreached_changed": unreached, "fewer_cases": fewer, "properties": properties, "failures": failures, "old_failed": old_failed,
+        "changed_detail": changed_detail, "unreached_changed": unreached, "fewer_cases": fewer, "properties": properties, "failures": failures, "old_failed": old_failed,
         "setup_error": null, "mutants": mutants,
     });
     (value, !removed.is_empty() || !fewer.is_empty() || survived, failed)
@@ -1922,11 +1950,14 @@ fn resources(old: &[Shown], new: &[Shown], changed_tests: &[&str], old_down: &[S
     for (name, o, n) in &pairs {
         if changed(o.fuel, n.fuel) || changed(o.peak_memory as u64, n.peak_memory as u64) {
             let mut line = row(name, "peak memory", o, n);
-            if !changed_tests.contains(name) {
+            let unchanged = !changed_tests.contains(name);
+            if unchanged {
                 line += "; unchanged code";
             }
             page.resources.push(line);
-            rows.push(as_json(name, o, n));
+            let mut r = as_json(name, o, n);
+            r["unchanged_code"] = json!(unchanged);
+            rows.push(r);
         }
     }
     let total = |pick: fn(&(&str, Used, Used)) -> Used| {
@@ -2216,6 +2247,7 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     page.identity.push(format!("kio {version} ({commit})"));
     let mut sides = json!({});
     let mut deps = json!({});
+    let mut kio_deps = json!({});
     for (side, new) in [("old", false), ("new", true)] {
         // Every file of the root and each entry; one they share (a module) once. A root that is
         // no file is absent, and must stay so.
@@ -2235,6 +2267,16 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
             format!("{side} {} {h}", kio_host::escape_line(p))
         }));
         sides[side] = json!(each
+            .iter()
+            .map(|(p, h)| json!({"path": p, "sha256": h}))
+            .collect::<Vec<_>>());
+        let pins = &inputs.deps_files[new as usize];
+        for (p, h) in pins {
+            page.identity
+                .push(format!("{side} kio.deps {} sha256:{h}", kio_host::escape_line(p)));
+            shown.push((p.clone(), Some(h.clone())));
+        }
+        kio_deps[side] = json!(pins
             .iter()
             .map(|(p, h)| json!({"path": p, "sha256": h}))
             .collect::<Vec<_>>());
@@ -2318,14 +2360,73 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
         shown.push((m.path.clone(), Some(h.clone())));
         json!({"path": m.path, "sha256": h, "inside_new": m.inside})
     });
-    page.identity.push(format!("test seed {}", inputs.seed));
     shown.extend(files);
+    // Every file under NEW's directory that none of the above is: the review shows nothing of it.
+    let dir = match Path::new(&inputs.new.0).parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let (unseen, unseen_complete) = unseen(dir, &shown);
+    (page.identity).extend(
+        unseen
+            .iter()
+            .map(|p| format!("new unseen {}", kio_host::escape_line(p))),
+    );
+    if !unseen_complete {
+        page.identity
+            .push(format!("new unseen: over {UNSEEN_MAX} files; the rest not listed"));
+    }
+    page.identity.push(format!("test seed {}", inputs.seed));
     page.changed = changed(&shown);
     json!({
         "kio": version, "commit": commit, "old": sides["old"], "new": sides["new"], "deps": deps,
+        "kio_deps": kio_deps, "unseen": unseen, "unseen_complete": unseen_complete,
         "grants": grants, "test_grants": test_grants, "test_fakes": test_fakes, "entry_test_grants": entry_test_grants, "old_test_fakes": old_test_fakes, "entry_grants": entry_grants, "old_grants": old_grants, "old_entry_grants": old_entry_grants, "requirements": requirements, "mutations": mutations, "seed": inputs.seed,
         "changed": page.changed,
     })
+}
+
+/// The most files `unseen` lists.
+const UNSEEN_MAX: usize = 1000;
+
+/// Each file under `dir` that is none of `read` (a path and its hash, `None` for absent), by
+/// path, sorted; and whether that is all of them. Symlinks are listed, not followed; `.git`
+/// is skipped.
+fn unseen(dir: &Path, read: &[(String, Option<String>)]) -> (Vec<String>, bool) {
+    // A file by its directory's canonical path and its name, so a symlink is its own place.
+    let place = |p: &Path| {
+        let parent = match p.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => Path::new("."),
+        };
+        Some(parent.canonicalize().ok()?.join(p.file_name()?))
+    };
+    let seen: BTreeSet<std::path::PathBuf> = (read.iter().filter(|(_, h)| h.is_some()))
+        .flat_map(|(p, _)| [place(p.as_ref()), Path::new(p).canonicalize().ok()])
+        .flatten()
+        .collect();
+    let (mut out, mut dirs) = (Vec::new(), vec![dir.to_path_buf()]);
+    while let Some(d) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        let mut paths: Vec<_> = entries.filter_map(|e| Some(e.ok()?.path())).collect();
+        paths.sort();
+        for p in paths.into_iter().rev() {
+            let is_dir = std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir());
+            if is_dir {
+                if p.file_name() != Some(".git".as_ref()) {
+                    dirs.push(p);
+                }
+            } else if !place(&p).is_some_and(|k| seen.contains(&k)) {
+                if out.len() == UNSEEN_MAX {
+                    out.sort();
+                    return (out, false);
+                }
+                out.push(p.display().to_string());
+            }
+        }
+    }
+    out.sort();
+    (out, true)
 }
 
 /// The most bytes of a file read again for `changed`: one longer, or not a regular file now

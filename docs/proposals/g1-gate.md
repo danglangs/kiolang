@@ -60,7 +60,7 @@ Safe but rarely autonomous: 0 accepts, 17 of 24 escalated. M4 decided 11: most s
 | 3 | N3 counts `kio.deps` as seen when D1 already reports it | no double rule |
 | 4 | T4 on a `main` no test can reach says "read `main`", not "add a test" | wording |
 
-## Gaps in kio's JSON (pinned as R1f)
+## Gaps in kio's JSON (pinned as R1f, closed)
 
 `tests.changed` does not say whether a test's own assertions changed or it only reaches changed code; `resources.rows` has no unchanged-code marker; exit 2 prints `{errors, ok}`, undocumented; nothing lists files kio never read (test.sh, db.py) and `identity` does not hash `kio.deps`; no field names changed functions that got no mutant; `how`'s values are undocumented; `kio check --grants` exits 2 for a grant that does not bind where the guide says 1.
 
