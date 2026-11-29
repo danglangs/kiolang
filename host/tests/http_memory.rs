@@ -1,6 +1,7 @@
-//! H47: the host's memory stays flat over many `Http.get`s whose bodies the program drops, as
-//! H45 did for `Dir.read`. Each body used to grow its buffer by doubling; on macOS the freed
-//! blocks stayed resident, so 100 GETs of 9.5 MB reached 650 MB RSS.
+//! H47, H48: the host's memory stays flat over many `Http.get`s whose bodies the program drops,
+//! as H45 did for `Dir.read`. Each body used to grow its buffer by doubling; on macOS the freed
+//! blocks stayed resident, so 100 GETs of 9.5 MB reached 650 MB RSS, with a `Content-Length`
+//! (H47) or without one (H48).
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
@@ -15,8 +16,9 @@ const SRC: &str = r#"fn main(h: Http, n: Value) -> Result<Int, HttpErr> {
 
 const BODY: usize = 9_500_000;
 
-/// Serves every request on a local port a 9.5 MB body with its `Content-Length`; the port.
-fn serve() -> u16 {
+/// Serves every request on a local port a 9.5 MB body, with its `Content-Length` if `length`,
+/// else read to close (H48); the port.
+fn serve(length: bool) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -30,7 +32,10 @@ fn serve() -> u16 {
                     Ok(n) => req.extend_from_slice(&b[..n]),
                 }
             }
-            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n");
+            let head = match length {
+                true => format!("HTTP/1.1 200 OK\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n"),
+                false => "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_string(),
+            };
             let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(&body));
         }
     });
@@ -61,20 +66,35 @@ fn peak_mb(prog: &std::path::Path, port: u16, n: usize) -> libc::c_long {
     usage.ru_maxrss / unit
 }
 
-#[test]
-fn repeated_gets_do_not_grow_host_memory() {
+/// Peak RSS of 2 and of 40 GETs of 9.5 MB, with or without `Content-Length`.
+fn few_and_many(length: bool) -> Option<(libc::c_long, libc::c_long)> {
     // The test-heap runtime never reuses freed memory, so 100 bodies exceed `--memory` there.
     if std::env::var_os("KIO_TEST_HEAP").is_some() {
-        return;
+        return None;
     }
     let t = tempfile::tempdir().unwrap();
     let prog = t.path().join("gets.kio");
     std::fs::write(&prog, SRC).unwrap();
-    let port = serve();
-    let (few, many) = (peak_mb(&prog, port, 2), peak_mb(&prog, port, 40));
+    let port = serve(length);
+    Some((peak_mb(&prog, port, 2), peak_mb(&prog, port, 40)))
+}
+
+#[test]
+fn repeated_gets_do_not_grow_host_memory() {
+    let Some((few, many)) = few_and_many(true) else { return };
     // 38 more bodies of 9.5 MB: 360 MB if the host kept them, about 340 MB more before H47 on macOS.
     assert!(
         many - few < 64,
         "peak RSS grew from {few} MB to {many} MB over 38 more GETs"
+    );
+}
+
+#[test]
+fn bodies_without_length_do_not_grow_host_memory() {
+    let Some((few, many)) = few_and_many(false) else { return };
+    // Read to close: about 350 MB more before H48 on macOS.
+    assert!(
+        many - few < 64,
+        "peak RSS grew from {few} MB to {many} MB over 38 more GETs read to close"
     );
 }

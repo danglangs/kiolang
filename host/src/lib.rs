@@ -813,23 +813,48 @@ fn parse_headers(headers: &[String]) -> Option<Vec<(String, String)>> {
 
 /// Read a response body `CHUNK` bytes at a time into `body` until it ends (`Ok(true)`), or it
 /// passes `READ_CAP` or a chunk takes `budget` below zero (`Ok(false)`: too large), or a read
-/// fails. `budget` is what the run may still read; a batch's workers share one, so together they
-/// hold little more than it however many respond at once.
-fn read_body(mut r: impl Read, budget: &AtomicI64, body: &mut Vec<u8>) -> io::Result<bool> {
+/// fails; with the bytes read. `budget` is what the run may still read; a batch's workers share
+/// one, so together they hold little more than it however many respond at once. Bytes past
+/// `body`'s capacity (no `Content-Length`, or a short one) fill pieces of `CHUNK`, joined once
+/// into an exactly sized `body`: a doubling buffer's freed blocks stayed resident on macOS (H48).
+fn read_body(mut r: impl Read, budget: &AtomicI64, body: &mut Vec<u8>) -> (usize, io::Result<bool>) {
     let mut buf = vec![0u8; CHUNK];
+    let mut pieces: Vec<Vec<u8>> = Vec::new();
+    let mut moved = body.len();
     loop {
         let n = match r.read(&mut buf) {
-            Ok(0) => return Ok(true),
+            Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
+            Err(e) => return (moved, Err(e)),
         };
-        body.extend_from_slice(&buf[..n]);
+        let mut rest = &buf[..n];
+        while !rest.is_empty() {
+            let into = match pieces.last_mut() {
+                None if body.len() < body.capacity() => &mut *body,
+                Some(p) if p.len() < CHUNK => p,
+                _ => {
+                    pieces.push(Vec::with_capacity(CHUNK));
+                    pieces.last_mut().unwrap()
+                }
+            };
+            let k = rest.len().min(into.capacity() - into.len());
+            into.extend_from_slice(&rest[..k]);
+            rest = &rest[k..];
+        }
+        moved += n;
         let had = budget.fetch_sub(n as i64, Relaxed);
-        if had < n as i64 || body.len() as u64 > READ_CAP {
-            return Ok(false);
+        if had < n as i64 || moved as u64 > READ_CAP {
+            return (moved, Ok(false));
         }
     }
+    if !pieces.is_empty() {
+        let mut all = Vec::with_capacity(moved);
+        all.append(body);
+        pieces.iter().for_each(|p| all.extend_from_slice(p));
+        *body = all;
+    }
+    (moved, Ok(true))
 }
 
 /// Do `req` with no proxy, connecting only to `origin`'s pinned addresses, following a redirect
@@ -916,14 +941,14 @@ fn perform(origin: &Origin, req: &Outbound, deadline: Instant, budget: &AtomicI6
             .map(|(n, v)| format!("{}: {}", n.as_str(), String::from_utf8_lossy(v.as_bytes())))
             .collect();
         // One buffer of the declared size (capped), not a doubling series, as `Dir.read` (H45):
-        // 100 GETs of 9.5 MB reached 650 MB RSS (H47). Without the header, the buffer grows.
+        // 100 GETs of 9.5 MB reached 650 MB RSS (H47). Without the header, `read_body` joins pieces.
         let declared = (resp.headers().get("content-length"))
             .and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok())
             .unwrap_or(0);
         let mut body = Vec::with_capacity(declared.min(READ_CAP) as usize);
-        let read = read_body(resp.into_body().into_reader(), budget, &mut body);
-        done.read = body.len();
-        origin.read.fetch_add(body.len() as u64, Relaxed);
+        let (moved, read) = read_body(resp.into_body().into_reader(), budget, &mut body);
+        done.read = moved;
+        origin.read.fetch_add(moved as u64, Relaxed);
         // A connection that fails while the body is read is `unreachable` too: no complete response.
         break match read {
             Ok(true) => Ok(Inbound { status, headers, body }),
