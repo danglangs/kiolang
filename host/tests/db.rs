@@ -1058,7 +1058,7 @@ fn db_mb_caps_the_database() {
 
 /// The host's `instr`, `replace`, `like` and `glob` check the run's deadline as they scan, so
 /// one call over megabytes (a single VDBE step, which the progress handler never sees) stops
-/// within 100 ms of it. Before H17b the `instr` below ran for hours.
+/// within 500 ms of it. Before H17b the `instr` below ran for hours.
 #[test]
 fn a_long_scan_is_stopped_at_the_deadline() {
     let big = "printf('%.8000000c','a')";
@@ -1083,7 +1083,8 @@ fn a_long_scan_is_stopped_at_the_deadline() {
             "timed out after 1 s (raise it with --timeout)",
             "{scan}"
         );
-        assert!(took < Duration::from_millis(1100), "{scan}: {took:?}");
+        // 500 ms of slack for shared CI runners (1.126 s seen); the bug this guards ran for hours.
+        assert!(took < Duration::from_millis(1500), "{scan}: {took:?}");
     }
 }
 
