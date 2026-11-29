@@ -2,9 +2,13 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
-## Unreleased
+## 0.1.13
 
 None breaking.
+
+- `--io` (H46): a `Dir.read` or `Kv.scan` refused before anything is read now charges 0, not up to 10 MB; a file that grows past the cap mid-read is charged the bytes read. A run near its `--io` limit can only get further. `--db` under a missing directory names it (`the directory nope does not exist`, hint `mkdir -p nope`): scripts matching `unable to open database file` change.
+- `kio check` (P7b): `send_all` reports concrete verbs in more shapes (`send_all(build())`, `reqs[i]`, `xs.map(|p| HttpRequest {..})`, `filter`/`sort_by`/`reverse` on a followed list) instead of `*`. `--http-methods` startup refusals follow the report, so a program refused under `api=GET` because of `send_all *` may now start. `kio check --base` and `kio review` lines for such programs change from `*` to verbs.
+- `--fuel-profile FILE` (P10) is a new flag on `kio run` and `kio test`.
 
 - `Dir.create_dir(path)` (H43) is a new method: one directory, the parent must exist, any existing name is `Exists`. On a `:ro` grant it is refused as `write` is. A program adding it shows `~ out: Dir (+create_dir)` in `kio check --base` (no other method covers it).
 - `kio review --json` gains fields (R1f): `tests.changed_detail`, `resources.rows[].unchanged_code`, `tests.mutants.unmutated_changed`, `identity.kio_deps`, `identity.unseen`, `identity.unseen_complete`; no field renamed or removed. A consumer that refuses unknown keys must allow these. The text page's Identity gains `old kio.deps ..`/`new kio.deps ..` and `new unseen PATH` lines: `grep -rn 'kio review' --include='*.sh' --include='*.py' .` for scripts that match Identity lines exactly.
