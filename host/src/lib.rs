@@ -1730,6 +1730,7 @@ impl kio::caps::fs::HostDir for State {
         // No check first: cap-std resolves the parent beneath the root and issues one `mkdirat`,
         // which never follows a symlink at the last name, so any existing name is `exists`.
         // `a/` is `denied`, as for `write`, so the kernel never reads a trailing slash.
+        // After a timeout the worker may still make the directory, as `create` may the file.
         let work = |dir: &RealDir, path: &str| {
             if path.ends_with('/') {
                 return Err(IoErr::Denied);
