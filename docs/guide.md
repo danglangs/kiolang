@@ -557,10 +557,10 @@ fuel profile (prof.txt has every row): 10,222,358 fuel; 6 of 6 functions and bui
 ```
 
 - Self is the fuel inside a row, less what the rows it called used; inclusive is from entry to exit (a recursive function's outermost call only). A built-in's row is every call to it, from any function. The total also counts the entry's own work (binding grants, showing `main`'s value): `main`'s inclusive is the rest.
-- A row is each function, inlined or not, and each built-in whose work grows with its operands (`split`, `slice`, `to_str`, `parse_json`, ..); `len`, arithmetic and `Option`'s and `Result`'s methods are a few instructions in their caller, and `for c in s.chars()` walks the string in place.
+- A row is each function, inlined or not, and each built-in whose work grows with its operands (`split`, `slice`, `to_str`, `parse_json`, `chars` outside a `for`, ..). Not rows: `len`, arithmetic and `Option`'s and `Result`'s accessors (a few instructions in their caller); `List.map`, `filter`, `any`, `all`, `Option.map` and the like (compiled inline: their closures are rows); `chars` in `for c in s.chars()`, which walks the string in place.
 - The value and the fuel are the run's without the flag: the code gets a hook at each end of each row's calls, and the host gives back each hook's fuel. A run is slower with it (a host call per hook); without it the code has no hooks.
 - A run stopped by a limit or an error is profiled up to the stop. `kio test` profiles every compiled run (each example, each property case) as one.
-- Refused: with `--listen`, in a grants file, on the program's or the grants file's own file; for `kio run`, also as `--audit` is (a store's or a log's file, inside a granted `--dir`, other hard links). FILE is replaced, never followed through a symlink.
+- Refused before anything runs: with `--listen`; in a grants file; on the program's or the grants file's own file, a key file (`--secret`, `--hmac`, `--http-header` `file:`) or, for `kio test`, a fake's file; as `--audit` is (a store's or a log's file, inside a granted `--dir`, other hard links; `kio test` against its grants file's); or a path that cannot be opened for writing (a missing directory, a directory, a symlink). FILE is opened before the run, never through a symlink, and replaced after it; a write that fails then is said on stderr and the run's outcome stands.
 
 ### Fast forms
 

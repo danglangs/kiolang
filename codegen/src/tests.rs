@@ -773,3 +773,55 @@ fn main() -> Int {
     // its copy inlined in main), main; `len` is inline.
     assert_eq!(hooks(&profiled.component), 2 * 6);
 }
+
+/// Programs whose `compile` output is pinned by `compile_is_unchanged_by_profiling`.
+const PINNED: [&str; 4] = [
+    "fn main() -> Int { let x = 40; x + 2 }",
+    r#"
+fn small(x: Int) -> Int { x + 1 }
+fn words(s: Str) -> Int { s.split(" ").len() }
+fn main() -> Int {
+    let f = small;
+    small(1) + f(2) + words("a b c") + "x".len()
+}
+"#,
+    r#"
+fn fib(n: Int) -> Int { if n < 2 { return n; } fib(n - 1) + fib(n - 2) }
+fn main() -> Int {
+    let xs = [3, 1, 2].map(|x: Int| fib(x)).filter(|x: Int| x > 0);
+    let mut n = 0;
+    for c in "abc".chars() { n += c.len(); }
+    xs.len() + n + "{\"k\": 1}".parse_json().ok().map(|j: Json| 1).unwrap_or(0)
+}
+"#,
+    r#"
+struct P { name: Str, n: Int }
+fn parse(s: Str) -> Result<Int, Str> { Ok(s.trim().parse_int().ok_or("no")?) }
+fn main() -> Int {
+    let mut ps = [P { name: "b", n: 2 }, P { name: "a", n: 1 }];
+    ps.sort_by(|a: P, b: P| a.name < b.name);
+    ps[0].n + parse(" 4").unwrap_or(0)
+}
+"#,
+];
+
+/// P10: `compile` without the flag is byte-identical to the code before profiling existed: the
+/// SHA-256 of each `PINNED` component as the commit before P10 built it (Rust 1.100.0, the
+/// default runtime; the test-heap runtime is another module, so it is not compared).
+#[test]
+fn compile_is_unchanged_by_profiling() {
+    if option_env!("KIO_TEST_HEAP").is_some_and(|v| !v.is_empty() && v != "0") {
+        return;
+    }
+    let before = [
+        "f965d983615f022d05d21f9448bc12f1b96c356e0a39d580761ec2216061080d",
+        "9125ffbf64cfc5b19187c409e61d8055f88142f5ba38f62b79463333039cb6dd",
+        "9b2f7f9feb0150012f829bb9a91dd17606c1960cb0969a730b2d57eb86243398",
+        "3f8fb5efbfe9b953180046a2dbc8e546401211d15367c6d99634f30bc21e5fdc",
+    ];
+    for (src, want) in PINNED.iter().zip(before) {
+        let c = compile(&module(src)).unwrap().component;
+        assert_eq!(lang::digest::to_hex(&lang::digest::sha256(&c)), want, "{src}");
+        assert_ne!(compile_profiled(&module(src)).unwrap().component, c);
+    }
+}

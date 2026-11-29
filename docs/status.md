@@ -152,7 +152,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | H43 | `Dir.create_dir(path)` (maintainer-approved caps.wit change): one level, one `mkdirat` through cap-std with no check first; any existing name (a symlink, dangling or out of the root, included) is `Exists`; `:ro` refused in the host and at startup; one `--calls`, no `--io`; standalone in `kio check --base`. Both paths; a concurrent parent and middle-component symlink swap creates nothing outside the root |
 | H46 | A6 #6, #8: a `TooLarge` `Dir.read` or `Kv.scan` refused before reading or copying charges 0 to `--io`; a file that grows mid-read is charged what was read; guide.md lists what `--io` counts per capability; `--db` under a missing directory names it with a `mkdir -p` hint |
 | R1f | G1's review JSON gaps closed, additively: why a test changed (`own`, `reaches`), unchanged-code resource rows, changed functions with no mutant and why, `kio.deps` hashed, files under NEW kio never read; exit 2's `{errors, ok}` and `how`'s values documented; `check --grants` exit codes documented as the code has them (#378) |
-| P10 | `--fuel-profile FILE` on `kio run` and `kio test`: fuel per function and built-in, self and inclusive, top 20 on stderr; A6's `split` on a line's tail is the top line (39.6% of 10.2 M); value and fuel equal unprofiled; hooks only in a separate codegen mode (#375) |
+| P10 | `--fuel-profile FILE` on `kio run` and `kio test`: fuel per function and built-in, self and inclusive, top 20 on stderr; A6's `split` on a line's tail is the top line (39.6% of 10.2 M); value and fuel equal unprofiled; hooks only in a separate codegen mode (#381) |
 
 ## Next
 

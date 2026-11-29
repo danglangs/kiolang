@@ -1009,6 +1009,7 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
     let mut written: Vec<(String, &str)> = Vec::new();
     written.extend(audit.as_deref().map(|p| ("--audit".to_string(), p)));
     written.extend(log_paths.iter().map(|(n, p)| (format!("--log {n}"), p.as_str())));
+    written.extend(fuel_profile.map(|p| ("--fuel-profile".to_string(), p)));
     if let Some(g) = &grants_file {
         let stores = (kv_specs.iter().map(|(n, s)| (format!("--kv {n}"), s)))
             .chain(db_specs.iter().map(|(n, s)| (format!("--db {n}"), s)))
@@ -1264,6 +1265,14 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         }
         taken.push((flag, path));
     }
+    // Opened before the run, so a path that cannot be written stops it before it starts.
+    let mut profile_file = None;
+    if let Some(path) = fuel_profile {
+        match open_profile(path) {
+            Ok(f) => profile_file = Some(f),
+            Err(e) => return refuse(format!("--fuel-profile {path}: {e}")),
+        }
+    }
     let kvs = match kio_host::kv::open_all(&kv_specs, kv_mb) {
         Ok(kvs) => kvs,
         Err(e) => return refuse(e),
@@ -1327,9 +1336,10 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         all.0.merge(p);
         all.1 += total;
     }
-    if let (Some(path), Some(p)) = (fuel_profile, profile) {
-        if let Err(e) = write_new(path, p.table(total, "fuel", None).as_bytes()) {
-            return refuse(format!("--fuel-profile {path}: {e}"));
+    if let (Some(path), Some(f), Some(p)) = (fuel_profile, profile_file, profile) {
+        // The run has happened: a failed write is said, and the run's outcome stands.
+        if let Err(e) = write_profile(f, &p.table(total, "fuel", None)) {
+            eprintln!("kio: --fuel-profile {path}: {e}");
         }
         eprint!(
             "fuel profile ({path} has every row): {}",
@@ -1569,20 +1579,27 @@ fn test(path: &str, flags: &[&str], json: bool, verbose: bool) -> i32 {
             return 2;
         }
     };
+    let mut profile_file = None;
     if let Some(p) = profile_path {
-        let ours = (tests.prog.paths.iter().map(|p| p.display().to_string())).chain(tests.grants_file.clone());
-        if let Some(src) = ours.into_iter().find(|s| same_file(p, s)) {
-            return refuse(format!(
-                "`--fuel-profile {p}` is the same file as {src}\n  hint: write the profile to its own file"
-            ));
+        // The grants file's flags as written, fakes and records included.
+        let given = match with_grants(&rest) {
+            Ok((f, _)) => f,
+            Err(code) => return code,
+        };
+        if let Some(why) = test_profile_refusal(p, &tests, &given) {
+            return refuse(why);
+        }
+        match open_profile(p) {
+            Ok(f) => profile_file = Some(f),
+            Err(e) => return refuse(format!("--fuel-profile {p}: {e}")),
         }
         tests.setup.profile = Some(Arc::default());
     }
     let results = run_tests(&tests);
-    if let (Some(path), Some(all)) = (profile_path, &tests.profile) {
+    if let (Some(path), Some(f), Some(all)) = (profile_path, profile_file, &tests.profile) {
         let (p, total) = &*all.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(e) = write_new(path, p.table(*total, "fuel", None).as_bytes()) {
-            return refuse(format!("--fuel-profile {path}: {e}"));
+        if let Err(e) = write_profile(f, &p.table(*total, "fuel", None)) {
+            eprintln!("kio: --fuel-profile {path}: {e}");
         }
         eprint!(
             "fuel profile of every run ({path} has every row): {}",
@@ -2832,17 +2849,82 @@ fn file_refusal(
     None
 }
 
-/// Write `data` to `path`, replacing the file (`--fuel-profile`); a symlink is never followed.
-fn write_new(path: &str, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
+/// Open the `--fuel-profile` file before the run, creating it, as `open_append` opens a log: a
+/// symlink is never followed, and nothing is truncated until `write_profile`.
+fn open_profile(path: &str) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .write(true)
         .create(true)
-        .truncate(true)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path)?
-        .write_all(data)
+        .open(path)
+}
+
+/// Replace `f`'s contents (`open_profile`'s file) with `table`.
+fn write_profile(mut f: std::fs::File, table: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    f.set_len(0)?;
+    f.write_all(table.as_bytes())
+}
+
+/// Why `kio test --fuel-profile path` is refused, if it is: `kio run`'s rules against the grants
+/// file `given` (as written): not the program's or the grants file, a key or fake file, a
+/// store's or a log's file, inside a granted `--dir`, or with other hard links.
+fn test_profile_refusal(path: &str, tests: &Tests, given: &[String]) -> Option<String> {
+    let flag = "--fuel-profile";
+    let mut ours: Vec<(String, String)> = (tests.prog.paths.iter())
+        .map(|p| ("the program's".to_string(), p.display().to_string()))
+        .chain(tests.grants_file.clone().map(|g| ("--grants".to_string(), g)))
+        .collect();
+    let mut granted: Vec<Granted> = Vec::new();
+    let mut stores: Vec<(String, String)> = Vec::new();
+    let mut logs: Vec<(String, &str)> = Vec::new();
+    for pair in given.chunks(2) {
+        let [f, spec] = pair else { continue };
+        let (name, value) = spec.split_once('=').unwrap_or((spec, ""));
+        let label = format!("{f} {name}");
+        match f.as_str() {
+            "--dir" => {
+                let dir = kio_host::kv::split_spec(value).0;
+                if let Ok(id) = kio_host::path_id(dir.as_ref()) {
+                    granted.push((name.to_string(), dir.to_string(), id));
+                }
+            }
+            "--kv" | "--db" if value != ":memory:" => {
+                let p = kio_host::kv::split_spec(value).0;
+                let own: &[&str] = if f == "--kv" {
+                    &["", ".tmp"]
+                } else {
+                    &["", "-wal", "-shm", "-journal"]
+                };
+                stores.extend(own.iter().map(|s| (label.clone(), format!("{p}{s}"))));
+            }
+            "--log" | "--audit" if value != "-" => logs.push((label, if f == "--audit" { spec } else { value })),
+            "--hmac" | "--secret" => {
+                let source = value.strip_suffix(":verify").unwrap_or(value);
+                if let Some(p) = source.strip_prefix("file:") {
+                    ours.push((label, p.to_string()));
+                }
+            }
+            "--http-header" => {
+                if let Some(p) = value.split_once(':').and_then(|(_, s)| s.strip_prefix("file:")) {
+                    ours.push((label, p.to_string()));
+                }
+            }
+            "--http" => {
+                if let Some(p) = value.strip_prefix("fake:") {
+                    ours.push((label, p.to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some((what, p)) = ours.iter().find(|(_, p)| same_file(path, p)) {
+        return Some(format!(
+            "`{flag} {path}` is the same file as {what} {p}\n  hint: write the profile to its own file"
+        ));
+    }
+    file_refusal(flag, path, &stores, &granted, &logs)
 }
 
 /// Open a log (`--audit`, `--log`) to append, creating it: an existing file is never truncated,

@@ -307,6 +307,106 @@ fn kio_test_profiles_every_run() {
 
 fn tempfile_dir(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("kio-p10-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
+}
+
+fn kio(dir: &std::path::Path, args: &[&str]) -> (i32, String, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_kio"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (o.status.code().unwrap(), text(&o.stdout), text(&o.stderr))
+}
+
+/// F1: the profile is never a key file `kio run` reads (`--secret`, `--hmac`, `--http-header`).
+#[test]
+fn kio_run_never_writes_the_profile_over_a_key_file() {
+    let dir = tempfile_dir("keys");
+    std::fs::write(
+        dir.join("p.kio"),
+        "fn main(token: Secret) -> Bool { token.matches(\"x\") }",
+    )
+    .unwrap();
+    std::fs::write(dir.join("key.txt"), "s3cret\n").unwrap();
+    let args = [
+        "run",
+        "p.kio",
+        "--secret",
+        "token=file:key.txt",
+        "--fuel-profile",
+        "key.txt",
+    ];
+    let (code, stdout, stderr) = kio(&dir, &args);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(stderr.contains("`key.txt` is the `--fuel-profile` file"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(dir.join("key.txt")).unwrap(), "s3cret\n");
+}
+
+/// F2: `kio test` holds the profile to `kio run`'s rules against its grants file.
+#[test]
+fn kio_test_holds_the_profile_to_the_grants_files_rules() {
+    let dir = tempfile_dir("test-rules");
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(dir.join("t.kio"), "#[test]\nfn t() {\n    assert_eq(1, 1);\n}\n").unwrap();
+    std::fs::write(dir.join("key.txt"), "s3cret\n").unwrap();
+    std::fs::write(dir.join("store.kv"), "").unwrap();
+    std::fs::write(dir.join("other.txt"), "kept\n").unwrap();
+    std::fs::hard_link(dir.join("other.txt"), dir.join("link.txt")).unwrap();
+    std::fs::write(
+        dir.join("t.grants"),
+        "--dir d=data\n--kv k=store.kv\n--secret s=file:key.txt\n--log l=app.log\n",
+    )
+    .unwrap();
+    for (file, why) in [
+        ("data/prof.txt", "is inside `--dir d`"),
+        ("store.kv", "is the same file as `--kv k`"),
+        ("key.txt", "is the same file as --secret s key.txt"),
+        ("app.log", "is the same file as `--log l`"),
+        ("link.txt", "has another hard link"),
+        ("t.grants", "is the same file as --grants t.grants"),
+    ] {
+        let (code, stdout, stderr) = kio(&dir, &["test", "t.kio", "--grants", "t.grants", "--fuel-profile", file]);
+        assert_eq!(code, 2, "{file}: {stdout}{stderr}");
+        assert!(stderr.contains(why), "{file}: {stderr}");
+        assert!(stdout.is_empty(), "{file}: no test ran: {stdout}");
+    }
+    assert!(!dir.join("data/prof.txt").exists());
+    assert_eq!(std::fs::read_to_string(dir.join("key.txt")).unwrap(), "s3cret\n");
+    assert_eq!(std::fs::read(dir.join("store.kv")).unwrap(), b"");
+    assert_eq!(std::fs::read_to_string(dir.join("other.txt")).unwrap(), "kept\n");
+}
+
+/// F3: a profile file that cannot be written stops the run before it starts.
+#[test]
+fn an_unwritable_profile_stops_before_the_run() {
+    let dir = tempfile_dir("unwritable");
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    std::fs::create_dir_all(dir.join("a_dir")).unwrap();
+    std::fs::write(dir.join("target.txt"), "kept\n").unwrap();
+    std::os::unix::fs::symlink(dir.join("target.txt"), dir.join("link")).unwrap();
+    let src = "fn main(out: Dir) -> Result<(), IoErr> { out.append(\"ran\", \"x\".to_bytes()) }\n\n#[test]\nfn t() {\n    assert_eq(1, 1);\n}\n";
+    std::fs::write(dir.join("p.kio"), src).unwrap();
+    for file in ["missing/prof.txt", "a_dir", "link"] {
+        let (code, stdout, stderr) = kio(&dir, &["run", "p.kio", "--dir", "out=out", "--fuel-profile", file]);
+        assert_eq!(code, 2, "{file}: {stdout}{stderr}");
+        assert!(stderr.contains(&format!("--fuel-profile {file}")), "{file}: {stderr}");
+        assert!(!dir.join("out/ran").exists(), "{file}: the program ran");
+        let (code, stdout, stderr) = kio(&dir, &["test", "p.kio", "--fuel-profile", file]);
+        assert_eq!(code, 2, "{file}: {stdout}{stderr}");
+        assert!(stdout.is_empty(), "{file}: no test ran: {stdout}");
+    }
+    assert_eq!(std::fs::read_to_string(dir.join("target.txt")).unwrap(), "kept\n");
+    // A writable one is replaced after the run.
+    std::fs::write(dir.join("prof.txt"), "x".repeat(10_000)).unwrap();
+    let (code, _, stderr) = kio(
+        &dir,
+        &["run", "p.kio", "--dir", "out=out", "--fuel-profile", "prof.txt"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let file = std::fs::read_to_string(dir.join("prof.txt")).unwrap();
+    assert!(file.contains("  main\n") && !file.contains('x'), "{file}");
 }
