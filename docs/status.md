@@ -161,6 +161,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | C8c2c | On a test-heap runtime (it exports `rt_test_heap`) codegen's inline `inc`/`dec` call `rt_inc`/`rt_dec`, so every count change is checked; release output byte-identical (PINNED, by hand; a test asserts the mode follows the runtime); a planted bad inline count traps (planted_count.rs); CI `test-heap` job on the compiled-code test files, 126 tests and codegen's 15 pass both ways; test-heap fuel the same to -1.7% |
 | H40 | `fuel_model: 1`, the Wasmtime version and the engine hash in `used`, the audit `start` line, review's Identity and bench/baseline.json; bench/gate.py refuses a baseline of another fuel model, hint `gate.py --update`; fuel counting unchanged |
 | LIB10, LIB12 | `kio check lib.kio` (a `pub fn`, no `main`) prints each `pub fn`'s line from the same derivation; libs/check.sh compares it with authority.txt and prints the re-pin command on a stale pin; library workflow, `sleep_ms` cap and byte-building costs in libs/README.md and guide.md |
+| LIB11 | properties: a default `Rng` seeded per case from `--seed` and the case (replays on shrink), generated `Str`s hold `\n \r \t \0` 1 char in 40; `kio test` on threads under T7's rule: libs/csv 11.2 to 5.4 s, libs/router 4.8 to 2.1 s; 75% of a case is Wasmtime compiling the component, cut further only by a data-argument test entry (maintainer) |
 
 ## Next
 

@@ -178,13 +178,11 @@ fn within(x: Int, lo: Int, hi: Int) -> Int {
 }
 
 #[test]
-fn jitter_stays_in_range(base_: Int, factor_: Int, max_: Int, n_: Int, skip: Int, rng: Rng) {
+fn jitter_stays_in_range(base_: Int, factor_: Int, max_: Int, n_: Int, rng: Rng) {
   let base = within(base_, 0, 100000);
   let factor = within(factor_, 1, 10);
   let max = within(max_, 0, 1000000);
   let n = within(n_, 1, 64);
-  // every case's rng is seed:1 from its first value: skip some to vary the draws
-  for _ in 0..within(skip, 0, 64) { rng.int(0, 2); }
   let p = retry::Policy { attempts: 100, base_ms: base, factor: factor, max_ms: max, jitter: retry::Jitter::None, deadline_ms: 0 };
   let b = retry::backoff(p, n);
   assert(b >= 0 && b <= max, "backoff within max");

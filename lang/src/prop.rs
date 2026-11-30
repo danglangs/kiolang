@@ -52,6 +52,12 @@ impl Rng {
     }
 }
 
+/// The seed of a property's default `Rng` grant in case `i` of a run seeded `seed`: a stream
+/// per case, apart from the one its inputs are drawn from.
+pub fn rng_seed(seed: u64, i: u64) -> u64 {
+    Rng::for_case(seed ^ 0x5EED_5EED_5EED_5EED, i).next_u64()
+}
+
 /// The size of case `i`: it bounds lengths, and grows with the case index up to `MAX_SIZE`.
 pub fn size_of_case(i: usize) -> usize {
     i.min(MAX_SIZE)
@@ -59,7 +65,8 @@ pub fn size_of_case(i: usize) -> usize {
 
 /// A value of `ty` for a case of size `size`: `Int` mixes small values, the boundaries (0, ±1,
 /// `i64::MIN`, `i64::MAX`) and wide ones; `Float` finite values and 0.0, -0.0, NaN, ±inf; `Str`
-/// printable ASCII with some multi-byte characters; `Bytes` any byte; enum variants uniformly.
+/// printable ASCII with some multi-byte characters and a few control characters; `Bytes` any
+/// byte; enum variants uniformly.
 pub fn generate(m: &Module, ty: &Ty, rng: &mut Rng, size: usize) -> Value {
     gen(m, ty, rng, size, 0)
 }
@@ -67,6 +74,7 @@ pub fn generate(m: &Module, ty: &Ty, rng: &mut Rng, size: usize) -> Value {
 const INT_BOUNDS: [i64; 5] = [0, 1, -1, i64::MIN, i64::MAX];
 const FLOAT_SPECIALS: [f64; 5] = [0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
 const MULTI_BYTE: [char; 8] = ['é', 'ß', 'λ', 'ж', '中', '日', '😀', '🦀'];
+const CONTROL: [char; 4] = ['\n', '\r', '\t', '\0'];
 
 fn gen(m: &Module, ty: &Ty, r: &mut Rng, size: usize, depth: usize) -> Value {
     // A length at this depth: up to `size` at the top, a quarter of that one level down.
@@ -93,8 +101,9 @@ fn gen(m: &Module, ty: &Ty, r: &mut Rng, size: usize, depth: usize) -> Value {
         Ty::Unit => Value::Unit,
         Ty::Str => {
             let n = r.below(cap + 1);
-            let char = |r: &mut Rng| match r.below(10) {
-                0 => MULTI_BYTE[r.below(MULTI_BYTE.len())],
+            let char = |r: &mut Rng| match r.below(40) {
+                0..=3 => MULTI_BYTE[r.below(MULTI_BYTE.len())],
+                4 => CONTROL[r.below(CONTROL.len())],
                 _ => char::from(r.range(0x20, 0x7e) as u8),
             };
             Value::Str((0..n).map(|_| char(r)).collect::<String>().into())

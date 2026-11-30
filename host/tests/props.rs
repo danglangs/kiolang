@@ -329,26 +329,20 @@ fn a_long_input_is_clipped() {
 
 /// T5: every case runs in a fresh instance with fresh grants, though the cases share one engine
 /// and what it compiled. Each case and shrink run checks it finds no earlier case's file, key,
-/// table, draw, clock or log line, then leaves its own; any leak fails with another message.
+/// table, clock or log line, then leaves its own; any leak fails with another message. (A case's
+/// `Rng` draws: `a_propertys_rng_is_its_cases`.)
 #[test]
 fn cases_share_no_state() {
-    let run = Case::new("fn main(r: Rng) -> Int { r.int(0, 1000000) }");
-    let out = Command::new(env!("CARGO_BIN_EXE_kio"))
-        .args(["run", &run.app, "--rng", "r=seed:1"])
-        .output()
-        .unwrap();
-    let first = String::from_utf8(out.stdout).unwrap();
     let body = r#"
   assert_eq(d.list("").map_err(|e| "dir")?, []);
   d.create("a.txt", "x".to_bytes()).map_err(|e| "dir")?;
   assert_eq(k.keys("").map_err(|e| "kv")?, []);
   k.set("a", "1".to_bytes()).map_err(|e| "kv")?;
   db.exec("CREATE TABLE t (x INTEGER)", []).map_err(|e| "db")?;
-  assert_eq(r.int(0, 1000000), FIRST);
+  let _ = r.int(0, 1000000);
   assert_eq(now.now_ms(), 1767225600000);
   let _ = log.write("case");
-"#
-    .replace("FIRST", first.trim());
+"#;
     let params = "d: Dir, k: Kv, db: Db, r: Rng, now: Clock, log: Log, n: Int";
     let c = Case::new(&format!(
         "#[test]\nfn fresh({params}) -> Result<(), Str> {{{body}  Ok(())\n}}\n#[test]\nfn until({params}) -> Result<(), Str> {{{body}  assert(n < 5, \"big\");\n  Ok(())\n}}\nfn main() {{}}"
@@ -365,6 +359,42 @@ fn cases_share_no_state() {
     );
     assert_eq!(t["log"], "case\n");
     assert_eq!(std::fs::read_dir(c.dir.path().join("tmp")).unwrap().count(), 0);
+}
+
+/// `kio run app.kio --rng r=seed:N`'s first `r.int(0, 1000000)`.
+fn first_draw(n: u64) -> String {
+    let run = Case::new("fn main(r: Rng) -> Int { r.int(0, 1000000) }");
+    let out = Command::new(env!("CARGO_BIN_EXE_kio"))
+        .args(["run", &run.app, "--rng", &format!("r=seed:{n}")])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// LIB11: a property's default `Rng` is seeded from the run's seed and the case number
+/// (`lang::prop::rng_seed`), so each case draws its own values and `--seed` changes them; shrink
+/// runs keep the failing case's stream, so the minimal input fails again (not `internal`).
+/// `kio run --rng r=seed:1` keeps its stream.
+#[test]
+fn a_propertys_rng_is_its_cases() {
+    assert_eq!(first_draw(1), "709573");
+    let c = Case::new(&format!(
+        "#[test]\nfn hit(r: Rng, n: Int) {{ assert(r.int(0, 1000000) != {}, \"case 5's draw\"); }}\nfn main() {{}}",
+        first_draw(lang::prop::rng_seed(1, 5))
+    ));
+    let (code, t) = c.json(&["--cases", "5"]);
+    assert_eq!(code, 0, "{t}");
+    let (code, t) = c.json(&[]);
+    assert_eq!((code, t["cases"].clone()), (1, 6.into()), "{t}");
+    assert_eq!(t["error"]["kind"], "runtime", "{t}");
+    assert_eq!(t["error"]["message"], "assertion failed: case 5's draw", "{t}");
+    assert_eq!(t["input"], serde_json::json!({"n": "0"}), "{t}");
+    let (code, t) = c.json(&["--seed", "2"]);
+    assert_eq!(code, 0, "{t}");
+    // The old repro (libs/FRICTION.md 39): seed:1's first draw in every case.
+    let c = Case::new("#[test]\nfn p(x: Int, rng: Rng) { assert_eq(rng.int(0, 1000000), 709573); }\nfn main() {}");
+    let (code, t) = c.json(&[]);
+    assert_eq!(code, 1, "{t}");
 }
 
 /// T5: a case compiled on a warm engine (every function already compiled) uses the fuel and

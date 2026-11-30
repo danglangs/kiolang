@@ -1625,6 +1625,10 @@ fn test(path: &str, flags: &[&str], json: bool, verbose: bool) -> i32 {
         }
         tests.setup.profile = Some(Arc::default());
     }
+    let n = jobs(&tests.flags, opens_db(&tests.program));
+    if let Err(e) = threads(&mut tests, n) {
+        return internal(format!("{e:#}"));
+    }
     let results = run_tests(&tests);
     if let (Some(path), Some(f), Some(all)) = (profile_path, profile_file, &tests.profile) {
         let (p, total) = &*all.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1775,6 +1779,18 @@ fn jobs(flags: &[String], db: bool) -> usize {
         true => cores.min(fit as usize).max(1),
         false => cores,
     }
+}
+
+/// Runs `tests` on `n` threads (`ordered`). Runs on more than half the cores compile each on its
+/// own thread: Wasmtime's threads would come on top of them, and a run near its --timeout could
+/// cross it.
+fn threads(tests: &mut Tests, n: usize) -> wasmtime::Result<()> {
+    tests.setup.jobs = n;
+    let cores = std::thread::available_parallelism().map_or(1, |c| c.get());
+    if n > 1 && n * 2 > cores {
+        tests.setup.engine = tests.engine.one_thread()?;
+    }
+    Ok(())
 }
 
 /// Whether a test of `program` takes a `Db`.
@@ -2274,7 +2290,7 @@ fn run_test(tests: &Tests, t: &lang::TestFn) -> TestResult {
     let start = std::time::Instant::now();
     let (error, log, prop, used, unmatched) = match t.inputs.is_empty() {
         true => {
-            let r = run_once(tests, t, None);
+            let r = run_once(tests, t, None, 1);
             (r.error, r.log, None, r.used, r.unmatched)
         }
         false => {
@@ -2315,9 +2331,9 @@ struct Once {
 
 /// Runs test `t` of `tests` once, on `case` for a property: the grants file's grant for each
 /// parameter it names, else a fresh one by type (a new empty temporary `Dir`, `:memory:` `Kv`
-/// and `Db`, `Clock` at `TEST_CLOCK`, `Rng` seed 1, a `Log` into a buffer), all bound and checked
-/// by `run_program` as `kio run` binds and checks `main`'s.
-fn run_once(tests: &Tests, t: &lang::TestFn, case: Option<(lang::prop::Case, bool)>) -> Once {
+/// and `Db`, `Clock` at `TEST_CLOCK`, `Rng` seeded `rng`, a `Log` into a buffer), all bound and
+/// checked by `run_program` as `kio run` binds and checks `main`'s.
+fn run_once(tests: &Tests, t: &lang::TestFn, case: Option<(lang::prop::Case, bool)>, rng: u64) -> Once {
     let _place = RunPlace::take();
     // A grant to a parameter of another test, or of another type, is not this test's: one file
     // can grant `k: Kv` to one test and `k: Hmac` to another.
@@ -2372,7 +2388,7 @@ fn run_once(tests: &Tests, t: &lang::TestFn, case: Option<(lang::prop::Case, boo
             "Kv" => Some(("--kv", format!("{name}=:memory:"))),
             "Db" => Some(("--db", format!("{name}=:memory:"))),
             "Clock" => Some(("--clock", format!("{name}={TEST_CLOCK}"))),
-            "Rng" => Some(("--rng", format!("{name}=seed:1"))),
+            "Rng" => Some(("--rng", format!("{name}=seed:{rng}"))),
             "Log" => {
                 logs.push((name.clone(), LogSink::new(Box::new(log.clone()), "test")));
                 None
@@ -2619,7 +2635,7 @@ fn run_property(tests: &Tests, t: &lang::TestFn) -> (Option<serde_json::Value>, 
             let t = test_fn(&local.program.tests(), name).clone();
             (local, t, m, tys)
         },
-        |(local, t, m, tys), i| run_case(local, t, &case(m, tys, i)),
+        |(local, t, m, tys), i| run_case(local, t, &case(m, tys, i), lang::prop::rng_seed(seed, i as u64)),
         |(verdict, log, used)| {
             info.compiled += 1;
             info.used = info.used.zip(used).map(|(a, b)| Used {
@@ -2650,13 +2666,14 @@ fn run_property(tests: &Tests, t: &lang::TestFn) -> (Option<serde_json::Value>, 
         }
         // Shrink to a smaller case failing the same way, then run that again.
         let kind = error["kind"].clone();
+        let rng = lang::prop::rng_seed(seed, i as u64);
         let fails = |vs: &[lang::Value]| {
-            let r = run_once(tests, t, Some((lang::prop::Case::new(vs), false)));
+            let r = run_once(tests, t, Some((lang::prop::Case::new(vs), false)), rng);
             matches!(Verdict::of(&r), Verdict::Fail(e) if e["kind"] == kind)
         };
         let (minimal, runs) = lang::prop::minimize(&m, &tys, values, MAX_SHRINK_RUNS, fails);
         info.shrinks = runs;
-        let (verdict, log, _) = run_case(tests, t, &minimal);
+        let (verdict, log, _) = run_case(tests, t, &minimal, rng);
         info.input = Some((shown(&minimal), true));
         let error = match verdict {
             Verdict::Fail(e) => e,
@@ -2677,17 +2694,18 @@ fn run_property(tests: &Tests, t: &lang::TestFn) -> (Option<serde_json::Value>, 
     (None, String::new(), info)
 }
 
-/// Runs one case compiled, in a fresh instance with fresh grants: its verdict, log and what it
-/// used. In test builds the interpreter runs it too, as the oracle (`oracle`).
-fn run_case(tests: &Tests, t: &lang::TestFn, values: &[lang::Value]) -> (Verdict, String, Option<Used>) {
+/// Runs one case compiled, in a fresh instance with fresh grants (a default `Rng` seeded `rng`):
+/// its verdict, log and what it used. In test builds the interpreter runs it too, as the oracle
+/// (`oracle`).
+fn run_case(tests: &Tests, t: &lang::TestFn, values: &[lang::Value], rng: u64) -> (Verdict, String, Option<Used>) {
     let case = lang::prop::Case::new(values);
-    let compiled = run_once(tests, t, Some((case.clone(), false)));
+    let compiled = run_once(tests, t, Some((case.clone(), false)), rng);
     let verdict = Verdict::of(&compiled);
     #[cfg(feature = "test-hooks")]
     let verdict = if tests.mutant {
         verdict
     } else {
-        oracle(tests, t, case, verdict)
+        oracle(tests, t, case, verdict, rng)
     };
     #[cfg(not(feature = "test-hooks"))]
     drop(case);
@@ -2698,11 +2716,11 @@ fn run_case(tests: &Tests, t: &lang::TestFn, values: &[lang::Value]) -> (Verdict
 /// case its tests run. Unless compiled code stopped at a limit, runs the case in the interpreter
 /// with fresh grants; a different verdict is a failure naming both.
 #[cfg(feature = "test-hooks")]
-fn oracle(tests: &Tests, t: &lang::TestFn, case: lang::prop::Case, compiled: Verdict) -> Verdict {
+fn oracle(tests: &Tests, t: &lang::TestFn, case: lang::prop::Case, compiled: Verdict, rng: u64) -> Verdict {
     if compiled.unchecked() {
         return compiled;
     }
-    let interpreted = Verdict::of(&run_once(tests, t, Some((case, true))));
+    let interpreted = Verdict::of(&run_once(tests, t, Some((case, true)), rng));
     if interpreted.unchecked() || interpreted == compiled {
         return compiled;
     }

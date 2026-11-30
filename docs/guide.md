@@ -730,7 +730,7 @@ $ kio run spin.kio --fuel 1000 --json
 | `Dir` | a new empty directory under the system's temporary directory (`$TMPDIR`), mode 0700, removed afterwards |
 | `Kv`, `Db` | `:memory:` |
 | `Clock` | fixed at 2026-01-01T00:00:00Z |
-| `Rng` | `seed:1` |
+| `Rng` | `seed:1`; in a property, a seed per case from `--seed` and the case number |
 | `Log` | a buffer, printed when the test fails |
 | `Http`, `Hmac`, `Secret`, `Value` | none (an `Http` can be a [fake](#a-fake-host)): the test fails with "test `t` needs `api: Http`", hint "name it in a --grants file: `--http api=..`" (with a grants file: "add `--http api=..` to t.grants") |
 | `Incoming`, `Outgoing`, `WsMessage`, `WsSend` | never (a grants file's `--listen` is refused): "test `t` needs `req: Incoming`", hint "only `kio run --listen` grants a server's capabilities; test the handler's logic in a function" |
@@ -817,9 +817,11 @@ fn deliver_retries(hook: Http, sent: Dir) -> Result<(), IoErr> {
 
 A test with data parameters is a property ([language.md](language.md#properties)). It runs on `--cases` generated inputs (default 100, at most 100,000) from `--seed` (default 1); case `i` depends only on the seed and `i`, so a run repeats exactly. Each case runs compiled, through an entry that calls the test with the case's values built in IR (never printed and reparsed), in a fresh instance with fresh grants (a new temporary `Dir` per case) under the limits. The runs of one `kio test` share one engine (T5): a case compiles only the functions no earlier run compiled, with the same fuel and memory as if it compiled alone. A failing case is shrunk, each candidate another compiled run (at most 200, keeping the failure's kind; "shrinking stopped after 200 runs" when the cap ends it), and the smallest runs once more. kio's own CI also runs every case its tests generate in the interpreter and fails on any difference; `kio test` itself has no interpreter.
 
+A property's default `Rng` (one the grants file does not name) is seeded from `--seed` and the case number, apart from the inputs' stream, so each case draws its own values, `--seed` changes them, and a shrink run or a rerun of a failing case draws the failing case's values again. An `Rng` the grants file names (`--rng r=seed:5`) gives that stream to every case. `kio run --rng r=seed:N` is unchanged.
+
 A property may not take `Http` ("a property runs many times; `api: Http` would repeat real requests"; for a fake, "a property may not take `api: Http` yet; a fake's answers are counted per test, not per case"; hint "test the call in an example test, or pass the data as a parameter"), nor a `Dir`, `Kv` or `Db` the grants file names unless it is `:ro` (or `:memory:`), nor a `Log` to a file (`--log log=-` is allowed). A failing input is shown clipped at 4,096 bytes and `...`: the whole line in text, the literals together in `--json`. More than 90% of cases discarded by `assume` fails it ("`t` discarded 95 of 100 inputs").
 
-A generated `Str` is printable ASCII (space to `~`), with about one character in ten from `é ß λ ж 中 日 😀 🦀`; it never holds a control character (`\n`, `\r`, `\t`, `\0`) or any other character. A property will not find a bug that only those trigger: test them in example tests (`"two\nlines"`).
+A generated `Str` is printable ASCII (space to `~`), with about one character in ten from `é ß λ ж 中 日 😀 🦀` and one in forty a control character, `\n`, `\r`, `\t` or `\0`; no other character. Shrinking turns a character into `a` only while the failure stays, so a minimal input keeps the control character it needs (`s = "\n"`). A property that needs control characters often (a parser's line ends) maps a printable stand-in to one (`s.replace("~", "\n")`).
 
 ```
 $ kio test app.kio
@@ -834,7 +836,7 @@ FAIL small  (4 cases compiled; seed 1)
 
 The rerun line repeats the `--grants` and limit flags given (`--grants t.grants --fuel 90000000`), so pasting it reproduces the failure.
 
-`--json` adds to a property's entry `cases`, `compiled`, `seed`, `discarded`, `shrinks` and `input` (each parameter's literal, or `null` when it passed). Each case still checks and lowers the program and compiles what changed, so its cost grows with the program: measured on an Apple M3 Max, release build, about 16 ms a case for a 24-line file, 27-33 ms for kio-web's flow (515 lines and its library), 32-42 ms for a 1,100-line app; 100 cases take 1.5-4 s, a shrink that hits the cap up to 200 cases more. Tests run one after another; use `--filter` while editing.
+`--json` adds to a property's entry `cases`, `compiled`, `seed`, `discarded`, `shrinks` and `input` (each parameter's literal, or `null` when it passed). Each case still checks and lowers the program and compiles what changed, so its cost grows with the program: measured on an Apple M3 Max, release build, about 16 ms a case for a 24-line file, 27-33 ms for kio-web's flow (515 lines and its library), 32-42 ms for a 1,100-line app, most of it Wasmtime compiling the case's component. When no test can see another's effects (each grant in the grants file read-only, `:memory:`, a seeded `Rng` or a fixed `Clock`; the defaults are fresh per run), the example tests, then each property's cases, run on up to 16 threads, as `kio review` runs them; results and output are a single thread's, but `runtime_cache`'s hit and miss counts can differ between runs. libs/csv's 29 tests take 5.4 s (11.2 s one at a time), a 100-case property there 0.6-1.0 s. Otherwise tests run one after another; use `--filter` while editing.
 
 ## Reviewing authority in a pull request
 

@@ -7,6 +7,9 @@ What a program, a grants file or a script must change for each release, newest f
 None breaking.
 
 - What fuel is counted under (H40): `kio run --json`'s `used` and the audit log's `start` line gain `fuel_model` (1), `wasmtime` and `engine`; `kio review`'s Identity gains a `fuel model 1, wasmtime .., engine ..` line after `kio ..` (`identity.fuel_model`, `wasmtime`, `engine` in `--json`). Fuel is unchanged. Scripts that match the audit header or Identity lines by position or exactly: `grep -rnE 'event":"start|kio review' --include='*.sh' --include='*.py' .`. A bench/gate.py baseline without `fuel_model` is refused: `python3 bench/gate.py --update`.
+- **Properties draw different inputs** (LIB11): a generated `Str` now holds `\n`, `\r`, `\t` or `\0` at about one character in forty, so a seed generates different `Str` contents than 0.1.13 did (lengths and every other value are unchanged). A property that assumed printable text, such as one joining fields with `\n`, may now fail: strip or map control characters in the test, or fix the code if it should take them. A shrunk failure keeps only the control characters it needs. Find them: `grep -rln '#\[test\]' --include='*.kio' .`, then the properties with a `Str` in their parameters.
+- **A property's default `Rng` draws per case** (LIB11): seeded from `--seed` and the case number, not `seed:1` in every case. A property asserting `seed:1`'s values now fails; example tests and `kio run --rng r=seed:N` keep their streams.
+- `kio test` runs tests, and a property's cases, on up to 16 threads when no grant in the grants file can carry state between runs (as `kio review` does since T7). Results and output are unchanged; `--json`'s `runtime_cache` hit and miss counts can vary from run to run.
 
 ## 0.1.13
 

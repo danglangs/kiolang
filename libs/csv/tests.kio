@@ -162,7 +162,8 @@ fn write_table_in_header_order() -> Result<(), csv::CsvErr> {
   Ok(())
 }
 
-// Properties. Generated strings hold no control characters, so `~` stands for LF and `^` for CR.
+// Properties. Generated strings hold a control character only now and then, so `~` stands for LF
+// and `^` for CR as well, to reach the quoted line-end paths often.
 
 struct Row { a: Str, b: Str, c: Str }
 
@@ -194,7 +195,7 @@ fn one_field_round_trips(s: Str) {
 #[test]
 fn lf_and_crlf_parse_alike(rows: List<Row>) {
   // Unquoted rows: no `,` `"` or line end in a field, and no record of one empty field.
-  let clean = rows.map(|r| [r.a, r.b, r.c].map(|f| f.replace(",", "").replace("\"", "")));
+  let clean = rows.map(|r| [r.a, r.b, r.c].map(|f| f.replace(",", "").replace("\"", "").replace("\r", "").replace("\n", "")));
   let crlf = clean.map(|r| r.join(",")).join("\r\n");
   let lf = clean.map(|r| r.join(",")).join("\n");
   assert_eq(csv::parse(crlf), csv::parse(lf));

@@ -1483,15 +1483,9 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
         .unwrap_or(1);
     RUN_LIMIT.store(n, std::sync::atomic::Ordering::Relaxed);
     let threaded = |mut t: Tests| -> Result<Tests, Vec<serde_json::Value>> {
-        t.jobs = n;
-        // Runs on more than half the cores compile each on its own thread: Wasmtime's threads
-        // would come on top of them, and a run near its --timeout could cross it.
-        let cores = std::thread::available_parallelism().map_or(1, |c| c.get());
-        if n > 1 && n * 2 > cores {
-            t.engine = t.engine.one_thread().map_err(|e| {
-                vec![json!({"kind": "internal", "message": format!("{e:#}"), "hint": null, "file": null, "line": null, "col": null})]
-            })?;
-        }
+        threads(&mut t, n).map_err(|e| {
+            vec![json!({"kind": "internal", "message": format!("{e:#}"), "hint": null, "file": null, "line": null, "col": null})]
+        })?;
         Ok(t)
     };
     // OLD's tests set up under T; when they do not, again without the records no OLD test can

@@ -207,7 +207,14 @@ fn generation_covers_each_type() {
         .collect();
     assert_eq!(strs[0], "", "case 0 has size 0");
     assert!(strs.iter().any(|s| s.chars().any(|c| c.len_utf8() > 1)));
-    assert!(strs.iter().all(|s| s.chars().all(|c| !c.is_control())));
+    // LIB11: control characters CR, LF, tab and NUL, each now and then, and no other.
+    let chars: Vec<char> = strs.iter().flat_map(|s| s.chars()).collect();
+    let control = chars.iter().filter(|c| c.is_control()).count();
+    for c in ['\n', '\r', '\t', '\0'] {
+        assert!(chars.contains(&c), "{c:?} missing");
+    }
+    assert!(chars.iter().all(|c| !c.is_control() || "\n\r\t\0".contains(*c)));
+    assert!(control * 20 < chars.len(), "{control} of {}", chars.len());
     assert!(strs.iter().all(|s| s.chars().count() <= 32));
     assert!(strs.iter().any(|s| s.chars().count() > 20));
     let (m, ty) = typed("", "Bytes");
@@ -321,6 +328,23 @@ fn shrunk(src: &str) -> (String, usize) {
     (shown.join(", "), runs)
 }
 
+/// LIB11: a property's default `Rng` gets a seed per case, apart from its inputs' stream: each
+/// case's differs, and another run seed gives others.
+#[test]
+fn rng_seeds_differ_per_case_and_seed() {
+    let one: Vec<u64> = (0..1000).map(|i| lang::prop::rng_seed(1, i)).collect();
+    let mut sorted = one.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 1000);
+    assert!((0..1000).all(|i| lang::prop::rng_seed(2, i) != one[i as usize]));
+    assert_eq!(
+        lang::prop::rng_seed(1, 7),
+        one[7],
+        "the same run seed and case give the same seed"
+    );
+}
+
 #[test]
 fn shrinking_reaches_known_minima() {
     let (case, runs) = shrunk("#[test]\nfn t(n: Int) { assert(n <= 5, \"small\"); }\nfn main() {}");
@@ -330,6 +354,9 @@ fn shrinking_reaches_known_minima() {
     assert_eq!(case, "[0, 0, 0]");
     let (case, _) = shrunk("#[test]\nfn t(s: Str, n: Int) { assert(s.len() < 3 || n < 10, \"x\"); }\nfn main() {}");
     assert_eq!(case, "\"aaa\", 10");
+    // A control character the failure needs survives shrinking; the rest go.
+    let (case, _) = shrunk("#[test]\nfn t(s: Str) { assert(!s.contains(\"\\n\"), \"lf\"); }\nfn main() {}");
+    assert_eq!(case, "\"\\n\"");
     let (case, _) = shrunk(
         "struct O { id: Str, total: Int }\n#[test]\nfn t(o: Option<O>) { if let Some(o) = o { assert(o.total >= 0, \"neg\"); } }\nfn main() {}",
     );
