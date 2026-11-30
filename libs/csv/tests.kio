@@ -1,0 +1,224 @@
+mod csv;
+
+fn err(line: Int, col: Int, msg: Str) -> Result<List<List<Str>>, csv::CsvErr> {
+  Err(csv::CsvErr { line: line, col: col, msg: msg })
+}
+
+// RFC 4180 section 2, rules 1-7, in order.
+
+#[test]
+fn rfc_1_crlf_records() {
+  assert_eq(csv::parse("aaa,bbb,ccc\r\nzzz,yyy,xxx\r\n"), Ok([["aaa", "bbb", "ccc"], ["zzz", "yyy", "xxx"]]));
+}
+
+#[test]
+fn rfc_2_last_line_end_optional() {
+  assert_eq(csv::parse("aaa,bbb,ccc\r\nzzz,yyy,xxx"), Ok([["aaa", "bbb", "ccc"], ["zzz", "yyy", "xxx"]]));
+}
+
+#[test]
+fn rfc_3_header() -> Result<(), csv::CsvErr> {
+  let t = csv::parse_table("field_name,field_name2\r\naaa,bbb\r\nzzz,yyy\r\n")?;
+  assert_eq(t.header, ["field_name", "field_name2"]);
+  assert_eq(t.rows.len(), 2);
+  assert_eq(t.rows[1].get("field_name2"), Some("yyy"));
+  Ok(())
+}
+
+#[test]
+fn rfc_4_spaces_are_part_of_a_field() {
+  assert_eq(csv::parse(" aaa , bbb ,ccc"), Ok([[" aaa ", " bbb ", "ccc"]]));
+}
+
+#[test]
+fn rfc_5_quoted_fields() {
+  assert_eq(csv::parse("\"aaa\",\"bbb\",\"ccc\"\r\nzzz,yyy,xxx"), Ok([["aaa", "bbb", "ccc"], ["zzz", "yyy", "xxx"]]));
+}
+
+#[test]
+fn rfc_6_line_ends_and_commas_in_quotes() {
+  assert_eq(csv::parse("\"aaa\",\"b\r\nbb\",\"ccc\"\r\nzzz,yyy,xxx"), Ok([["aaa", "b\r\nbb", "ccc"], ["zzz", "yyy", "xxx"]]));
+  assert_eq(csv::parse("\"a,b\",c"), Ok([["a,b", "c"]]));
+}
+
+#[test]
+fn rfc_7_doubled_quote() {
+  assert_eq(csv::parse("\"aaa\",\"b\"\"bb\",\"ccc\""), Ok([["aaa", "b\"bb", "ccc"]]));
+  assert_eq(csv::parse("\"\"\"\""), Ok([["\""]]));
+}
+
+// Line ends beyond CRLF, blank lines, empty fields.
+
+#[test]
+fn lf_and_lone_cr_end_records() {
+  assert_eq(csv::parse("a,b\nc,d\n"), Ok([["a", "b"], ["c", "d"]]));
+  assert_eq(csv::parse("a\rb\r\nc\nd"), Ok([["a"], ["b"], ["c"], ["d"]]));
+}
+
+#[test]
+fn empty_text_and_blank_lines() {
+  assert_eq(csv::parse(""), Ok([]));
+  assert_eq(csv::parse("\r\n\n"), Ok([]));
+  assert_eq(csv::parse("a\r\n\r\nb\n\n"), Ok([["a"], ["b"]]));
+}
+
+#[test]
+fn empty_fields() {
+  assert_eq(csv::parse(",,"), Ok([["", "", ""]]));
+  assert_eq(csv::parse("a,\n,b"), Ok([["a", ""], ["", "b"]]));
+  assert_eq(csv::parse("\"\""), Ok([[""]]));
+  assert_eq(csv::parse("\"\",\"\""), Ok([["", ""]]));
+}
+
+#[test]
+fn ragged_records_parse() {
+  assert_eq(csv::parse("a,b,c\nd\ne,f"), Ok([["a", "b", "c"], ["d"], ["e", "f"]]));
+}
+
+#[test]
+fn unicode_fields() {
+  assert_eq(csv::parse("中文,\"λ,ж\"\n😀,ß"), Ok([["中文", "λ,ж"], ["😀", "ß"]]));
+}
+
+#[test]
+fn records_carry_their_start_line() -> Result<(), csv::CsvErr> {
+  let rs = csv::records("a\n\n\"b\nc\",d\r\ne")?;
+  assert_eq(rs.map(|r| r.line), [1, 3, 5]);
+  assert_eq(rs[1].fields, ["b\nc", "d"]);
+  Ok(())
+}
+
+// Errors: line and column (characters, 1-based).
+
+#[test]
+fn unterminated_quote_points_at_the_opening_quote() {
+  assert_eq(csv::parse("a,b\nc,\"d\ne"), err(2, 3, "quoted field is never closed; end it with `\"`"));
+}
+
+#[test]
+fn text_after_closing_quote() {
+  assert_eq(csv::parse("x\n\"ab\"c,d"), err(2, 5, "expected `,` or a line end after the closing quote; a quote inside a quoted field is written `\"\"`"));
+}
+
+#[test]
+fn quote_in_unquoted_field() {
+  assert_eq(csv::parse("ab,c\"d"), err(1, 5, "`\"` inside an unquoted field; quote the whole field and write the quote as `\"\"`"));
+}
+
+#[test]
+fn columns_count_characters_not_bytes() {
+  let r = csv::parse("é中,x\"");
+  assert_eq(r.err().map(|e| e.col), Some(5));
+}
+
+#[test]
+fn line_counts_cross_quoted_line_ends() {
+  let r = csv::parse("\"a\r\nb\nc\rd\",e\nf\"");
+  assert_eq(r.err().map(|e| e.line), Some(5));
+}
+
+#[test]
+fn table_errors() {
+  let e = |text: Str| csv::parse_table(text).err().map(|e| csv::err_to_str(e)).unwrap_or("ok");
+  assert_eq(e(""), "1:1: no header row; the first record names the columns");
+  assert_eq(e("a,b,a\n1,2,3"), "1:5: column `a` is named twice in the header; rename one");
+  assert_eq(e("a,b\n1,2\n1,2,3"), "3:5: record has 3 fields; the header has 2");
+  assert_eq(e("a,b\n1,2\n\n\"x\ny\""), "4:1: record has 1 fields; the header has 2");
+  assert_eq(e("a,b\n1,\"2"), "2:3: quoted field is never closed; end it with `\"`");
+}
+
+#[test]
+fn table_header_only() -> Result<(), csv::CsvErr> {
+  let t = csv::parse_table("name,qty\r\n")?;
+  assert_eq(t.header, ["name", "qty"]);
+  assert_eq(t.rows.len(), 0);
+  Ok(())
+}
+
+// Writing.
+
+#[test]
+fn field_quotes_only_when_needed() {
+  assert_eq(csv::field("plain"), "plain");
+  assert_eq(csv::field(" sp "), " sp ");
+  assert_eq(csv::field("a,b"), "\"a,b\"");
+  assert_eq(csv::field("say \"hi\""), "\"say \"\"hi\"\"\"");
+  assert_eq(csv::field("two\nlines"), "\"two\nlines\"");
+  assert_eq(csv::field("cr\r"), "\"cr\r\"");
+  assert_eq(csv::field(""), "");
+}
+
+#[test]
+fn write_uses_crlf_and_keeps_empty_records() {
+  assert_eq(csv::write([["a", "b"], ["c,d", ""]]), "a,b\r\n\"c,d\",\r\n");
+  assert_eq(csv::write([[""], ["x"]]), "\"\"\r\nx\r\n");
+  assert_eq(csv::write([]), "");
+}
+
+#[test]
+fn write_table_in_header_order() -> Result<(), csv::CsvErr> {
+  let t = csv::parse_table("b,a\n1,2\n\"x,y\",\n")?;
+  assert_eq(csv::write_table(t), "b,a\r\n1,2\r\n\"x,y\",\r\n");
+  Ok(())
+}
+
+// Properties. Generated strings hold no control characters, so `~` stands for LF and `^` for CR.
+
+struct Row { a: Str, b: Str, c: Str }
+
+fn unescape(s: Str) -> Str { s.replace("~", "\n").replace("^", "\r") }
+
+fn to_lists(rows: List<Row>) -> List<List<Str>> {
+  rows.map(|r| [unescape(r.a), unescape(r.b), unescape(r.c)])
+}
+
+#[test]
+fn write_then_parse_is_identity(rows: List<Row>) {
+  let lists = to_lists(rows);
+  assert_eq(csv::parse(csv::write(lists)), Ok(lists));
+}
+
+#[test]
+fn ragged_rows_round_trip(rows: List<List<Str>>) {
+  // A record with no fields is written as one empty field.
+  let lists = rows.map(|r| if r.len() == 0 { [""] } else { r.map(unescape) });
+  assert_eq(csv::parse(csv::write(rows.map(|r| r.map(unescape)))), Ok(lists));
+}
+
+#[test]
+fn one_field_round_trips(s: Str) {
+  let f = unescape(s);
+  assert_eq(csv::parse(csv::write([[f]])), Ok([[f]]));
+}
+
+#[test]
+fn lf_and_crlf_parse_alike(rows: List<Row>) {
+  // Unquoted rows: no `,` `"` or line end in a field, and no record of one empty field.
+  let clean = rows.map(|r| [r.a, r.b, r.c].map(|f| f.replace(",", "").replace("\"", "")));
+  let crlf = clean.map(|r| r.join(",")).join("\r\n");
+  let lf = clean.map(|r| r.join(",")).join("\n");
+  assert_eq(csv::parse(crlf), csv::parse(lf));
+  assert_eq(csv::parse(lf), Ok(clean));
+}
+
+#[test]
+fn table_round_trips(header: Row, rows: List<Row>) -> Result<(), csv::CsvErr> {
+  let h = [unescape(header.a), unescape(header.b), unescape(header.c)];
+  assume(h[0] != h[1] && h[1] != h[2] && h[0] != h[2]);
+  let text = csv::write([h]) + csv::write(to_lists(rows));
+  let t = csv::parse_table(text)?;
+  assert_eq(t.header, h);
+  assert_eq(t.rows.len(), rows.len());
+  assert_eq(csv::write_table(t), text);
+  Ok(())
+}
+
+#[test]
+fn parse_never_stops_the_run(s: Str) {
+  // Any text either parses or gives an error inside it.
+  let text = unescape(s);
+  match csv::parse(text) {
+    Ok(_) => {}
+    Err(e) => assert(e.line >= 1 && e.col >= 1 && e.line <= text.len() + 1, "error position in range"),
+  }
+}

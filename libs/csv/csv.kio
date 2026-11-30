@@ -1,0 +1,178 @@
+// csv: RFC 4180 parse and write. Pure: no capability parameters.
+
+// A parse error: 1-based line and column (in characters) of the offending text.
+pub struct CsvErr { line: Int, col: Int, msg: Str }
+
+// One record and the line it starts on.
+pub struct Record { line: Int, fields: List<Str> }
+
+// A header row and the rows under it, each keyed by the header's names.
+pub struct Table { header: List<Str>, rows: List<Map<Str, Str>> }
+
+struct Scanned { line: Int, start: Int, fields: List<Str>, starts: List<Int> }
+
+pub fn err_to_str(e: CsvErr) -> Str {
+  e.line.to_str() + ":" + e.col.to_str() + ": " + e.msg
+}
+
+// The line and column of byte offset `at`; CRLF, LF and a lone CR each end a line.
+fn err_at(text: Str, at: Int, msg: Str) -> CsvErr {
+  let b = text.to_bytes();
+  let mut line = 1;
+  let mut start = 0;
+  let mut i = 0;
+  while i < at {
+    if b[i] == 10 || (b[i] == 13 && !(i + 1 < b.len() && b[i + 1] == 10)) {
+      line += 1;
+      start = i + 1;
+    }
+    i += 1;
+  }
+  CsvErr { line: line, col: text.slice(start, at).chars().len() + 1, msg: msg }
+}
+
+fn is_end(c: Int) -> Bool { c == 44 || c == 10 || c == 13 }
+
+fn scan(text: Str) -> Result<List<Scanned>, CsvErr> {
+  let b = text.to_bytes();
+  let n = b.len();
+  let mut out: List<Scanned> = [];
+  let mut i = 0;
+  let mut line = 1;
+  while i < n {
+    if b[i] == 10 || b[i] == 13 {
+      // A blank line is no record.
+      if b[i] == 13 && i + 1 < n && b[i + 1] == 10 { i += 1; }
+      i += 1;
+      line += 1;
+      continue;
+    }
+    let rec_line = line;
+    let rec_start = i;
+    let mut fields: List<Str> = [];
+    let mut starts: List<Int> = [];
+    loop {
+      starts.push(i);
+      if i < n && b[i] == 34 {
+        let open = i;
+        i += 1;
+        let mut seg = i;
+        let mut value = "";
+        loop {
+          if i == n {
+            return Err(err_at(text, open, "quoted field is never closed; end it with `\"`"));
+          }
+          let c = b[i];
+          if c == 34 {
+            if i + 1 < n && b[i + 1] == 34 {
+              value += text.slice(seg, i + 1);
+              i += 2;
+              seg = i;
+            } else {
+              value += text.slice(seg, i);
+              i += 1;
+              break;
+            }
+          } else {
+            if c == 10 || (c == 13 && !(i + 1 < n && b[i + 1] == 10)) { line += 1; }
+            i += 1;
+          }
+        }
+        if i < n && !is_end(b[i]) {
+          return Err(err_at(text, i, "expected `,` or a line end after the closing quote; a quote inside a quoted field is written `\"\"`"));
+        }
+        fields.push(value);
+      } else {
+        let start = i;
+        while i < n && !is_end(b[i]) {
+          if b[i] == 34 {
+            return Err(err_at(text, i, "`\"` inside an unquoted field; quote the whole field and write the quote as `\"\"`"));
+          }
+          i += 1;
+        }
+        fields.push(text.slice(start, i));
+      }
+      if i < n && b[i] == 44 {
+        i += 1;
+        continue;
+      }
+      // End of the record: a line end or the end of the text.
+      if i < n {
+        if b[i] == 13 && i + 1 < n && b[i + 1] == 10 { i += 1; }
+        i += 1;
+        line += 1;
+      }
+      break;
+    }
+    out.push(Scanned { line: rec_line, start: rec_start, fields: fields, starts: starts });
+  }
+  Ok(out)
+}
+
+// Every record with the line it starts on. Blank lines are skipped; a final line end is optional.
+pub fn records(text: Str) -> Result<List<Record>, CsvErr> {
+  Ok(scan(text)?.map(|s| Record { line: s.line, fields: s.fields }))
+}
+
+// Every record's fields. Records may have different lengths; `parse_table` checks them.
+pub fn parse(text: Str) -> Result<List<List<Str>>, CsvErr> {
+  Ok(scan(text)?.map(|s| s.fields))
+}
+
+// The first record is the header; every other record must have as many fields.
+pub fn parse_table(text: Str) -> Result<Table, CsvErr> {
+  let recs = scan(text)?;
+  if recs.len() == 0 {
+    return Err(CsvErr { line: 1, col: 1, msg: "no header row; the first record names the columns" });
+  }
+  let header = recs[0].fields;
+  let mut seen: HashMap<Str, Int> = HashMap::new();
+  for j in 0..header.len() {
+    if seen.get(header[j]).is_some() {
+      return Err(err_at(text, recs[0].starts[j], "column `" + header[j] + "` is named twice in the header; rename one"));
+    }
+    seen.insert(header[j], j);
+  }
+  let mut rows: List<Map<Str, Str>> = [];
+  for r in recs.slice(1, recs.len()) {
+    let k = r.fields.len();
+    if k != header.len() {
+      let at = if k > header.len() { r.starts[header.len()] } else { r.start };
+      return Err(err_at(text, at, "record has " + k.to_str() + " fields; the header has " + header.len().to_str()));
+    }
+    let mut m: Map<Str, Str> = Map::new();
+    for j in 0..k { m.insert(header[j], r.fields[j]); }
+    rows.push(m);
+  }
+  Ok(Table { header: header, rows: rows })
+}
+
+// One field as written: quoted when it holds `,`, `"`, CR or LF, with `"` doubled.
+pub fn field(s: Str) -> Str {
+  if s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r") {
+    "\"" + s.replace("\"", "\"\"") + "\""
+  } else {
+    s
+  }
+}
+
+// One record and its CRLF. A record of one empty field is written `""`, so it is not a blank line.
+pub fn write_row(fields: List<Str>) -> Str {
+  if fields.len() == 1 && fields[0] == "" { return "\"\"\r\n"; }
+  fields.map(field).join(",") + "\r\n"
+}
+
+// Records as RFC 4180 text, each ending in CRLF. A record with no fields cannot be written:
+// it is written as one empty field.
+pub fn write(rows: List<List<Str>>) -> Str {
+  rows.map(|r| if r.len() == 0 { write_row([""]) } else { write_row(r) }).join("")
+}
+
+// The header, then each row's values in the header's order; a missing key is an empty field.
+pub fn write_table(t: Table) -> Str {
+  let mut out = write_row(t.header);
+  for m in t.rows {
+    out += write_row(t.header.map(|h| m.get(h).unwrap_or("")));
+  }
+  out
+}

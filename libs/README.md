@@ -4,6 +4,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 
 | Library | What | Authority |
 |---|---|---|
+| [csv](csv) | RFC 4180 parse and write, header rows to `Map<Str, Str>` | none |
 
 ## Layout
 

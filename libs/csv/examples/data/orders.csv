@@ -1,0 +1,6 @@
+customer,item,cents
+"Smith, Jane",apple,120
+"Smith, Jane","pear ""conference""",95
+Lee,"gift box
+(wrapped)",1500
+Lee,apple,120

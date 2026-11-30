@@ -1,0 +1,40 @@
+// Total cents per customer from input/orders.csv, written to out/totals.csv.
+// kio run totals.kio --dir input=data:ro --dir out=/tmp/totals
+mod csv;
+
+enum Failed { Io(IoErr), Csv(Str), Bad(Str) }
+
+fn main(input: Dir, out: Dir) -> Result<Str, Failed> {
+  let bytes = input.read("orders.csv").map_err(|e| Failed::Io(e))?;
+  let Some(text) = bytes.try_to_str() else { return Err(Failed::Bad("orders.csv is not UTF-8")); };
+  let t = csv::parse_table(text).map_err(|e| Failed::Csv("orders.csv:" + csv::err_to_str(e)))?;
+  let mut totals: Map<Str, Int> = Map::new();
+  for row in t.rows {
+    let who = row.get("customer").unwrap_or("");
+    let Some(cents) = row.get("cents").unwrap_or("").parse_int() else {
+      return Err(Failed::Bad("orders.csv: cents is not a number for " + who));
+    };
+    totals.insert(who, totals.get(who).unwrap_or(0) + cents);
+  }
+  let mut rows: List<List<Str>> = [["customer", "cents"]];
+  for who in totals.keys() { rows.push([who, totals.get(who).unwrap_or(0).to_str()]); }
+  out.write("totals.csv", csv::write(rows).to_bytes()).map_err(|e| Failed::Io(e))?;
+  Ok(totals.len().to_str() + " customers from " + t.rows.len().to_str() + " orders")
+}
+
+#[test]
+fn totals_per_customer(input: Dir, out: Dir) -> Result<(), IoErr> {
+  input.write("orders.csv", "customer,cents\nb,1\n\"a,\"\"x\"\"\",2\nb,3\n".to_bytes())?;
+  let r = main(input, out);
+  assert(r.is_ok(), "main succeeds");
+  assert_eq(out.read("totals.csv")?.to_str(), "customer,cents\r\n\"a,\"\"x\"\"\",2\r\nb,4\r\n");
+  Ok(())
+}
+
+#[test]
+fn bad_csv_names_the_place(input: Dir, out: Dir) -> Result<(), IoErr> {
+  input.write("orders.csv", "customer,cents\nb,1,9\n".to_bytes())?;
+  let msg = match main(input, out) { Err(Failed::Csv(m)) => m, _ => "" };
+  assert_eq(msg, "orders.csv:2:5: record has 3 fields; the header has 2");
+  Ok(())
+}
