@@ -4,6 +4,8 @@ What a program, a grants file or a script must change for each release, newest f
 
 ## Unreleased
 
+- A literal HTTP method passed to a helper is now on the caller's report line (P7c), so `--http-methods` checks it before the run starts, as a direct `api.send("PATCH", ..)` already was: a program that relied on a per-request `Denied` for such a call is refused at start (kio-web's http test builds the method at run time to keep testing the per-request refusal) (#432).
+
 - `kio test`: a property is compiled once and each case decodes its inputs (LIB14): suites run several times faster, and each case's fuel in `--json`/`--verbose` grows by about 1.9k plus ~400 per non-scalar input. What fuel counts is unchanged (#411).
 
 None breaking.
