@@ -5,6 +5,9 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | Library | What | Authority |
 |---|---|---|
 | [csv](csv) | RFC 4180 parse and write, header rows to `Map<Str, Str>` | none |
+| [datetime](datetime) | civil dates, ISO 8601 with offsets, durations | none |
+| [retry](retry) | backoff, jitter, try limit, deadline | the `Clock` and `Rng` passed in |
+| [router](router) | routes, 404/405/400, query, JSON, middleware for `--listen` | the `Incoming`/`Response` passed to `request`/`send` |
 
 ## Layout
 
@@ -13,7 +16,7 @@ libs/<name>/
   <name>.kio        the library: one flat module, its API `pub`
   tests.kio         `mod <name>;` and #[test]s, run by `kio test tests.kio`
   README.md         the API, its authority, its rules and cost
-  authority.txt     the library's lines of `kio check --all`, committed
+  authority.txt     `kio check <name>.kio`: each `pub fn`'s line, committed
   examples/
     <prog>.kio      a program with `main` (and tests) that uses the library
     kio.deps        `<name>  ../<name>.kio  sha256:..`
@@ -41,14 +44,14 @@ and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test
 
 1. `kio test tests.kio`: every test passes.
 2. For each `examples/*.kio`: `kio check` (which also checks the `kio.deps` pin against the library) and `kio test`.
-3. The library's lines of `kio check --all` on its first example equal `authority.txt`, so a change to what a library may touch fails CI until `authority.txt` is updated in the same change.
+3. `kio check <name>.kio` (each `pub fn`'s report line, spaces squeezed) equals `authority.txt`, so a change to what a library may touch fails CI until `authority.txt` is updated in the same change.
 
 ```
 KIO=target/release/kio libs/check.sh          # every library
 KIO=target/release/kio libs/check.sh csv      # one
 ```
 
-A library is checked through an example because `kio check` needs a `main` ([FRICTION.md](FRICTION.md)). After editing `<name>.kio`: `kio deps pin` in each `examples/`, and regenerate `authority.txt` as the failure says.
+After editing `<name>.kio`: `kio deps pin` in each `examples/`, and regenerate `authority.txt` as the failure says.
 
 ## Writing one
 

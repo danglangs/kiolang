@@ -118,6 +118,14 @@ pub fn entry_report(p: &Program, entry: &str) -> String {
     print(&entry_authority(p, entry))
 }
 
+/// A library's report (LIB10): `authority`'s line for each `pub fn` of the root file, which has
+/// no `main`; private helpers and modules' functions are left out.
+pub fn library_report(p: &Program) -> String {
+    let mut a = authority(p);
+    a.funcs.retain(|k, _| !k.contains("::") && p.funcs[k].public);
+    print(&a)
+}
+
 fn print(a: &Authority) -> String {
     let width = a.funcs.keys().map(|n| n.len()).max().unwrap_or(0) + 1;
     lines(a.funcs.iter(), width).join("\n")

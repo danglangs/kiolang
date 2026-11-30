@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks every library in libs/ (see libs/README.md): its tests, each example's check and
-# tests, and its authority report against the committed authority.txt.
+# tests, and its own authority report against the committed authority.txt.
 # Usage: KIO=path/to/kio libs/check.sh [name..]
 set -u
 KIO=${KIO:-kio}
@@ -26,10 +26,9 @@ for name in $libs; do
     (cd "$name/examples" && "$KIO" check "$(basename "$ex")") || no "$name: kio check $ex"
     (cd "$name/examples" && "$KIO" test "$(basename "$ex")" $g) || no "$name: kio test $ex"
   done
-  # The library's own lines of the report (every function, `--all`), spaces squeezed.
-  first=$(echo "$examples" | head -n 1)
-  "$KIO" check "$first" --all | grep "^$name::" | tr -s ' ' > "$tmp/$name.txt"
+  # The library's own report (each `pub fn`), spaces squeezed.
+  "$KIO" check "$name/$name.kio" | tr -s ' ' > "$tmp/$name.txt"
   diff -u "$name/authority.txt" "$tmp/$name.txt" ||
-    no "$name: authority changed; review it, then: $KIO check $first --all | grep '^$name::' | tr -s ' ' > libs/$name/authority.txt"
+    no "$name: authority changed; review it, then: $KIO check libs/$name/$name.kio | tr -s ' ' > libs/$name/authority.txt"
 done
 exit $fail

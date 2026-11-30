@@ -36,11 +36,11 @@ router  path/to/libs/router/router.kio
 
 ## Authority
 
-Only the two adapters take a capability; everything else is pure. From the example's `kio check`:
+Only the two adapters take a capability; everything else is pure. From `kio check router.kio` (every `pub fn`; authority.txt):
 
 ```
-router::request : req body header_names header_values method target
-router::send    : res send
+request      : req body header_names header_values method target
+send         : res send
 ```
 
 A handler's line is its own: `show : jobs get`, `list : jobs scan`. Routes, middleware and dispatch add nothing to any line.

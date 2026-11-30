@@ -243,6 +243,16 @@ fn check(path: &str, all: bool) -> i32 {
         Ok(p) => p,
         Err(code) => return code,
     };
+    // A root with a `pub fn` and no `main` is a library: its report is every `pub fn`'s line (LIB10).
+    let items = lang::parse::parse_all(&prog.files[0].1, 0).items;
+    let fns = || {
+        items
+            .iter()
+            .filter_map(|i| if let lang::ast::Item::Fn(f) = i { Some(f) } else { None })
+    };
+    if !fns().any(|f| f.name == "main") && fns().any(|f| f.public && !f.test) {
+        return check_library(&prog);
+    }
     let p = match kio_host::check_program(&prog.files) {
         Ok(p) => p,
         Err(mut diags) => {
@@ -275,6 +285,25 @@ fn check(path: &str, all: bool) -> i32 {
     set_json(|o| o.deps = prog.deps.clone());
     if !json_out() && !prog.deps.is_empty() {
         println!();
+        (prog.deps.iter()).for_each(|d| println!("dep {} {} sha256:{}", d.name, d.path, d.sha256));
+    }
+    0
+}
+
+/// `kio check` on a library: the line of each `pub fn` of the root (`--all` changes nothing).
+fn check_library(prog: &Program) -> i32 {
+    let pairs: Vec<(&str, &str)> = prog.files.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
+    let p = match lang::check_files_for_tests(&pairs, &lang::CapTable::v0()) {
+        Ok(p) => p,
+        Err(diags) => return print_diags(prog, diags.into_iter().map(Diag::from).collect(), "check"),
+    };
+    let report = lang::library_report(&p);
+    set_json(|o| (o.report, o.deps) = (report.lines().map(String::from).collect(), prog.deps.clone()));
+    if !json_out() {
+        println!("{report}");
+        if !prog.deps.is_empty() {
+            println!();
+        }
         (prog.deps.iter()).for_each(|d| println!("dep {} {} sha256:{}", d.name, d.path, d.sha256));
     }
     0

@@ -4,6 +4,7 @@ The operator's and user's reference: every grant, limit and output of `kio run`.
 
 ```
 kio check <prog.kio> [--all]     the authority report of what main reaches (--all: every function), or errors with hints
+kio check <lib.kio>              a library (pub fns, no main): each pub fn's report line
 kio check <new.kio> --base <old.kio> [--detail]   grants new adds or drops; exit 3 if any added
 kio check <prog.kio> --grants <file> [flags]   bind the file's grants to main without running
 kio run <prog.kio> [--grants file] [grants] [limits] [--audit log] [--fuel-profile file] [--listen addr]
@@ -14,7 +15,7 @@ kio deps pin [<prog.kio>]        rewrite the hashes in kio.deps beside prog (def
 kio mcp                          the MCP server (README, "Use from an agent")
 ```
 
-`kio run` prints the authority report, then `main`'s value. The report shows `main` and each function it reaches that uses a capability, then under `reached only from tests:` those only a `#[test]` reaches, then a count of the rest ([language.md](language.md#authority-report)); `kio check --all` lists every function. The host holds a run to `main`'s line, the same in every form. An `Err` from `main` exits 1. Every parameter of `main` is a capability, and each needs its grant: the flag's `name` is the parameter's name.
+`kio run` prints the authority report, then `main`'s value. The report shows `main` and each function it reaches that uses a capability, then under `reached only from tests:` those only a `#[test]` reaches, then a count of the rest ([language.md](language.md#authority-report)); `kio check --all` lists every function. A file with a `pub fn` and no `main` is a library: `kio check lib.kio` prints the line of each `pub fn` in it (its private helpers' authority shows through the `pub fn`s that call them; `--json` puts the lines in `report`), exit 0; `kio run` still needs `main`. The host holds a run to `main`'s line, the same in every form. An `Err` from `main` exits 1. Every parameter of `main` is a capability, and each needs its grant: the flag's `name` is the parameter's name.
 
 ```
 $ kio run examples/fx/report.kio --dir input=examples/in --dir out=examples/tour/out

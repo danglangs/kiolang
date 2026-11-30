@@ -4,7 +4,7 @@ Civil dates and times over Unix milliseconds (proleptic Gregorian calendar, UTC)
 
 ## Authority
 
-None. Every function is pure (`kio check --all` on a program using it shows `datetime::* : none`). The library never reads the time: the current instant is `now.now_ms()` on a `Clock` the program's `main` takes, so `--clock now=fixed:..` replays a run exactly.
+None. Every function is pure (`kio check datetime.kio` shows `none` for every `pub fn`). The library never reads the time: the current instant is `now.now_ms()` on a `Clock` the program's `main` takes, so `--clock now=fixed:..` replays a run exactly.
 
 ## Use it
 

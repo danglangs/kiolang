@@ -57,15 +57,16 @@ Not done: `Retry-After`, a `Float` factor, a budget shared across calls (a `Kv` 
 
 ## Authority
 
-retry takes capabilities only as parameters and reaches nothing else: no `Http`, `Dir`, `Kv` or `Log`. What it can call, from the example's `kio check examples/fetch.kio`:
+retry takes capabilities only as parameters and reaches nothing else: no `Http`, `Dir`, `Kv` or `Log`. What it can call, from `kio check retry.kio` (authority.txt):
 
 ```
-retry::delay        : rng int
-retry::failed       : clock now_ms sleep_ms, rng int
-retry::remaining_ms : clock now_ms
-retry::sleep        : clock sleep_ms
-retry::start        : clock now_ms
-retry::timeout_ms   : clock now_ms
+delay            : rng int
+failed           : clock now_ms sleep_ms, rng int
+remaining_ms     : clock now_ms
+schedule         : rng int
+sleep            : clock sleep_ms
+start            : clock now_ms
+timeout_ms       : clock now_ms
 ```
 
 `backoff`, `check`, `policy`, `retryable_http`, `retryable_status` and `reason_str` use no capability. A program using retry needs `--clock` and `--rng` grants; a `sleep_ms` never outlasts the run's `--timeout`.
