@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// `kio run`'s flags.
-const USAGE: &str = "[--grants file] [--dir name=path[:ro]]... [--http name=host]... [--http-methods name=POST,PUT,..]... [--http-header name=Header:env:VAR|file:path]... [--kv name=path[:ro]|:memory:]... [--kv-mb mb] [--db name=path[:ro]|:memory:]... [--db-mb mb] [--rng name[=seed:N]]... [--clock name[=fixed:T]]... [--log name=path|-[:json]]... [--hmac name=env:VAR|file:path[:verify]]... [--secret name=env:VAR|file:path]... [--value name=TEXT]... [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb] [--audit log] [--fuel-profile file] [--listen addr] [--ws-origin origin]... [--host name]...";
+const USAGE: &str = "[--grants file] [--dir name=path[:ro]]... [--http name=host]... [--http-methods name=POST,PUT,..]... [--http-header name=Header:env:VAR|file:path]... [--kv name=path[:ro]|:memory:]... [--kv-mb mb] [--db name=path[:ro]|:memory:]... [--db-mb mb] [--rng name[=seed:N]]... [--clock name[=fixed:T]]... [--log name=path|-[:json]]... [--hmac name=[hex:|base64:]env:VAR|file:path[:verify]]... [--secret name=env:VAR|file:path]... [--value name=TEXT]... [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb] [--audit log] [--fuel-profile file] [--listen addr] [--ws-origin origin]... [--host name]...";
 
 fn main() {
     // The host checks and lowers programs natively, and compiled code runs on this thread's stack
@@ -558,17 +558,23 @@ fn grants_flags(text: &str, path: &str, rest: &[String]) -> Result<Vec<String>, 
 static GRANTS_LINES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 /// `msg`, an error about `path`; when `path` does not exist and a grants-file line names it,
-/// instead the line and the path tried.
+/// instead the line and the path tried. A secret's line (`--hmac`, `--secret`, `--http-header`)
+/// is not shown: a key pasted where its path goes would be.
 fn grants_path(path: &str, msg: String) -> String {
     let missing = std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     let lines = GRANTS_LINES.lock().unwrap_or_else(PoisonError::into_inner);
     let Some((at, line)) = lines.iter().find(|(_, l)| missing && l.contains(path)) else {
         return msg;
     };
+    let hint = "hint: a grants file's paths are relative to the working directory, not to the file: run kio where they resolve, or fix the path";
+    if ["--hmac ", "--secret ", "--http-header "]
+        .iter()
+        .any(|f| line.starts_with(f))
+    {
+        return format!("{at}: nothing at the `file:` path given\n  {hint}");
+    }
     let tried = std::env::current_dir().map_or(path.into(), |d| d.join(path).display().to_string());
-    format!(
-        "{at}: `{line}`: nothing at {tried}\n  hint: a grants file's paths are relative to the working directory, not to the file: run kio where they resolve, or fix the path"
-    )
+    format!("{at}: `{line}`: nothing at {tried}\n  {hint}")
 }
 
 /// Why the grants file `path` is refused, if it is: the program could change it, and so its own
@@ -636,9 +642,11 @@ fn http_header(
 
 /// Grant one `--hmac name=env:VAR` or `name=file:PATH`, either ending in `:verify` to refuse
 /// `sign`: the key is read now, once, with `--http-header`'s rules (`secret`). Errors never hold
-/// the key.
+/// the key. `hex:` or `base64:` before the source (H56) decodes its text into the key's bytes:
+/// hex digits, two a byte; standard base64 with its padding or base64url without (a JWK `k`).
+/// Whitespace around the text is dropped first.
 fn hmac(spec: &str, dirs: &[Granted], files: &[(String, &str)], dry: bool) -> Result<(String, HmacKey), String> {
-    let usage = "expected name=env:VAR or name=file:PATH, with `:verify` at the end to refuse sign";
+    let usage = "expected name=env:VAR or name=file:PATH, with `:verify` at the end to refuse sign (`hex:` or `base64:` before the source decodes the key)";
     let Some((name, source)) = spec.split_once('=').filter(|(n, _)| !n.is_empty()) else {
         return Err(usage.into());
     };
@@ -646,8 +654,32 @@ fn hmac(spec: &str, dirs: &[Granted], files: &[(String, &str)], dry: bool) -> Re
         Some(s) => (s, true),
         None => (source, false),
     };
+    let (encoding, source) = match source.split_once(':') {
+        Some((e @ ("hex" | "base64"), s)) => (Some(e), s),
+        _ => (None, source),
+    };
     let value = secret(source, usage, "the key", dirs, files, dry)?;
-    Ok((name.into(), HmacKey::new(value, verify_only)?))
+    // A file is read only to just past the cap, so longer text would decode cut short: refuse it,
+    // from `env:` too, so both sources take the same keys.
+    if let Some(e) = encoding.filter(|_| value.len() as u64 > SECRET_MAX) {
+        return Err(format!(
+            "{source} is over {SECRET_MAX} bytes of {e}\n  hint: use a shorter key: at most 4096 bytes as hex, 6144 as base64"
+        ));
+    }
+    let key = match encoding {
+        Some(_) if dry => value.into_bytes(),
+        Some("hex") => lang::digest::from_hex(value.trim().as_bytes()).ok_or_else(|| {
+            format!("{source} is not hex\n  hint: write the key as hex digits, two a byte, or drop `hex:` to use the text as the key")
+        })?,
+        Some(_) => {
+            let text = value.trim().as_bytes();
+            lang::conv::from_base64(text, false).or_else(|| lang::conv::from_base64(text, true)).ok_or_else(|| {
+                format!("{source} is not base64\n  hint: write the key as standard base64 with its `=` padding or as base64url without it (a JWK's `k`), or drop `base64:` to use the text as the key")
+            })?
+        }
+        None => value.into_bytes(),
+    };
+    Ok((name.into(), HmacKey::new(key, verify_only)?))
 }
 
 /// Grant one `--secret name=env:VAR` or `name=file:PATH` (H33): the value is read now, once,
@@ -3218,6 +3250,13 @@ fn test_profile_refusal(path: &str, tests: &Tests, given: &[String]) -> Option<S
             "--log" if kio_host::log_split(value).0 != "-" => logs.push((label, kio_host::log_split(value).0)),
             "--hmac" | "--secret" => {
                 let source = value.strip_suffix(":verify").unwrap_or(value);
+                let source = match f.as_str() {
+                    "--hmac" => ["hex:", "base64:"]
+                        .iter()
+                        .find_map(|e| source.strip_prefix(e))
+                        .unwrap_or(source),
+                    _ => source,
+                };
                 if let Some(p) = source.strip_prefix("file:") {
                     ours.push((label, p.to_string()));
                 }

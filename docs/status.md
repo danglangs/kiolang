@@ -193,6 +193,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | LIB28 | `jwt` (HS256 through a passed `Hmac`: sign, issue, verify `alg`/`crit`/`exp`/`nbf`/`iat` with a leeway, `iss`/`aud`; 14 tests, 16 mutants killed), authority the passed `Hmac`/`Clock`, a checker runs on `:verify`; 3 frictions (113-115; med: `--hmac` refuses a binary key, so RFC 7515's own key cannot be granted) |
 | LIB29 | `config` (TOML 1.0 to `Json`: all 553 toml-test 1.0 cases, errors at line and column, `format` back with `parse(format(j)) == j`, lookups naming the key; 8 tests, 15 mutants killed), authority none; ~1,200 fuel a byte; 2 frictions (117-118; med: a container taken out of an enum payload or struct field is copied when changed, so nested `Json` built key by key is quadratic) |
 | LIB30 | `diff` (Myers lines and words, unified output equal to `diff -u`, strict `apply`, edit cap 1..4,000; 9 tests incl. `apply(unified(a, b), a) == b` and edits = n + m - 2 LCS, 14 mutants killed), authority none; 1,000 lines with 10 changes 6.2 M fuel; 1 friction (116) |
+| H56 | binary `Hmac` keys: `hex:` or `base64:` before `env:`/`file:` (standard padded or base64url, a JWK `k` as given); RFC 7515 A.1's key signs and verifies through `kio run` and libs/jwt; refusals name the source only; existing forms unchanged (FRICTION 113) |
 
 ## Next
 

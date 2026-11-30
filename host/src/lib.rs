@@ -2754,14 +2754,25 @@ pub struct Sources {
 /// shows the key.
 #[derive(Clone, Debug)]
 pub struct HmacKey {
-    key: Secret,
+    key: KeyBytes,
     verify_only: bool,
+}
+
+/// An `HmacKey`'s bytes, which need not be UTF-8 (`--hmac k=hex:..`); shown as `Secret` is.
+#[derive(Clone)]
+struct KeyBytes(Arc<[u8]>);
+
+impl std::fmt::Debug for KeyBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
 }
 
 impl HmacKey {
     /// A key of `value`'s bytes as given. Refused: empty, or over 8 KB (a file is read only that
     /// far, so a longer key would be cut short). `kio run` also refuses one of only whitespace.
-    pub fn new(value: String, verify_only: bool) -> std::result::Result<Self, String> {
+    pub fn new(value: impl Into<Vec<u8>>, verify_only: bool) -> std::result::Result<Self, String> {
+        let value: Vec<u8> = value.into();
         if value.is_empty() {
             return Err("the key is empty\n  hint: set it to the key".into());
         }
@@ -2769,7 +2780,7 @@ impl HmacKey {
             return Err(format!("the key is over {HEADER_MAX} bytes\n  hint: use a shorter key"));
         }
         Ok(HmacKey {
-            key: Secret(value.into()),
+            key: KeyBytes(value.into()),
             verify_only,
         })
     }
@@ -2962,7 +2973,7 @@ impl kio::caps::hmac::HostHmac for State {
                 }
                 s.spend_io(msg.len())?;
                 let k = s.table.get(&Resource::<HmacKey>::new_borrow(h.rep()))?;
-                Ok(Ok(hmac_sha256(k.key.0.as_bytes(), &msg).to_vec()))
+                Ok(Ok(hmac_sha256(&k.key.0, &msg).to_vec()))
             },
             outcome,
         )
@@ -2978,7 +2989,7 @@ impl kio::caps::hmac::HostHmac for State {
                 s.audit_extra = format!(r#","len":{}"#, msg.len());
                 s.spend_io(msg.len() + mac.len())?;
                 let k = s.table.get(&Resource::<HmacKey>::new_borrow(h.rep()))?;
-                Ok(lang::digest::ct_eq(&hmac_sha256(k.key.0.as_bytes(), &msg), &mac))
+                Ok(lang::digest::ct_eq(&hmac_sha256(&k.key.0, &msg), &mac))
             },
             |v| v.to_string(),
         )
@@ -3746,7 +3757,7 @@ mod tests {
 
     #[test]
     fn an_hmac_key_never_shows() {
-        let k = HmacKey::new("whsec_never_shown".into(), true).unwrap();
+        let k = HmacKey::new("whsec_never_shown", true).unwrap();
         assert_eq!(format!("{k:?}"), "HmacKey { key: <redacted>, verify_only: true }");
         assert!(HmacKey::new(String::new(), false).is_err());
         assert!(HmacKey::new("k".repeat(HEADER_MAX + 1), false).is_err());

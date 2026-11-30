@@ -146,7 +146,7 @@ fn world(params: &[(String, String)]) -> World {
             "Hmac" => w
                 .sources
                 .hmacs
-                .push((name.clone(), kio_host::HmacKey::new("key".into(), false).unwrap())),
+                .push((name.clone(), kio_host::HmacKey::new("key", false).unwrap())),
             "Secret" => w
                 .sources
                 .secrets

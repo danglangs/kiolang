@@ -566,3 +566,188 @@ fn bad_keys_are_refused_at_start_and_never_shown() {
         assert_clean("an error", &err);
     }
 }
+
+/// RFC 7515 appendix A.1: the JWK `k` (64 bytes, not UTF-8), the JWS signing input and its MAC.
+const RFC_K: &str = "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow";
+const RFC_K_STD: &str = "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ+EstJQLr/T+1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow==";
+const RFC_K_HEX: &str = "0323354b2b0fa5bc837e0665777ba68f5ab328e6f054c928a90f84b2d2502ebfd3fb5a92d20647ef968ab4c377623d223d2e2172052e4f08c0cd9af567d080a3";
+const RFC_INPUT: &str = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ";
+/// `dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk`, the RFC's signature, as hex.
+const RFC_MAC: &str = "7418dfb49799e0254ffa607dd8adbbba16d4254d69d6bff05b58055853848d79";
+
+/// No form of the RFC key in `text`.
+fn assert_no_rfc_key(what: &str, text: &str) {
+    for k in [&RFC_K[..12], &RFC_K_STD[..12], &RFC_K_HEX[..12]] {
+        assert!(!text.contains(k), "{what} holds the key:\n{text}");
+    }
+}
+
+#[test]
+fn hex_and_base64_keys_sign_rfc_7515_a1() {
+    assert_eq!(
+        hex(&reference(
+            &lang::digest::from_hex(RFC_K_HEX.as_bytes()).unwrap(),
+            RFC_INPUT.as_bytes()
+        )),
+        RFC_MAC
+    );
+    let t = tempfile::tempdir().unwrap();
+    let prog = write(
+        t.path(),
+        "rfc.kio",
+        &format!(
+            r#"{UNHEX}
+fn main(k: Hmac) -> Str {{
+  let msg = "{RFC_INPUT}".to_bytes();
+  let signed = match k.sign(msg) {{ Ok(m) => m.to_hex(), Err(HmacErr::Denied) => "denied" }};
+  signed + " " + k.verify(msg, unhex("{RFC_MAC}")).to_str()
+}}"#
+        ),
+    );
+    let hex_file = write(t.path(), "rfc.hex", &format!("{}\n", RFC_K_HEX.to_uppercase()));
+    let std_file = write(t.path(), "rfc.b64", &format!("{RFC_K_STD}\n"));
+    let audit = t.path().join("audit.log");
+    let want = format!("{RFC_MAC} true");
+    for spec in [
+        "k=base64:env:RFC_K".to_string(),
+        "k=hex:env:RFC_K_HEX".to_string(),
+        format!("k=hex:file:{hex_file}"),
+        format!("k=base64:file:{std_file}"),
+    ] {
+        let out = kio(
+            &["run", &prog, "--hmac", &spec, "--audit", audit.to_str().unwrap()],
+            &[("RFC_K", &format!(" {RFC_K}\n")), ("RFC_K_HEX", RFC_K_HEX)],
+        );
+        let (stdout, stderr) = (
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        );
+        assert_eq!(stdout.trim(), want, "{spec}: {stderr}");
+        assert_no_rfc_key("stderr", &stderr);
+        assert_no_rfc_key("the audit log", &std::fs::read_to_string(&audit).unwrap());
+    }
+    // `:verify` still goes last; the text form is unchanged (the base64 text is the key).
+    let verifier = write(
+        t.path(),
+        "verify.kio",
+        &format!(
+            r#"{UNHEX}
+fn main(k: Hmac) -> Bool {{ k.verify("{RFC_INPUT}".to_bytes(), unhex("{RFC_MAC}")) }}"#
+        ),
+    );
+    let out = kio(
+        &["run", &verifier, "--hmac", &format!("k=base64:file:{std_file}:verify")],
+        &[],
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "true");
+    let out = kio(&["run", &verifier, "--hmac", &format!("k=file:{std_file}")], &[]);
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "false");
+    // `kio check --grants` reads no key, so an encoded one is not decoded there.
+    let grants = write(t.path(), "g.grants", "--hmac k=hex:env:RFC_UNSET\n");
+    let out = kio(&["check", &prog, "--grants", &grants], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn badly_encoded_keys_are_refused_and_never_shown() {
+    let t = tempfile::tempdir().unwrap();
+    let prog = write(t.path(), "sign.kio", SIGNER);
+    let odd = write(t.path(), "odd", &RFC_K_HEX[1..]);
+    let padded_url = write(t.path(), "url", &format!("{RFC_K}=="));
+    let hex_hint =
+        "is not hex\n  hint: write the key as hex digits, two a byte, or drop `hex:` to use the text as the key";
+    let b64_hint = "is not base64\n  hint: write the key as standard base64 with its `=` padding or as base64url without it (a JWK's `k`), or drop `base64:` to use the text as the key";
+    let cases: Vec<(String, String)> = vec![
+        (format!("k=hex:file:{odd}"), format!("--hmac k: file:{odd} {hex_hint}")),
+        ("k=hex:env:RFC_K".into(), format!("--hmac k: env:RFC_K {hex_hint}")),
+        (
+            format!("k=base64:file:{padded_url}"),
+            format!("--hmac k: file:{padded_url} {b64_hint}"),
+        ),
+        (
+            "k=base64:env:RFC_K_HEX_SPACED".into(),
+            format!("--hmac k: env:RFC_K_HEX_SPACED {b64_hint}"),
+        ),
+        (
+            "k=hex:env:BLANK".into(),
+            "--hmac k: env:BLANK is empty or only whitespace\n  hint: set it to the key".into(),
+        ),
+        ("k=hex:".into(), "--hmac k: expected name=env:VAR".into()),
+        (
+            "k=base64:hex:env:RFC_K".into(),
+            "--hmac k: expected name=env:VAR".into(),
+        ),
+        (format!("k=hex:{RFC_K_HEX}"), "--hmac k: expected name=env:VAR".into()),
+    ];
+    let spaced = format!("{} {}", &RFC_K_HEX[..64], &RFC_K_HEX[64..]);
+    for (spec, want) in cases {
+        let out = kio(
+            &["run", &prog, "--hmac", &spec],
+            &[("RFC_K", RFC_K), ("RFC_K_HEX_SPACED", &spaced), ("BLANK", " ")],
+        );
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{spec}: {err}");
+        assert!(err.contains(&want), "{spec}: {err}");
+        assert_no_rfc_key("an error", &err);
+    }
+}
+
+#[test]
+fn encoded_keys_past_the_read_cap_are_refused_not_cut() {
+    let t = tempfile::tempdir().unwrap();
+    let prog = write(t.path(), "sign.kio", SIGNER);
+    let key = |n: usize| -> Vec<u8> { (0..n).map(|i| (i % 256) as u8).collect() };
+    let k4096 = hex(&key(4096));
+    let ok = write(t.path(), "k4096.hex", &format!("{k4096}\n"));
+    let out = kio(&["run", &prog, "--hmac", &format!("k=hex:file:{ok}")], &[]);
+    let from_file = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(from_file.trim(), hex(&reference(&key(4096), b"hello")));
+    let out = kio(&["run", &prog, "--hmac", "k=hex:env:BIG"], &[("BIG", &k4096)]);
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), from_file);
+    // 4098 bytes is 8196 hex digits: a file is read to 8194, which would decode to 4097 bytes.
+    let k4098 = hex(&key(4098));
+    let long = write(t.path(), "k4098.hex", &format!("{k4098}\n"));
+    let b64 = write(t.path(), "long.b64", &"A".repeat(8200));
+    let hint = "\n  hint: use a shorter key: at most 4096 bytes as hex, 6144 as base64";
+    for (spec, env, want) in [
+        (
+            format!("k=hex:file:{long}"),
+            "",
+            format!("--hmac k: file:{long} is over 8192 bytes of hex{hint}"),
+        ),
+        (
+            "k=hex:env:BIG".into(),
+            k4098.as_str(),
+            format!("--hmac k: env:BIG is over 8192 bytes of hex{hint}"),
+        ),
+        (
+            format!("k=base64:file:{b64}"),
+            "",
+            format!("--hmac k: file:{b64} is over 8192 bytes of base64{hint}"),
+        ),
+    ] {
+        let out = kio(&["run", &prog, "--hmac", &spec], &[("BIG", env)]);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{spec}: {err}");
+        assert!(err.contains(&want), "{spec}: {err}");
+        assert!(!err.contains(&k4098[..16]) && !err.contains("AAAAAAAA"), "{err}");
+    }
+}
+
+#[test]
+fn a_grants_file_never_echoes_a_key_pasted_as_the_path() {
+    let t = tempfile::tempdir().unwrap();
+    let prog = write(t.path(), "sign.kio", SIGNER);
+    for line in [
+        format!("--hmac k=hex:file:{RFC_K_HEX}"),
+        format!("--hmac k=file:{RFC_K}"),
+    ] {
+        let g = write(t.path(), "g.grants", &format!("{line}\n"));
+        let out = kio(&["run", &prog, "--grants", &g], &[]);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{err}");
+        let want = format!("--hmac k: {g}:1: nothing at the `file:` path given\n  hint:");
+        assert!(err.contains(&want), "{err}");
+        assert_no_rfc_key("an error", &err);
+    }
+}

@@ -333,13 +333,10 @@ fn a_missing_path_names_its_line_and_the_path_tried() {
     let g = write(t.path(), "s.grants", "--secret s=file:key.txt\n");
     let (code, err) = run(&["run", &app, "--grants", &g]);
     assert_eq!(code, 2, "{err}");
-    let tried = cwd.join("key.txt");
+    // A secret's line is not shown: a key pasted where the path goes would be.
     assert_eq!(
         err,
-        format!(
-            "kio: --secret s: {g}:1: `--secret s=file:key.txt`: nothing at {}\n{hint}",
-            tried.display()
-        )
+        format!("kio: --secret s: {g}:1: nothing at the `file:` path given\n{hint}")
     );
     // A path given on the command line keeps its message.
     let (code, err) = run(&["run", &app, "--secret", "s=file:key.txt"]);

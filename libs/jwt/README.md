@@ -14,7 +14,7 @@ Only what you pass ([authority.txt](authority.txt)):
 | `verify_at` | `key verify` |
 | `rules`, `err_text` | none |
 
-A service that only checks tokens reaches no `sign`, so it runs with `--hmac key=env:KEY:verify` and cannot mint one; the host refuses a `:verify` grant to a program whose report shows `sign`, at startup. A program that both logs in and checks (as [examples/session.kio](examples/session.kio)) needs the signing grant.
+A service that only checks tokens reaches no `sign`, so it runs with `--hmac key=env:KEY:verify` and cannot mint one; the host refuses a `:verify` grant to a program whose report shows `sign`, at startup. A program that both logs in and checks (as [examples/session.kio](examples/session.kio)) needs the signing grant. A key that is bytes, such as a JWK's `k`, is granted encoded: `--hmac key=base64:file:key.txt` (or `hex:`); tests.kio checks RFC 7515 A.1's token under its key that way.
 
 ## Use it
 

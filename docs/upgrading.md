@@ -2,6 +2,13 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
+## Unreleased
+
+- `--hmac` takes a binary key encoded (H56): `hex:` or `base64:` before `env:VAR` or `file:PATH` (`--hmac jwt=base64:file:jwt.key`, a JWK's `k` as given). Every existing form reads its key as before; a key kept as text only because `--hmac` refused bytes (a hex string both sides agreed to use as the key) is still that text: switch both sides to the decoded bytes, or leave it. A script that matches the `--hmac` usage error: it gains a clause naming the forms.
+- A grants file's `--hmac`, `--secret` or `--http-header` line whose `file:` path does not exist is reported as "app.grants:3: nothing at the `file:` path given", no longer quoting the line and the path tried (a key pasted as the path was printed). `--dir` and fake-file lines keep their message.
+
+None breaking.
+
 ## 0.1.14
 
 - A literal HTTP method passed to a helper is now on the caller's report line (P7c), so `--http-methods` checks it before the run starts, as a direct `api.send("PATCH", ..)` already was: a program that relied on a per-request `Denied` for such a call is refused at start (kio-web's http test builds the method at run time to keep testing the per-request refusal) (#432).
