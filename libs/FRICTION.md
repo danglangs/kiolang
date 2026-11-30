@@ -1,5 +1,7 @@
 # Library frictions
 
+Fixed so far: rows 3, 5, 21, 39 (LIB11); library authority report rows (LIB10); re-pin and sleep docs (LIB12). Open rows are pinned as LIB9, LIB13, LIB14.
+
 One row per friction met writing a library from the public docs, kio 0.1.13. Severity: **high** blocks or forces a worse design; **med** costs time or misleads; **low** a papercut. Each becomes a pinned task or an open_questions row.
 
 | # | Library | Friction | Where it bit (minimal repro) | Suggested fix | Severity |
