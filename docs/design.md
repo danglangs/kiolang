@@ -78,7 +78,7 @@ kio run prog.kio --dir input=/srv/jobs/42/in --dir out=/srv/jobs/42/out
 | 8 | Compiled code continues. Steps 6 and 7 repeat per capability call. A runtime error calls the `trap` import with its site; the host turns it into the error's message and span. | sandbox |
 | 9 | `run` returns `main`'s value printed. The host prints the report to stderr (when `main` takes capabilities) and the value (nothing for `()` or `Ok(())`; `Err(e)` as `error: e` on stderr), sets the exit status and drops the handle table. | host |
 
-`kio check prog.kio` is step 1 only. The MCP tool `kio_check` is the same. Under `--listen`, steps 1 and 2 run once at startup; each request or WebSocket event runs steps 4 to 9 in a fresh instance.
+`kio check prog.kio` is step 1 only. The MCP tool `kio_check` is the same. Under `--listen`, steps 1 and 2 run once at startup; each request or WebSocket event runs steps 4 to 9 in a fresh instance. Every startup refusal that needs no open (H50: flags, the grants bound as in step 4, refused paths, under `--listen` the address bound) comes before the first `--fuel-profile`, `--kv`, `--db`, `--log` or `--audit` open, so such a run creates or changes no file. An open that fails is refused after the opens before it: their new files remain, and an existing store keeps what its open did (a `--kv` compaction, a `--db` switched to WAL; open_questions #417, #418). kio deletes no file at startup.
 
 ## The host
 

@@ -1227,26 +1227,27 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
     if !ws && !ws_origins.is_empty() {
         return fail("--ws-origin without a WebSocket server\n  hint: --ws-origin lets browser pages from that origin connect to a `main` that takes WsMessage and WsSend; drop it".into());
     }
-    if dry {
-        let mut named: Vec<(String, &str)> = Vec::new();
-        named.extend(dir_paths.iter().map(|(n, _)| (n.clone(), "Dir")));
-        named.extend(https.iter().map(|(n, _)| (n.clone(), "Http")));
-        named.extend(kv_specs.iter().map(|(n, _)| (n.clone(), "Kv")));
-        named.extend(db_specs.iter().map(|(n, _)| (n.clone(), "Db")));
-        named.extend(sources.rngs.iter().map(|(n, _)| (n.clone(), "Rng")));
-        named.extend(sources.clocks.iter().map(|(n, _)| (n.clone(), "Clock")));
-        named.extend(sources.logs.iter().map(|(n, _)| (n.clone(), "Log")));
-        named.extend(log_paths.iter().map(|(n, _)| (n.clone(), "Log")));
-        named.extend(sources.hmacs.iter().map(|(n, _)| (n.clone(), "Hmac")));
-        named.extend(sources.secrets.iter().map(|(n, _)| (n.clone(), "Secret")));
-        named.extend(sources.values.iter().map(|(n, _)| (n.clone(), "Value")));
-        // `--listen` grants these by type, to the parameters of that type.
-        let socket = ["Incoming", "Outgoing", "WsMessage", "WsSend"];
-        for (n, ty) in params.iter().filter(|_| listen.is_some()) {
-            if let Some(kind) = socket.iter().find(|k| *k == ty) {
-                named.push((n.clone(), kind));
-            }
+    // Every grant by name and kind, as the run binds them to `main`.
+    let mut named: Vec<(String, &str)> = Vec::new();
+    named.extend(dir_paths.iter().map(|(n, _)| (n.clone(), "Dir")));
+    named.extend(https.iter().map(|(n, _)| (n.clone(), "Http")));
+    named.extend(kv_specs.iter().map(|(n, _)| (n.clone(), "Kv")));
+    named.extend(db_specs.iter().map(|(n, _)| (n.clone(), "Db")));
+    named.extend(sources.rngs.iter().map(|(n, _)| (n.clone(), "Rng")));
+    named.extend(sources.clocks.iter().map(|(n, _)| (n.clone(), "Clock")));
+    named.extend(sources.logs.iter().map(|(n, _)| (n.clone(), "Log")));
+    named.extend(log_paths.iter().map(|(n, _)| (n.clone(), "Log")));
+    named.extend(sources.hmacs.iter().map(|(n, _)| (n.clone(), "Hmac")));
+    named.extend(sources.secrets.iter().map(|(n, _)| (n.clone(), "Secret")));
+    named.extend(sources.values.iter().map(|(n, _)| (n.clone(), "Value")));
+    // `--listen` grants these by type, to the parameters of that type.
+    let socket = ["Incoming", "Outgoing", "WsMessage", "WsSend"];
+    for (n, ty) in params.iter().filter(|_| listen.is_some()) {
+        if let Some(kind) = socket.iter().find(|k| *k == ty) {
+            named.push((n.clone(), kind));
         }
+    }
+    if dry {
         return match kio_host::bind_grants(checked, &named) {
             Ok(()) if json_out() => 0,
             Ok(()) => {
@@ -1328,7 +1329,33 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         }
         taken.push((flag, path));
     }
-    // Opened before the run, so a path that cannot be written stops it before it starts.
+    // A refused run writes nothing (H50): every refusal that needs no file opened comes before
+    // the first open.
+    if let Some(why) = store_refusal(&kv_specs, "--kv").or_else(|| store_refusal(&db_specs, "--db")) {
+        return refuse(why);
+    }
+    // Bound as the run binds them; a grant `main` does not take is refused before `--listen`
+    // binds, exit 1 as plain `kio run` (H21). A test's are bound by its run, to its parameters.
+    if test.is_none() {
+        if let Err(diags) = kio_host::bind_grants(checked, &named) {
+            return print_diags(prog, diags, "grant");
+        }
+    }
+    let mut server = None;
+    if let Some(addr) = listen {
+        let s = match Server::new(prog.files.clone(), limits) {
+            Err(e) => return internal(format!("{e:#}")),
+            Ok(Err(diags)) => return print_diags(prog, diags, "check"),
+            Ok(Ok(s)) => s,
+        };
+        match listen::bind(addr) {
+            Ok(l) => server = Some((s, l)),
+            Err(e) => return fail(e),
+        }
+    }
+    // Opened before the run, so a path that cannot be written stops it before it starts. Every
+    // refusal that needs no open came first; an open that fails can leave the files the opens
+    // before it created, which kio never deletes (open_questions #403).
     let mut profile_file = None;
     if let Some(path) = fuel_profile {
         match open_profile(path) {
@@ -1350,9 +1377,25 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
             Err(e) => return refuse(format!("--log {name}={path}: {e}")),
         }
     }
-    if let Some(addr) = listen {
-        let audit = audit.map(|path| (path, dir_paths));
-        return serve(prog, dirs, https, kvs, sources, addr, limits, ws_origins, hosts, audit);
+    let mut audit_file = None;
+    if let Some(path) = &audit {
+        match open_append(path) {
+            Ok(f) => audit_file = Some(f),
+            Err(e) => return refuse(format!("--audit {path}: {e}")),
+        }
+    }
+    if let Some((server, socket)) = server {
+        let audit = audit.zip(audit_file).map(|(path, f)| (path, f, dir_paths));
+        return serve(
+            prog,
+            server,
+            dirs,
+            https,
+            kvs,
+            sources,
+            (socket, ws_origins, hosts),
+            audit,
+        );
     }
     let kio = match &test {
         Some(t) => Kio::sharing(t.engine, limits),
@@ -1362,14 +1405,9 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         Ok(k) => k,
         Err(e) => return internal(format!("{e:#}")),
     };
-    if let Some(path) = audit {
-        match open_append(&path) {
-            Ok(f) => {
-                kio.audit(f, dir_paths);
-                set_json(|o| o.audit = Some(path.clone()));
-            }
-            Err(e) => return refuse(format!("--audit {path}: {e}")),
-        }
+    if let (Some(path), Some(f)) = (audit, audit_file) {
+        kio.audit(f, dir_paths);
+        set_json(|o| o.audit = Some(path.clone()));
     }
     kio.deps(prog.deps.clone());
     kio.grant_kvs(kvs);
@@ -2855,40 +2893,80 @@ impl Drop for TempDir {
 #[allow(clippy::too_many_arguments)]
 fn serve(
     prog: &Program,
+    mut server: Server,
     dirs: Vec<(String, cap_std::fs::Dir)>,
     https: Vec<(String, kio_host::Origin)>,
     kvs: kio_host::KvGrants,
     sources: Sources,
-    addr: std::net::SocketAddr,
-    limits: Limits,
-    ws_origins: Vec<String>,
-    hosts: Vec<String>,
-    audit: Option<(String, kio_host::DirPaths)>,
+    (listener, ws_origins, hosts): ((tokio::net::TcpSocket, std::net::SocketAddr), Vec<String>, Vec<String>),
+    audit: Option<(String, std::fs::File, kio_host::DirPaths)>,
 ) -> i32 {
-    let mut server = match Server::new(prog.files.clone(), limits) {
-        Err(e) => return internal(format!("{e:#}")),
-        Ok(Err(diags)) => return print_diags(prog, diags, "check"),
-        Ok(Ok(s)) => s,
-    };
     server.sources_read(&prog.paths, prog.deps.clone());
     server.grant_https(https);
     server.grant_kvs(kvs);
     server.grant_sources(sources);
-    // A grant `main` does not take is refused before binding, exit 1 as plain `kio run` (H21).
-    let names: Vec<String> = dirs.iter().map(|(n, _)| n.clone()).collect();
-    if let Err(diags) = server.check_grants(&names) {
-        return print_diags(prog, diags, "grant");
-    }
-    if let Some((path, dir_paths)) = audit {
-        let opened = open_append(&path).and_then(|f| server.audit(f, dir_paths));
-        if let Err(e) = opened {
+    if let Some((path, f, dir_paths)) = audit {
+        if let Err(e) = server.audit(f, dir_paths) {
             return refuse(format!("--audit {path}: {e}"));
         }
     }
-    match listen::serve(server, dirs, addr, ws_origins, hosts) {
+    // A failure from here (the runtime, `listen` on Linux, where two sockets can bind one port
+    // with `SO_REUSEADDR`) leaves the files opened, as a failed open does (open_questions #403).
+    match listen::serve(server, dirs, listener, ws_origins, hosts) {
         Ok(()) => 0,
         Err(e) => fail(e),
     }
+}
+
+/// `open_all`'s refusals for `flag`'s (`--kv`, `--db`) grants that need no file opened (H50),
+/// with its messages: a name granted twice, an in-memory database `:ro`, a `--db` symlink, a
+/// file granted twice.
+fn store_refusal(specs: &[(String, String)], flag: &str) -> Option<String> {
+    let what = if flag == "--kv" { "store" } else { "database" };
+    for (i, (name, spec)) in specs.iter().enumerate() {
+        let label = format!("{flag} {name}={spec}");
+        if specs[..i].iter().any(|(n, _)| n == name) {
+            return Some(format!(
+                "{label}: `{name}` is granted twice\n  hint: give each {what} one name"
+            ));
+        }
+        let (path, ro) = kio_host::kv::split_spec(spec);
+        if path == ":memory:" {
+            if !ro {
+                continue;
+            }
+            return Some(format!(
+                "{label}: an in-memory {what} is never read-only\n  hint: drop `:ro`; only this process can write it"
+            ));
+        }
+        // `Db::open` refuses a symlink before `open_all` compares files; `--kv` compares first.
+        if flag == "--db" && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Some(format!(
+                "{label}: {path} is a symbolic link\n  hint: grant the file it points to"
+            ));
+        }
+        let same = |s: &String| {
+            let p = kio_host::kv::split_spec(s).0;
+            p != ":memory:" && same_file(&link_target(p), &link_target(path))
+        };
+        if let Some((other, _)) = specs[..i].iter().find(|(_, s)| same(s)) {
+            return Some(format!(
+                "{label}: the same file as {flag} {other}\n  hint: grant one {what} once, or give each grant its own file"
+            ));
+        }
+    }
+    None
+}
+
+/// Where the symlinks at the end of `path` lead, followed even when nothing is there yet: a
+/// grant may name, through a link, the file another grant's open would create.
+fn link_target(path: &str) -> String {
+    let mut p = std::path::PathBuf::from(path);
+    for _ in 0..40 {
+        let Ok(next) = std::fs::read_link(&p) else { break };
+        p = p.parent().unwrap_or("".as_ref()).join(next);
+    }
+    p.display().to_string()
 }
 
 /// Whether `a` and `b` name one file: the same path once symlinks resolve, or the same device

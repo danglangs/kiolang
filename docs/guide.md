@@ -683,7 +683,7 @@ Measured once while writing libs/ (libs/FRICTION.md, datetime 28 and csv 10), no
 
 ## Audit log
 
-`--audit log.jsonl` records every host call: capability, method, argument, bytes and result (never a drawn random value or a log line). A call the report did not predict stops the run as a checker bug. The log is appended to, never truncated, and refused at startup if it is a `--kv` store's or `--db` database's file, or inside a granted `--dir`.
+`--audit log.jsonl` records every host call: capability, method, argument, bytes and result (never a drawn random value or a log line). A call the report did not predict stops the run as a checker bug. The log is appended to, never truncated, and refused at startup if it is a `--kv` store's or `--db` database's file, or inside a granted `--dir`. A run refused at startup for a flag, a grant that does not bind, a refused path or a check error opens none of `--audit`, `--log`, `--kv`, `--db` and `--fuel-profile`; one refused because an open fails (a missing directory, a store another kio holds) may leave the files the opens before it created, in the order `--fuel-profile`, `--kv`, `--db`, `--log`, `--audit`. kio never deletes them.
 
 ```
 $ grep denied /tmp/leak.jsonl

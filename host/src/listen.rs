@@ -121,10 +121,11 @@ struct Ctx {
 /// Serve until Ctrl-C. `dirs` are opened once; each request gets clones. A WebSocket upgrade
 /// from a browser page is accepted from the server's own host or one of `ws_origins`. On a
 /// loopback `addr`, or when `hosts` is given, a request's `Host` must be a local name or in `hosts`.
+/// `socket` is `bind`'s.
 pub fn serve(
     server: Server,
     dirs: Vec<(String, Dir)>,
-    addr: SocketAddr,
+    socket: (tokio::net::TcpSocket, SocketAddr),
     ws_origins: Vec<String>,
     hosts: Vec<String>,
 ) -> Result<(), String> {
@@ -133,7 +134,22 @@ pub fn serve(
         hosts,
         ..Default::default()
     };
-    serve_with(server, dirs, addr, limits, |_| {})
+    serve_on(server, dirs, socket, limits, |_| {})
+}
+
+/// `addr` bound as tokio's `TcpListener::bind` binds it, not yet listening: `kio run` binds it
+/// before it opens any file (H50).
+pub fn bind(addr: SocketAddr) -> Result<(tokio::net::TcpSocket, SocketAddr), String> {
+    let socket = match addr {
+        SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4(),
+        SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6(),
+    };
+    let bound = socket.and_then(|s| {
+        s.set_reuseaddr(true)?;
+        s.bind(addr)?;
+        Ok(s)
+    });
+    bound.map(|s| (s, addr)).map_err(|e| format!("--listen {addr}: {e}"))
 }
 
 /// `serve` with explicit limits; `bound` is told the address once it is listening.
@@ -145,6 +161,16 @@ pub fn serve_with(
     limits: ListenLimits,
     bound: impl FnOnce(SocketAddr),
 ) -> Result<(), String> {
+    serve_on(server, dirs, bind(addr)?, limits, bound)
+}
+
+fn serve_on(
+    server: Server,
+    dirs: Vec<(String, Dir)>,
+    (socket, addr): (tokio::net::TcpSocket, SocketAddr),
+    limits: ListenLimits,
+    bound: impl FnOnce(SocketAddr),
+) -> Result<(), String> {
     // A full `send_all` per worker fits the HTTP pool: a live run never sees `busy` (#164).
     crate::size_http_pool(limits.workers);
     // Requests run compiled code on `Pool`'s threads (`with_permit`), which have `RUN_STACK`.
@@ -153,9 +179,8 @@ pub fn serve_with(
         .build()
         .map_err(|e| e.to_string())?;
     let result = rt.block_on(async {
-        let listener = tokio::net::TcpListener::bind(addr)
-            .await
-            .map_err(|e| format!("--listen {addr}: {e}"))?;
+        // tokio's `TcpListener::bind` backlog.
+        let listener = socket.listen(1024).map_err(|e| format!("--listen {addr}: {e}"))?;
         let local = listener.local_addr().map_err(|e| e.to_string())?;
         let scheme = if server.ws_params().is_some() { "ws" } else { "http" };
         eprintln!(
