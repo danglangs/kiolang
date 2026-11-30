@@ -1,0 +1,268 @@
+// kio test tests.kio
+mod encoding;
+
+fn bytes(xs: List<Int>) -> Bytes {
+  let mut b = "".to_bytes();
+  for x in xs { b.push(x); }
+  b
+}
+
+fn b(s: Str) -> Bytes { s.to_bytes() }
+
+// An index in 0..m from any generated Int (`abs` overflows on the smallest).
+fn idx(at: Int, m: Int) -> Int { let r = at % m; if r < 0 { r + m } else { r } }
+
+fn err_at<T>(r: Result<T, encoding::DecodeErr>) -> Int {
+  match r { Ok(_) => -1, Err(e) => e.at }
+}
+
+fn err_msg<T>(r: Result<T, encoding::DecodeErr>) -> Str {
+  match r { Ok(_) => "", Err(e) => encoding::err_text(e) }
+}
+
+fn u8err(xs: List<Int>) -> Option<encoding::Utf8Err> { encoding::check_utf8(bytes(xs)).err() }
+
+fn e(vu: Int, len: Int) -> Option<encoding::Utf8Err> { Some(encoding::Utf8Err { valid_up_to: vu, len: len }) }
+
+// ---- hex ----
+
+#[test]
+fn hex_vectors() {
+  // RFC 4648 section 10 (base16), written lowercase; either case is read.
+  assert_eq(encoding::hex(b("")), "");
+  assert_eq(encoding::hex(b("foobar")), "666f6f626172");
+  assert_eq(encoding::from_hex("666F6F626172"), Ok(b("foobar")));
+  assert_eq(encoding::from_hex("666f6F"), Ok(b("foo")));
+  assert_eq(encoding::from_hex(""), Ok(b("")));
+  assert_eq(encoding::hex(bytes([0, 15, 16, 255])), "000f10ff");
+}
+
+#[test]
+fn hex_errors() {
+  assert_eq(err_msg(encoding::from_hex("0g")), "`g` is not a hex digit (at byte 1)");
+  assert_eq(err_msg(encoding::from_hex("abc")), "an odd number of hex digits: the last one has no pair (at byte 2)");
+  assert_eq(err_msg(encoding::from_hex("00é0")), "`é` is not a hex digit (at byte 2)");
+  assert_eq(err_at(encoding::from_hex(" 00")), 0);
+  // A bad digit is reported before an odd length.
+  assert_eq(err_at(encoding::from_hex("00x")), 2);
+  assert_eq(err_at(encoding::from_hex("0x0")), 1);
+}
+
+// ---- base64url ----
+
+#[test]
+fn base64url_rfc4648_vectors() {
+  let plain = ["", "f", "fo", "foo", "foob", "fooba", "foobar"];
+  let padded = ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"];
+  let bare = ["", "Zg", "Zm8", "Zm9v", "Zm9vYg", "Zm9vYmE", "Zm9vYmFy"];
+  for i in 0..plain.len() {
+    assert_eq(encoding::base64url_padded(b(plain[i])), padded[i]);
+    assert_eq(encoding::base64url(b(plain[i])), bare[i]);
+    assert_eq(encoding::from_base64url(padded[i]), Ok(b(plain[i])));
+    assert_eq(encoding::from_base64url(bare[i]), Ok(b(plain[i])));
+  }
+  // The two characters base64url changes: 62 and 63.
+  assert_eq(encoding::base64url(bytes([251, 255])), "-_8");
+  assert_eq(encoding::base64url_padded(bytes([251, 255])), "-_8=");
+  assert_eq(encoding::from_base64url("-_8="), Ok(bytes([251, 255])));
+  assert_eq(bytes([251, 255]).to_base64(), "+/8=");
+}
+
+#[test]
+fn base64url_errors() {
+  assert_eq(err_msg(encoding::from_base64url("-_8+")),
+            "`+` is standard base64; base64url writes `+` as `-` and `/` as `_` (at byte 3)");
+  assert_eq(err_at(encoding::from_base64url("ab/c")), 2);
+  assert_eq(err_msg(encoding::from_base64url("Zm9v!")), "`!` is not a base64url character (at byte 4)");
+  assert_eq(err_at(encoding::from_base64url("Zm 9v")), 2);
+  assert_eq(err_msg(encoding::from_base64url("Zg=")), "padding must complete a 4-character group: 2 `=` here (at byte 2)");
+  assert_eq(err_at(encoding::from_base64url("Zg===")), 2);
+  assert_eq(err_msg(encoding::from_base64url("Zg==x")), "text after the padding (at byte 4)");
+  assert_eq(err_at(encoding::from_base64url("Z=g=")), 2);
+  assert_eq(err_msg(encoding::from_base64url("Zm9v=")), "padding where the last group is already complete (at byte 4)");
+  assert_eq(err_msg(encoding::from_base64url("Zm9vY")), "a lone last character encodes no byte (at byte 4)");
+  assert_eq(err_at(encoding::from_base64url("Zm9vY===")), 4);
+  // RFC 4648 section 3.5: bits after the last byte must be zero.
+  assert_eq(err_msg(encoding::from_base64url("Zh")), "non-zero bits after the last byte (at byte 1)");
+  assert_eq(err_at(encoding::from_base64url("Zh==")), 1);
+  assert_eq(err_at(encoding::from_base64url("ZI")), 1);
+  assert_eq(err_at(encoding::from_base64url("Zm9")), 2);
+  assert_eq(encoding::from_base64url("Zm8"), Ok(b("fo")));
+}
+
+// ---- percent-encoding ----
+
+#[test]
+fn segment_encoding() {
+  assert_eq(encoding::encode_segment("a b/c?d#e%f"), "a%20b%2Fc%3Fd%23e%25f");
+  // pchar: unreserved, sub-delims, `:` and `@` stay.
+  assert_eq(encoding::encode_segment("AZaz09-._~!$&'()*+,;=:@"), "AZaz09-._~!$&'()*+,;=:@");
+  assert_eq(encoding::encode_segment("é"), "%C3%A9");
+  assert_eq(encoding::encode_segment("[x]\"<>\\^`{|}"), "%5Bx%5D%22%3C%3E%5C%5E%60%7B%7C%7D");
+  assert_eq(encoding::encode_segment(""), "");
+}
+
+#[test]
+fn query_encoding() {
+  assert_eq(encoding::encode_query("a&b=c+d e#f%"), "a%26b%3Dc%2Bd%20e%23f%25");
+  assert_eq(encoding::encode_query("AZaz09-._~!$'()*,;:@/?"), "AZaz09-._~!$'()*,;:@/?");
+  assert_eq(encoding::encode_query("中"), "%E4%B8%AD");
+  assert_eq(encoding::query_string([encoding::Pair { key: "q", value: "a b&c" }, encoding::Pair { key: "n", value: "1+1=2" }]),
+            "q=a%20b%26c&n=1%2B1%3D2");
+  assert_eq(encoding::query_string([]), "");
+}
+
+#[test]
+fn decoding() {
+  assert_eq(encoding::decode("a%20b%2fc"), Ok("a b/c"));
+  assert_eq(encoding::decode("a+b"), Ok("a+b"));
+  assert_eq(encoding::decode("%E4%B8%AD"), Ok("中"));
+  assert_eq(err_msg(encoding::decode("100%")), "`%` must be followed by two hex digits (write `%25` for a `%`) (at byte 3)");
+  assert_eq(err_at(encoding::decode("%4")), 0);
+  assert_eq(err_at(encoding::decode("ab%zz")), 2);
+  assert_eq(err_msg(encoding::decode("ok%C3%28")), "the decoded bytes are not UTF-8 (at byte 2)");
+  assert_eq(err_at(encoding::decode("ab%C3")), 2);
+  assert_eq(err_at(encoding::decode("x%FF")), 1);
+  // The offset is the input's, not the decoded bytes'.
+  assert_eq(err_at(encoding::decode("%41%42%C3%28")), 6);
+}
+
+#[test]
+fn query_parsing() {
+  let p = |k: Str, v: Str| encoding::Pair { key: k, value: v };
+  assert_eq(encoding::parse_query("a=1&b=x+y%2B&&c&=v&d="), Ok([p("a", "1"), p("b", "x y+"), p("c", ""), p("", "v"), p("d", "")]));
+  assert_eq(encoding::parse_query(""), Ok([]));
+  assert_eq(encoding::parse_query("k=a=b"), Ok([p("k", "a=b")]));
+  assert_eq(err_at(encoding::parse_query("a=1&b=%zz")), 6);
+  assert_eq(err_at(encoding::parse_query("a=1&b%=2")), 5);
+  assert_eq(err_at(encoding::parse_query("a=1&&b=%C3")), 7);
+  assert_eq(err_at(encoding::parse_query("x=%41%FF")), 5);
+}
+
+// ---- UTF-8 (Unicode table 3-7 and its boundaries) ----
+
+#[test]
+fn utf8_valid() {
+  assert_eq(encoding::check_utf8(b("aé中😀")), Ok("aé中😀"));
+  assert_eq(u8err([194, 128]), None);                   // U+0080
+  assert_eq(u8err([237, 159, 191]), None);              // U+D7FF
+  assert_eq(u8err([238, 128, 128]), None);              // U+E000
+  assert_eq(u8err([239, 191, 191]), None);              // U+FFFF
+  assert_eq(u8err([240, 144, 128, 128]), None);         // U+10000
+  assert_eq(u8err([244, 143, 191, 191]), None);         // U+10FFFF
+}
+
+#[test]
+fn utf8_invalid() {
+  assert_eq(u8err([128]), e(0, 1));                     // a stray continuation byte
+  assert_eq(u8err([97, 192, 128]), e(1, 1));            // C0, C1: overlong 2-byte forms
+  assert_eq(u8err([193, 191]), e(0, 1));
+  assert_eq(u8err([224, 128, 128]), e(0, 1));           // overlong 3-byte
+  assert_eq(u8err([224, 159, 191]), e(0, 1));
+  assert_eq(u8err([237, 160, 128]), e(0, 1));           // a surrogate, U+D800
+  assert_eq(u8err([237, 191, 191]), e(0, 1));           // U+DFFF
+  assert_eq(u8err([240, 143, 191, 191]), e(0, 1));      // overlong 4-byte
+  assert_eq(u8err([244, 144, 128, 128]), e(0, 1));      // past U+10FFFF
+  assert_eq(u8err([245, 128, 128, 128]), e(0, 1));
+  assert_eq(u8err([255]), e(0, 1));
+  assert_eq(u8err([226, 130, 65]), e(0, 2));            // a third byte missing
+  assert_eq(u8err([240, 159, 152, 65]), e(0, 3));       // a fourth byte missing
+  assert_eq(u8err([194, 65]), e(0, 1));
+  // Truncated at the end: len 0, as Rust's error_len() None.
+  assert_eq(u8err([97, 226, 130]), e(1, 0));
+  assert_eq(u8err([240, 159, 152]), e(0, 0));
+  assert_eq(u8err([194]), e(0, 0));
+}
+
+// ---- constant time ----
+
+#[test]
+fn constant_time_helpers() {
+  let mac = "secret".sha256();
+  assert(encoding::ct_eq_hex(mac.to_hex(), mac), "lowercase hex");
+  assert(encoding::ct_eq_hex(mac.to_hex().to_uppercase(), mac), "uppercase hex");
+  assert(!encoding::ct_eq_hex(mac.to_hex().slice(0, 62), mac), "short");
+  assert(!encoding::ct_eq_hex(mac.to_hex().slice(0, 62) + "zz", mac), "malformed");
+  assert(!encoding::ct_eq_hex("other".sha256().to_hex(), mac), "different");
+  assert(encoding::ct_eq_base64url(mac.to_base64url(), mac), "base64url");
+  assert(encoding::ct_eq_base64url(encoding::base64url_padded(mac), mac), "padded");
+  assert(!encoding::ct_eq_base64url(mac.to_base64(), mac), "standard base64 is malformed here");
+  assert(encoding::ct_eq(mac, "secret".sha256()) && !encoding::ct_eq(mac, b("")), "ct_eq");
+}
+
+// ---- properties ----
+
+#[test]
+fn hex_round_trip(x: Bytes) {
+  assert_eq(encoding::from_hex(encoding::hex(x)), Ok(x));
+  assert_eq(encoding::from_hex(encoding::hex(x).to_uppercase()), Ok(x));
+}
+
+#[test]
+fn base64url_round_trip(x: Bytes) {
+  assert_eq(encoding::from_base64url(encoding::base64url(x)), Ok(x));
+  assert_eq(encoding::from_base64url(encoding::base64url_padded(x)), Ok(x));
+  assert_eq(encoding::base64url_padded(x).len() % 4, 0);
+}
+
+// Agrees with the built-in on unpadded text, and every refusal names a byte inside it.
+#[test]
+fn base64url_agrees_with_builtin(s: Str, x: Bytes, cut: Int) {
+  let t = s.replace("=", "");
+  let mine = encoding::from_base64url(t);
+  assert_eq(mine.ok(), t.from_base64url());
+  if let Err(e) = mine { assert(e.at >= 0 && e.at < t.len() && e.msg != "not base64url", encoding::err_text(e)); }
+  // Near-valid text: a valid encoding with its end cut.
+  let v = encoding::base64url(x);
+  let u = v.slice(0, if v.len() == 0 { 0 } else { idx(cut, v.len() + 1) });
+  let r = encoding::from_base64url(u);
+  assert_eq(r.ok(), u.from_base64url());
+  if let Err(e) = r { assert(e.msg != "not base64url", encoding::err_text(e)); }
+}
+
+#[test]
+fn percent_round_trip(s: Str) {
+  let seg = encoding::encode_segment(s);
+  let q = encoding::encode_query(s);
+  assert_eq(encoding::decode(seg), Ok(s));
+  assert_eq(encoding::decode(q), Ok(s));
+  assert(!seg.contains("/") && !seg.contains("?") && !seg.contains("#") && !seg.contains(" "), seg);
+  assert(!q.contains("&") && !q.contains("=") && !q.contains("+") && !q.contains("#") && !q.contains(" "), q);
+}
+
+#[test]
+fn query_round_trip(ps: List<encoding::Pair>) {
+  assert_eq(encoding::parse_query(encoding::query_string(ps)), Ok(ps));
+}
+
+#[test]
+fn utf8_agrees_with_builtin(x: Bytes, s: Str, at: Int) {
+  // Valid text with one byte replaced, so most cases are near-valid.
+  let t = s.to_bytes();
+  let mut y = t;
+  if t.len() > 0 {
+    let k = idx(at, t.len());
+    y = t.slice(0, k);
+    y.push(x.len() * 37 % 256);
+    y.extend(t.slice(k + 1, t.len()));
+  }
+  for z in [x, y] {
+    let r = encoding::check_utf8(z);
+    assert_eq(r.ok(), z.try_to_str());
+    if let Err(e) = r {
+      assert(z.slice(0, e.valid_up_to).try_to_str().is_some(), "prefix valid");
+      if e.len == 0 {
+        assert(z.len() - e.valid_up_to < 4, "len 0 only at the end");
+      } else {
+        assert(e.valid_up_to + e.len <= z.len(), "inside");
+        assert(z.slice(e.valid_up_to, z.len()).slice(0, e.len).try_to_str().is_none(), "bad sequence");
+      }
+    }
+  }
+}
+
+#[test]
+fn ct_eq_hex_is_equality(x: Bytes, y: Bytes) {
+  assert_eq(encoding::ct_eq_hex(encoding::hex(x), y), x == y);
+  assert_eq(encoding::ct_eq_base64url(encoding::base64url(x), y), x == y);
+}

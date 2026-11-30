@@ -1,0 +1,244 @@
+// encoding: hex, base64url, percent-encoding, UTF-8 checks and constant-time compares.
+// Pure. The built-ins do the work where they exist; on their `None` a scan finds the offset.
+
+// `at`: the byte offset in the input.
+pub struct DecodeErr { at: Int, msg: Str }
+
+pub fn err_text(e: DecodeErr) -> Str { e.msg + " (at byte " + e.at.to_str() + ")" }
+
+fn fail<T>(at: Int, msg: Str) -> Result<T, DecodeErr> { Err(DecodeErr { at: at, msg: msg }) }
+
+fn is_hex(c: Int) -> Bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) }
+
+fn hex_val(c: Int) -> Int { if c <= 57 { c - 48 } else if c <= 70 { c - 55 } else { c - 87 } }
+
+// The character starting at byte `i`, for a message (the lead byte's width, cut at the end).
+fn char_at(s: Str, i: Int) -> Str {
+  let b = s.to_bytes();
+  let c = b[i];
+  let w = if c < 128 { 1 } else if c >= 240 { 4 } else if c >= 224 { 3 } else { 2 };
+  s.slice(i, (i + w).min(s.len()))
+}
+
+// ---- hex ----
+
+pub fn hex(b: Bytes) -> Str { b.to_hex() }
+
+pub fn from_hex(s: Str) -> Result<Bytes, DecodeErr> {
+  if let Some(b) = s.from_hex() { return Ok(b); }
+  let b = s.to_bytes();
+  for i in 0..b.len() {
+    if !is_hex(b[i]) { return fail(i, "`" + char_at(s, i) + "` is not a hex digit"); }
+  }
+  fail(b.len() - 1, "an odd number of hex digits: the last one has no pair")
+}
+
+// ---- base64url (RFC 4648 section 5) ----
+
+pub fn base64url(b: Bytes) -> Str { b.to_base64url() }
+
+pub fn base64url_padded(b: Bytes) -> Str {
+  let s = b.to_base64url();
+  match s.len() % 4 { 2 => s + "==", 3 => s + "=", _ => s }
+}
+
+// -1 for a byte outside the alphabet.
+fn b64_val(c: Int) -> Int {
+  if c >= 65 && c <= 90 { c - 65 }
+  else if c >= 97 && c <= 122 { c - 71 }
+  else if c >= 48 && c <= 57 { c + 4 }
+  else if c == 45 { 62 }
+  else if c == 95 { 63 }
+  else { -1 }
+}
+
+pub fn from_base64url(s: Str) -> Result<Bytes, DecodeErr> {
+  let n = s.find("=").unwrap_or(s.len());
+  let pad = s.len() - n;
+  // Padding, when present, must fill the last group exactly.
+  let pad_ok = pad == 0 || (s.len() % 4 == 0 && ((n % 4 == 2 && pad == 2) || (n % 4 == 3 && pad == 1)));
+  if pad_ok && (pad == 0 || s.slice(n, s.len()) == "=" || s.slice(n, s.len()) == "==") {
+    if let Some(b) = s.slice(0, n).from_base64url() { return Ok(b); }
+  }
+  base64url_err(s)
+}
+
+fn base64url_err(s: Str) -> Result<Bytes, DecodeErr> {
+  let b = s.to_bytes();
+  let mut n = b.len();
+  for i in 0..b.len() {
+    let c = b[i];
+    if c == 61 { n = i; break; }
+    if b64_val(c) < 0 {
+      if c == 43 || c == 47 {
+        return fail(i, "`" + char_at(s, i) + "` is standard base64; base64url writes `+` as `-` and `/` as `_`");
+      }
+      return fail(i, "`" + char_at(s, i) + "` is not a base64url character");
+    }
+  }
+  for j in n..b.len() { if b[j] != 61 { return fail(j, "text after the padding"); } }
+  if n % 4 == 1 { return fail(n - 1, "a lone last character encodes no byte"); }
+  if n < b.len() {
+    let want = match n % 4 { 2 => 2, 3 => 1, _ => 0 };
+    if want == 0 { return fail(n, "padding where the last group is already complete"); }
+    if b.len() - n != want {
+      return fail(n, "padding must complete a 4-character group: " + want.to_str() + " `=` here");
+    }
+  }
+  if n % 4 == 2 && b64_val(b[n - 1]) % 16 != 0 { return fail(n - 1, "non-zero bits after the last byte"); }
+  if n % 4 == 3 && b64_val(b[n - 1]) % 4 != 0 { return fail(n - 1, "non-zero bits after the last byte"); }
+  fail(0, "not base64url")
+}
+
+// ---- percent-encoding (RFC 3986) ----
+
+fn unreserved(c: Int) -> Bool {
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 || c == 126
+}
+
+// pchar: unreserved, sub-delims `! $ & ' ( ) * + , ; =`, `:` and `@`.
+fn segment_keeps(c: Int) -> Bool {
+  unreserved(c) || c == 33 || c == 36 || c == 38 || c == 39 || c == 40 || c == 41 || c == 42 || c == 43
+    || c == 44 || c == 59 || c == 61 || c == 58 || c == 64
+}
+
+// A query key or value: pchar and `/ ?`, less `& = +`, which split or mean a space in a query.
+fn query_keeps(c: Int) -> Bool {
+  unreserved(c) || c == 33 || c == 36 || c == 39 || c == 40 || c == 41 || c == 42 || c == 44 || c == 59
+    || c == 58 || c == 64 || c == 47 || c == 63
+}
+
+const HEX_UPPER: Str = "0123456789ABCDEF";
+
+fn percent(s: Str, query: Bool) -> Str {
+  let hex = HEX_UPPER.to_bytes();
+  let mut out = "".to_bytes();
+  for c in s.to_bytes() {
+    let keep = if query { query_keeps(c) } else { segment_keeps(c) };
+    if keep { out.push(c); } else { out.push(37); out.push(hex[c / 16]); out.push(hex[c % 16]); }
+  }
+  out.to_str()
+}
+
+pub fn encode_segment(s: Str) -> Str { percent(s, false) }
+
+pub fn encode_query(s: Str) -> Str { percent(s, true) }
+
+pub fn decode(s: Str) -> Result<Str, DecodeErr> {
+  if let Some(d) = s.url_decode() { return Ok(d); }
+  decode_at(s, 0)
+}
+
+// The error in `s`, offsets shifted by `base` (its place in a longer text).
+fn decode_at(s: Str, base: Int) -> Result<Str, DecodeErr> {
+  let b = s.to_bytes();
+  let mut out = "".to_bytes();
+  let mut from: List<Int> = [];
+  let mut i = 0;
+  while i < b.len() {
+    if b[i] == 37 {
+      if i + 2 >= b.len() || !is_hex(b[i + 1]) || !is_hex(b[i + 2]) {
+        return fail(base + i, "`%` must be followed by two hex digits (write `%25` for a `%`)");
+      }
+      out.push(hex_val(b[i + 1]) * 16 + hex_val(b[i + 2]));
+      from.push(i);
+      i += 3;
+    } else {
+      out.push(b[i]);
+      from.push(i);
+      i += 1;
+    }
+  }
+  match check_utf8(out) {
+    Ok(t) => Ok(t),
+    Err(e) => fail(base + from[e.valid_up_to], "the decoded bytes are not UTF-8"),
+  }
+}
+
+pub struct Pair { key: Str, value: Str }
+
+pub fn query_string(pairs: List<Pair>) -> Str {
+  pairs.map(|p| encode_query(p.key) + "=" + encode_query(p.value)).join("&")
+}
+
+// `a=1&b=x+y`: `+` is a space, as HTML forms and URLSearchParams read a query.
+pub fn parse_query(s: Str) -> Result<List<Pair>, DecodeErr> {
+  let mut out: List<Pair> = [];
+  let mut start = 0;
+  for part in s.split("&") {
+    if part != "" {
+      let text = part.replace("+", " ");
+      let eq = text.find("=").unwrap_or(text.len());
+      let key = form_part(text.slice(0, eq), start)?;
+      let value = if eq < text.len() { form_part(text.slice(eq + 1, text.len()), start + eq + 1)? } else { "" };
+      out.push(Pair { key: key, value: value });
+    }
+    start += part.len() + 1;
+  }
+  Ok(out)
+}
+
+fn form_part(s: Str, base: Int) -> Result<Str, DecodeErr> {
+  if let Some(d) = s.url_decode() { return Ok(d); }
+  decode_at(s, base)
+}
+
+// ---- UTF-8 ----
+
+// As Rust's `Utf8Error`: the bytes before `valid_up_to` are valid UTF-8; `len` is the length of
+// the invalid sequence there (1 to 3), or 0 when the input ends inside a character.
+pub struct Utf8Err { valid_up_to: Int, len: Int }
+
+pub fn check_utf8(b: Bytes) -> Result<Str, Utf8Err> {
+  match b.try_to_str() {
+    Some(s) => Ok(s),
+    None => Err(utf8_err(b)),
+  }
+}
+
+fn cont(c: Int) -> Bool { c >= 128 && c <= 191 }
+
+fn utf8_err(b: Bytes) -> Utf8Err {
+  let n = b.len();
+  let mut i = 0;
+  while i < n {
+    let c = b[i];
+    if c < 128 { i += 1; continue; }
+    let w = if c >= 194 && c <= 223 { 2 } else if c >= 224 && c <= 239 { 3 } else if c >= 240 && c <= 244 { 4 } else { 0 };
+    if w == 0 { return Utf8Err { valid_up_to: i, len: 1 }; }
+    // The second byte's range excludes overlong forms, surrogates and code points past U+10FFFF.
+    let lo = if c == 224 { 160 } else if c == 240 { 144 } else { 128 };
+    let hi = if c == 237 { 159 } else if c == 244 { 143 } else { 191 };
+    if i + 1 >= n { return Utf8Err { valid_up_to: i, len: 0 }; }
+    if b[i + 1] < lo || b[i + 1] > hi { return Utf8Err { valid_up_to: i, len: 1 }; }
+    let mut k = 2;
+    while k < w {
+      if i + k >= n { return Utf8Err { valid_up_to: i, len: 0 }; }
+      if !cont(b[i + k]) { return Utf8Err { valid_up_to: i, len: k }; }
+      k += 1;
+    }
+    i += w;
+  }
+  Utf8Err { valid_up_to: n, len: 0 }
+}
+
+// ---- constant time ----
+
+pub fn ct_eq(a: Bytes, b: Bytes) -> Bool { a.ct_eq(b) }
+
+// Whether hex text (either case) is `expected`; malformed text or another length is false.
+pub fn ct_eq_hex(given: Str, expected: Bytes) -> Bool {
+  if given.len() != expected.len() * 2 { return false; }
+  match given.from_hex() {
+    Some(g) => g.ct_eq(expected),
+    None => false,
+  }
+}
+
+// Whether base64url text (padded or not) is `expected`; malformed text is false.
+pub fn ct_eq_base64url(given: Str, expected: Bytes) -> Bool {
+  match from_base64url(given) {
+    Ok(g) => g.ct_eq(expected),
+    Err(_) => false,
+  }
+}

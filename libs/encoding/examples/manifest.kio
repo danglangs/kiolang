@@ -1,0 +1,44 @@
+// A manifest of a directory: each file's URL path, sha256, a short ETag, and whether it is UTF-8.
+//   kio run manifest.kio --dir input=data:ro
+//   kio test manifest.kio
+mod encoding;
+
+fn entry(name: Str, body: Bytes) -> Str {
+  let sum = body.sha256();
+  let text = match encoding::check_utf8(body) {
+    Ok(_) => "utf-8",
+    Err(e) => "not utf-8 at byte " + e.valid_up_to.to_str(),
+  };
+  "/files/" + encoding::encode_segment(name) + "  sha256:" + encoding::hex(sum)
+    + "  etag:" + encoding::base64url(sum.slice(0, 9)) + "  " + text
+}
+
+fn main(input: Dir) -> Result<Str, IoErr> {
+  let mut lines: List<Str> = [];
+  for name in input.list("")? {
+    if name.ends_with("/") { continue; }
+    lines.push(entry(name, input.read(name)?));
+  }
+  Ok(lines.join("\n"))
+}
+
+#[test]
+fn lists_each_file(input: Dir) -> Result<(), IoErr> {
+  input.write("a b?.txt", "hi".to_bytes())?;
+  let mut latin1 = "caf".to_bytes();
+  latin1.push(233);
+  input.write("x.bin", latin1)?;
+  let lines = main(input)?.lines();
+  assert_eq(lines.len(), 2);
+  assert_eq(lines[0], "/files/a%20b%3F.txt  sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4  etag:j0NDRmSPa5bf  utf-8");
+  assert(lines[1].ends_with("not utf-8 at byte 3"), lines[1]);
+  Ok(())
+}
+
+// An ETag a client sends back is compared in constant time.
+#[test]
+fn etag_matches() {
+  let sum = "hi".to_bytes().sha256().slice(0, 9);
+  assert(encoding::ct_eq_base64url("j0NDRmSPa5bf", sum), "same");
+  assert(!encoding::ct_eq_base64url("j0NDRmSPa5bg", sum), "other");
+}
