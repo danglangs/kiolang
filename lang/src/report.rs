@@ -10,10 +10,12 @@ type Uses = BTreeMap<(String, String), BTreeSet<String>>;
 /// capability method a function calls on one of its own leaves, and each call edge from a
 /// function to another with its binding map, each leaf of the callee that receives a leaf of the
 /// caller. A leaf argument binds a capability parameter; a capability struct passed whole binds
-/// each field to the same field; a literal binds each field to the leaf written for it.
+/// each field to the same field; a literal binds each field to the leaf written for it. An edge
+/// also carries the verb passed for each `Str` parameter of the callee (P7c): an HTTP method's
+/// verb `$m` is the callee's fixed parameter `m` (`fixed_strs`), read per call as that verb.
 struct Edges {
     direct: Vec<(String, String, String)>,
-    calls: Vec<(String, String, Map)>,
+    calls: Vec<(String, String, Map, Map)>,
 }
 
 /// A call edge's binding map: each `(callee leaf, caller leaf)`.
@@ -25,6 +27,7 @@ fn edges(p: &Program) -> Edges {
         calls: Vec::new(),
     };
     for (name, f) in &p.funcs {
+        let fixed = fixed_strs(p, name);
         walk_block(&f.body, &mut |n| {
             let Node::Expr(x) = n else { return };
             match &x.kind {
@@ -41,9 +44,11 @@ fn edges(p: &Program) -> Edges {
                                 e.direct.push((name.clone(), d.clone(), "header_names".into()));
                                 e.direct.push((name.clone(), d, "header_values".into()));
                             }
-                            (true, "send", Some(v)) => e.direct.push((name.clone(), d, format!("send {}", verb(p, v)))),
+                            (true, "send", Some(v)) => {
+                                e.direct.push((name.clone(), d, format!("send {}", verb(p, &fixed, v))))
+                            }
                             (true, "send_all", Some(l)) => {
-                                for v in send_all_verbs(p, f, l) {
+                                for v in send_all_verbs(p, f, &fixed, l) {
                                     e.direct.push((name.clone(), d.clone(), format!("send_all {v}")));
                                 }
                             }
@@ -59,16 +64,17 @@ fn edges(p: &Program) -> Edges {
                     let (Some(g_fn), Some(sig)) = (p.funcs.get(&g), p.sigs.get(&g)) else {
                         return;
                     };
-                    let mut map = Vec::new();
+                    let (mut map, mut verbs) = (Vec::new(), Vec::new());
                     for ((arg, param), ty) in args.iter().zip(&g_fn.params).zip(&sig.params) {
                         match ty {
                             Ty::Cap(_) => map.extend(leaf_of(p, arg).map(|d| (param.name.clone(), d))),
                             Ty::Group(k) => map.extend(group_arg(p, k, &param.name, arg)),
+                            Ty::Str => verbs.push((param.name.clone(), verb(p, &fixed, arg))),
                             _ => {}
                         }
                     }
                     if !map.is_empty() {
-                        e.calls.push((name.clone(), g, map));
+                        e.calls.push((name.clone(), g, map, verbs));
                     }
                 }
                 _ => {}
@@ -817,7 +823,7 @@ fn passed_in(e: &Edges, grant: &str) -> BTreeSet<(String, String)> {
         if !seen.insert(fd.clone()) {
             continue;
         }
-        for (caller, callee, map) in &e.calls {
+        for (caller, callee, map, _) in &e.calls {
             if *caller != fd.0 {
                 continue;
             }
@@ -898,10 +904,45 @@ fn own_uses(uses: &mut Uses, p: &Program, name: &str) -> Vec<(String, BTreeSet<S
     let mut params = Vec::new();
     for (d, _) in p.leaves(name) {
         if let Some(ms) = uses.remove(&(name.to_string(), d.clone())).filter(|ms| !ms.is_empty()) {
-            params.push((d, ms));
+            // A verb from this function's own parameter could be any: `*` (P7c).
+            params.push((d, ms.iter().map(|m| passed_verb(m, &[])).collect()));
         }
     }
     params
+}
+
+/// Method `m` (or a bare verb) with a verb `$x`, a fixed parameter of the callee, replaced by the
+/// verb a call passes for `x` in `verbs`, `*` if none is recorded.
+fn passed_verb(m: &str, verbs: &[(String, String)]) -> String {
+    let (name, v) = match m.rsplit_once(' ') {
+        Some((name, v)) => (Some(name), v),
+        None => (None, m),
+    };
+    let Some(x) = v.strip_prefix('$') else {
+        return m.to_string();
+    };
+    let v = verbs.iter().find(|(p, _)| p == x).map_or("*", |(_, v)| v.as_str());
+    name.map_or(v.to_string(), |name| format!("{name} {v}"))
+}
+
+/// The `Str` parameters of function `k` whose value inside it is always what the call passed
+/// (P7c): parameters cannot be assigned, and none of these names is bound again anywhere in
+/// the body (a `let`, pattern, `for` or closure parameter), so each use of the name in the
+/// body, closures included, reads the parameter.
+fn fixed_strs<'a>(p: &'a Program, k: &str) -> BTreeSet<&'a str> {
+    let (Some(f), Some(sig)) = (p.funcs.get(k), p.sigs.get(k)) else {
+        return BTreeSet::new();
+    };
+    let mut bound = BTreeSet::new();
+    walk_block(&f.body, &mut |n| match n {
+        Node::Let(x, _) | Node::Bind(x) => _ = bound.insert(x),
+        Node::Assign(t, _, _) => bound.extend(root(t)),
+        Node::Expr(_) => {}
+    });
+    (f.params.iter().zip(&sig.params))
+        .filter(|(d, t)| **t == Ty::Str && !bound.contains(d.name.as_str()))
+        .map(|(d, _)| d.name.as_str())
+        .collect()
 }
 
 /// The methods each capability leaf of each function may call, through helpers too: the
@@ -922,14 +963,14 @@ fn uses(p: &Program, e: &Edges) -> Uses {
     let mut grown = true;
     while grown {
         grown = false;
-        for (f, g, map) in &e.calls {
+        for (f, g, map, verbs) in &e.calls {
             for (to, from) in map {
                 let Some(ms) = uses.get(&(g.clone(), to.clone())).cloned() else {
                     continue;
                 };
                 if let Some(set) = uses.get_mut(&(f.clone(), from.clone())) {
                     for m in ms {
-                        grown |= set.insert(m);
+                        grown |= set.insert(passed_verb(&m, verbs));
                     }
                 }
             }
@@ -952,8 +993,14 @@ fn type_str(t: &Type) -> String {
 
 /// The verb `e` names when the checker can see it, a string literal or a constant, else `*`.
 /// A verb is capital letters (the host refuses any other as `Invalid`), so another literal is
-/// `*` too and a report's words stay unambiguous.
-fn verb(p: &Program, e: &Expr) -> String {
+/// `*` too and a report's words stay unambiguous. A parameter `m` in `fixed` (`fixed_strs` of
+/// the function `e` is in) is `$m`: each call's own verb for it (P7c).
+fn verb(p: &Program, fixed: &BTreeSet<&str>, e: &Expr) -> String {
+    if let ExprKind::Name(x) = &e.kind {
+        if fixed.contains(x.as_str()) && !p.item_uses.contains_key(&e.span) && p.types.get(&e.span) == Some(&Ty::Str) {
+            return format!("${x}");
+        }
+    }
     let lit = match &e.kind {
         ExprKind::Name(_) | ExprKind::Module(..) => p
             .item_uses
@@ -970,10 +1017,11 @@ fn verb(p: &Program, e: &Expr) -> String {
 
 /// The verbs a `send_all` of `arg`, in function `home`, may send (#220): what `list_verbs`
 /// finds, or `*` if any is unseen or there is none.
-fn send_all_verbs(p: &Program, home: &Fn, arg: &Expr) -> BTreeSet<String> {
+fn send_all_verbs<'a>(p: &'a Program, home: &'a Fn, fixed: &BTreeSet<&'a str>, arg: &'a Expr) -> BTreeSet<String> {
     let mut cx = Cx {
         p,
         home,
+        fixed: fixed.clone(),
         verbs: BTreeSet::new(),
         fns: BTreeSet::new(),
         locals: BTreeSet::new(),
@@ -989,6 +1037,7 @@ fn send_all_verbs(p: &Program, home: &Fn, arg: &Expr) -> BTreeSet<String> {
 struct Cx<'a> {
     p: &'a Program,
     home: &'a Fn,
+    fixed: BTreeSet<&'a str>,
     verbs: BTreeSet<String>,
     fns: BTreeSet<&'a str>,
     locals: BTreeSet<(&'a str, bool)>,
@@ -997,6 +1046,31 @@ struct Cx<'a> {
 impl<'a> Cx<'a> {
     fn star(&mut self) {
         self.verbs.insert("*".into());
+    }
+
+    /// A call of function `k` with `args` (P7c): `fn_verbs` of `k`, except that a request
+    /// `k`'s own body builds with a fixed `Str` parameter of `k` as its method has the verb
+    /// this call passes for it. Not shared through `fns`: another call may pass another verb.
+    /// A function `k`'s body names, `k` itself included, is read by `fn_verbs`, where a
+    /// parameter's verb is `*`.
+    fn call_verbs(&mut self, k: &'a str, args: &'a [Expr]) {
+        let p = self.p;
+        if p.sigs[k].params.iter().any(|t| carries(p, t, &mut BTreeSet::new())) {
+            return self.star();
+        }
+        let fixed = fixed_strs(p, k);
+        let (mut raw, mut named) = (BTreeSet::new(), Vec::new());
+        walk_block(&p.funcs[k].body, &mut |n| {
+            body_verbs(p, &fixed, n, &mut raw, &mut named)
+        });
+        let mut seen = BTreeSet::new();
+        for g in named {
+            fn_verbs(p, g, &mut raw, &mut seen);
+        }
+        let passed: Vec<(String, String)> = (p.funcs[k].params.iter().zip(args))
+            .map(|(d, a)| (d.name.clone(), verb(p, &self.fixed, a)))
+            .collect();
+        self.verbs.extend(raw.iter().map(|v| passed_verb(v, &passed)));
     }
 
     /// A `List<HttpRequest>`: a list literal of requests, `xs.map(f)` with `f` a named function
@@ -1008,14 +1082,16 @@ impl<'a> Cx<'a> {
             ExprKind::Method(_, m, args) if m == "map" && args.len() == 1 => {
                 match (named_fn(self.p, &args[0]), &args[0].kind) {
                     (Some(f), _) => fn_verbs(self.p, f, &mut self.verbs, &mut self.fns),
-                    (None, ExprKind::Closure(..)) => closure_verbs(self.p, &args[0], &mut self.verbs, &mut self.fns),
+                    (None, ExprKind::Closure(..)) => {
+                        closure_verbs(self.p, &self.fixed, &args[0], &mut self.verbs, &mut self.fns)
+                    }
                     _ => self.star(),
                 }
             }
             // A subset of the receiver's requests.
             ExprKind::Method(recv, m, args) if m == "filter" && args.len() == 1 => self.list_verbs(recv),
-            ExprKind::Call(callee, _) => match named_fn(self.p, callee) {
-                Some(f) => fn_verbs(self.p, f, &mut self.verbs, &mut self.fns),
+            ExprKind::Call(callee, args) => match named_fn(self.p, callee) {
+                Some(f) => self.call_verbs(f, args),
                 None => self.star(),
             },
             ExprKind::Name(n) if !self.p.item_uses.contains_key(&e.span) => self.local_verbs(n, true),
@@ -1028,12 +1104,12 @@ impl<'a> Cx<'a> {
     fn request_verbs(&mut self, e: &'a Expr) {
         match &e.kind {
             ExprKind::StructLit(_, fields, base) => match (fields.iter().find(|(f, _)| f == "method"), base) {
-                (Some((_, v)), _) => _ = self.verbs.insert(verb(self.p, v)),
+                (Some((_, v)), _) => _ = self.verbs.insert(verb(self.p, &self.fixed, v)),
                 (None, Some(b)) => self.request_verbs(b),
                 (None, None) => self.star(),
             },
-            ExprKind::Call(callee, _) => match named_fn(self.p, callee) {
-                Some(f) => fn_verbs(self.p, f, &mut self.verbs, &mut self.fns),
+            ExprKind::Call(callee, args) => match named_fn(self.p, callee) {
+                Some(f) => self.call_verbs(f, args),
                 None => self.star(),
             },
             ExprKind::Index(list, _) => self.list_verbs(list),
@@ -1097,7 +1173,7 @@ impl<'a> Cx<'a> {
             match src {
                 Src::Whole(e) if list => self.list_verbs(e),
                 Src::Whole(e) | Src::Elem(e) => self.request_verbs(e),
-                Src::Verb(v) => _ = self.verbs.insert(verb(p, v)),
+                Src::Verb(v) => _ = self.verbs.insert(verb(p, &self.fixed, v)),
                 Src::Star => self.star(),
             }
         }
@@ -1126,15 +1202,24 @@ fn fn_verbs<'a>(p: &'a Program, k: &'a str, verbs: &mut BTreeSet<String>, seen: 
         return;
     }
     let mut named = Vec::new();
-    walk_block(&p.funcs[k].body, &mut |n| body_verbs(p, n, verbs, &mut named));
+    walk_block(&p.funcs[k].body, &mut |n| {
+        body_verbs(p, &BTreeSet::new(), n, verbs, &mut named)
+    });
     for g in named {
         fn_verbs(p, g, verbs, seen);
     }
 }
 
 /// As `fn_verbs`, for closure literal `c`: a closure can also get a request from what it
-/// captures, so `*` if a captured local, or a parameter, could carry one.
-fn closure_verbs<'a>(p: &'a Program, c: &'a Expr, verbs: &mut BTreeSet<String>, seen: &mut BTreeSet<&'a str>) {
+/// captures, so `*` if a captured local, or a parameter, could carry one. A method from a
+/// parameter in `fixed` of the function it is written in is that parameter's `$m` (P7c).
+fn closure_verbs<'a>(
+    p: &'a Program,
+    fixed: &BTreeSet<&str>,
+    c: &'a Expr,
+    verbs: &mut BTreeSet<String>,
+    seen: &mut BTreeSet<&'a str>,
+) {
     let carry = |e: &Expr| p.types.get(&e.span).is_none_or(|t| carries(p, t, &mut BTreeSet::new()));
     let (ExprKind::Closure(_, body), Some(Ty::Fn(params, _)), Some(captures)) =
         (&c.kind, p.types.get(&c.span), p.captures.get(&c.span))
@@ -1154,26 +1239,38 @@ fn closure_verbs<'a>(p: &'a Program, c: &'a Expr, verbs: &mut BTreeSet<String>, 
         return;
     }
     let mut named = Vec::new();
-    walk(body, &mut |n| body_verbs(p, n, verbs, &mut named));
+    walk(body, &mut |n| body_verbs(p, fixed, n, verbs, &mut named));
     for g in named {
         fn_verbs(p, g, verbs, seen);
     }
 }
 
 /// One node of a body as `fn_verbs` reads it: the verbs of a request literal or of an
-/// assignment to a request's `method`, and the function the node names, into `named`.
-fn body_verbs<'a>(p: &'a Program, n: Node<'a>, verbs: &mut BTreeSet<String>, named: &mut Vec<&'a str>) {
+/// assignment to a request's `method` (`fixed` as for `verb`), and the function the node names,
+/// into `named`.
+fn body_verbs<'a>(
+    p: &'a Program,
+    fixed: &BTreeSet<&str>,
+    n: Node<'a>,
+    verbs: &mut BTreeSet<String>,
+    named: &mut Vec<&'a str>,
+) {
     match n {
         Node::Expr(e) => {
             if let (ExprKind::StructLit(_, fields, _), true) = (&e.kind, is_request(p, e)) {
-                verbs.extend(fields.iter().filter(|(f, _)| f == "method").map(|(_, v)| verb(p, v)));
+                verbs.extend(
+                    fields
+                        .iter()
+                        .filter(|(f, _)| f == "method")
+                        .map(|(_, v)| verb(p, fixed, v)),
+                );
             }
             named.extend(named_fn(p, e));
         }
         Node::Assign(target, op, value) => {
             if let ExprKind::Field(base, f) = &target.kind {
                 if f == "method" && is_request(p, base) {
-                    verbs.insert(if op == "=" { verb(p, value) } else { "*".into() });
+                    verbs.insert(if op == "=" { verb(p, fixed, value) } else { "*".into() });
                 }
             }
         }

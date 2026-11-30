@@ -653,14 +653,15 @@ fn http_const_verb() {
 
 #[test]
 fn http_unseen_verb_is_star() {
-    // A variable, a parameter, a computed string, and a literal the host refuses.
+    // A variable, a parameter, a computed string, and a literal the host refuses. A parameter
+    // is `*` on its own function's line; its callers' lines show what they pass (P7c).
     let var = format!(r#"let m = "PU" + "T"; {}"#, send("m"));
     assert_eq!(http(&var), "main : api send *");
     let param = format!(
         "fn go(api: Http, m: Str) {{ {} }} fn main(api: Http) {{ go(api, \"PUT\"); }}",
         send("m")
     );
-    assert_eq!(rep(&param), "go   : api send *\nmain : api send *");
+    assert_eq!(rep(&param), "go   : api send *\nmain : api send PUT");
     assert_eq!(http(&send(r#""put""#)), "main : api send *");
 }
 
@@ -912,6 +913,127 @@ fn http_send_all_verbs_are_per_call() {
 fn http_capital_literal_is_its_verb() {
     // Not an HTTP method: the report shows it, and the host refuses it at start.
     assert_eq!(http(&send(r#""PUTX""#)), "main : api send PUTX");
+}
+
+/// P7c: a helper sending with its `Str` parameter `m` as the method.
+const REQ: &str =
+    r#"fn req(api: Http, m: Str) -> Result<HttpResponse, HttpErr> { api.send(m, "/", [], "".to_bytes(), 0) }"#;
+
+#[test]
+fn http_verb_through_a_helper_is_per_caller() {
+    let src = format!(
+        r#"{REQ}
+fn get_x(api: Http) -> Result<HttpResponse, HttpErr> {{ req(api, "GET") }}
+fn put_x(api: Http) -> Result<HttpResponse, HttpErr> {{ req(api, "PUT") }}
+fn main(api: Http) {{ let _a = get_x(api); let _b = put_x(api); }}"#
+    );
+    assert_eq!(
+        rep(&src),
+        "get_x : api send GET\nmain  : api send GET PUT\nput_x : api send PUT\nreq   : api send *"
+    );
+    // A constant is a literal.
+    let src = format!(r#"{REQ} const DEL: Str = "DELETE"; fn main(api: Http) {{ let _a = req(api, DEL); }}"#);
+    assert_eq!(rep(&src), "main : api send DELETE\nreq  : api send *");
+}
+
+#[test]
+fn http_verb_through_a_helper_stays_star_for_a_non_literal() {
+    for arg in [r#""GE" + "T""#, "v", "w", r#""get".to_uppercase()"#, r#""get""#] {
+        let src = format!(
+            r#"{REQ} fn any(api: Http, v: Str) {{ let w = "GET"; let _a = req(api, "GET"); let _b = req(api, {arg}); }} fn main() {{}}"#
+        );
+        assert_eq!(
+            rep(&src),
+            "any  : api send * GET\nmain : none\nreq  : api send *",
+            "{arg}"
+        );
+    }
+    // A parameter bound again anywhere in the helper is not followed: a `let`, a pattern, a
+    // `for` variable, a closure parameter.
+    for rebind in [
+        r#"let m = "PUT";"#,
+        r#"let _x = match 1 { m => m };"#,
+        r#"for m in [1] { let _y = m; }"#,
+        r#"let _f = |m: Int| m;"#,
+        r#"let Some(m) = Some("PUT") else { return Err(HttpErr::Timeout); };"#,
+    ] {
+        let helper = REQ.replace("{ api.send", &format!("{{ {rebind} api.send"));
+        let src = format!(r#"{helper} fn main(api: Http) {{ let _a = req(api, "GET"); }}"#);
+        assert_eq!(rep(&src), "main : api send *\nreq  : api send *", "{rebind}");
+    }
+}
+
+#[test]
+fn http_verb_through_nested_helpers() {
+    let src = format!(
+        r#"{REQ}
+fn mid(api: Http, verb: Str) -> Result<HttpResponse, HttpErr> {{ req(api, verb) }}
+fn top(api: Http, m: Str) -> Result<HttpResponse, HttpErr> {{ mid(api, m) }}
+fn main(api: Http) {{ let _a = top(api, "DELETE"); let _b = mid(api, "PATCH"); }}"#
+    );
+    assert_eq!(
+        rep(&src),
+        "main : api send DELETE PATCH\nmid  : api send *\nreq  : api send *\ntop  : api send *"
+    );
+    // Recursion: each call's verb, including the helper's own call of itself.
+    let src = r#"
+fn walk(api: Http, m: Str, n: Int) {
+  let _s = api.send(m, "/", [], "".to_bytes(), 0);
+  if n > 0 { walk(api, "HEAD", n - 1); walk(api, m, n - 1); }
+}
+fn main(api: Http) { walk(api, "GET", 2); }"#;
+    assert_eq!(rep(src), "main : api send GET HEAD\nwalk : api send * HEAD");
+}
+
+#[test]
+fn http_verb_through_send_all_helpers() {
+    let lit = req("m").replace(r#"path: "/""#, "path: p");
+    // A closure literal in a helper, its method the helper's parameter.
+    let src = format!(
+        r#"fn many(api: Http, m: Str) {{ let _a = api.send_all(["/a"].map(|p| {lit})); }}
+fn main(api: Http) {{ many(api, "POST"); }}"#
+    );
+    assert_eq!(rep(&src), "main : api send_all POST\nmany : api send_all *");
+    // A closure parameter named `m` is not the helper's.
+    let shadow = src.replace("|p| ", "|m| ").replace("path: p", "path: m");
+    assert_eq!(rep(&shadow), "main : api send_all *\nmany : api send_all *");
+    // A request builder taking the method, called twice with different verbs.
+    let src = format!(
+        r#"fn mk(m: Str, p: Str) -> HttpRequest {{ {lit} }}
+fn main(api: Http) {{ let _a = api.send_all([mk("POST", "/a"), mk("PUT", "/b")]); }}"#
+    );
+    assert_eq!(rep(&src), "main : api send_all POST PUT\nmk   : none");
+    // The builder through a helper's parameter; through a local and `.method =`.
+    let src = format!(
+        r#"fn mk(m: Str, p: Str) -> HttpRequest {{ {lit} }}
+fn one(api: Http, v: Str) {{ let mut r = mk(v, "/a"); r.method = v; let _a = api.send_all([r]); }}
+fn main(api: Http) {{ one(api, "PATCH"); }}"#
+    );
+    assert_eq!(
+        rep(&src),
+        "main : api send_all PATCH\nmk   : none\none  : api send_all *"
+    );
+    // Stays `*`: the builder passed as a value (its arguments are the list's), a builder that
+    // calls itself with another verb, a non-literal.
+    let mk1 = r#"fn mk1(m: Str) -> HttpRequest { HttpRequest { method: m, path: "/", headers: [], body: "".to_bytes(), timeout_ms: 0 } }"#;
+    let rec = format!(r#"fn mk(m: Str, p: Str) -> HttpRequest {{ if p == "" {{ return mk("DELETE", "/"); }} {lit} }}"#);
+    for (items, send) in [
+        (mk1.to_string(), r#"["GET"].map(mk1)"#),
+        (rec.clone(), r#"[mk("POST", "/a")]"#),
+        (mk1.to_string(), r#"[mk1("get")]"#),
+    ] {
+        let src = format!("{items} fn main(api: Http) {{ let _a = api.send_all({send}); }}");
+        let main = rep(&src).lines().next().unwrap().to_string();
+        assert_eq!(main, "main : api send_all *", "{send}");
+    }
+}
+
+#[test]
+fn diff_http_verb_through_a_helper() {
+    let main = |v: &str| format!(r#"{REQ} fn main(api: Http) {{ let _a = req(api, "{v}"); }}"#);
+    let got = diff(&[("a.kio", &main("GET"))], &[("a.kio", &main("PUT"))]);
+    assert_eq!(got.grants, ["~ api: Http (+send PUT -send GET)"]);
+    assert!(got.added);
 }
 
 #[test]

@@ -513,7 +513,8 @@ fn main(db: Db) -> Result<Int, DbErr> { handle(Env { a: db, b: db }) }";
     assert_eq!(rep(&two), "handle : e.a query, e.b exec\nmain   : x query, y exec");
 }
 
-/// Row 7: `Http` verbs through fields and helpers are the leaf program's.
+/// Row 7: `Http` verbs through fields and helpers are the leaf program's; `c`'s parameter shows
+/// `main`'s literal on `main`'s line (P7c).
 #[test]
 fn http_verbs_through_a_group() {
     let group = r#"struct Env { api: Http, c: Clock }
@@ -532,7 +533,7 @@ fn main(api: Http, now: Clock, m: Str) { let e = 1; }
 b    : env.api send POST
 c    : env.api send *
 d    : env.api send_all GET, env.c now_ms
-main : api send * POST PUT send_all GET, now now_ms
+main : api send POST PUT X send_all GET, now now_ms
 reqs : env.c now_ms";
     assert_eq!(rep(&group), want);
 }

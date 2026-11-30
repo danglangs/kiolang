@@ -53,7 +53,7 @@ httpjson  path/to/libs/httpjson/httpjson.kio
 
 **Rules.**
 
-- Each verb sends its method as a literal, so a program's report names it (`api send GET POST`) and `--http-methods` is checked at startup. A call you make with `decode` and a computed method is `api send *`.
+- Each verb passes its method as a literal (through one private `send`), so a program's report names it (`api send GET POST`) and `--http-methods` is checked at startup. A call you make with `decode` and a computed method is `api send *`.
 - `Pages.next` is the path not fetched when `max_pages` ran out (`None`: the last page was read), so a job can resume from it. A page fetched twice is `Err(Loop(path))`. Any error stops paging and is returned; the pages before it are lost, so page yourself (below) to keep them.
 - An `Http` grant is one host: `to_path` drops a link to another origin (paging stops there) rather than fetch its path from the granted host. `origin` is the grant's (`https://api.example.com`, no trailing `/`); `""` accepts only `/path` links.
 - A path is the program's to build: `"/items/" + id` with `id = "../admin"` reaches `/admin`. `segment` keeps any input in one segment, but an empty one is still empty (`/items/`): check it.

@@ -1,5 +1,5 @@
-// httpjson: a JSON API client over the Http the caller passes. Each verb sends a literal method,
-// so a program's report names it (`api send GET`). Retries are the caller's loop (libs/retry),
+// httpjson: a JSON API client over the Http the caller passes. Each verb passes a literal method
+// to `send`, so a program's report names it (`api send GET`). Retries are the caller's loop (libs/retry),
 // with `retryable` as its predicate.
 
 pub struct Client {
@@ -45,27 +45,21 @@ fn headers(c: Client, body: Bool) -> List<Str> {
   hs
 }
 
-fn none() -> Bytes { "".to_bytes() }
-
-pub fn get(api: Http, c: Client, path: Str) -> Result<Reply, Error> {
-  decode(api.send("GET", path, headers(c, false), none(), c.timeout_ms))
+// `method` is each caller's literal, so each caller's report line names its verb (P7c).
+fn send(api: Http, c: Client, method: Str, path: Str, body: Option<Json>) -> Result<Reply, Error> {
+  let bytes = match body { Some(j) => j.to_json().to_bytes(), None => "".to_bytes() };
+  decode(api.send(method, path, headers(c, body.is_some()), bytes, c.timeout_ms))
 }
 
-pub fn delete(api: Http, c: Client, path: Str) -> Result<Reply, Error> {
-  decode(api.send("DELETE", path, headers(c, false), none(), c.timeout_ms))
-}
+pub fn get(api: Http, c: Client, path: Str) -> Result<Reply, Error> { send(api, c, "GET", path, None) }
 
-pub fn post(api: Http, c: Client, path: Str, body: Json) -> Result<Reply, Error> {
-  decode(api.send("POST", path, headers(c, true), body.to_json().to_bytes(), c.timeout_ms))
-}
+pub fn delete(api: Http, c: Client, path: Str) -> Result<Reply, Error> { send(api, c, "DELETE", path, None) }
 
-pub fn put(api: Http, c: Client, path: Str, body: Json) -> Result<Reply, Error> {
-  decode(api.send("PUT", path, headers(c, true), body.to_json().to_bytes(), c.timeout_ms))
-}
+pub fn post(api: Http, c: Client, path: Str, body: Json) -> Result<Reply, Error> { send(api, c, "POST", path, Some(body)) }
 
-pub fn patch(api: Http, c: Client, path: Str, body: Json) -> Result<Reply, Error> {
-  decode(api.send("PATCH", path, headers(c, true), body.to_json().to_bytes(), c.timeout_ms))
-}
+pub fn put(api: Http, c: Client, path: Str, body: Json) -> Result<Reply, Error> { send(api, c, "PUT", path, Some(body)) }
+
+pub fn patch(api: Http, c: Client, path: Str, body: Json) -> Result<Reply, Error> { send(api, c, "PATCH", path, Some(body)) }
 
 // What `send` returned, as a Reply or an Error.
 pub fn decode(r: Result<HttpResponse, HttpErr>) -> Result<Reply, Error> {
