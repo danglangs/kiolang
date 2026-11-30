@@ -94,8 +94,15 @@ pub fn compile_profiled(m: &Module) -> Result<Wasm> {
     compile_with(m, Some(Vec::new()))
 }
 
-fn compile_with(m: &Module, mut prof: Option<Vec<String>>) -> Result<Wasm> {
-    let rt = Runtime::scan(RUNTIME)?;
+fn compile_with(m: &Module, prof: Option<Vec<String>>) -> Result<Wasm> {
+    compile_counting(m, prof, None)
+}
+
+/// `compile_with`, its inline counts checked (`Some(true)`), inline (`Some(false)`) or as the
+/// runtime asks (`None`: checked on a test-heap runtime, C8c2c).
+fn compile_counting(m: &Module, mut prof: Option<Vec<String>>, checked: Option<bool>) -> Result<Wasm> {
+    let mut rt = Runtime::scan(RUNTIME)?;
+    rt.checked = checked.unwrap_or(rt.checked);
     let sh = Shapes::new(m);
     let data_addr = rt.pages * PAGE;
     let mut statics = Statics::new(m, data_addr, rt.table);
@@ -174,6 +181,12 @@ struct Runtime {
     live: u32,
     /// The address of the word the `_u` operations leave an `Option`'s payload in (`rt_scratch`).
     scratch: u32,
+    /// A test-heap runtime (it exports `rt_test_heap`): `inc` and `dec` call the runtime, which
+    /// checks every pointer (C8c2c).
+    checked: bool,
+    /// Test only (`KIO_TEST_PLANT_BAD_COUNT` with the `test-hooks` feature): `inc` changes the
+    /// word 4 bytes past the object instead of its count, so a test sees the check catch it.
+    plant: bool,
 }
 
 impl Runtime {
@@ -189,7 +202,13 @@ impl Runtime {
             lists: 0,
             live: 0,
             scratch: 0,
+            checked: false,
+            plant: false,
         };
+        #[cfg(feature = "test-hooks")]
+        {
+            rt.plant = std::env::var_os("KIO_TEST_PLANT_BAD_COUNT").is_some();
+        }
         let mut code = 0;
         for payload in Parser::new(0).parse_all(wasm) {
             match payload? {
@@ -240,6 +259,7 @@ impl Runtime {
             rt.lists != 0 && rt.live != 0 && rt.scratch != 0 && rt.trap != u32::MAX,
             "the runtime has no rt_heap_lists, rt_live_count, rt_scratch or trap"
         );
+        rt.checked = rt.exports.contains_key("rt_test_heap");
         Ok(rt)
     }
 
@@ -883,10 +903,15 @@ const FAST_RC: u32 = 0x8000_0000;
 
 /// `rt_inc` of the pointer in local `p`, inline: `r` is a scratch `i32` local. A count in
 /// `1..FAST_RC` gains one here; a pinned object is skipped; anything else calls the runtime.
+/// On a test-heap runtime every non-null pointer goes to `rt_inc`, which checks it.
 fn inc(s: &mut InstructionSink, rt: &Runtime, p: u32, r: u32) {
+    let at = if rt.plant { PLANTED } else { RC };
+    if rt.checked {
+        return checked(s, rt, p, "rt_inc", at.offset as i32);
+    }
     s.local_get(p).if_(BlockType::Empty);
     s.local_get(p)
-        .i32_load(RC)
+        .i32_load(at)
         .local_tee(r)
         .i32_const(1)
         .i32_sub()
@@ -897,15 +922,31 @@ fn inc(s: &mut InstructionSink, rt: &Runtime, p: u32, r: u32) {
         .local_get(r)
         .i32_const(1)
         .i32_add()
-        .i32_store(RC);
+        .i32_store(at);
     s.else_().local_get(r).i32_const(-1).i32_ne().if_(BlockType::Empty);
     s.local_get(p).call(rt.export("rt_inc")).end().end().end();
 }
 
+/// `RC` 4 bytes off: where a planted bad `inc` writes (`Runtime::plant`).
+const PLANTED: wasm_encoder::MemArg = wasm_encoder::MemArg { offset: 4, ..RC };
+
+/// `inc`/`dec` on a test-heap runtime: `f` (`rt_inc` or `rt_dec`) of the pointer in `p` plus
+/// `off` (0 unless planted), unless it is null.
+fn checked(s: &mut InstructionSink, rt: &Runtime, p: u32, f: &str, off: i32) {
+    s.local_get(p).if_(BlockType::Empty).local_get(p);
+    if off != 0 {
+        s.i32_const(off).i32_add();
+    }
+    s.call(rt.export(f)).end();
+}
+
 /// `rt_dec` of the pointer in local `p`, inline as `inc`: a count in `2..FAST_RC` loses one
 /// here; a pinned object is skipped; the last reference (count 1, which frees) and anything
-/// else call the runtime.
+/// else call the runtime. On a test-heap runtime every non-null pointer goes to `rt_dec`.
 fn dec(s: &mut InstructionSink, rt: &Runtime, p: u32, r: u32) {
+    if rt.checked {
+        return checked(s, rt, p, "rt_dec", 0);
+    }
     s.local_get(p).if_(BlockType::Empty);
     s.local_get(p)
         .i32_load(RC)

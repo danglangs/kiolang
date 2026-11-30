@@ -143,7 +143,7 @@ every program ─┬─► interpreter ─► value, error and span, host calls 
                └─► compiled    ─► value, error and span, host calls ─┴─► equal; live objects 0 unless trapped
 ```
 
-The runtime is tested natively first (`cargo test`, Miri). Every build counts live objects; test builds also poison freed memory without reusing it. From C2 the differential harness covers lang/tests programs and examples; from C6, generated programs.
+The runtime is tested natively first (`cargo test`, Miri). Every build counts live objects; test builds also poison freed memory without reusing it. On a test-heap runtime (`KIO_TEST_HEAP=1`, a CI job on the compiled-code tests) every count change goes through `rt_inc`/`rt_dec`, which check the pointer is a live object (C8c2b, C8c2c). From C2 the differential harness covers lang/tests programs and examples; from C6, generated programs.
 
 ## Work order
 

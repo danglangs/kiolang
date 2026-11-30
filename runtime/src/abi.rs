@@ -1163,3 +1163,9 @@ fn checked(p: u32) -> *mut Header {
     }
     ptr(p)
 }
+
+/// Present only in a test-heap runtime: codegen, finding it, routes its inline `inc`/`dec`
+/// through `rt_inc`/`rt_dec`, so `checked` sees every count change (C8c2c).
+#[cfg(feature = "test-heap")]
+#[no_mangle]
+pub extern "C" fn rt_test_heap() {}

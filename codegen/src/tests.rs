@@ -817,3 +817,20 @@ fn compile_is_unchanged_by_profiling() {
         assert_ne!(compile_profiled(&module(src)).unwrap().component, c, "{src}");
     }
 }
+
+/// C8c2c: checked counts are chosen by the runtime alone. On a release runtime `compile` is the
+/// inline path's code and differs from the checked path's; on a test-heap one it is the checked
+/// path's. Byte identity of `compile` with the pre-C8c2c compiler was checked by hand on PINNED.
+#[test]
+fn counts_are_checked_only_on_a_test_heap_runtime() {
+    let test_heap = Runtime::scan(RUNTIME).unwrap().checked;
+    for src in PINNED {
+        let m = module(src);
+        let c = compile(&m).unwrap().component;
+        let inline = compile_counting(&m, None, Some(false)).unwrap().component;
+        let checked = compile_counting(&m, None, Some(true)).unwrap().component;
+        // The first program changes no count.
+        assert_eq!(inline == checked, src == PINNED[0], "{src}");
+        assert_eq!(c, if test_heap { checked } else { inline }, "{src}");
+    }
+}

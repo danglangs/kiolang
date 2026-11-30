@@ -7,6 +7,10 @@ publish = false
 links = "kio_runtime"
 
 # Versions match what Wasmtime 50 already uses, so there is one copy of each.
+[features]
+# Test-only: `KIO_TEST_PLANT_BAD_COUNT` plants a bad inline count (C8c2c). Never in the shipped binary.
+test-hooks = []
+
 [dependencies]
 anyhow = "1"
 lang = { path = "../lang" }

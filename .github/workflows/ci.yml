@@ -25,6 +25,24 @@ jobs:
       - run: cargo build -p runtime --target wasm32-unknown-unknown --release
       - run: cargo test -p codegen
       - run: cargo run -p capgen && git diff --exit-code lang/src/caps_gen.rs
+  test-heap:
+    # Compiled code on the test-heap runtime (C8c2c): poisoned frees, and every count change,
+    # inline ones too, checked against the heap. The compiled-code test files only.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KIO_TEST_HEAP: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0 # as rust-toolchain.toml
+          targets: wasm32-unknown-unknown
+      - run: cargo test -p codegen
+      - run: >
+          cargo test -p kio --test compiled --test unboxed_structs --test inlining
+          --test borrowed_loops --test conversions --test differential --test differential_gen
+          --test planted_count
   miri:
     # The allocator and `free` under Miri (C29b), which checks every free's `Layout` (unchecked in
     # `free`). A dated nightly, so a run is reproducible. The subset takes about a minute; the
