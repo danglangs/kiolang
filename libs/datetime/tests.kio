@@ -1,0 +1,264 @@
+// kio test tests.kio
+mod datetime;
+
+// i64::MIN has no literal, not even in a `const`.
+fn int_min() -> Int { -9223372036854775807 - 1 }
+const INT_MAX: Int = 9223372036854775807;
+// Unix ms of 0000-01-01 and of 10000-01-01: the range Int.iso_utc() covers.
+const ISO_MIN: Int = -62167219200000;
+const ISO_END: Int = 253402300800000;
+
+fn d(y: Int, m: Int, day: Int) -> datetime::Date { datetime::Date { year: y, month: m, day: day } }
+
+fn fmt(ms: Int) -> Str { datetime::format(ms) }
+
+// `unwrap` is refused outside a #[test] even in a test-only root, so helpers assert.
+fn ok(s: Str) -> Int {
+  match datetime::parse(s) {
+    Ok(ms) => ms,
+    Err(e) => { assert(false, s + ": " + datetime::err_text(e)); 0 }
+  }
+}
+
+fn err_at(s: Str) -> Int {
+  match datetime::parse(s) {
+    Ok(ms) => { assert(false, s + " parsed as " + ms.to_str()); -1 }
+    Err(e) => e.at,
+  }
+}
+
+fn in_iso(x: Int) -> Int { ISO_MIN + datetime::mod_floor(x, ISO_END - ISO_MIN) }
+
+// ---- known vectors ----------------------------------------------------
+
+#[test]
+fn known_instants() {
+  assert_eq(fmt(0), "1970-01-01T00:00:00.000Z");
+  assert_eq(fmt(-1), "1969-12-31T23:59:59.999Z");
+  assert_eq(fmt(951782400000), "2000-02-29T00:00:00.000Z");
+  assert_eq(fmt(1700000000000), "2023-11-14T22:13:20.000Z");
+  assert_eq(fmt(2147483647000), "2038-01-19T03:14:07.000Z");
+  assert_eq(fmt(253402300799999), "9999-12-31T23:59:59.999Z");
+  assert_eq(fmt(-62135596800000), "0001-01-01T00:00:00.000Z");
+  assert_eq(fmt(ISO_MIN), "0000-01-01T00:00:00.000Z");
+  assert_eq(fmt(ISO_MIN - 1), "-0001-12-31T23:59:59.999Z");
+  assert_eq(fmt(ISO_END), "+10000-01-01T00:00:00.000Z");
+  assert_eq(fmt(INT_MAX), "+292278994-08-17T07:12:55.807Z");
+  assert_eq(fmt(int_min()), "-292275055-05-16T16:47:04.192Z");
+  assert_eq(datetime::format_secs(1999), "1970-01-01T00:00:01Z");
+  assert_eq(datetime::format_secs(-1), "1969-12-31T23:59:59Z");
+}
+
+#[test]
+fn civil_fields() {
+  assert_eq(datetime::from_unix_ms(1700000000123),
+    datetime::DateTime { year: 2023, month: 11, day: 14, hour: 22, minute: 13, second: 20, milli: 123 });
+  assert_eq(datetime::utc(2000, 2, 29, 0, 0, 0), Some(951782400000));
+  assert_eq(datetime::utc(1900, 2, 29, 0, 0, 0), None);
+  assert_eq(datetime::utc(2026, 1, 1, 24, 0, 0), None);
+  assert_eq(datetime::utc(2026, 1, 1, 0, 0, 60), None);
+  assert_eq(datetime::to_days(d(1970, 1, 1)), 0);
+  assert_eq(datetime::to_days(d(2000, 3, 1)), 11017);
+  assert_eq(datetime::to_days(d(1969, 12, 31)), -1);
+  assert_eq(datetime::from_days(-719468), d(0, 3, 1));
+  assert_eq(datetime::date(2026, 13, 1), None);
+  assert_eq(datetime::date(2026, 2, 29), None);
+  assert_eq(datetime::date(2024, 2, 29), Some(d(2024, 2, 29)));
+  assert(datetime::is_leap(2000) && !datetime::is_leap(1900) && datetime::is_leap(-4) && datetime::is_leap(0), "leap years");
+  assert_eq(datetime::day_of_year(d(2024, 12, 31)), 366);
+  assert_eq(datetime::day_of_year(d(2023, 3, 1)), 60);
+  assert_eq(datetime::days_between(d(2024, 1, 1), d(2025, 1, 1)), 366);
+  assert_eq(datetime::start_of_day(-1), -86400000);
+  assert_eq(datetime::start_of_month(ok("2024-02-29T13:00:00Z")), Some(ok("2024-02-01")));
+}
+
+#[test]
+fn weekdays() {
+  assert_eq(datetime::weekday(d(1970, 1, 1)), 4);      // Thursday
+  assert_eq(datetime::weekday(d(2000, 1, 1)), 6);      // Saturday
+  assert_eq(datetime::weekday(d(1900, 1, 1)), 1);      // Monday
+  assert_eq(datetime::weekday(d(2024, 2, 29)), 4);
+  assert_eq(datetime::weekday(d(2026, 11, 29)), 7);    // Sunday
+  assert_eq(datetime::weekday(d(1, 1, 1)), 1);         // proleptic Gregorian: a Monday
+  assert_eq(datetime::weekday_name(datetime::weekday_of(-1)), "Wednesday");
+  assert_eq(datetime::month_name(2), "February");
+}
+
+#[test]
+fn month_arithmetic_clamps() {
+  assert_eq(datetime::add_months(d(2024, 1, 31), 1), d(2024, 2, 29));
+  assert_eq(datetime::add_months(d(2023, 1, 31), 1), d(2023, 2, 28));
+  assert_eq(datetime::add_months(d(2024, 3, 31), -1), d(2024, 2, 29));
+  assert_eq(datetime::add_months(d(2024, 12, 15), 1), d(2025, 1, 15));
+  assert_eq(datetime::add_months(d(2024, 1, 15), -13), d(2022, 12, 15));
+  assert_eq(datetime::add_months(d(0, 1, 1), -1), d(-1, 12, 1));
+  assert_eq(datetime::add_years(d(2024, 2, 29), 1), d(2025, 2, 28));
+  assert_eq(datetime::add_years(d(2024, 2, 29), 4), d(2028, 2, 29));
+  assert_eq(datetime::add_days(d(2024, 2, 28), 1), d(2024, 2, 29));
+  assert_eq(datetime::add_days(d(2023, 12, 31), 1), d(2024, 1, 1));
+  assert_eq(datetime::add_months_ms(ok("2024-01-31T10:30:00Z"), 1), Some(ok("2024-02-29T10:30:00Z")));
+  assert_eq(datetime::add_months_ms(INT_MAX, 1), None);
+}
+
+// RFC 3339 section 5.8 and the forms parse_zoned names.
+#[test]
+fn parses_rfc3339() {
+  assert_eq(ok("1985-04-12T23:20:50.52Z"), 482196050520);
+  assert_eq(ok("1996-12-19T16:39:57-08:00"), 851042397000);
+  assert_eq(ok("1996-12-19T16:39:57-08:00"), ok("1996-12-20T00:39:57Z"));
+  assert_eq(ok("1937-01-01T12:00:27.87+00:20"), ok("1937-01-01T11:40:27.870Z"));
+  assert_eq(ok("2026-11-20T10:00:00+01:00"), "2026-11-20T10:00:00+01:00".parse_iso_utc().unwrap());
+  assert_eq(ok("2026-11-29"), ok("2026-11-29T00:00:00Z"));
+  assert_eq(ok("2026-11-29T10:00Z"), ok("2026-11-29T10:00:00Z"));
+  assert_eq(ok("2026-11-29t10:00:00z"), ok("2026-11-29T10:00:00Z"));
+  assert_eq(ok("2026-11-29 10:00:00+0100"), ok("2026-11-29T09:00:00Z"));
+  assert_eq(ok("2026-11-29T10:00:00+01"), ok("2026-11-29T09:00:00Z"));
+  assert_eq(ok("2026-11-29T10:00:00,5Z"), ok("2026-11-29T10:00:00.500Z"));
+  assert_eq(ok("2026-11-29T10:00:00.123456789Z"), ok("2026-11-29T10:00:00.123Z"));
+  assert_eq(ok("+10000-01-01T00:00:00Z"), ISO_END);
+  assert_eq(ok("-0001-12-31T23:59:59.999Z"), ISO_MIN - 1);
+  assert_eq(ok("-292275055-05-16T16:47:04.192Z"), int_min());
+  assert_eq(datetime::parse_zoned("2026-11-29T10:00:00-05:30"),
+    Ok(datetime::Zoned { ms: ok("2026-11-29T15:30:00Z"), offset_min: -330 }));
+  assert_eq(datetime::parse_date("2024-02-29"), Ok(d(2024, 2, 29)));
+}
+
+#[test]
+fn parse_errors_point_at_the_byte() {
+  assert_eq(err_at("2026-02-30"), 8);
+  assert_eq(datetime::err_text(datetime::parse("2026-02-30").err().unwrap()), "2026-02 has no day 30 (at byte 8)");
+  assert_eq(err_at("2026-13-01"), 5);
+  assert_eq(err_at("26-11-29"), 0);
+  assert_eq(err_at("2026/11/29"), 4);
+  assert_eq(err_at("2026-11-29T10:00:00"), 19);        // no offset
+  assert_eq(err_at("2026-11-29T24:00:00Z"), 11);
+  assert_eq(err_at("1990-12-31T23:59:60Z"), 17);       // leap second
+  assert_eq(err_at("2026-11-29T10:00:00.Z"), 20);
+  assert_eq(err_at("2026-11-29T10:00:00.1234567890Z"), 20);
+  assert_eq(err_at("2026-11-29T10:00:00+24:00"), 23);
+  assert_eq(err_at("2026-11-29T10:00:00Zjunk"), 20);
+  assert_eq(err_at("2026-11-29x"), 10);
+  assert_eq(err_at("-0000-01-01"), 0);
+  assert_eq(err_at("+292278994-08-17T07:12:55.808Z"), 0);   // one past Int's max
+  assert_eq(err_at(""), 0);
+  assert(datetime::parse_date("2026-11-29T00:00:00Z").is_err(), "parse_date takes a date only");
+}
+
+#[test]
+fn offsets_format() {
+  assert_eq(datetime::format_offset(0, 60), Some("1970-01-01T01:00:00.000+01:00"));
+  assert_eq(datetime::format_offset(0, -330), Some("1969-12-31T18:30:00.000-05:30"));
+  assert_eq(datetime::format_offset(0, 0), Some("1970-01-01T00:00:00.000Z"));
+  assert_eq(datetime::format_offset(0, 1440), None);
+  assert_eq(datetime::format_offset(INT_MAX, 1), None);
+  assert_eq(datetime::format_date(d(-1, 12, 31)), "-0001-12-31");
+}
+
+#[test]
+fn durations() {
+  let p = |s: Str| datetime::parse_duration(s);
+  assert_eq(p("PT1H30M"), Ok(90 * datetime::MINUTE));
+  assert_eq(p("PT90M"), Ok(90 * datetime::MINUTE));
+  assert_eq(p("P2W"), Ok(14 * datetime::DAY));
+  assert_eq(p("P1DT2H3M4.005S"), Ok(datetime::DAY + 2 * datetime::HOUR + 3 * datetime::MINUTE + 4005));
+  assert_eq(p("PT0.25S"), Ok(250));
+  assert_eq(p("PT0,5S"), Ok(500));
+  assert_eq(p("-PT1S"), Ok(-1000));
+  assert_eq(p("+PT1S"), Ok(1000));
+  assert_eq(p("PT0S"), Ok(0));
+  assert_eq(p("P1Y").err().unwrap().at, 2);
+  assert_eq(p("P1M").err().unwrap().msg, "months have no fixed length (minutes are `M` after `T`): use datetime::add_months on a date");
+  assert_eq(p("P").err().unwrap().at, 1);
+  assert_eq(p("PT").err().unwrap().at, 2);
+  assert_eq(p("PT1M1H").err().unwrap().at, 5);
+  assert_eq(p("PT1.5M").err().unwrap().at, 2);
+  assert_eq(p("P1H").err().unwrap().at, 2);
+  assert_eq(p("1H").err().unwrap().at, 0);
+  assert_eq(p("PT99999999999999999999S").err().unwrap().at, 2);
+  let f = |ms: Int| datetime::format_duration(ms);
+  assert_eq(f(0), "PT0S");
+  assert_eq(f(1500), "PT1.5S");
+  assert_eq(f(5), "PT0.005S");
+  assert_eq(f(90 * datetime::MINUTE), "PT1H30M");
+  assert_eq(f(2 * datetime::DAY), "P2D");
+  assert_eq(f(datetime::DAY + 2 * datetime::HOUR + 3 * datetime::MINUTE + 4005), "P1DT2H3M4.005S");
+  assert_eq(f(-60000), "-PT1M");
+  assert_eq(f(int_min()), "-P106751991167DT7H12M55.808S");
+}
+
+// ---- properties -------------------------------------------------------
+
+#[test]
+fn unix_ms_round_trips(ms: Int) {
+  assert_eq(datetime::to_unix_ms(datetime::from_unix_ms(ms)), Some(ms));
+}
+
+#[test]
+fn text_round_trips(ms: Int) {
+  assert_eq(datetime::parse(fmt(ms)), Ok(ms));
+}
+
+// Int.iso_utc and Str.parse_iso_utc are an independent oracle for years 0000..9999.
+#[test]
+fn agrees_with_builtins(x: Int) {
+  let ms = in_iso(x);
+  assert_eq(fmt(ms), ms.iso_utc());
+  assert_eq(datetime::parse(ms.iso_utc()).ok(), ms.iso_utc().parse_iso_utc());
+}
+
+#[test]
+fn zoned_round_trips(x: Int, off: Int) {
+  let o = datetime::mod_floor(off, 2879) - 1439;
+  let ms = in_iso(x);
+  let z = datetime::Zoned { ms: ms, offset_min: o };
+  let s = datetime::format_zoned(z).unwrap();
+  assert_eq(datetime::parse_zoned(s), Ok(z));
+  // parse_iso_utc reads 4-digit years only; the local time may be in -0001 or +10000.
+  if !s.starts_with("-") && !s.starts_with("+") { assert_eq(datetime::parse(s).ok(), s.parse_iso_utc()); }
+}
+
+#[test]
+fn days_round_trip(n: Int) {
+  let days = datetime::mod_floor(n, 200000000000) - 100000000000;
+  let date = datetime::from_days(days);
+  assert(datetime::is_valid(date) || date.year < datetime::MIN_YEAR || date.year > datetime::MAX_YEAR, "valid fields");
+  assert_eq(datetime::to_days(date), days);
+  assert_eq(datetime::to_days(datetime::add_days(date, 1)), days + 1);
+}
+
+// Text order is time order for years 0000..9999; civil order is time order everywhere.
+#[test]
+fn order_is_preserved(a: Int, b: Int) {
+  let x = in_iso(a);
+  let y = in_iso(b);
+  assert_eq(x < y, fmt(x) < fmt(y));
+  let p = datetime::from_unix_ms(a);
+  let q = datetime::from_unix_ms(b);
+  let c = datetime::cmp_date(datetime::date_part(p), datetime::date_part(q));
+  assert_eq(c < 0, datetime::div_floor(a, datetime::DAY) < datetime::div_floor(b, datetime::DAY));
+}
+
+#[test]
+fn weekday_cycles(n: Int) {
+  let date = datetime::from_days(datetime::mod_floor(n, 4000000) - 2000000);
+  let w = datetime::weekday(date);
+  assert(w >= 1 && w <= 7, "1..7");
+  assert_eq(datetime::weekday(datetime::add_days(date, 1)), w % 7 + 1);
+  assert_eq(datetime::weekday(datetime::add_days(date, 7)), w);
+}
+
+#[test]
+fn add_months_clamps_and_inverts(n: Int, k: Int) {
+  let date = datetime::from_days(datetime::mod_floor(n, 4000000) - 2000000);
+  let m = datetime::mod_floor(k, 2401) - 1200;
+  let r = datetime::add_months(date, m);
+  assert(datetime::is_valid(r), "a valid date");
+  assert(r.day <= date.day, "the day only clamps down");
+  assert_eq((r.year * 12 + r.month) - (date.year * 12 + date.month), m);
+  if date.day <= 28 { assert_eq(datetime::add_months(r, -m), date); }
+}
+
+#[test]
+fn durations_round_trip(ms: Int) {
+  assert_eq(datetime::parse_duration(datetime::format_duration(ms)), Ok(ms));
+}

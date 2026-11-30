@@ -1,0 +1,32 @@
+// How long until a deadline, and when the next monthly billing date falls.
+//   kio run deadline.kio --clock now=fixed:2026-01-31T09:30:00Z --value deadline=2026-02-14T17:00:00-05:00
+//   kio test deadline.kio
+mod datetime;
+
+fn report(t: Int, deadline: Str) -> Result<Str, Str> {
+  let due = datetime::parse_zoned(deadline).map_err(|e| "deadline: " + datetime::err_text(e))?;
+  let left = due.ms - t;
+  let today = datetime::date_of(t);
+  let billing = datetime::add_months(today, 1);
+  let lines = [
+    "now      " + datetime::format_secs(t) + " (" + datetime::weekday_name(datetime::weekday(today)) + ")",
+    "deadline " + datetime::format_zoned(due).unwrap_or("?") + " = " + datetime::format(due.ms),
+    "left     " + (if left < 0 { "overdue by " + datetime::format_duration(-left) } else { datetime::format_duration(left) }),
+    "billing  " + datetime::format_date(billing) + " (" + datetime::weekday_name(datetime::weekday(billing)) + ")",
+  ];
+  Ok(lines.join("\n"))
+}
+
+fn main(now: Clock, deadline: Value) -> Result<Str, Str> { report(now.now_ms(), deadline.get()) }
+
+// kio test fixes a Clock at 2026-01-01T00:00:00Z.
+#[test]
+fn reports_from_the_clock(now: Clock) {
+  let r = report(now.now_ms(), "2026-01-02T12:00:00+01:00").unwrap();
+  assert(r.contains("now      2026-01-01T00:00:00Z (Thursday)"), r);
+  assert(r.contains("left     P1DT11H"), r);
+  assert(r.contains("billing  2026-02-01 (Sunday)"), r);
+  now.sleep_ms(60000);
+  assert(report(now.now_ms(), "2026-01-01").unwrap().contains("overdue by PT1M"), "a minute later");
+  assert(report(now.now_ms(), "2026-01-01T10:00").is_err(), "no offset");
+}
