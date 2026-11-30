@@ -94,16 +94,16 @@ Most-used Rust crates, and kio's answer to each:
 | Async | tokio | none in the language: a sandbox per request (decided: no async/await, no Wasm threads) | Fine per request. Concurrent upstream calls: `send_all` (H16b); work after the response: `send` flushes at once (H18). CPU fan-out `List.par_map` (L18) and `scope`/`spawn` (L19) are pinned for when a program needs them ([proposal](proposals/concurrency.md)). |
 | Serialization | serde, serde_json | built-in `Json` (L9, C12), an untyped tree: `parse_json`, `to_json`, accessors; 1.5x `serde_json`, 1.4x faster than Python's `json` | Typed decode into structs needs a derive or traits; generics alone do not give it. |
 | Database | sqlx, diesel, redis | `Db` (H17): SQLite in the host, `query`/`exec`/`transaction` with `?` parameters, `--db`, a fenced connection, `:ro` readers; `Kv` (K1, K2): get/set/delete/keys/swap/scan/add, in memory or an append-only file the host owns; `:ro` readers follow a writer (H12) | Only SQLite: no server databases (Postgres, Redis); no typed row decode. |
-| Time, randomness, UUIDs | chrono, rand, uuid | `Clock` (`now_ms`) and `Rng` (`bytes`, `int`) capabilities (H13, H14): granted explicitly (`--clock`, `--rng`), audited, fixable for replay (`fixed:`, `seed:`); a `Log` for the program's own lines (H15) | Date arithmetic and formatting as built-ins; UUIDs from `Rng.bytes(16)` in library code. |
+| Time, randomness, UUIDs | chrono, rand, uuid | `Clock` (`now_ms`) and `Rng` (`bytes`, `int`) capabilities (H13, H14): granted explicitly (`--clock`, `--rng`), audited, fixable for replay (`fixed:`, `seed:`); a `Log` for the program's own lines (H15) | Civil dates, ISO 8601 and durations in [libs/datetime](../libs/datetime), cron in libs/cron; UUIDs from `Rng.bytes(16)` in library code (libs/uuid pinned, LIB23). |
 | Crypto, hashing | ring, sha2, jsonwebtoken | `sha256`, `to_hex`, constant-time `ct_eq` (L11), `from_hex` (L26); `Hmac` (H22): HMAC-SHA256 under a host-held key, `sign` and `verify` | No signatures or encryption. |
 | Collections | `HashMap`, `BTreeMap`, tuples | `List`, `Map` (key order), `HashMap` (insertion order, L10, C13), `Int` or `Str` keys | No sets, tuples, `contains_key` or `for` over a map (open_questions #114). |
 | Errors | anyhow, thiserror | `Result`, `?`, enums | No conversion between error types (`From`). |
-| Logging, metrics | tracing | `Log` (H15) for the program's own lines; the audit log covers host calls | No levels, structured fields or metrics. |
+| Logging, metrics | tracing | `Log` (H15) for the program's own lines; the audit log covers host calls | Levels, structured fields and redaction in [libs/log](../libs/log) (`--log name=path:json` for JSON-lines readers); no metrics. |
 | Regex, text | regex | `split`, `lines`, `trim`, `find`, `replace`, `strip_prefix`, `contains`, `starts_with`, `slice`, `join`, `to_lowercase`/`to_uppercase` | No regex. |
 | CLI parsing | clap | none | Needs an `Args` capability; the operator grants argv. |
 | Floats | f64 | `Float` (f64, compiled at Rust's speed) | |
 | Abstraction | traits, generics, closures | function values (`fn(T) -> R`, L6a), closures (L6b) and built-ins taking them (`map`, `filter`, `any`, `all`, `and_then`, `map_err`; L6c), compiled (C9); generic functions (L7a) and generic structs and enums (L7b, L7d), monomorphized, with bounds `T: Eq`/`T: Ord` (L7c) | No traits: a bound is `Eq` or `Ord` only, `Ord` for `Int` and `Str`. |
-| Packages | cargo, crates.io | `kio.deps`: local files pinned by sha256 (PK1) | Fetching and a registry, once a second team publishes a library ([proposal](proposals/packages.md)). |
+| Packages | cargo, crates.io | `kio.deps`: local files pinned by sha256 (PK1); 13 libraries in [libs/](../libs/README.md) | Fetching and a registry, once a second team publishes a library ([proposal](proposals/packages.md)). |
 
 The two that blocked a real backend first, an HTTP client beyond GET (H16) and SQL (H17), are built. `Http` under `--listen` (H19) is built too. What is left, in order: typed JSON decode, streaming bodies, a server database.
 
@@ -114,6 +114,7 @@ Feature decisions follow evidence from applications, not other languages' featur
 1. Dependable application development: recurring library gaps and helper bugs; predictable tests, failures, diagnostics and deployment.
 2. Outside maintenance: someone else builds a useful application and then changes it, through an upgrade and a recovery from failure (W1, A4).
 3. Reusable libraries: pinned retrieval, documentation, compatibility expectations, internal structure where needed. A public registry later.
+   Where it stands (2026-11-29): 13 libraries in [libs/](../libs/README.md), written from the public docs, each checked in CI against its own authority report (`kio check lib.kio`); 105 frictions in libs/FRICTION.md became tasks, and LIB13's language questions (a library using another, private fields, capability-taking function values) wait on the maintainer.
 4. Production integrations: Postgres, object storage or messaging, chosen from concrete target applications (H42 explores Postgres). A service reachable through `Http` needs a library wrapper, not a capability.
 5. Long-lived and concurrent execution: cancellation, deadlines, streaming and state ownership defined before syntax (concurrency.md).
 6. Abstraction: the smallest mechanism several real examples justify (L33 collects them first).

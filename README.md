@@ -167,6 +167,32 @@ Still for a reader: the SQL text (the report says `db exec`, not which rows) and
 
 Two further held-out agent-built apps, built from the public docs alone, are local and unpublished; what they hit became diagnostics, review and docs fixes.
 
+## Libraries
+
+[libs/](libs/README.md) holds 13 libraries, each one kio file written from the public docs and checked in CI: csv, datetime, retry, router, template, sqlmigrate, semver, jsonschema, httpjson, log, encoding, cron, jobqueue. A library takes capabilities only as parameters, so it adds no authority of its own: `kio check csv.kio` prints `none` for every `pub fn`. A program lists it in `kio.deps`, pinned by sha256 ([libs/csv/examples](libs/csv/examples)):
+
+```
+$ cat kio.deps
+csv  ../csv.kio  sha256:7692de2bead65a31ffada093187e009ddef0bf17ec2449deb4e909dfbef414dc
+```
+
+```rust
+mod csv;
+
+fn main(input: Dir, out: Dir) -> Result<Str, Failed> {
+  ...
+  let t = csv::parse_table(text).map_err(|e| Failed::Csv("orders.csv:" + csv::err_to_str(e)))?;
+```
+
+```
+$ kio check totals.kio
+main : input read, out write
+...
+dep csv ../csv.kio sha256:7692de2bead6...
+```
+
+An edited library is refused by `kio check`, `test`, `run` and `review` until it is re-pinned (`kio deps pin`), so a dependency change is a reviewed change. There is no registry yet; copy or check out the file.
+
 ## Why a new language?
 
 Python can be sandboxed as tightly, with work. On 55 prompt-injection attacks ([E3](docs/proposals/e3-scorecard.md)):
@@ -194,7 +220,7 @@ v0, working end to end.
 ## Maturity and limits
 
 - **A good fit:** agent-written jobs and services where you want authority you can review and enforce: file processing, API integrations, webhooks, web services with state.
-- **Not yet:** work that leans on a library ecosystem (local dependencies pinned by hash, no registry; no FFI by design), or that already runs in a maintained hardened sandbox. Agents spend about 2x the tokens writing kio as Python today.
+- **Not yet:** work that leans on a large library ecosystem (13 libraries in [libs/](libs/README.md), local dependencies pinned by hash, no registry; no FFI by design), or that already runs in a maintained hardened sandbox. Agents spend about 2x the tokens writing kio as Python today.
 - **Reviewed by authority, not proof.** A coding agent that read only kio's docs wrote [payhook](https://github.com/danglangs/kio-web/tree/main/examples/payhook) in five steps; a reviewer approved each from its authority diff and the tests (124 checks), without reading the code. The diffs said what it could touch (verify, never sign; POST to one host), not whether the signature result is acted on, what text goes to the chat, or which rows the SQL touches; the tests carried those, and one gap neither caught (a run that dies during an event's third attempt leaves it pending, never retried).
 
 ## Threat model
@@ -228,7 +254,8 @@ Compiled to native code through Wasm, steady execution runs at 1.1-2x Rust on mo
 ## Roadmap
 
 - **Available today:** everything under [What works](#what-works), in the [latest release](https://github.com/danglangs/kiolang/releases/latest).
-- **Being evaluated:** a deterministic gate that rejects changes with no reader, generator and reviewer agents against Python at equal evidence, and outside developers reviewing real changes (tasks G1, G2 and W1 in [product-todo](docs/product-todo.md)).
+- **Being evaluated:** outside developers reviewing real changes (W1 in [product-todo](docs/product-todo.md)); a deterministic gate with generator and reviewer agents, simulated against Python at equal evidence ([G3](docs/proposals/g3-hybrid.md): 0 incorrect changes accepted in either arm; the gate alone accepted none).
+- **Next:** more [libraries](libs/README.md) and the language questions writing them raised (LIB13).
 
 Where work stands: [docs/status.md](docs/status.md).
 

@@ -309,7 +309,12 @@ error: no method `delete` on `Dir`
 
 error: kio has no references
   use `Str` instead of `&str`
+
+warning: this `Result<(), IoErr>` is discarded, so an `Err` here goes unnoticed
+  handle it with `?` or `match`, or write `let _ = ..;` to discard it on purpose
 ```
+
+A warning never stops a program: it prints on stderr and the exit code is unchanged.
 
 ## Not in v0
 
