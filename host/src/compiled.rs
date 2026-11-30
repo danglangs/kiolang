@@ -15,7 +15,7 @@ use crate::{
     on_run_stack, places_of, push_grants, read_only_refusal, set_stack, single, source_places, source_refusal,
     spawn_ticker, start_audit, web_grants, write_line, ws_grants, Audit, Bound, Dep, Diag, DirPaths, FileId, Handles,
     KvGrants, Limits, Origin, Outcome, Refused, Report, Request, Response, RunResult, SharedLog, Sources, State,
-    Stopped, Used,
+    Stopped, Used, ValueText,
 };
 use cap_std::fs::Dir as RealDir;
 use codegen::Site;
@@ -412,7 +412,22 @@ pub struct Shared {
     ticker: Arc<Ticker>,
     /// Whether the engine takes the runtime's native code from the binary (runtime_cache.rs).
     cached: bool,
+    /// The properties compiled on this engine (`CaseCache`).
+    cases: CaseCache,
 }
+
+/// Each property compiled once (LIB14): its program with `lang::prop::data_entry`, by what it
+/// was compiled from, the most recent `CASE_PROGRAMS`. A slot's lock is held while it compiles,
+/// so threads running one property's cases wait for one compile.
+type CaseCache = Arc<Mutex<Vec<(CaseKey, Arc<Mutex<Option<Arc<Program>>>>)>>>;
+
+/// What a property's program is compiled from: the files, the test, `--fuel-profile`'s hooks,
+/// and the memory limit `lower` checks.
+type CaseKey = (Vec<(String, String)>, String, bool, usize);
+
+/// The most properties `CaseCache` keeps compiled: `kio review` runs a property of each side
+/// and of each mutant.
+const CASE_PROGRAMS: usize = 4;
 
 impl Shared {
     /// Whether the engine takes the runtime's native code from the binary (runtime_cache.rs).
@@ -445,6 +460,7 @@ impl Shared {
             stack,
             ticker,
             cached,
+            cases: CaseCache::default(),
         })
     }
 }
@@ -479,6 +495,8 @@ pub struct Kio {
     /// The property case the next run calls the test with (`run_case`), and whether it is
     /// interpreted rather than compiled (`interpret_case`, test only).
     case: Option<(lang::prop::Case, bool)>,
+    /// The properties compiled on `engine` (`Shared::cases`).
+    cases: CaseCache,
     /// Test only: a `(parameter, method)` pair to leave out of the authority report.
     #[cfg(feature = "test-hooks")]
     hidden: Option<(String, String)>,
@@ -505,12 +523,9 @@ impl Kio {
         if shared.stack != limits.stack {
             wasmtime::bail!("an engine for a {} B stack, not {} B", shared.stack, limits.stack);
         }
-        Ok(Kio::with(
-            shared.engine.clone(),
-            shared.ticker.clone(),
-            limits,
-            shared.cached,
-        ))
+        let mut kio = Kio::with(shared.engine.clone(), shared.ticker.clone(), limits, shared.cached);
+        kio.cases = shared.cases.clone();
+        Ok(kio)
     }
 
     /// Test only: a runner whose engine takes the runtime's native code from the binary
@@ -546,6 +561,7 @@ impl Kio {
             profiling: false,
             profile: None,
             case: None,
+            cases: CaseCache::default(),
             #[cfg(feature = "test-hooks")]
             hidden: None,
             #[cfg(feature = "test-hooks")]
@@ -846,16 +862,16 @@ impl Kio {
             Some((case, _)) => Some(case),
             None => None,
         };
-        let edit = |m: &mut lang::ir::Module| {
-            if let Some(case) = case {
-                lang::prop::case_entry(m, &case.values());
-                #[cfg(feature = "test-hooks")]
-                skew_case(m);
-            }
-            edit(m)
-        };
         // Compiled before the store exists, so compiling is not charged to the run.
-        let checked = compile(&self.engine, files, &self.entry, &self.limits, self.profiling, edit)?;
+        let checked = match case {
+            None => compile(&self.engine, files, &self.entry, &self.limits, self.profiling, edit)?.map(Arc::new),
+            // A property's case reads its values from a `Value` only the host grants.
+            Some(case) => {
+                let text = ValueText::case_input(lang::prop::encode(&case.values()));
+                self.sources.values.push((lang::prop::CASE_INPUT.into(), text));
+                self.case_program(files, edit)?
+            }
+        };
         let start = std::time::Instant::now();
         let mut bound_ok = false;
         let mut store = new_store(&self.engine, &self.limits)?;
@@ -923,6 +939,46 @@ impl Kio {
         });
         end_audit(store.data_mut(), fuel_used, outcome)?;
         result
+    }
+}
+
+impl Kio {
+    /// The program of property `self.entry` with `lang::prop::data_entry`, compiled on the first
+    /// of its cases and taken from `self.cases` after. Diagnostics and errors are not kept.
+    fn case_program(
+        &mut self,
+        files: &[(String, String)],
+        edit: impl FnOnce(&mut lang::ir::Module),
+    ) -> Result<std::result::Result<Arc<Program>, Vec<Diag>>> {
+        let key: CaseKey = (files.to_vec(), self.entry.clone(), self.profiling, self.limits.memory);
+        let slot = {
+            let mut cases = self.cases.lock().unwrap_or_else(PoisonError::into_inner);
+            match cases.iter().find(|(k, _)| *k == key) {
+                Some((_, slot)) => slot.clone(),
+                None => {
+                    if cases.len() == CASE_PROGRAMS {
+                        cases.remove(0);
+                    }
+                    cases.push((key, Arc::default()));
+                    cases.last().expect("just pushed").1.clone()
+                }
+            }
+        };
+        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(program) = &*slot {
+            return Ok(Ok(program.clone()));
+        }
+        let edit = |m: &mut lang::ir::Module| {
+            lang::prop::data_entry(m);
+            #[cfg(feature = "test-hooks")]
+            skew_case(m);
+            edit(m)
+        };
+        let checked = compile(&self.engine, files, &self.entry, &self.limits, self.profiling, edit)?.map(Arc::new);
+        if let Ok(program) = &checked {
+            *slot = Some(program.clone());
+        }
+        Ok(checked)
     }
 }
 

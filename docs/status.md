@@ -171,6 +171,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | F1.3 | kio-web flow's `/jobs` API (list, show, requeue) behind a hashed bearer token, routed with the vendored libs/router; found and fixed a lease reuse in F1.2 (requeue reset the lease) |
 | F1.4 | kio-web flow's CLI and schema migrations through vendored libs/sqlmigrate (an explicit `migrate.kio`; server and worker refuse until migrated); upgrade, idempotence and failed-migration recovery tested; found H50 (a refused run created a `--db` file) |
 | P11 | an unused module costs no fuel: only functions `main` reaches are compiled and get descriptors (empty program with an unused `mod router;` 11,906 -> 5,950 fuel, equal to without) |
+| LIB14 | a property compiled once, its cases' values decoded from a host-only `Value` in IR: libs/csv 51 s CPU / 5.6-7.3 s wall to 4 s / 0.8-1.8 s, libs/router 23 s / 2.5-3.8 s to 4 s / 0.6-1.1 s; fuel per case +4-36% for the decoding (#411) |
 
 ## Next
 

@@ -179,6 +179,60 @@ fn a_case_runs_with_its_values_and_capabilities() {
     assert_eq!(r, Ok(Value::Unit));
 }
 
+/// LIB14: the entry compiled once per property decodes, from its `Value`, the values `encode`
+/// wrote: every generable type, a recursive enum, special floats, and the parameters' order.
+#[test]
+fn the_data_entry_decodes_each_case() {
+    let src = "enum Tree { Leaf, Node(Int, List<Tree>) }\nstruct All { i: Int, f: Float, b: Bool, s: Str, by: Bytes, xs: List<Option<Int>>, m: Map<Str, Int>, h: HashMap<Int, Bool>, t: Tree, r: Result<Str, Int>, u: List<Result<(), Bool>> }\nstruct W { n: Int, x: All }\n#[test]\nfn t(n: Int, l: Log, x: All) -> Result<(), W> { Err(W { n: n, x: x }) }\nfn main() {}";
+    let m = entry(src, "t");
+    let tys: Vec<Ty> = inputs(&m).into_iter().map(|(_, t)| t).collect();
+    struct Input(String);
+    impl Caps for Input {
+        fn has(&self, name: &str, ty: &str) -> bool {
+            (name, ty) == (lang::prop::CASE_INPUT, "Value") || (name, ty) == ("l", "Log")
+        }
+        fn call(&mut self, cap: &str, method: &str, _: Vec<Value>) -> Result<Value, String> {
+            assert_eq!((cap, method), (lang::prop::CASE_INPUT, "get"));
+            Ok(Value::Str(self.0.as_str().into()))
+        }
+    }
+    let mut data = m.clone();
+    lang::prop::data_entry(&mut data);
+    let main = &data.funcs[data.main.0 as usize];
+    let names: Vec<&str> = main.locals[..main.params as usize]
+        .iter()
+        .map(|l| l.name.as_str())
+        .collect();
+    assert_eq!(names, ["l", lang::prop::CASE_INPUT]);
+    let mut specials = vec![
+        f64::NAN,
+        -0.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MIN_POSITIVE / 8.0,
+        0.1,
+    ];
+    for i in 0..200 {
+        let mut rng = Rng::for_case(7, i as u64);
+        let mut values: Vec<Value> = tys.iter().map(|t| generate(&m, t, &mut rng, size_of_case(i))).collect();
+        if let (Some(x), Value::Struct(_, fields)) = (specials.pop(), &mut values[1]) {
+            fields[1] = Value::Float(x);
+        }
+        let shown: Vec<String> = values.iter().map(|v| debug_literal(&m, v)).collect();
+        let encoded = lang::prop::encode(&values);
+        let data = data.clone();
+        let r = common::big_stack(move || run_module(&data, &mut Input(encoded)).map(|v| format!("{v:?}")));
+        let mut case = m.clone();
+        case_entry(&mut case, &values);
+        let want = common::big_stack(move || run_module(&case, &mut Input(String::new())).map(|v| format!("{v:?}")));
+        assert!(
+            want.as_ref().is_ok_and(|v| v.starts_with("Enum(Result, 1, [Struct(")),
+            "{want:?}"
+        );
+        assert_eq!(r, want, "case {i}: {shown:?}");
+    }
+}
+
 #[test]
 fn generation_covers_each_type() {
     let (m, ty) = typed("", "Int");

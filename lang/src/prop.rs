@@ -561,6 +561,424 @@ pub fn case_entry(m: &mut Module, args: &[Value]) {
     m.main = FuncId(m.funcs.len() as u32 - 1);
 }
 
+/// The name of the `Value` parameter through which `data_entry`'s entry reads its case.
+/// Not an identifier, so no program's parameter has it.
+pub const CASE_INPUT: &str = "case#in";
+
+/// Like `case_entry`, but compiled once for every case (LIB14): the new entry takes one more
+/// parameter, `CASE_INPUT: Value`, whose text is a case `encode`d, and decodes the values from
+/// it in IR before calling the test. `encode` and the decoders agree on this layout, every
+/// integer `W` bytes of 7 bits each, low first. A value's slot holds an `Int` itself, a `Bool`
+/// as 0 or 1, a `Unit` as 0, and any other value's offset, where it is:
+/// - `Str` a length, then its text; `Bytes` the same of its hex; `Float` of its shortest
+///   round-trip text (`NaN`, `-0.0`, `inf` included);
+/// - `List` a length, then each element's slot; a map a length, then each key's and value's;
+/// - a struct each field's slot; an enum its variant, then each payload's slot;
+/// - the whole: each data parameter's slot first, in order.
+///
+/// So the text is ASCII but for the `Str`s' own, and a `Str` is a slice of it.
+pub fn data_entry(m: &mut Module) {
+    let test = m.main;
+    let value = m
+        .caps
+        .iter()
+        .position(|c| c.name == "Value")
+        .expect("Value is a capability");
+    let get = m.caps[value]
+        .methods
+        .iter()
+        .position(|x| x.0 == "get")
+        .expect("Value has get");
+    let f = &m.funcs[test.0 as usize];
+    let (span, ret, name) = (f.span, f.ret.clone(), format!("{}::case", f.name));
+    let params: Vec<Local> = f.locals[..f.params as usize].to_vec();
+    let mut locals: Vec<Local> = params.iter().filter(|l| matches!(l.ty, Ty::Cap(_))).cloned().collect();
+    let caps = locals.len() as u32;
+    let local = |name: &str, ty| Local {
+        name: name.into(),
+        ty,
+        span,
+    };
+    let (input, text, buf) = (LocalId(caps), LocalId(caps + 1), LocalId(caps + 2));
+    locals.push(local(CASE_INPUT, Ty::Cap(CapId(value as u32))));
+    locals.push(local("case#text", Ty::Str));
+    locals.push(local("case#buf", Ty::Bytes));
+    let mut d = Decoders {
+        span,
+        rd: None,
+        made: Vec::new(),
+    };
+    // `let text = input.get(); let buf = text.to_bytes();`
+    let get = d.e(ExprKind::CapCall(input, get as u32, vec![]), Ty::Str);
+    let bytes = d.builtin(Builtin::StrToBytes, d.local(text, Ty::Str), vec![], Ty::Bytes);
+    let stmts = vec![d.stmt(StmtKind::Let(text, get)), d.stmt(StmtKind::Let(buf, bytes))];
+    let args = |d: &Decoders, at| vec![d.local(text, Ty::Str), d.local(buf, Ty::Bytes), at];
+    let (mut cap, mut data) = (0, 0);
+    let mut call = Vec::new();
+    for p in &params {
+        call.push(match p.ty {
+            Ty::Cap(_) => {
+                cap += 1;
+                d.local(LocalId(cap - 1), p.ty.clone())
+            }
+            _ => {
+                let slot = d.read(m, d.local(buf, Ty::Bytes), d.int(W * data));
+                data += 1;
+                d.value(m, &p.ty, args(&d, slot))
+            }
+        });
+    }
+    let body = Block {
+        stmts,
+        tail: Some(Box::new(d.e(ExprKind::Call(test, call), ret.clone()))),
+    };
+    m.funcs.push(Func {
+        name,
+        locals,
+        params: caps + 1,
+        ret,
+        body,
+        span,
+    });
+    m.main = FuncId(m.funcs.len() as u32 - 1);
+}
+
+/// The bytes of an integer in `data_entry`'s layout: 7 bits each, 70 in all.
+const W: i64 = 10;
+
+/// `values`, one per data parameter, in `data_entry`'s layout (a `Value`'s text).
+pub fn encode(values: &[Value]) -> String {
+    let w = W as usize;
+    let mut buf = vec![0; w * values.len()];
+    for (i, v) in values.iter().enumerate() {
+        let slot = put(&mut buf, v);
+        buf[w * i..w * i + w].copy_from_slice(&int(slot));
+    }
+    String::from_utf8(buf).expect("ASCII and whole `Str`s")
+}
+
+/// `n` in `W` bytes of 7 bits, low first.
+fn int(n: i64) -> [u8; W as usize] {
+    std::array::from_fn(|k| ((n as u64) >> (7 * k)) as u8 & 0x7f)
+}
+
+/// `v`'s slot, its parts and itself written to `buf` first unless it is an `Int`, `Bool` or `()`.
+fn put(buf: &mut Vec<u8>, v: &Value) -> i64 {
+    // A node: `head`, then its parts' slots; where it starts.
+    fn node(buf: &mut Vec<u8>, head: Option<i64>, parts: Vec<i64>) -> i64 {
+        let at = buf.len() as i64;
+        head.into_iter()
+            .chain(parts)
+            .for_each(|n| buf.extend_from_slice(&int(n)));
+        at
+    }
+    fn bytes(buf: &mut Vec<u8>, b: &[u8]) -> i64 {
+        let at = node(buf, Some(b.len() as i64), vec![]);
+        buf.extend_from_slice(b);
+        at
+    }
+    fn all(buf: &mut Vec<u8>, vs: &[Value]) -> Vec<i64> {
+        vs.iter().map(|v| put(buf, v)).collect()
+    }
+    fn pairs(buf: &mut Vec<u8>, kvs: Vec<(Value, Value)>) -> i64 {
+        let parts = kvs.iter().flat_map(|(k, v)| [put(buf, k), put(buf, v)]).collect();
+        node(buf, Some(kvs.len() as i64), parts)
+    }
+    match v {
+        Value::Int(n) => *n,
+        Value::Bool(b) => i64::from(*b),
+        Value::Unit => 0,
+        Value::Float(x) => bytes(buf, format!("{x:?}").as_bytes()),
+        Value::Str(s) => bytes(buf, s.as_bytes()),
+        Value::Bytes(b) => bytes(buf, crate::digest::to_hex(b).as_bytes()),
+        Value::List(vs) => {
+            let parts = all(buf, vs);
+            node(buf, Some(vs.len() as i64), parts)
+        }
+        // In `case_entry`'s order, so a `HashMap` is built in the same insertion order.
+        Value::Map(map) => pairs(buf, map.iter().map(|(k, v)| (k.to_value(), v.clone())).collect()),
+        Value::HashMap(map) => pairs(buf, map.iter().map(|(k, v)| (k.to_value(), v.clone())).collect()),
+        Value::Struct(_, vs) => {
+            let parts = all(buf, vs);
+            node(buf, None, parts)
+        }
+        Value::Enum(_, i, vs) => {
+            let parts = all(buf, vs);
+            node(buf, Some(*i as i64), parts)
+        }
+        Value::Cap(_) | Value::Fn(_) | Value::Closure(..) => unreachable!("a case holds data only"),
+    }
+}
+
+/// The functions `data_entry` adds: `case#rd(buf, at)`, the integer at `at`, and one
+/// `case#decN(text, buf, at) -> T` per type `T` met, made once (a recursive type's calls
+/// itself); `buf` is `text.to_bytes()`.
+struct Decoders {
+    span: Span,
+    rd: Option<FuncId>,
+    made: Vec<(Ty, FuncId)>,
+}
+
+impl Decoders {
+    fn e(&self, kind: ExprKind, ty: Ty) -> Expr {
+        Expr {
+            kind,
+            ty,
+            span: self.span,
+        }
+    }
+
+    fn local(&self, id: LocalId, ty: Ty) -> Expr {
+        self.e(ExprKind::Local(id), ty)
+    }
+
+    fn int(&self, n: i64) -> Expr {
+        self.e(ExprKind::Int(n), Ty::Int)
+    }
+
+    fn bin(&self, op: BinOp, a: Expr, b: Expr, ty: Ty) -> Expr {
+        self.e(ExprKind::Binary(op, Box::new(a), Box::new(b)), ty)
+    }
+
+    fn add(&self, a: Expr, b: Expr) -> Expr {
+        self.bin(BinOp::Add, a, b, Ty::Int)
+    }
+
+    fn builtin(&self, b: Builtin, recv: Expr, args: Vec<Expr>, ty: Ty) -> Expr {
+        self.e(ExprKind::Builtin(b, Box::new(recv), args), ty)
+    }
+
+    fn stmt(&self, kind: StmtKind) -> Stmt {
+        Stmt { kind, span: self.span }
+    }
+
+    fn new_local(&self, name: &str, ty: Ty) -> Local {
+        Local {
+            name: name.into(),
+            ty,
+            span: self.span,
+        }
+    }
+
+    /// `case#rd(buf, at)`.
+    fn read(&mut self, m: &mut Module, buf: Expr, at: Expr) -> Expr {
+        let rd = self.rd_fn(m);
+        self.e(ExprKind::Call(rd, vec![buf, at]), Ty::Int)
+    }
+
+    /// `fn case#rd(buf: Bytes, at: Int) -> Int { buf[at] | buf[at + 1].shl(7) | .. | buf[at + 9].shl(63) }`
+    fn rd_fn(&mut self, m: &mut Module) -> FuncId {
+        if let Some(f) = self.rd {
+            return f;
+        }
+        let (buf, at) = (LocalId(0), LocalId(1));
+        let mut sum: Option<Expr> = None;
+        for k in 0..W {
+            let i = self.add(self.local(at, Ty::Int), self.int(k));
+            let byte = self.e(
+                ExprKind::Index(Box::new(self.local(buf, Ty::Bytes)), Box::new(i)),
+                Ty::Int,
+            );
+            let part = match k {
+                0 => byte,
+                _ => self.builtin(Builtin::IntShl, byte, vec![self.int(7 * k)], Ty::Int),
+            };
+            sum = Some(match sum {
+                None => part,
+                Some(s) => self.builtin(Builtin::IntBitOr, s, vec![part], Ty::Int),
+            });
+        }
+        let params = vec![self.new_local("buf", Ty::Bytes), self.new_local("at", Ty::Int)];
+        let id = self.func(m, "case#rd", Ty::Int, params);
+        m.funcs[id.0 as usize].body.tail = sum.map(Box::new);
+        self.rd = Some(id);
+        id
+    }
+
+    /// A new function `name(params) -> ret` with an empty body.
+    fn func(&self, m: &mut Module, name: &str, ret: Ty, params: Vec<Local>) -> FuncId {
+        m.funcs.push(Func {
+            name: name.into(),
+            params: params.len() as u32,
+            locals: params,
+            ret,
+            body: Block {
+                stmts: vec![],
+                tail: None,
+            },
+            span: self.span,
+        });
+        FuncId(m.funcs.len() as u32 - 1)
+    }
+
+    /// The value of type `ty` whose slot holds `args[2]`: the slot itself for an `Int`, `Bool`
+    /// or `()`, else `case#decN(text, buf, at)`, `args` those three.
+    fn value(&mut self, m: &mut Module, ty: &Ty, mut args: Vec<Expr>) -> Expr {
+        match ty {
+            Ty::Int => args.pop().expect("three"),
+            Ty::Bool => self.bin(BinOp::Eq, args.pop().expect("three"), self.int(1), Ty::Bool),
+            Ty::Unit => self.e(ExprKind::Unit, Ty::Unit),
+            _ => self.decode(m, ty, args),
+        }
+    }
+
+    /// `case#decN(text, buf, at)`, `args` those three: the value of type `ty` at offset `at`.
+    fn decode(&mut self, m: &mut Module, ty: &Ty, args: Vec<Expr>) -> Expr {
+        let f = match self.made.iter().find(|(t, _)| t == ty) {
+            Some((_, f)) => *f,
+            None => self.dec_fn(m, ty),
+        };
+        self.e(ExprKind::Call(f, args), ty.clone())
+    }
+
+    /// Makes the function decoding a `ty`.
+    fn dec_fn(&mut self, m: &mut Module, ty: &Ty) -> FuncId {
+        // Made empty first, so a recursive type's decoder can call itself.
+        let params = vec![
+            self.new_local("text", Ty::Str),
+            self.new_local("buf", Ty::Bytes),
+            self.new_local("at", Ty::Int),
+        ];
+        let id = self.func(m, &format!("case#dec{}", self.made.len()), ty.clone(), params);
+        self.made.push((ty.clone(), id));
+        let (text, buf, at) = (LocalId(0), LocalId(1), LocalId(2));
+        let b = |s: &Self| s.local(buf, Ty::Bytes);
+        let at_plus = |s: &Self, k: Expr| s.add(s.local(at, Ty::Int), k);
+        // The integer in slot `k` from `at`: `rd(buf, at + W * k)`.
+        let slot = |s: &mut Self, m: &mut Module, k: Expr| {
+            let off = s.bin(BinOp::Mul, s.int(W), k, Ty::Int);
+            let p = at_plus(s, off);
+            s.read(m, b(s), p)
+        };
+        // The part of type `t` in slot `k`.
+        let part = |s: &mut Self, m: &mut Module, t: &Ty, k: Expr| {
+            let off = slot(s, m, k);
+            let args = vec![s.local(text, Ty::Str), b(s), off];
+            s.value(m, t, args)
+        };
+        // `text.slice(at + W, at + W + rd(buf, at))`
+        let str = |s: &mut Self, m: &mut Module| {
+            let n = slot(s, m, s.int(0));
+            let (start, end) = (at_plus(s, s.int(W)), at_plus(s, s.int(W)));
+            s.builtin(
+                Builtin::StrSlice,
+                s.local(text, Ty::Str),
+                vec![start, s.add(end, n)],
+                Ty::Str,
+            )
+        };
+        let mut extra = Vec::new();
+        let mut stmts = Vec::new();
+        let tail = match ty {
+            Ty::Str => str(self, m),
+            // `str.from_hex().unwrap_or("".to_bytes())`
+            Ty::Bytes => {
+                let hex = str(self, m);
+                let parsed = self.builtin(Builtin::StrFromHex, hex, vec![], Ty::Option(Box::new(Ty::Bytes)));
+                let empty = self.e(ExprKind::Str("".into()), Ty::Str);
+                let empty = self.builtin(Builtin::StrToBytes, empty, vec![], Ty::Bytes);
+                self.builtin(Builtin::OptionUnwrapOr, parsed, vec![empty], Ty::Bytes)
+            }
+            Ty::Float => {
+                let text = str(self, m);
+                let parsed = self.builtin(Builtin::StrParseFloat, text, vec![], Ty::Option(Box::new(Ty::Float)));
+                let zero = self.e(ExprKind::Float(0.0), Ty::Float);
+                self.builtin(Builtin::OptionUnwrapOr, parsed, vec![zero], Ty::Float)
+            }
+            Ty::Struct(s) => {
+                let fields = m.structs[s.0 as usize].fields.clone();
+                let mut inits = Vec::new();
+                for (k, (_, t)) in fields.iter().enumerate() {
+                    inits.push((k as u32, part(self, m, t, self.int(k as i64))));
+                }
+                self.e(ExprKind::StructLit(*s, inits), ty.clone())
+            }
+            Ty::Option(_) | Ty::Result(..) | Ty::Enum(_) => {
+                let en = match ty {
+                    Ty::Option(_) => EnumRef::Option,
+                    Ty::Result(..) => EnumRef::Result,
+                    Ty::Enum(e) => EnumRef::User(*e),
+                    _ => unreachable!(),
+                };
+                let vars: Vec<Vec<Ty>> = variants(m, ty)
+                    .into_iter()
+                    .map(|v| v.into_iter().cloned().collect())
+                    .collect();
+                let tag = LocalId(3);
+                extra.push(self.new_local("tag", Ty::Int));
+                let init = slot(self, m, self.int(0));
+                stmts.push(self.stmt(StmtKind::Let(tag, init)));
+                // `if tag == 0 { V0(..) } else if .. else { Vlast(..) }`, built from the last.
+                let mut chain: Option<Expr> = None;
+                for (i, payload) in vars.iter().enumerate().rev() {
+                    let args = (payload.iter().enumerate())
+                        .map(|(k, t)| part(self, m, t, self.int(k as i64 + 1)))
+                        .collect();
+                    let v = self.e(ExprKind::Variant(en, i as u32, args), ty.clone());
+                    chain = Some(match chain {
+                        None => v,
+                        Some(rest) => {
+                            let cond = self.bin(BinOp::Eq, self.local(tag, Ty::Int), self.int(i as i64), Ty::Bool);
+                            let then = Block {
+                                stmts: vec![],
+                                tail: Some(Box::new(v)),
+                            };
+                            self.e(ExprKind::If(Box::new(cond), then, Some(Box::new(rest))), ty.clone())
+                        }
+                    });
+                }
+                chain.expect("an enum with a variant")
+            }
+            Ty::List(t) | Ty::Map(_, t) | Ty::HashMap(_, t) => {
+                // `let mut xs = []; for i in 0..rd(buf, at) { xs.push(part(i + 1)) } xs`, a map's
+                // key in slot `2i + 1` and value in `2i + 2`.
+                let (xs, i) = (LocalId(3), LocalId(4));
+                extra.push(self.new_local("xs", ty.clone()));
+                extra.push(self.new_local("i", Ty::Int));
+                let init = match ty {
+                    Ty::List(_) => self.e(ExprKind::List(vec![]), ty.clone()),
+                    _ => self.e(ExprKind::MapNew, ty.clone()),
+                };
+                stmts.push(self.stmt(StmtKind::Let(xs, init)));
+                let iv = |s: &Self| s.local(i, Ty::Int);
+                let (op, args) = match ty {
+                    Ty::List(_) => {
+                        let k = self.add(iv(self), self.int(1));
+                        (Mut::ListPush, vec![part(self, m, t, k)])
+                    }
+                    Ty::Map(kt, _) | Ty::HashMap(kt, _) => {
+                        let two_i = self.bin(BinOp::Mul, self.int(2), iv(self), Ty::Int);
+                        let (k1, k2) = (self.add(two_i.clone(), self.int(1)), self.add(two_i, self.int(2)));
+                        (Mut::MapInsert, vec![part(self, m, kt, k1), part(self, m, t, k2)])
+                    }
+                    _ => unreachable!(),
+                };
+                let place = Place {
+                    root: xs,
+                    steps: vec![],
+                };
+                let push = self.stmt(StmtKind::Expr(self.e(ExprKind::Mutate(place, op, args), Ty::Unit)));
+                let n = slot(self, m, self.int(0));
+                let body = Block {
+                    stmts: vec![push],
+                    tail: None,
+                };
+                stmts.push(self.stmt(StmtKind::ForRange(i, self.int(0), n, body)));
+                self.local(xs, ty.clone())
+            }
+            Ty::Int | Ty::Bool | Ty::Unit => unreachable!("held in its slot"),
+            Ty::Cap(_) | Ty::Fn(..) | Ty::Never => unreachable!("a property's input is data"),
+        };
+        let f = &mut m.funcs[id.0 as usize];
+        f.locals.extend(extra);
+        f.body = Block {
+            stmts,
+            tail: Some(Box::new(tail)),
+        };
+        id
+    }
+}
+
 /// The statements and locals that build a case's values.
 struct Build<'a> {
     locals: &'a mut Vec<Local>,

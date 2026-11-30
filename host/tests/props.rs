@@ -415,3 +415,33 @@ fn a_warm_engine_changes_no_figure() {
     assert_eq!(figures(&cold), figures(&all["tests"][1]));
     assert_eq!(figures(&cold), figures(&all["tests"][0]));
 }
+
+/// LIB14: a property is compiled once: its cases, shrink runs and the minimal rerun all run
+/// the one program, so the runtime cache's lookups (one set per compile) do not grow with them.
+/// Reading a case's values is not I/O: `--io 1` holds for inputs of many bytes.
+#[test]
+fn a_property_compiles_once() {
+    let c = Case::new(
+        "#[test]\nfn p(xs: List<Int>, s: Str) {\n  assert(xs.len() < 3, \"short\");\n  assert(s.len() >= 0, \"never\");\n}\nfn main() {}",
+    );
+    let lookups = |args: &[&str]| {
+        let mut all = vec!["--json"];
+        all.extend(args);
+        let (code, out, err) = c.kio(&all);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}{err}"));
+        (
+            code,
+            v["runtime_cache"]["hits"].clone(),
+            v["runtime_cache"]["misses"].clone(),
+            v["tests"][0].clone(),
+        )
+    };
+    let (code, hits, misses, t) = lookups(&["--cases", "1"]);
+    assert_eq!(code, 0, "{t}");
+    assert!(hits.as_u64() > Some(0), "{hits}");
+    let (code, hits100, misses100, t) = lookups(&["--io", "1"]);
+    assert_eq!(code, 1, "{t}");
+    assert!(t["shrinks"].as_u64() > Some(1), "{t}");
+    assert_eq!(t["input"]["xs"], "[0, 0, 0]", "{t}");
+    assert_eq!((hits100, misses100), (hits, misses));
+}

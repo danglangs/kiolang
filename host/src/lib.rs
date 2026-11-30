@@ -2792,8 +2792,9 @@ impl SecretValue {
 
 /// A `--value name=TEXT` grant (H35): a run-time value for `main`, read with `get`. Not a secret:
 /// the audit header shows it (`label`).
+/// The second field marks a property's case (`ValueText::case_input`).
 #[derive(Clone, Debug)]
-pub struct ValueText(Arc<str>);
+pub struct ValueText(Arc<str>, bool);
 
 /// The most bytes a `--value` holds.
 pub const VALUE_MAX: usize = 4 << 10;
@@ -2813,7 +2814,15 @@ impl ValueText {
                 c as u32
             ));
         }
-        Ok(ValueText(text.into()))
+        Ok(ValueText(text.into(), false))
+    }
+
+    /// A property case's values, `lang::prop::encode`d, for the entry `lang::prop::data_entry`
+    /// builds (LIB14): granted by the host alone, as `lang::prop::CASE_INPUT`, which no program
+    /// can name. Reading it is part of the case as building its values was before: not a call,
+    /// I/O or an audit line, and the audit header leaves it out.
+    pub(crate) fn case_input(text: String) -> Self {
+        ValueText(text.into(), true)
     }
 
     /// What the audit header shows: the value, ASCII only, `\` doubled and every other character
@@ -2991,6 +3000,10 @@ impl kio::caps::value::Host for State {}
 impl kio::caps::value::HostValue for State {
     /// The value as given; its bytes are charged to `--io`, as a `Dir` read's.
     fn get(&mut self, h: Resource<kio::caps::value::Value>) -> Result<String> {
+        let v = self.table.get(&Resource::<ValueText>::new_borrow(h.rep()))?;
+        if v.1 {
+            return Ok(v.0.to_string());
+        }
         self.call(
             h.rep(),
             "get",
@@ -3475,8 +3488,8 @@ fn start_audit(
     deps: &[Dep],
     bound: &[Bound],
 ) -> Result<()> {
-    let grants: Vec<_> = bound
-        .iter()
+    let grants: Vec<_> = (bound.iter())
+        .filter(|b| b.name != lang::prop::CASE_INPUT)
         .map(|b| {
             let target = match b.kind {
                 "Dir" => {
