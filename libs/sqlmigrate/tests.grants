@@ -1,0 +1,3 @@
+# kio test tests.kio --grants tests.grants, run from this directory (libs/check.sh does).
+# `ro` is an empty database opened read-only; every other `db: Db` is a fresh `:memory:`.
+--db ro=:memory::ro

@@ -25,7 +25,9 @@ for name in $libs; do
   [ -f "$name/$name.kio" ] || { no "$name: no $name.kio"; continue; }
   [ -f "$name/tests.kio" ] || { no "$name: no tests.kio"; continue; }
   [ -f "$name/README.md" ] || no "$name: no README.md"
-  "$KIO" test "$name/tests.kio" || no "$name: kio test tests.kio"
+  # Run from the library's directory: paths in tests.grants are relative to it.
+  g=; [ -f "$name/tests.grants" ] && g="--grants tests.grants"
+  (cd "$name" && "$KIO" test tests.kio $g) || no "$name: kio test tests.kio $g"
   examples=$(ls "$name"/examples/*.kio 2>/dev/null)
   [ -n "$examples" ] || { no "$name: no examples/*.kio"; continue; }
   for ex in $examples; do

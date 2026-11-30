@@ -19,6 +19,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 libs/<name>/
   <name>.kio        the library: one flat module, its API `pub`
   tests.kio         `mod <name>;` and #[test]s, run by `kio test tests.kio`
+  tests.grants      optional: grants for tests.kio (a read-only `Db`, a fake `Http`), paths relative to libs/<name>/
   README.md         the API, its authority, its rules and cost
   authority.txt     `kio check <name>.kio`: each `pub fn`'s line, committed
   examples/
@@ -48,7 +49,7 @@ and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test
 
 `libs/check.sh` (CI: [.github/workflows/libs.yml](../.github/workflows/libs.yml)), for each `libs/<name>/`:
 
-1. `kio test tests.kio`: every test passes.
+1. `kio test tests.kio` (with `--grants tests.grants` when there is one), from `libs/<name>/`: every test passes.
 2. For each `examples/*.kio`: `kio check` (which also checks the `kio.deps` pin against the library) and `kio test` (with `examples/test.grants` when there is one). A file without `main` that a sibling declares (`mod shared;`) is checked and tested through that sibling.
 3. `kio check <name>.kio` (each `pub fn`'s report line, spaces squeezed) equals `authority.txt`, so a change to what a library may touch fails CI until `authority.txt` is updated in the same change.
 
