@@ -57,11 +57,15 @@ pub struct Statics<'m> {
     funcs: HashMap<u32, (u32, u32)>,
     /// The address of the pinned object of each function used as a value without captures.
     fn_pins: HashMap<u32, u32>,
+    /// Whether each function is reached from `main` (P11): only those are walked and compiled,
+    /// so an unused module adds no descriptors for `rt_init` to plan.
+    reached: Vec<bool>,
+    work: Vec<FuncId>,
 }
 
 impl<'m> Statics<'m> {
-    /// The scalar descriptors, and every type and string literal in `m`; table entries from
-    /// `table` on.
+    /// The scalar descriptors, and every type and string literal of the functions `m.main`
+    /// reaches; table entries from `table` on.
     pub fn new(m: &'m Module, base: u32, table: u32) -> Self {
         let mut s = Statics {
             m,
@@ -80,8 +84,12 @@ impl<'m> Statics<'m> {
             elems: Vec::new(),
             funcs: HashMap::new(),
             fn_pins: HashMap::new(),
+            reached: vec![false; m.funcs.len()],
+            work: Vec::new(),
         };
-        for f in &m.funcs {
+        s.reach(m.main);
+        while let Some(f) = s.work.pop() {
+            let f = &m.funcs[f.0 as usize];
             for l in &f.locals {
                 s.ty(&l.ty);
             }
@@ -89,6 +97,18 @@ impl<'m> Statics<'m> {
             s.block(&f.body);
         }
         s
+    }
+
+    /// Whether `m.main` reaches `f` by calls, function values or closures.
+    pub fn reached(&self, f: usize) -> bool {
+        self.reached[f]
+    }
+
+    fn reach(&mut self, f: FuncId) {
+        if !self.reached[f.0 as usize] {
+            self.reached[f.0 as usize] = true;
+            self.work.push(f);
+        }
     }
 
     /// The descriptor index of `t`, added with its parts if new.
@@ -381,9 +401,8 @@ impl<'m> Statics<'m> {
             | ExprKind::Bool(_)
             | ExprKind::Unit
             | ExprKind::Local(_)
-            | ExprKind::MapNew
-            | ExprKind::FnRef(_)
-            | ExprKind::Closure(..) => {}
+            | ExprKind::MapNew => {}
+            ExprKind::FnRef(f) | ExprKind::Closure(f, _) => self.reach(*f),
             ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Assume(x) => self.expr(x),
             ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
                 self.expr(a);
@@ -397,9 +416,11 @@ impl<'m> Statics<'m> {
                 }
             }
             ExprKind::Block(b) => self.block(b),
-            ExprKind::Call(_, xs) | ExprKind::CapCall(_, _, xs) | ExprKind::List(xs) | ExprKind::Variant(_, _, xs) => {
+            ExprKind::Call(f, xs) => {
+                self.reach(*f);
                 exprs(xs, self)
             }
+            ExprKind::CapCall(_, _, xs) | ExprKind::List(xs) | ExprKind::Variant(_, _, xs) => exprs(xs, self),
             ExprKind::Builtin(_, x, xs) | ExprKind::CallValue(x, xs) => {
                 self.expr(x);
                 exprs(xs, self);

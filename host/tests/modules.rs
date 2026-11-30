@@ -115,3 +115,26 @@ fn check_shows_what_main_reaches() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("can sign with it"), "{err}");
 }
+
+/// P11: a module nothing calls costs no fuel; only what `main` reaches is compiled and planned.
+#[test]
+fn an_unused_module_costs_no_fuel() {
+    let run = |app: &str, with_router: bool| {
+        let mut files = vec![("app.kio".to_string(), app.to_string())];
+        if with_router {
+            files.push(("router.kio".into(), include_str!("../../libs/router/router.kio").into()));
+        }
+        let mut kio = Kio::new(Limits::default()).unwrap();
+        let out = kio.run_files(&files, vec![], vec![]).unwrap().unwrap();
+        (out.value, kio.used().unwrap().fuel)
+    };
+    let (_, empty) = run("fn main() {\n}\n", false);
+    let (_, unused) = run("mod router;\nfn main() {\n}\n", true);
+    assert_eq!(empty, unused);
+    // What `main` does call still runs, with what it reaches.
+    let used = run(
+        "mod router;\nfn main() -> Int {\n    router::text(201, \"x\").status\n}\n",
+        true,
+    );
+    assert_eq!(used.0, "201");
+}

@@ -2000,18 +2000,21 @@ fn main(out: Dir, hook: Http) -> Result<(), Str> { save(out, hook)?; note(out) }
     );
 }
 
+/// `same` reaches no function, only the constant `N`, which the new side changes (P11: a type
+/// table main's new `h: Http` brought no longer moves a test's fuel).
+const UNCHANGED_CODE: &str = "const N: Int = 10;\n\nfn f() -> Int { 1 }\n\nfn main() -> Int { f() }\n\n#[test]\nfn same() { let mut i = 0; while i < N { i += 1; } assert_eq(i, N); }\n\n#[test]\nfn calls() { assert_eq(f(), 1); }\n";
+
 /// R1c: a Resources row of a test that reaches no changed function says so: what moved it is
-/// not the code it runs (here the type table `h: Http` brings).
+/// not the code it runs (here a constant).
 #[test]
 fn resources_on_unchanged_code() {
-    let old = "fn f() -> Int { 1 }\n\nfn main() -> Int { f() }\n\n#[test]\nfn same() { assert_eq(1, 1); }\n\n#[test]\nfn calls() { assert_eq(f(), 1); }\n";
-    let new = old.replace("{ 1 }", "{ 0 + 1 }").replace(
-        "main() -> Int { f()",
-        "main(h: Http) -> Int { let _ = h.get(\"/\"); f()",
-    );
+    let new = UNCHANGED_CODE
+        .replace("= 10;", "= 1000;")
+        .replace("{ 1 }", "{ let mut s = 0; for i in 0..100 { s += i; } s - 4949 }");
+    let old = UNCHANGED_CODE;
     let s = Sides::new(old, &new);
     let (code, out, err) = s.review(&["--mutants", "0"]);
-    assert_eq!(code, 3, "{out}{err}");
+    assert_eq!(code, 0, "{out}{err}");
     let resources = Sides::section(&out, "Resources");
     assert_eq!(resources.len(), 3, "{out}");
     assert!(resources[0].starts_with("  measured     calls: fuel "), "{out}");
@@ -3269,14 +3272,13 @@ fn why_a_test_is_changed() {
 /// as the page's `; unchanged code`.
 #[test]
 fn resource_rows_mark_unchanged_code() {
-    let old = "fn f() -> Int { 1 }\n\nfn main() -> Int { f() }\n\n#[test]\nfn same() { assert_eq(1, 1); }\n\n#[test]\nfn calls() { assert_eq(f(), 1); }\n";
-    let new = old.replace("{ 1 }", "{ 0 + 1 }").replace(
-        "main() -> Int { f()",
-        "main(h: Http) -> Int { let _ = h.get(\"/\"); f()",
-    );
+    let new = UNCHANGED_CODE
+        .replace("= 10;", "= 1000;")
+        .replace("{ 1 }", "{ let mut s = 0; for i in 0..100 { s += i; } s - 4949 }");
+    let old = UNCHANGED_CODE;
     let s = Sides::new(old, &new);
     let (code, out, err) = s.review(&["--mutants", "0", "--json"]);
-    assert_eq!(code, 3, "{out}{err}");
+    assert_eq!(code, 0, "{out}{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     let rows: Vec<_> = (v["resources"]["rows"].as_array().unwrap().iter())
         .map(|r| (r["name"].clone(), r["unchanged_code"].clone()))

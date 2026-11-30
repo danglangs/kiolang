@@ -112,6 +112,13 @@ fn compile_counting(m: &Module, mut prof: Option<Vec<String>>, checked: Option<b
     let lent = moves::borrowed(m, &|t| sh.owns(t));
     let inlined = inline::inlined(m);
     for (i, f) in m.funcs.iter().enumerate() {
+        // A function `main` does not reach is never called: it keeps its index, as a stub (P11).
+        if !statics.reached(i) {
+            let mut body = Function::new([]);
+            body.instructions().unreachable().end();
+            funcs.push((rt.types + type_index(&mut types, (vec![], vec![])), body));
+            continue;
+        }
         let (sig, body) = func(
             &rt,
             &sh,

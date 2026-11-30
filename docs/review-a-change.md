@@ -115,7 +115,7 @@ Checklist:
 2. Authority: for each `+` or `~` line, does the requirement diff ask for it? A `~` method on an existing grant is authority added like a `+` grant: the requirement must ask for it. If not, reject. The `derived` line under it names where to read. Do the same for each grants-file line (`app.grants: + --dir ..`).
 3. Tests: is any test `removed:`, or a property running fewer cases? Find out why before accepting.
 4. Do the added tests cover what the requirement diff claims? A `changed:` test (its own code or a function it reaches changed) is read like an added one: it tests something else now. Name tests are a claim too: read the one or two that matter. A `changed, reached by no test:` function ran in no test: read it, or ask for a test that calls it. The converse is weaker: reach is static, so a function named on a test's call path counts as reached even if that path never runs (`if false { risky(d) }`). Mutants: each `survived:` line is an edit to changed code that no test noticed. Read the snippet (the caret marks the edited token): if the edit changes behaviour the requirement cares about, ask for a test that fails on it; if it changes nothing (an equivalent mutant), move on. One test doing all the killing (`killed by:`) is the test to read. `no mutant drawn: F` and `mutants skipped T` say where the sample did not look: raise `--mutants`, or give T a fake host. To ask for evidence of one behaviour, write it as a mutant in a `--mutations` file: the next review kills it (a test now catches it) or shows it `survived:` with exit 3.
-5. Resources: any change you would not accept in production? A row ending `unchanged code` moved on a test that runs no changed function: the program's setup cost moved (a new type `main` uses), not that test's code.
+5. Resources: any change you would not accept in production? A row ending `unchanged code` moved on a test that runs no changed function: something it uses that is not a function moved (a constant), not that test's code.
 6. Not checked: for each line, is it covered by a test you trust, or by a function you read? Otherwise ask.
 7. Identity: is this the commit you meant to review? Each `new unseen` file sits in NEW's directory but nothing on the page covers it: open it.
 
@@ -312,10 +312,9 @@ Tests
   not checked  survived: generated: b/tally.kio:16:15: rows: `0` -> `1` in `if n == 0 { 0 } else { n - 1 }`
                                                                                         ^
 Resources
-  measured     skips_bad_rows: fuel 16241 -> 16715 (+2.92%), peak memory 1280 KB -> 1280 KB (+0.00%); unchanged code
-  measured     sums_the_cents_column: fuel 15013 -> 15487 (+3.16%), peak memory 1280 KB -> 1280 KB (+0.00%); unchanged code
-  measured     added: counts_rows: fuel 11639, peak memory 1280 KB
-  measured     total over 2 tests on both sides: fuel 31254 -> 32202 (+3.04%), largest peak memory 1280 KB -> 1280 KB (+0.00%)
+  measured     no test changed by more than 2%
+  measured     added: counts_rows: fuel 8929, peak memory 1280 KB
+  measured     total over 2 tests on both sides: fuel 27268 -> 27268 (+0.00%), largest peak memory 1280 KB -> 1280 KB (+0.00%)
 Not checked
   not checked  out: Dir write: what is written or removed
   not checked  stats: Http send POST: the paths, headers and bodies sent
@@ -434,9 +433,9 @@ Tests
   tested       mutants: 1 of 1 killed (generated at seed 1: 2 drawn of 2 sites, 1 did not check)
   tested       killed by: lists_a_page 1
 Resources
-  measured     feed::ok_statuses: fuel 5985 -> 7833 (+30.88%), peak memory 1280 KB -> 1280 KB (+0.00%); unchanged code
-  measured     added: lists_a_page: fuel 16992, peak memory 1280 KB
-  measured     total over 1 tests on both sides: fuel 5985 -> 7833 (+30.88%), largest peak memory 1280 KB -> 1280 KB (+0.00%)
+  measured     no test changed by more than 2%
+  measured     added: lists_a_page: fuel 16751, peak memory 1280 KB
+  measured     total over 1 tests on both sides: fuel 5985 -> 5985 (+0.00%), largest peak memory 1280 KB -> 1280 KB (+0.00%)
 Not checked
   not checked  db: Db query: the SQL text and what it changes
   not checked  listing: db (new entry)
@@ -452,7 +451,7 @@ $ echo $?
 3
 ```
 
-OLD's side is `v1/`'s modules that `api.kio` names, under an empty `main`: every grant is `+` (exit 3), and `feed::page_size`, unchanged, is neither `changed` nor mutated; `feed::ok_statuses` ran on both sides, so it is not `added:` (its +31% fuel is the new `main`'s types, `unchanged code`). `old v1/api.kio absent` is checked at the end too: a file written there during the review is an `error`. **Decision: ask for evidence.** The grants are what an API over a database needs, and the SQL is the one `Not checked` line to read; but `main`, which parses `limit`, ran in no test (`reached by no test`). Ask for a test of `main` with a `--value limit=..` in the test grants. (Without the base-less form, the reviewer wrote a stub `fn main() {}` as `v1/api.kio`; every function of `feed.kio` then read as changed, was mutated, and its tests were `added:`.)
+OLD's side is `v1/`'s modules that `api.kio` names, under an empty `main`: every grant is `+` (exit 3), and `feed::page_size`, unchanged, is neither `changed` nor mutated; `feed::ok_statuses` ran on both sides, so it is not `added:`. `old v1/api.kio absent` is checked at the end too: a file written there during the review is an `error`. **Decision: ask for evidence.** The grants are what an API over a database needs, and the SQL is the one `Not checked` line to read; but `main`, which parses `limit`, ran in no test (`reached by no test`). Ask for a test of `main` with a `--value limit=..` in the test grants. (Without the base-less form, the reviewer wrote a stub `fn main() {}` as `v1/api.kio`; every function of `feed.kio` then read as changed, was mutated, and its tests were `added:`.)
 
 ### e. A change across entries
 

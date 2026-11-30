@@ -681,16 +681,20 @@ fn the_runtime_table_is_growable() {
 /// `i`, `||`, an inlined helper given an argument that may be negative (its own body keeps one).
 #[test]
 fn byte_reads_known_in_bounds_have_no_check() {
-    let checks = |body: &str| {
+    // `main` reaches `f` and `at` as values, so neither is inlined there (only reached
+    // functions are compiled, P11).
+    let count = |body: &str| {
         let src = format!(
             r#"fn at(b: Bytes, i: Int) -> Int {{ if i < b.len() {{ b[i] }} else {{ -1 }} }}
 fn f(k: Int) -> Int {{ let mut b = "abc".to_bytes(); let c = b; let mut n = 0; {body} n }}
-fn main() -> Int {{ 0 }}"#
+fn main() -> Int {{ let g = f; let h = at; g(0) + h("".to_bytes(), 0) }}"#
         );
         let sites = compile(&module(&src)).unwrap().sites;
-        // `at`'s own body keeps its check: its parameter may be negative.
-        sites.iter().filter(|s| s.template == OUT_OF_BOUNDS).count() - 1
+        sites.iter().filter(|s| s.template == OUT_OF_BOUNDS).count()
     };
+    // `at`'s own body keeps its check: its parameter may be negative.
+    let base = count("");
+    let checks = |body: &str| count(body) - base;
     for body in [
         "let mut i = 0; while i < b.len() { n += b[i]; i += 1; }",
         "let mut i = 0; while b.len() > i { n += b[i]; i += 1; }",
