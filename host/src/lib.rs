@@ -2690,8 +2690,10 @@ fn rfc3339_ms(t: &str) -> Option<i64> {
 #[derive(Clone)]
 pub struct LogSink {
     out: SharedLog,
-    /// The path, or `-`, for the audit header.
+    /// The path, or `-`, for the audit header (with `:json` when `json`).
     label: String,
+    /// Granted `:json` (H52): lines are written by `json_line`, not `escape_line`.
+    json: bool,
 }
 
 impl LogSink {
@@ -2708,7 +2710,25 @@ impl LogSink {
         LogSink {
             out: Arc::new(Mutex::new(out)),
             label: label.into(),
+            json: false,
         }
+    }
+
+    /// This sink granted `:json` (H52).
+    pub fn json(self) -> Self {
+        LogSink {
+            label: format!("{}:json", self.label),
+            json: true,
+            ..self
+        }
+    }
+}
+
+/// The path of a `--log` spec (`-` for stderr) and whether it ends in `:json` (H52).
+pub fn log_split(spec: &str) -> (&str, bool) {
+    match spec.strip_suffix(":json") {
+        Some(path) if !path.is_empty() => (path, true),
+        _ => (spec, false),
     }
 }
 
@@ -3138,11 +3158,11 @@ fn unix_ms() -> i64 {
     }
 }
 
-/// One run's handle on a `Log` grant: the sink, the line prefix (`req 3: ` under `--listen`)
-/// and the bytes this run has written.
+/// One run's handle on a `Log` grant: the sink, the request number under `--listen` (each
+/// line's `req 3: `, or `{"req":3,"line":..}` under `:json`) and the bytes this run has written.
 struct LogHandle {
     sink: LogSink,
-    prefix: String,
+    req: Option<u64>,
     written: u64,
 }
 
@@ -3166,6 +3186,13 @@ pub fn escape_shown(s: &str) -> String {
     escape(s, false)
 }
 
+/// Whether `escape_line` writes `c` other than as itself, `\` aside: a control character (C0,
+/// DEL, C1), U+2028-202E (line and paragraph separators, bidirectional embeddings and overrides)
+/// or U+2066-9 (bidirectional isolates).
+fn hidden(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 fn escape(s: &str, backslash: bool) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -3174,11 +3201,45 @@ fn escape(s: &str, backslash: bool) -> String {
             '\n' => o.push_str("\\n"),
             '\r' => o.push_str("\\r"),
             '\t' => o.push_str("\\t"),
-            c if c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') => {
-                o.push_str(&format!("\\u{{{:02x}}}", c as u32))
-            }
+            c if hidden(c) => o.push_str(&format!("\\u{{{:02x}}}", c as u32)),
             c => o.push(c),
         }
+    }
+    o
+}
+
+/// A line of a `:json` log (H52): `s` as it is when it is one JSON value (RFC 8259, as serde_json
+/// reads it: not a number past f64, a lone surrogate escape or nesting past 128), except that
+/// whitespace between tokens other than a space (tab, LF, CR) is written as a space, and a
+/// character `hidden` holds inside a string (DEL, C1, U+2028-202E, U+2066-9, which JSON allows
+/// raw) as `\uXXXX`, the same value. Anything else is written as a JSON string of `s`, escaped
+/// the same way. So each line is one JSON value on one line with no `hidden` character, and a
+/// one-line JSON value with none written byte for byte. Never shorter than `s`.
+pub fn json_line(s: &str) -> String {
+    let text = match serde_json::from_str::<serde_json::Value>(s) {
+        Ok(_) => std::borrow::Cow::Borrowed(s),
+        Err(_) => std::borrow::Cow::Owned(serde_json::Value::from(s).to_string()),
+    };
+    let mut o = String::with_capacity(text.len());
+    let (mut in_str, mut esc) = (false, false);
+    for c in text.chars() {
+        match c {
+            // After a `\` in a valid string: one of `"\/bfnrtu`.
+            _ if esc => esc = false,
+            '\\' if in_str => esc = true,
+            '"' => in_str = !in_str,
+            c if hidden(c) && in_str => {
+                o.push_str(&format!("\\u{:04x}", c as u32));
+                continue;
+            }
+            // Between tokens a valid value holds no control character but tab, LF and CR.
+            c if hidden(c) => {
+                o.push(' ');
+                continue;
+            }
+            _ => {}
+        }
+        o.push(c);
     }
     o
 }
@@ -3207,14 +3268,18 @@ impl State {
         if line.len() > LOG_LINE_MAX {
             return Ok(Err(kio::caps::log::LogErr::TooLarge));
         }
-        let escaped = escape_line(&line);
         let h = self.table.get_mut(&Resource::<LogHandle>::new_borrow(l.rep()))?;
+        let (escaped, prefix) = match (h.sink.json, h.req) {
+            (false, req) => (escape_line(&line), req.map_or(String::new(), |n| format!("req {n}: "))),
+            (true, None) => (json_line(&line), String::new()),
+            (true, Some(n)) => (format!(r#"{{"req":{n},"line":{}}}"#, json_line(&line)), String::new()),
+        };
         let total = h.written.saturating_add(escaped.len() as u64);
         if escaped.len() > LOG_LINE_MAX || total > LOG_RUN_MAX {
             return Ok(Err(kio::caps::log::LogErr::TooLarge));
         }
         h.written = total;
-        let (out, text) = (h.sink.out.clone(), format!("{}{escaped}", h.prefix));
+        let (out, text) = (h.sink.out.clone(), format!("{prefix}{escaped}"));
         self.spend_io(escaped.len())?;
         write_line(&out, &text).map_err(|e| wasmtime::Error::msg(format!("log: cannot write: {e}")))?;
         Ok(Ok(()))
@@ -3447,12 +3512,7 @@ fn push_grants(
     }
     for (name, sink) in sources.logs {
         let target = Some(sink.label.clone());
-        let prefix = req.map_or(String::new(), |n| format!("req {n}: "));
-        let handle = LogHandle {
-            sink,
-            prefix,
-            written: 0,
-        };
+        let handle = LogHandle { sink, req, written: 0 };
         add(name, "Log", s.table.push(handle)?.rep(), target);
     }
     for (name, db) in sources.dbs {

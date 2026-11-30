@@ -179,6 +179,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | LIB21 | `encoding` (hex, base64url padded or not, RFC 3986 segment/query encoding and query strings, UTF-8 checks as Rust's `Utf8Error`, constant-time compares; errors with byte offsets; 18 tests), authority none; 4 frictions (90-93) |
 | LIB22 | `cron` (5 fields, macros, Vixie day rule, `next`/`prev` in UTC, `L`/`W`/`#`/`?` refused with hints; 18 tests), authority none; a library cannot use libs/datetime and stay checkable alone, so cron repeats its calendar and tests against it (FRICTION 94, high, maintainer) |
 | P12 | fixed cost of short built-in calls: `replace` with nothing to replace 607 -> 167 fuel a call, `contains` 227 -> 123, `find` 275 -> 175, `Map.get` 513 -> 374, a `List<Option<Int>>` literal freed 944 -> 696; bench map -10%, hashmap -13%; per-call table in guide.md Fast forms |
+| H52 | `Log` escaping specified in guide.md (set, reversibility, Python `unescape`; tested over every code point); opt-in `--log name=path:json` writes one JSON value per line (valid JSON as is, other text as a JSON string, `{"req":N,"line":..}` under `--listen`), no existing log byte changed; options in [proposals/log-json.md](proposals/log-json.md) (FRICTION 88) |
 
 ## Next
 
@@ -200,6 +201,7 @@ Releases: v0.1.0 to v0.1.13, 2026-11-12 to 2026-11-29; each release's contents i
 | W1 participants | recruit; the packet needs no further setup |
 | A `--listen` startup step for migrations | wait for a second app; guide.md documents running migrations separately |
 | Signing the macOS binary (#232) | needs an Apple account |
+| `--log :json`'s shape (H52, open_questions 425-419) | keep: opt-in, non-JSON text as a JSON string, `{"req":N,"line":..}` under `--listen`; the default's escaping unchanged |
 | An `Http` grant for several origins (A5 #13) | wait for a second app that fetches arbitrary hosts; today one grant per host |
 
 ## Speed

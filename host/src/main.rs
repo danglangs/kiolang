@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// `kio run`'s flags.
-const USAGE: &str = "[--grants file] [--dir name=path[:ro]]... [--http name=host]... [--http-methods name=POST,PUT,..]... [--http-header name=Header:env:VAR|file:path]... [--kv name=path[:ro]|:memory:]... [--kv-mb mb] [--db name=path[:ro]|:memory:]... [--db-mb mb] [--rng name[=seed:N]]... [--clock name[=fixed:T]]... [--log name=path|-]... [--hmac name=env:VAR|file:path[:verify]]... [--secret name=env:VAR|file:path]... [--value name=TEXT]... [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb] [--audit log] [--fuel-profile file] [--listen addr] [--ws-origin origin]... [--host name]...";
+const USAGE: &str = "[--grants file] [--dir name=path[:ro]]... [--http name=host]... [--http-methods name=POST,PUT,..]... [--http-header name=Header:env:VAR|file:path]... [--kv name=path[:ro]|:memory:]... [--kv-mb mb] [--db name=path[:ro]|:memory:]... [--db-mb mb] [--rng name[=seed:N]]... [--clock name[=fixed:T]]... [--log name=path|-[:json]]... [--hmac name=env:VAR|file:path[:verify]]... [--secret name=env:VAR|file:path]... [--value name=TEXT]... [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb] [--audit log] [--fuel-profile file] [--listen addr] [--ws-origin origin]... [--host name]...";
 
 fn main() {
     // The host checks and lowers programs natively, and compiled code runs on this thread's stack
@@ -836,8 +836,8 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
     let mut db_specs: Vec<(String, String)> = Vec::new();
     let mut db_mb = kio_host::db::DB_MB;
     let mut sources = Sources::default();
-    // `(name, path)` of each `--log` to a file, opened once the paths are checked.
-    let mut log_paths: Vec<(String, String)> = Vec::new();
+    // `(name, path, :json)` of each `--log` to a file, opened once the paths are checked.
+    let mut log_paths: Vec<(String, String, bool)> = Vec::new();
     for pair in flags.chunks(2) {
         let (name, dir) = match pair {
             ["--http", spec] => {
@@ -998,12 +998,19 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
                 continue;
             }
             ["--log", spec] => {
-                match spec.split_once('=') {
-                    Some((name, "-")) if !name.is_empty() => sources.logs.push((name.into(), LogSink::stderr())),
-                    Some((name, path)) if !name.is_empty() && !path.is_empty() => {
-                        log_paths.push((name.into(), path.into()))
+                match spec.split_once('=').map(|(n, t)| (n, kio_host::log_split(t))) {
+                    Some((name, ("-", json))) if !name.is_empty() => {
+                        let sink = LogSink::stderr();
+                        sources.logs.push((name.into(), if json { sink.json() } else { sink }))
                     }
-                    _ => return fail(format!("--log {spec}: expected name=path or name=- (stderr)")),
+                    Some((name, (path, json))) if !name.is_empty() && !path.is_empty() => {
+                        log_paths.push((name.into(), path.into(), json))
+                    }
+                    _ => {
+                        return fail(format!(
+                            "--log {spec}: expected name=path or name=- (stderr), optionally ending in :json"
+                        ))
+                    }
                 }
                 continue;
             }
@@ -1070,7 +1077,7 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
     }
     let mut written: Vec<(String, &str)> = Vec::new();
     written.extend(audit.as_deref().map(|p| ("--audit".to_string(), p)));
-    written.extend(log_paths.iter().map(|(n, p)| (format!("--log {n}"), p.as_str())));
+    written.extend(log_paths.iter().map(|(n, p, _)| (format!("--log {n}"), p.as_str())));
     written.extend(fuel_profile.map(|p| ("--fuel-profile".to_string(), p)));
     if let Some(g) = &grants_file {
         let stores = (kv_specs.iter().map(|(n, s)| (format!("--kv {n}"), s)))
@@ -1236,7 +1243,7 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
     named.extend(sources.rngs.iter().map(|(n, _)| (n.clone(), "Rng")));
     named.extend(sources.clocks.iter().map(|(n, _)| (n.clone(), "Clock")));
     named.extend(sources.logs.iter().map(|(n, _)| (n.clone(), "Log")));
-    named.extend(log_paths.iter().map(|(n, _)| (n.clone(), "Log")));
+    named.extend(log_paths.iter().map(|(n, _, _)| (n.clone(), "Log")));
     named.extend(sources.hmacs.iter().map(|(n, _)| (n.clone(), "Hmac")));
     named.extend(sources.secrets.iter().map(|(n, _)| (n.clone(), "Secret")));
     named.extend(sources.values.iter().map(|(n, _)| (n.clone(), "Value")));
@@ -1313,7 +1320,7 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
     if let Some(path) = &audit {
         files_to_check.push(("--audit".into(), path));
     }
-    files_to_check.extend(log_paths.iter().map(|(n, p)| (format!("--log {n}"), p.as_str())));
+    files_to_check.extend(log_paths.iter().map(|(n, p, _)| (format!("--log {n}"), p.as_str())));
     if let Some(path) = fuel_profile {
         let ours = (prog.paths.iter().map(|p| p.display().to_string())).chain(grants_file.map(String::from));
         if let Some(src) = ours.into_iter().find(|p| same_file(path, p)) {
@@ -1371,9 +1378,14 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         Ok(dbs) => sources.dbs = dbs,
         Err(e) => return refuse(e),
     }
-    for (name, path) in &log_paths {
+    for (name, path, json) in &log_paths {
         match open_append(path) {
-            Ok(f) => sources.logs.push((name.clone(), LogSink::file(f, path))),
+            Ok(f) => {
+                let sink = LogSink::file(f, path);
+                sources
+                    .logs
+                    .push((name.clone(), if *json { sink.json() } else { sink }))
+            }
             Err(e) => return refuse(format!("--log {name}={path}: {e}")),
         }
     }
@@ -2303,8 +2315,11 @@ fn fake_file(name: &str, path: &str, flags: &[String], read: &FakeReads) -> Resu
         let Some((n, target)) = pair[1].split_once('=') else {
             continue;
         };
-        let (target, ro) = kio_host::kv::split_spec(target);
         let flag = &pair[0];
+        let (target, ro) = match flag.as_str() {
+            "--log" => (kio_host::log_split(target).0, false),
+            _ => kio_host::kv::split_spec(target),
+        };
         let why = match flag.as_str() {
             "--dir"
                 if !ro && kio_host::path_id(target.as_ref()).is_ok_and(|id| kio_host::within(path.as_ref(), id)) =>
@@ -2638,7 +2653,10 @@ fn property_effect(tests: &Tests, t: &lang::TestFn) -> Option<(String, String)> 
         let flag = match ty.as_str() {
             "Log" => {
                 let to_file = |pair: &[String]| {
-                    pair[0] == "--log" && pair[1].split_once('=').is_some_and(|(n, t)| n == name && t != "-")
+                    pair[0] == "--log"
+                        && pair[1]
+                            .split_once('=')
+                            .is_some_and(|(n, t)| n == name && kio_host::log_split(t).0 != "-")
                 };
                 if tests.flags.chunks(2).any(to_file) {
                     let msg = format!("a property runs many times; `{name}: Log` from the grants file would share one file across cases");
@@ -3079,7 +3097,8 @@ fn test_profile_refusal(path: &str, tests: &Tests, given: &[String]) -> Option<S
                 };
                 stores.extend(own.iter().map(|s| (label.clone(), format!("{p}{s}"))));
             }
-            "--log" | "--audit" if value != "-" => logs.push((label, if f == "--audit" { spec } else { value })),
+            "--audit" if spec != "-" => logs.push((label, spec)),
+            "--log" if kio_host::log_split(value).0 != "-" => logs.push((label, kio_host::log_split(value).0)),
             "--hmac" | "--secret" => {
                 let source = value.strip_suffix(":verify").unwrap_or(value);
                 if let Some(p) = source.strip_prefix("file:") {

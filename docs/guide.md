@@ -154,8 +154,9 @@ kio: `totals` is granted read-only but `main` can call `totals add`
 | `--rng r=seed:1` | a stream the same every run (under `--listen`, keyed by the request number too). Anyone who knows the seed predicts every value: tests and replay only, never a server facing clients |
 | `--clock now` | the system clock: `now.now_ms()`; `now.sleep_ms(ms)` waits `ms` (0 to 60,000, else a runtime error at the call), never past the run's `--timeout`: a sleep that would pass it ends the run at the deadline, as a timeout (under `--listen`, the request's). To wait longer, loop over sleeps of at most 60,000 under a `--timeout` that covers the total (libs/retry's `sleep` does) |
 | `--clock now=fixed:2026-11-09T12:00:00Z` | always that time (also `fixed:<ms>`), until `sleep_ms(ms)` moves it forward by `ms` without waiting, so a retry after a backoff is tested with one clock and no wall time; each run (each request) starts at the fixed time again |
-| `--log events=app.log` | one appended line per `write`: control characters escaped, 64 KB a line, 1 MB a run, `req N: ` first under `--listen` |
+| `--log events=app.log` | one appended line per `write`, escaped as below: 64 KB a line and 1 MB a run (escaped bytes; past either, `Err(LogErr::TooLarge)` and nothing written), `req N: ` first under `--listen` |
 | `--log events=-` | the same lines on stderr |
+| `--log events=app.log:json` | one line of JSON per `write` (`events=-:json` on stderr), below |
 
 None of the three is reachable without its grant, so a run with fixed values replays exactly:
 
@@ -164,6 +165,25 @@ $ kio run examples/raffle.kio --dir input=examples/in --rng r=seed:1 --clock now
 main : input read, r int, now now_ms, log write
 Ok("globex wins at 1794225600000")
 ```
+
+**What a log line holds.** The text of the `write`, each character below replaced and every other kept, then a newline. A program cannot make one `write` look like two lines, move the terminal, or reorder how the line displays (Trojan source).
+
+| Character | Written as |
+|---|---|
+| `\` | `\\` |
+| LF, CR, tab | `\n`, `\r`, `\t` |
+| U+0000-U+001F, U+007F-U+009F, U+2028-U+202E, U+2066-U+2069 | `\u{XX}`: the code point in lowercase hex, at least two digits (`\u{00}`, `\u{7f}`, `\u{2028}`) |
+
+The third row is the other C0 controls, DEL, C1, the line and paragraph separators and the bidirectional embeddings, overrides and isolates; other format characters (U+200B-U+200F, U+FEFF) are kept. Since every `\` is doubled, each `\` in a line starts one of these escapes, so the text comes back exactly (strip `req N: ` first under `--listen`):
+
+```python
+import re
+def unescape(line):
+    return re.sub(r'\\(?:u\{([0-9a-f]+)\}|(.))', lambda m: chr(int(m[1], 16)) if m[1]
+                  else {'n': '\n', 'r': '\r', 't': '\t'}.get(m[2], m[2]), line)
+```
+
+A JSON line with any `\` (`{"msg":"say \"hi\""}`) is then not JSON in the file until unescaped. `:json` writes JSON for JSON-lines readers: a `write` that is one JSON value is written as it is, except that tab, LF and CR between tokens become spaces and the third row's characters inside a string (JSON allows DEL, C1 and U+2028 on raw) become JSON escapes (`\u007f`, `\u2028`) of the same value; any other `write` is written as a JSON string of its text (`a` LF `b` as `"a\nb"`). So every line is one JSON value with no character of the table's last two rows, and `s.to_json()` without those characters reaches the file byte for byte. Under `--listen` a line is `{"req":3,"line":<that value>}`. A text and its JSON string (`hi`, `"hi"`) write the same line; a number past f64, a lone surrogate escape (`"\ud800"`) or nesting past 128 counts as text. The caps count the line as written.
 
 ### Hmac
 

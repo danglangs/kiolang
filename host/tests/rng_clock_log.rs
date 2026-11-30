@@ -767,3 +767,267 @@ fn listen_seeded_streams_differ_per_request_and_replay() {
     ));
     assert!(!first.contains(&one_shot));
 }
+
+// ---- H52: the escaping the guide states, and `:json`
+
+/// The guide's "What a log line holds": the `\u{XX}` row's ranges and the Python recipe.
+fn guide_spec() -> (Vec<(u32, u32)>, String) {
+    let guide = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/guide.md")).unwrap();
+    let section = guide.split("**What a log line holds.**").nth(1).unwrap();
+    let row = section.lines().find(|l| l.starts_with("| U+")).unwrap();
+    let hex = |s: &str| u32::from_str_radix(s.trim().strip_prefix("U+").unwrap(), 16).unwrap();
+    let ranges = (row.split('|').nth(1).unwrap().split(','))
+        .map(|r| r.split_once('-').map(|(a, b)| (hex(a), hex(b))).unwrap())
+        .collect();
+    let python = section
+        .split("```python\n")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
+    (ranges, python.to_string())
+}
+
+fn every_char() -> impl Iterator<Item = char> {
+    (0..=0x10ffffu32).filter_map(char::from_u32)
+}
+
+/// What no log line may hold raw: a character that ends a line, moves a terminal or reorders
+/// the line's display.
+fn hidden(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+#[test]
+fn log_escaping_is_the_guides_over_every_code_point() {
+    let (ranges, _) = guide_spec();
+    assert_eq!(ranges, [(0, 0x1f), (0x7f, 0x9f), (0x2028, 0x202e), (0x2066, 0x2069)]);
+    for c in every_char() {
+        let want = match c {
+            '\\' => "\\\\".to_string(),
+            '\n' => "\\n".into(),
+            '\r' => "\\r".into(),
+            '\t' => "\\t".into(),
+            c if ranges.iter().any(|&(a, b)| (a..=b).contains(&(c as u32))) => format!("\\u{{{:02x}}}", c as u32),
+            c => c.to_string(),
+        };
+        let got = kio_host::escape_line(&c.to_string());
+        assert_eq!(got, want, "U+{:04X}", c as u32);
+        assert!(!got.chars().any(hidden), "U+{:04X}", c as u32);
+    }
+}
+
+/// The guide's Python `unescape` gives back each line: every escaped character alone, beside a
+/// `\` and beside the letters an escape uses, and every 97th code point.
+#[test]
+fn the_guides_unescape_recipe_reverses_the_escaping() {
+    let (_, python) = guide_spec();
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    let mut lines: Vec<String> = every_char()
+        .filter(|&c| hidden(c) || c == '\\')
+        .flat_map(|c| {
+            [
+                format!("{c}"),
+                format!("\\{c}n"),
+                format!("u{{{c}}}\\"),
+                format!("a{c}\\\\u{{41}}"),
+            ]
+        })
+        .collect();
+    lines.push(every_char().step_by(97).collect());
+    lines.push(String::new());
+    let driver = format!(
+        "{python}\nimport sys\nfor l in sys.stdin.read().split('\\n')[:-1]:\n    print(' '.join('%x' % ord(c) for c in unescape(l)))\n"
+    );
+    let input: String = lines.iter().map(|l| kio_host::escape_line(l) + "\n").collect();
+    let mut child = Command::new("python3")
+        .args(["-I", "-c", &driver])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let got: Vec<String> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    let want: Vec<String> = (lines.iter())
+        .map(|l| {
+            l.chars()
+                .map(|c| format!("{:x}", c as u32))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    assert_eq!(got.len(), want.len());
+    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+        assert_eq!(g, w, "line {i}: {:?}", lines[i]);
+    }
+}
+
+/// A `:json` line: no hidden character (so one line), valid JSON with the value `s` holds (the
+/// string `s` when `s` is not JSON), and `s` itself when `s` is JSON with no hidden character.
+fn check_json_line(s: &str) {
+    let out = kio_host::json_line(s);
+    assert!(!out.chars().any(hidden), "{s:?} -> {out:?}");
+    let got: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{s:?} -> {out:?}: {e}"));
+    match serde_json::from_str::<serde_json::Value>(s) {
+        Ok(v) => {
+            assert_eq!(got, v, "{s:?} -> {out:?}");
+            if !s.chars().any(hidden) {
+                assert_eq!(out, s);
+            }
+        }
+        Err(_) => assert_eq!(got, serde_json::Value::String(s.into()), "{s:?} -> {out:?}"),
+    }
+}
+
+#[test]
+fn json_lines_keep_the_value_and_never_forge_over_every_code_point() {
+    for c in every_char() {
+        check_json_line(&c.to_string());
+        check_json_line(&format!(r#"{{"k":"a{c}b"}}"#));
+        check_json_line(&format!("[1,{c}2]"));
+        check_json_line(&format!(r#"["\{c}"]"#));
+    }
+    for s in [
+        "{\"a\":1}\n{\"forged\":true}",
+        "{\"a\":\n1}",
+        "{\"a\":1}\r\n",
+        " \t[ ]\t ",
+        r#"{"msg":"say \"hi\"","p":"C:\\x","u":"\u2028\u0001"}"#,
+        "\"\u{1b}[31mred\u{1b}[0m\"",
+        "\u{1b}[2K\rreq 9: forged",
+        "1e400",
+        r#""\ud800""#,
+        &"[".repeat(200),
+        &format!("{}{}", "[".repeat(200), "]".repeat(200)),
+        "",
+        "abc",
+        "\"abc\"",
+        "\"\u{202e}evil\u{2069}\u{85}\u{7f}\"",
+    ] {
+        check_json_line(s);
+    }
+    assert_eq!(
+        kio_host::json_line(r#"{"msg":"say \"hi\""}"#),
+        r#"{"msg":"say \"hi\""}"#
+    );
+    assert_eq!(kio_host::json_line("{\"a\":\n1}"), "{\"a\": 1}");
+    assert_eq!(kio_host::json_line("a\nb"), r#""a\nb""#);
+    assert_eq!(kio_host::json_line("\"\u{2028}\u{85}\""), r#""\u2028\u0085""#);
+}
+
+fn json_log(buf: &Buf) -> Sources {
+    Sources {
+        logs: vec![("log".into(), LogSink::new(Box::new(buf.clone()), "mem").json())],
+        ..Sources::default()
+    }
+}
+
+/// Through a run, compiled and interpreted: a forged second line stays inside the first, a valid
+/// JSON line is written as it is, and a line separator and bidi override in a string become
+/// JSON escapes.
+#[test]
+fn a_json_log_writes_one_json_value_per_write() {
+    let raw = "\u{2028}\u{202e}";
+    let src = format!(
+        r#"{SHOW}fn main(log: Log) -> Str {{
+      show(log.write("{{\"a\":1}}\n{{\"forged\":true}}")) + " " + show(log.write("{{\"msg\":\"say \\\"hi\\\"\"}}"))
+        + " " + show(log.write("{{\"x\":\"{raw}\"}}")) + " " + show(log.write("plain"))
+    }}"#
+    );
+    for compiled in [true, false] {
+        let (buf, audit) = (Buf::default(), Buf::default());
+        let v = shown(run(
+            &src,
+            json_log(&buf),
+            compiled,
+            Limits::default(),
+            Some(audit.clone()),
+        ));
+        assert_eq!(v, "ok ok ok ok");
+        assert_eq!(
+            buf.text(),
+            "\"{\\\"a\\\":1}\\n{\\\"forged\\\":true}\"\n{\"msg\":\"say \\\"hi\\\"\"}\n{\"x\":\"\\u2028\\u202e\"}\n\"plain\"\n"
+        );
+        assert!(
+            audit.text().contains(r#""kind":"Log","target":"mem:json""#),
+            "{}",
+            audit.text()
+        );
+    }
+}
+
+#[test]
+fn log_json_flag_on_stderr_and_a_file() {
+    let t = tempfile::tempdir().unwrap();
+    let prog = write(
+        t.path(),
+        "p.kio",
+        r#"fn main(l: Log) -> Result<(), LogErr> { l.write("{\"a\": [1, 2]}")?; l.write("x\ny") }"#,
+    );
+    let (code, _, err) = kio(&["run", &prog, "--log", "l=-:json"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.starts_with("{\"a\": [1, 2]}\n\"x\\ny\"\n"), "{err}");
+    let file = t.path().join("p.log");
+    let audit = t.path().join("audit.log");
+    let spec = format!("l={}:json", file.display());
+    let (code, _, err) = kio(&["run", &prog, "--log", &spec, "--audit", audit.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"a\": [1, 2]}\n\"x\\ny\"\n");
+    let header = std::fs::read_to_string(&audit).unwrap();
+    assert!(
+        header.contains(&format!(r#""target":"{}:json""#, file.display())),
+        "{header}"
+    );
+    // The file is the path without `:json`: the same file under two grants is refused.
+    let plain = format!("m={}", file.display());
+    let (code, _, err) = kio(&["run", &prog, "--log", &spec, "--log", &plain]);
+    assert_ne!(code, 0);
+    assert!(err.contains("same file"), "{err}");
+}
+
+/// Under `--listen` each `:json` line is `{"req":N,"line":..}`: whole lines, distinct numbers.
+#[test]
+fn listen_json_log_lines_carry_the_request() {
+    let t = tempfile::tempdir().unwrap();
+    let app = write(
+        t.path(),
+        "app.kio",
+        r#"fn main(req: Incoming, res: Outgoing, log: Log) -> Result<(), WebErr> {
+          let w = log.write("hello " + req.target() + "\n{\"req\":0}");
+          res.send(200, [], [], "ok".to_bytes())
+        }"#,
+    );
+    let file = t.path().join("app.log");
+    let server = start(&app, &["--log", &format!("log={}:json", file.display())]);
+    let port = server.port;
+    let threads: Vec<_> = (0..20)
+        .map(|i| std::thread::spawn(move || get(port, &format!("/n{i}"))))
+        .collect();
+    let ok = threads
+        .into_iter()
+        .map(|t| t.join().unwrap().0)
+        .filter(|&s| s == 200)
+        .count();
+    drop(server);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut nums = BTreeSet::new();
+    for line in text.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("{line:?}: {e}"));
+        nums.insert(v["req"].as_u64().unwrap());
+        let s = v["line"].as_str().unwrap();
+        assert!(s.starts_with("hello /n") && s.ends_with("\n{\"req\":0}"), "{line}");
+    }
+    assert_eq!(nums.len(), ok);
+    assert_eq!(text.lines().count(), ok);
+    assert!(ok >= 18, "only {ok} of 20 succeeded");
+}
