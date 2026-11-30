@@ -1,0 +1,2 @@
+# the jwt library one directory up
+jwt  ../jwt.kio  sha256:cf6df96888f7c436842178bd5772e7e21a8ee31be28aa1dfe1aca4871c423d61

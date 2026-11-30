@@ -190,13 +190,16 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | LIB24 | `ratelimit` (token bucket as integer GCRA and fixed window, state per key in a passed `Kv` swapped atomically, exact `retry_after_ms`, `sweep`; 14 tests), authority the passed `Kv`/`Clock`; 3 frictions (100-102; med: `Incoming` has no client address) |
 | LIB26 | `markdown` (CommonMark 0.31.2 subset: 479 of 652 spec examples exact, the rest raw HTML, references, images, entities, unsafe schemes; raw HTML as escaped text, only http/https/mailto linked; 10 tests incl. a property that every `<` and `&` is the renderer's), authority none; 3 frictions (103-105) |
 | P13 | startup fuel no longer moves with the runtime's static data: empty program 6,352 -> 6,109 at every padding (0-256 B, 4 KB, 8 KB); a block before dlmalloc's first chunk fixes the heap's offset in a chunk; test builds padded runtimes |
+| LIB28 | `jwt` (HS256 through a passed `Hmac`: sign, issue, verify `alg`/`crit`/`exp`/`nbf`/`iat` with a leeway, `iss`/`aud`; 14 tests, 16 mutants killed), authority the passed `Hmac`/`Clock`, a checker runs on `:verify`; 3 frictions (113-115; med: `--hmac` refuses a binary key, so RFC 7515's own key cannot be granted) |
+| LIB29 | `config` (TOML 1.0 to `Json`: all 553 toml-test 1.0 cases, errors at line and column, `format` back with `parse(format(j)) == j`, lookups naming the key; 8 tests, 15 mutants killed), authority none; ~1,200 fuel a byte; 2 frictions (117-118; med: a container taken out of an enum payload or struct field is copied when changed, so nested `Json` built key by key is quadratic) |
+| LIB30 | `diff` (Myers lines and words, unified output equal to `diff -u`, strict `apply`, edit cap 1..4,000; 9 tests incl. `apply(unified(a, b), a) == b` and edits = n + m - 2 LCS, 14 mutants killed), authority none; 1,000 lines with 10 changes 6.2 M fuel; 1 friction (116) |
 
 ## Next
 
 Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", set 2026-11-21):
 
 1. In flight: a host fix under review; reviews of P13, P14 and P15.
-2. The library track (product-todo LIB): LIB23 `uuid`, LIB24 `ratelimit`, LIB26 `markdown`, LIB27 (mutants per library in libs/check.sh); each library's frictions into tasks.
+2. The library track (product-todo LIB): LIB23-LIB30 done; each library's frictions into tasks (new med rows: libs/FRICTION.md 113, `--hmac` refuses a binary key; 117, a container taken out of an enum payload or struct field is copied when changed).
 3. W1 with outside developers on the sealed change set (the milestone). The participant packet is prepared outside the repo; recruiting is the maintainer's.
 
 Open, pinned: L18/L19 (concurrency stages 2 and 3, when a program needs them). Not taken: C8c9 (per-loop fuel), C8c5, C8c6. Tuples stay a hint (L20) unless an eval shows models reach for them. Instantiation trimming stays deferred (8-10 µs, under C28's bar).

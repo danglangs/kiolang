@@ -1,0 +1,676 @@
+// config: TOML 1.0.0 to `Json` (dates and times as strings), `Json` back to TOML, and
+// lookups with errors that name the key. Pure.
+
+// 1-based; `col` counts bytes.
+pub struct ConfigErr { line: Int, col: Int, msg: Str }
+
+pub fn err_text(e: ConfigErr) -> Str { "line " + e.line.to_str() + ", column " + e.col.to_str() + ": " + e.msg }
+
+struct Src { s: Str, b: Bytes }
+
+// A parsed piece and the offset after it.
+struct Tok<T> { v: T, i: Int }
+
+fn fail<T>(src: Src, at: Int, msg: Str) -> Result<T, ConfigErr> {
+  let mut line = 1;
+  let mut start = 0;
+  for k in 0..at.min(src.b.len()) { if src.b[k] == 10 { line += 1; start = k + 1; } }
+  Err(ConfigErr { line: line, col: at - start + 1, msg: msg })
+}
+
+fn is_digit(c: Int) -> Bool { c >= 48 && c <= 57 }
+fn is_hex(c: Int) -> Bool { is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) }
+fn is_bare(c: Int) -> Bool { is_digit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45 }
+// A byte allowed raw in a comment or string: tab, or not a control character.
+fn is_text(c: Int) -> Bool { c == 9 || (c >= 32 && c != 127) }
+
+fn at(src: Src, i: Int) -> Int { if i < src.b.len() { src.b[i] } else { -1 } }
+
+fn skip_ws(src: Src, i: Int) -> Int {
+  let mut j = i;
+  while j < src.b.len() && (src.b[j] == 32 || src.b[j] == 9) { j += 1; }
+  j
+}
+
+// After a comment's `#`: to the line end, refusing control characters.
+fn comment(src: Src, i: Int) -> Result<Int, ConfigErr> {
+  let mut j = i;
+  while j < src.b.len() && src.b[j] != 10 {
+    let c = src.b[j];
+    if c == 13 && at(src, j + 1) == 10 { return Ok(j); }
+    if !is_text(c) { return fail(src, j, "control character " + c.to_str() + " in a comment"); }
+    j += 1;
+  }
+  Ok(j)
+}
+
+// Spaces, then an optional comment, then a newline or the end: the offset after it.
+fn line_end(src: Src, i: Int, after: Str) -> Result<Int, ConfigErr> {
+  let mut j = skip_ws(src, i);
+  if at(src, j) == 35 { j = comment(src, j + 1)?; }
+  if j >= src.b.len() { return Ok(j); }
+  if src.b[j] == 10 { return Ok(j + 1); }
+  if src.b[j] == 13 && at(src, j + 1) == 10 { return Ok(j + 2); }
+  fail(src, j, "expected a newline after " + after)
+}
+
+// Whitespace, newlines and comments, as inside an array.
+fn skip_all(src: Src, i: Int) -> Result<Int, ConfigErr> {
+  let mut j = i;
+  loop {
+    j = skip_ws(src, j);
+    let c = at(src, j);
+    if c == 35 { j = comment(src, j + 1)?; }
+    else if c == 10 { j += 1; }
+    else if c == 13 && at(src, j + 1) == 10 { j += 2; }
+    else { return Ok(j); }
+  }
+}
+
+// ---- strings ----
+
+fn utf8(out: Bytes, cp: Int) -> Bytes {
+  let mut o = out;
+  if cp < 128 { o.push(cp); }
+  else if cp < 2048 { o.push(192 + cp / 64); o.push(128 + cp % 64); }
+  else if cp < 65536 { o.push(224 + cp / 4096); o.push(128 + cp / 64 % 64); o.push(128 + cp % 64); }
+  else { o.push(240 + cp / 262144); o.push(128 + cp / 4096 % 64); o.push(128 + cp / 64 % 64); o.push(128 + cp % 64); }
+  o
+}
+
+// An escape after `\` at `i`: its bytes appended, and the offset after it.
+fn escape(src: Src, i: Int, out: Bytes) -> Result<Tok<Bytes>, ConfigErr> {
+  let mut o = out;
+  let c = at(src, i);
+  let simple = if c == 98 { 8 } else if c == 116 { 9 } else if c == 110 { 10 } else if c == 102 { 12 }
+    else if c == 114 { 13 } else if c == 34 { 34 } else if c == 92 { 92 } else { -1 };
+  if simple >= 0 { o.push(simple); return Ok(Tok { v: o, i: i + 1 }); }
+  let n = if c == 117 { 4 } else if c == 85 { 8 } else { 0 };
+  if n == 0 { return fail(src, i - 1, "unknown escape `\\" + src.s.slice(i, (i + 1).min(src.b.len())) + "`; escapes are \\b \\t \\n \\f \\r \\\" \\\\ \\uXXXX \\UXXXXXXXX"); }
+  let mut cp = 0;
+  for k in 0..n {
+    let d = at(src, i + 1 + k);
+    if !is_hex(d) { return fail(src, i - 1, "`\\" + src.s.slice(i, i + 1) + "` needs " + n.to_str() + " hex digits"); }
+    cp = cp * 16 + (if d <= 57 { d - 48 } else if d <= 70 { d - 55 } else { d - 87 });
+  }
+  if cp > 1114111 || (cp >= 55296 && cp <= 57343) { return fail(src, i - 1, "escape is not a Unicode scalar value"); }
+  Ok(Tok { v: utf8(o, cp), i: i + 1 + n })
+}
+
+// A basic or literal string starting at its opening quote (one, or three for multi-line).
+fn string(src: Src, i: Int) -> Result<Tok<Str>, ConfigErr> {
+  let q = src.b[i];
+  let basic = q == 34;
+  let multi = at(src, i + 1) == q && at(src, i + 2) == q;
+  let mut j = if multi { i + 3 } else { i + 1 };
+  // A newline right after the opening delimiter is not part of the string.
+  if multi && at(src, j) == 10 { j += 1; } else if multi && at(src, j) == 13 && at(src, j + 1) == 10 { j += 2; }
+  let mut out = "".to_bytes();
+  loop {
+    if j >= src.b.len() { return fail(src, i, "unterminated string"); }
+    let c = src.b[j];
+    if c == q {
+      if !multi { return Ok(Tok { v: out.to_str(), i: j + 1 }); }
+      let mut run = 0;
+      while at(src, j + run) == q { run += 1; }
+      if run >= 3 {
+        if run > 5 { return fail(src, j, "too many quotes at the end of a multi-line string"); }
+        for _ in 0..run - 3 { out.push(q); }
+        return Ok(Tok { v: out.to_str(), i: j + run });
+      }
+      for _ in 0..run { out.push(q); }
+      j += run;
+    } else if basic && c == 92 {
+      // A line-ending backslash in a multi-line string trims the newline and leading space.
+      let mut k = skip_ws(src, j + 1);
+      if multi && (at(src, k) == 10 || (at(src, k) == 13 && at(src, k + 1) == 10)) {
+        loop {
+          k = skip_ws(src, k);
+          if at(src, k) == 10 { k += 1; } else if at(src, k) == 13 && at(src, k + 1) == 10 { k += 2; } else { break; }
+        }
+        j = k;
+      } else {
+        let t = escape(src, j + 1, out)?;
+        out = t.v;
+        j = t.i;
+      }
+    } else if c == 10 && multi {
+      out.push(10);
+      j += 1;
+    } else if c == 13 && multi && at(src, j + 1) == 10 {
+      out.push(13);
+      out.push(10);
+      j += 2;
+    } else if c == 10 || c == 13 {
+      return fail(src, j, "newline in a single-line string");
+    } else if !is_text(c) {
+      return fail(src, j, "control character " + c.to_str() + " in a string; write it as an escape");
+    } else {
+      out.push(c);
+      j += 1;
+    }
+  }
+}
+
+// ---- keys ----
+
+fn simple_key(src: Src, i: Int) -> Result<Tok<Str>, ConfigErr> {
+  let c = at(src, i);
+  if c == 34 || c == 39 {
+    if at(src, i + 1) == c && at(src, i + 2) == c { return fail(src, i, "a key cannot be a multi-line string"); }
+    return string(src, i);
+  }
+  let mut j = i;
+  while j < src.b.len() && is_bare(src.b[j]) { j += 1; }
+  if j == i { return fail(src, i, "expected a key (letters, digits, `_`, `-`, or a quoted string)"); }
+  Ok(Tok { v: src.s.slice(i, j), i: j })
+}
+
+fn key(src: Src, i: Int) -> Result<Tok<List<Str>>, ConfigErr> {
+  let mut keys: List<Str> = [];
+  let mut j = i;
+  loop {
+    let k = simple_key(src, j)?;
+    keys.push(k.v);
+    j = skip_ws(src, k.i);
+    if at(src, j) != 46 { return Ok(Tok { v: keys, i: j }); }
+    j = skip_ws(src, j + 1);
+  }
+}
+
+// ---- values ----
+
+fn is_tok(c: Int) -> Bool { is_bare(c) || c == 43 || c == 46 || c == 58 }
+
+fn two(src: Src, i: Int) -> Int {
+  if is_digit(at(src, i)) && is_digit(at(src, i + 1)) { (src.b[i] - 48) * 10 + src.b[i + 1] - 48 } else { -1 }
+}
+
+fn days_in(y: Int, m: Int) -> Int {
+  if m == 2 { if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 } }
+  else if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
+}
+
+// `HH:MM:SS[.frac]` at `i`: the offset after it, or -1.
+fn time_at(src: Src, i: Int) -> Int {
+  let h = two(src, i);
+  let m = two(src, i + 3);
+  let s = two(src, i + 6);
+  if h < 0 || h > 23 || at(src, i + 2) != 58 || m < 0 || m > 59 || at(src, i + 5) != 58 || s < 0 || s > 60 { return -1; }
+  let mut j = i + 8;
+  if at(src, j) == 46 {
+    j += 1;
+    let d = j;
+    while is_digit(at(src, j)) { j += 1; }
+    if j == d { return -1; }
+  }
+  j
+}
+
+// A date, date-time or time starting at `i`, as toml-test writes it: `T` and `Z` uppercase.
+fn datetime(src: Src, i: Int, end: Int) -> Result<Tok<Json>, ConfigErr> {
+  let bad = "invalid date or time `" + src.s.slice(i, end) + "` (YYYY-MM-DD, HH:MM:SS, or both with T and an offset)";
+  if at(src, i + 2) == 58 {
+    let j = time_at(src, i);
+    if j != end { return fail(src, i, bad); }
+    return Ok(Tok { v: Json::Str(src.s.slice(i, end)), i: end });
+  }
+  let y = two(src, i) * 100 + two(src, i + 2);
+  let mo = two(src, i + 5);
+  let d = two(src, i + 8);
+  if two(src, i) < 0 || two(src, i + 2) < 0 || at(src, i + 4) != 45 || at(src, i + 7) != 45 || mo < 1 || mo > 12 || d < 1 || d > days_in(y, mo) {
+    return fail(src, i, bad);
+  }
+  let date = src.s.slice(i, i + 10);
+  let mut t = i + 10;
+  if t == end {
+    // A space then a time continues a date-time.
+    if at(src, t) == 32 && is_digit(at(src, t + 1)) && is_digit(at(src, t + 2)) && at(src, t + 3) == 58 { t += 1; }
+    else { return Ok(Tok { v: Json::Str(date), i: end }); }
+  } else if at(src, t) == 84 || at(src, t) == 116 { t += 1; } else { return fail(src, i, bad); }
+  let j = time_at(src, t);
+  if j < 0 { return fail(src, i, bad); }
+  let mut out = date + "T" + src.s.slice(t, j);
+  let mut k = j;
+  let c = at(src, k);
+  if c == 90 || c == 122 { out = out + "Z"; k += 1; }
+  else if c == 43 || c == 45 {
+    let oh = two(src, k + 1);
+    let om = two(src, k + 4);
+    if oh < 0 || oh > 23 || at(src, k + 3) != 58 || om < 0 || om > 59 { return fail(src, i, bad); }
+    out = out + src.s.slice(k, k + 6);
+    k += 6;
+  }
+  if k < src.b.len() && is_tok(src.b[k]) { return fail(src, i, bad); }
+  Ok(Tok { v: Json::Str(out), i: k })
+}
+
+// Digits of a base with `_` only between two of them; the digits alone, or None.
+fn digits(t: Str, ok: fn(Int) -> Bool) -> Option<Str> {
+  let b = t.to_bytes();
+  if b.len() == 0 || b[0] == 95 || b[b.len() - 1] == 95 { return None; }
+  let mut out = "".to_bytes();
+  for k in 0..b.len() {
+    if b[k] == 95 { if b[k - 1] == 95 { return None; } }
+    else if ok(b[k]) { out.push(b[k]); }
+    else { return None; }
+  }
+  Some(out.to_str())
+}
+
+fn int_of(d: Str, base: Int, neg: Bool) -> Option<Int> {
+  let mut n = 0;
+  for c in d.to_bytes() {
+    let v = if c <= 57 { c - 48 } else if c <= 70 { c - 55 } else { c - 87 };
+    n = n.checked_mul(base)?;
+    n = if neg { n.checked_sub(v)? } else { n.checked_add(v)? };
+  }
+  Some(n)
+}
+
+fn number(src: Src, i: Int, end: Int) -> Result<Tok<Json>, ConfigErr> {
+  let t = src.s.slice(i, end);
+  let bad = "invalid value `" + t + "`";
+  let sign = if t.starts_with("+") || t.starts_with("-") { 1 } else { 0 };
+  let neg = t.starts_with("-");
+  let body = t.slice(sign, t.len());
+  if body == "inf" || body == "nan" {
+    let f = if body == "nan" { 0.0 / 0.0 } else { 1.0 / 0.0 };
+    return Ok(Tok { v: Json::Float(if neg { -f } else { f }), i: end });
+  }
+  for p in ["0x", "0o", "0b"] {
+    if let Some(rest) = body.strip_prefix(p) {
+      if sign == 1 { return fail(src, i, bad + ": a sign is not allowed before " + p); }
+      let base = if p == "0x" { 16 } else if p == "0o" { 8 } else { 2 };
+      let ok: fn(Int) -> Bool = if base == 16 { is_hex } else if base == 8 { |c| c >= 48 && c <= 55 } else { |c| c == 48 || c == 49 };
+      let Some(d) = digits(rest, ok) else { return fail(src, i, bad); };
+      let Some(n) = int_of(d, base, false) else { return fail(src, i, bad + ": out of range for a 64-bit integer"); };
+      return Ok(Tok { v: Json::Num(n), i: end });
+    }
+  }
+  // Decimal: an integer part, then a fraction and/or an exponent for a float.
+  let b = body.to_bytes();
+  let mut k = 0;
+  while k < b.len() && (is_digit(b[k]) || b[k] == 95) { k += 1; }
+  let Some(int_part) = digits(body.slice(0, k), is_digit) else { return fail(src, i, bad); };
+  if int_part.len() > 1 && int_part.starts_with("0") { return fail(src, i, bad + ": leading zeros are not allowed"); }
+  if k == b.len() {
+    let Some(n) = int_of(int_part, 10, neg) else { return fail(src, i, bad + ": out of range for a 64-bit integer"); };
+    return Ok(Tok { v: Json::Num(n), i: end });
+  }
+  let mut text = t.slice(0, sign) + int_part;
+  if b[k] == 46 {
+    let f = k + 1;
+    k = f;
+    while k < b.len() && (is_digit(b[k]) || b[k] == 95) { k += 1; }
+    let Some(frac) = digits(body.slice(f, k), is_digit) else { return fail(src, i, bad); };
+    text = text + "." + frac;
+  }
+  if k < b.len() && (b[k] == 101 || b[k] == 69) {
+    k += 1;
+    let mut esign = "";
+    if k < b.len() && (b[k] == 43 || b[k] == 45) { esign = body.slice(k, k + 1); k += 1; }
+    let Some(exp) = digits(body.slice(k, b.len()), is_digit) else { return fail(src, i, bad); };
+    text = text + "e" + esign + exp;
+    k = b.len();
+  }
+  if k != b.len() { return fail(src, i, bad); }
+  let Some(f) = text.parse_float() else { return fail(src, i, bad); };
+  Ok(Tok { v: Json::Float(f), i: end })
+}
+
+fn value(src: Src, i: Int, depth: Int) -> Result<Tok<Json>, ConfigErr> {
+  if depth > 64 { return fail(src, i, "arrays and inline tables nest more than 64 deep"); }
+  let c = at(src, i);
+  if c == 34 || c == 39 { let t = string(src, i)?; return Ok(Tok { v: Json::Str(t.v), i: t.i }); }
+  if c == 91 { return array(src, i, depth); }
+  if c == 123 { return inline(src, i, depth); }
+  let mut end = i;
+  while end < src.b.len() && is_tok(src.b[end]) { end += 1; }
+  if end == i { return fail(src, i, "expected a value"); }
+  let t = src.s.slice(i, end);
+  if t == "true" { return Ok(Tok { v: Json::Bool(true), i: end }); }
+  if t == "false" { return Ok(Tok { v: Json::Bool(false), i: end }); }
+  if is_digit(c) && (at(src, i + 2) == 58 || (end - i >= 5 && at(src, i + 4) == 45)) { return datetime(src, i, end); }
+  number(src, i, end)
+}
+
+fn array(src: Src, i: Int, depth: Int) -> Result<Tok<Json>, ConfigErr> {
+  let mut items: List<Json> = [];
+  let mut j = skip_all(src, i + 1)?;
+  loop {
+    if at(src, j) == 93 { return Ok(Tok { v: Json::Arr(items), i: j + 1 }); }
+    let v = value(src, j, depth + 1)?;
+    items.push(v.v);
+    j = skip_all(src, v.i)?;
+    if at(src, j) == 44 { j = skip_all(src, j + 1)?; }
+    else if at(src, j) != 93 { return fail(src, j, "expected `,` or `]` in an array"); }
+  }
+}
+
+fn inline(src: Src, i: Int, depth: Int) -> Result<Tok<Json>, ConfigErr> {
+  let mut st = empty();
+  let mut j = skip_ws(src, i + 1);
+  if at(src, j) == 125 { return Ok(Tok { v: Json::obj(), i: j + 1 }); }
+  loop {
+    let k = key(src, j)?;
+    if at(src, k.i) != 61 { return fail(src, k.i, "expected `=` after a key"); }
+    let v = value(src, skip_ws(src, k.i + 1), depth + 1)?;
+    st = match put(st, [], k.v, v.v) { Ok(s) => s, Err(m) => return fail(src, j, m) };
+    j = skip_ws(src, v.i);
+    if at(src, j) == 125 { return Ok(Tok { v: build(st), i: j + 1 }); }
+    if at(src, j) != 44 { return fail(src, j, "expected `,` or `}` in an inline table (on one line, no trailing comma)"); }
+    j = skip_ws(src, j + 1);
+  }
+}
+
+// ---- the document ----
+
+// One step of a path: a key, then (idx >= 0) an element of the array of tables there.
+struct Seg { key: Str, idx: Int }
+
+const IMPLICIT: Int = 1;
+const EXPLICIT: Int = 2;
+const DOTTED: Int = 3;
+const AOT: Int = 4;
+
+// A key defined in the table at `parent` (both path keys, `pkey`).
+struct Entry { parent: Str, name: Str, pk: Str }
+
+// The document, flat, built into `Json` once at the end (`build`): changing a nested `Json`
+// in place copies each map on the path (libs/FRICTION.md). Tables by path: how each was made
+// (`kinds`), the length of each array of tables (`lens`); values by path (`vals`, frozen).
+struct St { kinds: Map<Str, Int>, lens: Map<Str, Int>, vals: Map<Str, Json>, order: List<Entry> }
+
+fn empty() -> St { St { kinds: Map::new(), lens: Map::new(), vals: Map::new(), order: [] } }
+
+// A path's key: each step as `len:key`, an element of an array of tables adding `#n`.
+fn seg_key(k: Str, idx: Int) -> Str {
+  if idx < 0 { k.len().to_str() + ":" + k } else { k.len().to_str() + ":" + k + "#" + idx.to_str() }
+}
+
+fn pkey(p: List<Seg>) -> Str {
+  let mut parts: List<Str> = [];
+  for g in p { parts.push(seg_key(g.key, g.idx)); }
+  parts.join("")
+}
+
+fn name(p: List<Seg>) -> Str {
+  let mut parts: List<Str> = [];
+  for g in p { parts.push(key_text(g.key)); }
+  parts.join(".")
+}
+
+fn plus(p: List<Seg>, k: Str, idx: Int) -> List<Seg> { let mut q = p; q.push(Seg { key: k, idx: idx }); q }
+
+fn kind(st: St, pk: Str) -> Int { st.kinds.get(pk).unwrap_or(0) }
+
+fn exists(st: St, pk: Str) -> Bool { st.kinds.get(pk).is_some() || st.vals.get(pk).is_some() }
+
+fn len_of(st: St, pk: Str) -> Int { st.lens.get(pk).unwrap_or(0) }
+
+// Table `name` of the table at `parent` (path keys), made as `k`.
+fn define(st: St, parent: Str, name: Str, k: Int) -> St {
+  let mut t = st;
+  let pk = parent + seg_key(name, -1);
+  if t.kinds.get(pk).is_none() { t.order.push(Entry { parent: parent, name: name, pk: pk }); }
+  t.kinds.insert(pk, k);
+  t
+}
+
+// `keys = v` in the table at `base`: dotted keys make (or reuse) only tables they made.
+fn put(st: St, base: List<Seg>, keys: List<Str>, v: Json) -> Result<St, Str> {
+  let mut s = st;
+  let mut p = base;
+  let mut parent = pkey(base);
+  for n in 0..keys.len() - 1 {
+    p = plus(p, keys[n], -1);
+    let pk = parent + seg_key(keys[n], -1);
+    let k = kind(s, pk);
+    if k == 0 && exists(s, pk) { return Err("`" + name(p) + "` is a value, so `" + keys[n + 1] + "` cannot be added to it"); }
+    if k == 0 { s = define(s, parent, keys[n], DOTTED); }
+    else if k != DOTTED { return Err("table `" + name(p) + "` is defined elsewhere; dotted keys cannot add to it"); }
+    parent = pk;
+  }
+  let last = keys[keys.len() - 1];
+  let pk = parent + seg_key(last, -1);
+  if exists(s, pk) { return Err("`" + name(plus(p, last, -1)) + "` is defined twice"); }
+  s.order.push(Entry { parent: parent, name: last, pk: pk });
+  s.vals.insert(pk, v);
+  Ok(s)
+}
+
+struct Walk { st: St, path: List<Seg> }
+
+// The tables a header `[a.b.c]` or `[[a.b.c]]` passes through: made implicitly, or entered
+// (an array of tables at its last element).
+fn parents(st: St, keys: List<Str>) -> Result<Walk, Str> {
+  let mut s = st;
+  let mut cur: List<Seg> = [];
+  for n in 0..keys.len() - 1 {
+    let p = plus(cur, keys[n], -1);
+    let pk = pkey(p);
+    let k = kind(s, pk);
+    if k == 0 && exists(s, pk) { return Err("`" + name(p) + "` is a value, not a table"); }
+    if k == 0 { s = define(s, pkey(cur), keys[n], IMPLICIT); cur = p; }
+    else if k == AOT { cur = plus(cur, keys[n], len_of(s, pk) - 1); }
+    else { cur = p; }
+  }
+  Ok(Walk { st: s, path: cur })
+}
+
+fn table(st: St, keys: List<Str>) -> Result<Walk, Str> {
+  let w = parents(st, keys)?;
+  let last = keys[keys.len() - 1];
+  let p = plus(w.path, last, -1);
+  let pk = pkey(p);
+  let k = kind(w.st, pk);
+  if k == 0 && exists(w.st, pk) { return Err("`" + name(p) + "` is a value, not a table"); }
+  if k == 0 || k == IMPLICIT { return Ok(Walk { st: define(w.st, pkey(w.path), last, EXPLICIT), path: p }); }
+  if k == EXPLICIT { return Err("table `" + name(p) + "` is defined twice"); }
+  if k == DOTTED { return Err("table `" + name(p) + "` was defined with dotted keys; add to it there"); }
+  Err("`" + name(p) + "` is an array of tables; write `[[" + name(p) + "]]`")
+}
+
+fn array_table(st: St, keys: List<Str>) -> Result<Walk, Str> {
+  let w = parents(st, keys)?;
+  let last = keys[keys.len() - 1];
+  let p = plus(w.path, last, -1);
+  let pk = pkey(p);
+  let k = kind(w.st, pk);
+  if k == 0 && exists(w.st, pk) { return Err("`" + name(p) + "` is a value, not an array of tables"); }
+  if k != 0 && k != AOT { return Err("`" + name(p) + "` is a table, not an array of tables"); }
+  let n = len_of(w.st, pk);
+  let mut s = define(w.st, pkey(w.path), last, AOT);
+  s.lens.insert(pk, n + 1);
+  Ok(Walk { st: s, path: plus(w.path, last, n) })
+}
+
+// The `Json` of the flat document: entries grouped by parent, then each table from its own.
+fn build(st: St) -> Json {
+  let mut es = st.order;
+  es.sort_by_key(|e| e.parent);
+  let mut first: Map<Str, Int> = Map::new();
+  for k in 0..es.len() { if k == 0 || es[k].parent != es[k - 1].parent { first.insert(es[k].parent, k); } }
+  build_table(st, es, first, "")
+}
+
+fn build_table(st: St, es: List<Entry>, first: Map<Str, Int>, pk: Str) -> Json {
+  let mut m: Map<Str, Json> = Map::new();
+  let Some(start) = first.get(pk) else { return Json::Obj(m); };
+  let mut k = start;
+  while k < es.len() && es[k].parent == pk {
+    let e = es[k];
+    if let Some(v) = st.vals.get(e.pk) { m.insert(e.name, v); }
+    else if st.kinds.get(e.pk) == Some(AOT) {
+      let mut items: List<Json> = [];
+      for n in 0..st.lens.get(e.pk).unwrap_or(0) { items.push(build_table(st, es, first, pk + seg_key(e.name, n))); }
+      m.insert(e.name, Json::Arr(items));
+    } else { m.insert(e.name, build_table(st, es, first, e.pk)); }
+    k += 1;
+  }
+  Json::Obj(m)
+}
+
+pub fn parse(text: Str) -> Result<Json, ConfigErr> {
+  let src = Src { s: text, b: text.to_bytes() };
+  let mut st = empty();
+  let mut cur: List<Seg> = [];
+  let mut i = 0;
+  // A byte order mark is not part of the document.
+  if src.b.len() >= 3 && src.b[0] == 239 && src.b[1] == 187 && src.b[2] == 191 { i = 3; }
+  while i < src.b.len() {
+    i = skip_ws(src, i);
+    let c = at(src, i);
+    if c < 0 { break; }
+    if c == 35 || c == 10 || c == 13 { i = line_end(src, i, "a comment")?; continue; }
+    if c == 91 {
+      let double = at(src, i + 1) == 91;
+      let k = key(src, skip_ws(src, if double { i + 2 } else { i + 1 }))?;
+      if at(src, k.i) != 93 || (double && at(src, k.i + 1) != 93) {
+        return fail(src, k.i, if double { "expected `]]` after the table name" } else { "expected `]` after the table name" });
+      }
+      let w = match if double { array_table(st, k.v) } else { table(st, k.v) } { Ok(w) => w, Err(m) => return fail(src, i, m) };
+      st = w.st;
+      cur = w.path;
+      i = line_end(src, if double { k.i + 2 } else { k.i + 1 }, "a table header")?;
+      continue;
+    }
+    let k = key(src, i)?;
+    if at(src, k.i) != 61 { return fail(src, k.i, "expected `=` after a key"); }
+    let v = value(src, skip_ws(src, k.i + 1), 0)?;
+    st = match put(st, cur, k.v, v.v) { Ok(s) => s, Err(m) => return fail(src, i, m) };
+    i = line_end(src, v.i, "a value")?;
+  }
+  Ok(build(st))
+}
+
+// ---- writing ----
+
+fn key_text(k: Str) -> Str {
+  let b = k.to_bytes();
+  let mut bare = b.len() > 0;
+  for c in b { if !is_bare(c) { bare = false; } }
+  if bare { k } else { quote(k) }
+}
+
+fn hex2(c: Int) -> Str {
+  let d = "0123456789ABCDEF";
+  d.slice(c / 16, c / 16 + 1) + d.slice(c % 16, c % 16 + 1)
+}
+
+fn quote(s: Str) -> Str {
+  let mut out = "\"".to_bytes();
+  for c in s.to_bytes() {
+    if c == 34 { out.extend("\\\"".to_bytes()); }
+    else if c == 92 { out.extend("\\\\".to_bytes()); }
+    else if c == 10 { out.extend("\\n".to_bytes()); }
+    else if c == 9 { out.extend("\\t".to_bytes()); }
+    else if c == 13 { out.extend("\\r".to_bytes()); }
+    else if c < 32 || c == 127 { out.extend(("\\u00" + hex2(c)).to_bytes()); }
+    else { out.push(c); }
+  }
+  out.push(34);
+  out.to_str()
+}
+
+fn float_text(f: Float) -> Str {
+  if f.is_nan() { return "nan"; }
+  if f.is_infinite() { return if f > 0.0 { "inf" } else { "-inf" }; }
+  let s = f.to_str();
+  if s.contains(".") { s } else { s + ".0" }
+}
+
+// A whole array of tables (written as `[[path]]`): non-empty, every element an object.
+fn is_aot(v: Json) -> Bool {
+  match v { Json::Arr(xs) => xs.len() > 0 && xs.all(|x| match x { Json::Obj(_) => true, _ => false }), _ => false }
+}
+
+// A value written inline (after `=`, in an array or inline table).
+fn inline_text(v: Json, at: Str) -> Result<Str, Str> {
+  match v {
+    Json::Null => Err("`" + at + "` is null, which TOML cannot write"),
+    Json::Bool(b) => Ok(b.to_str()),
+    Json::Num(n) => Ok(n.to_str()),
+    Json::Float(f) => Ok(float_text(f)),
+    Json::Str(s) => Ok(quote(s)),
+    Json::Arr(xs) => {
+      let mut parts: List<Str> = [];
+      for k in 0..xs.len() { parts.push(inline_text(xs[k], at + "[" + k.to_str() + "]")?); }
+      Ok("[" + parts.join(", ") + "]")
+    }
+    Json::Obj(m) => {
+      let mut parts: List<Str> = [];
+      for k in m.keys() { parts.push(key_text(k) + " = " + inline_text(m.get(k).unwrap_or(Json::Null), join(at, k))?); }
+      if parts.len() == 0 { Ok("{}") } else { Ok("{ " + parts.join(", ") + " }") }
+    }
+  }
+}
+
+fn join(at: Str, k: Str) -> Str { if at == "" { key_text(k) } else { at + "." + key_text(k) } }
+
+// The table at `at`: its plain keys, then each sub-table and array of tables.
+fn emit(out: Bytes, m: Map<Str, Json>, at: Str) -> Result<Bytes, Str> {
+  let mut o = out;
+  for k in m.keys() {
+    let v = m.get(k).unwrap_or(Json::Null);
+    let table = match v { Json::Obj(_) => true, _ => is_aot(v) };
+    if !table { o.extend((key_text(k) + " = " + inline_text(v, join(at, k))? + "\n").to_bytes()); }
+  }
+  for k in m.keys() {
+    let v = m.get(k).unwrap_or(Json::Null);
+    let p = join(at, k);
+    if let Json::Obj(sub) = v {
+      o.extend(("\n[" + p + "]\n").to_bytes());
+      o = emit(o, sub, p)?;
+    } else if is_aot(v) {
+      for x in v.as_list().unwrap_or([]) {
+        o.extend(("\n[[" + p + "]]\n").to_bytes());
+        o = emit(o, x.as_map().unwrap_or(Map::new()), p)?;
+      }
+    }
+  }
+  Ok(o)
+}
+
+pub fn format(doc: Json) -> Result<Str, Str> {
+  let Json::Obj(m) = doc else { return Err("a TOML document is a table: pass a JSON object"); };
+  let out = emit("".to_bytes(), m, "")?;
+  // The first header's blank line is not needed at the top.
+  let s = out.to_str();
+  Ok(s.strip_prefix("\n").unwrap_or(s))
+}
+
+// ---- reading ----
+
+pub fn get(doc: Json, path: Str) -> Option<Json> {
+  let mut v = doc;
+  for k in path.split(".") { v = v.get(k)?; }
+  Some(v)
+}
+
+pub fn required(doc: Json, path: Str) -> Result<Json, Str> {
+  get(doc, path).ok_or("missing key `" + path + "`")
+}
+
+fn kind_name(v: Json) -> Str {
+  match v {
+    Json::Null => "null", Json::Bool(_) => "a boolean", Json::Num(_) => "an integer", Json::Float(_) => "a float",
+    Json::Str(_) => "a string", Json::Arr(_) => "an array", Json::Obj(_) => "a table",
+  }
+}
+
+pub fn get_int(doc: Json, path: Str) -> Result<Int, Str> {
+  let v = required(doc, path)?;
+  v.as_int().ok_or("`" + path + "` must be an integer, found " + kind_name(v))
+}
+
+pub fn get_str(doc: Json, path: Str) -> Result<Str, Str> {
+  let v = required(doc, path)?;
+  v.as_str().ok_or("`" + path + "` must be a string, found " + kind_name(v))
+}
+
+pub fn get_bool(doc: Json, path: Str) -> Result<Bool, Str> {
+  let v = required(doc, path)?;
+  v.as_bool().ok_or("`" + path + "` must be a boolean, found " + kind_name(v))
+}

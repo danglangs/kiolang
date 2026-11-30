@@ -1,0 +1,3 @@
+# kio test session.kio --grants test.grants, from libs/jwt/examples/
+--hmac key=file:../testdata/jwtio.key
+--hmac verifier=file:../testdata/jwtio.key:verify

@@ -1,0 +1,68 @@
+# config
+
+TOML 1.0.0 to `Json` and back, with errors at a line and column and lookups that name the missing or mistyped key. Pure; one file, `config.kio`. Every TOML 1.0.0 case of the toml-test suite (v1.5.0: 182 valid, 371 invalid) gives the expected result.
+
+## Authority
+
+None ([authority.txt](authority.txt)). The file comes from your `Dir` (or `Value`, or a request body); this library only reads the text you pass.
+
+## Use it
+
+```
+# kio.deps beside your program, then `kio deps pin app.kio`
+config  ../libs/config/config.kio
+```
+
+```
+mod config;
+
+fn main(conf: Dir) -> Result<Int, Str> {
+  let text = conf.read("app.toml").map_err(|e| e.to_str())?.to_str();
+  let doc = config::parse(text).map_err(config::err_text)?;
+  config::get_int(doc, "server.port")
+}
+```
+
+[examples/settings.kio](examples/settings.kio) loads [data/app.toml](examples/data/app.toml) into a struct, checking each key:
+
+```
+$ cd examples && kio run settings.kio --dir conf=data:ro
+main : conf read
+...
+Ok("notes on 127.0.0.1:8080, routes /notes /notes/:id")
+```
+
+## API
+
+| Item | Meaning |
+|---|---|
+| `parse(text: Str) -> Result<Json, ConfigErr>` | the document as a `Json` object |
+| `struct ConfigErr { line, col, msg }`, `err_text(e)` | 1-based, the column in bytes: `line 4, column 1: `server.port` is defined twice` |
+| `format(doc: Json) -> Result<Str, Str>` | an object as TOML that `parse` reads back equal |
+| `get(doc, "a.b") -> Option<Json>` | the value at a dotted path (split on `.`; no quoting) |
+| `required(doc, path) -> Result<Json, Str>` | `missing key `a.b`` |
+| `get_int`, `get_str`, `get_bool` `(doc, path) -> Result<T, Str>` | as `required`, or ``server.port` must be an integer, found a string`` |
+
+TOML to `Json`:
+
+| TOML | `Json` |
+|---|---|
+| table, inline table, dotted keys | `Obj` |
+| array, array of tables | `Arr` (mixed types allowed, as TOML 1.0) |
+| basic, literal and multi-line strings | `Str`, escapes decoded (`\b \t \n \f \r \" \\ \uXXXX \UXXXXXXXX`), a line-ending `\` trimming as TOML says |
+| integer (`1_000`, `0xff`, `0o17`, `0b101`) | `Num`; outside 64 bits an error |
+| float (`1.5`, `6e-3`, `inf`, `nan`) | `Float` |
+| boolean | `Bool` |
+| offset or local date-time, date, time | `Str`: as written, with `T` and `Z` uppercase and a space separator written `T` (`1979-05-27 07:32:00z` is `"1979-05-27T07:32:00Z"`); dates and times are checked (Feb 29 only in leap years, hour 0-23, offsets to ±23:59) |
+
+The rules TOML adds are errors at the offending line: a key or table defined twice, a value extended (an inline table or array, `a = {}` then `[a.b]`), a table made with dotted keys reopened by a header, dotted keys adding to a table a header made, `[a]` after `[[a]]` and the reverse, a newline in an inline table or a trailing comma there, control characters in strings or comments, leading zeros, `_` not between digits, a sign on `0x`. A leading UTF-8 byte order mark is skipped. Text that is not UTF-8 never reaches `parse` (it takes a `Str`; read with `try_to_str`).
+
+`format` writes plain keys first (keys quoted unless `A-Za-z0-9_-`), then each sub-table as `[a.b]` and each non-empty array of only objects as `[[a.b]]`, in key order; other arrays and objects inside them inline. Floats keep a `.0` (`2.0`), infinities and NaN are `inf`/`-inf`/`nan`. `Null` has no TOML form: ``a[0]` is null, which TOML cannot write``. A date read as a string is written back as a string.
+
+## Cost
+
+About 1,200 fuel a byte for a typical config (examples/data/app.toml, 470 bytes: 580 K fuel for the whole run) and 2,000 for dense `key = 1` lines (1,000 keys: 23.7 M); linear in the size, so a `--listen` request's 10 M fuel parses about 5 to 8 KB. `format` of 1,000 keys about 6 M. The document is kept flat while parsing and built into `Json` once: changing a nested `Json` key by key copied each map on the way, quadratic (1,000 keys in one table took 227 M fuel: [FRICTION.md](../FRICTION.md) 117).
+
+## Tests
+
+`kio test tests.kio --grants tests.grants` (`--dir cases=testdata:ro`): 8 tests, 2 of them properties. [testdata/toml-test.json](testdata/toml-test.json) holds toml-test v1.5.0's TOML 1.0.0 cases (`files-toml-1.0.0`; built by [testdata/gen.py](testdata/gen.py), MIT licence in [testdata/LICENSE-toml-test](testdata/LICENSE-toml-test)): all 182 valid ones equal their expected JSON (date-time fractions compared without trailing zeros, as toml-test does) and all 371 invalid ones are refused, 10 of them because they are not UTF-8 ([testdata/excluded.txt](testdata/excluded.txt) lists none left out). Unit tests: each error's line, column and text; every value form; tables, arrays of tables, inline and quoted keys; the lookups; `format`'s layout. Properties: `parse(format(doc)) == doc` over generated documents (any keys and strings, nested tables, arrays of tables, mixed arrays, floats incl. infinities); an error lands on its line wherever it is. [mutants](mutants): 15 wrong behaviours, each failing a test.

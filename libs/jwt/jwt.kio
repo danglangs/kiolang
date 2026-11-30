@@ -1,0 +1,114 @@
+// jwt: HS256 JSON Web Tokens (RFC 7519, compact JWS of RFC 7515) through a passed `Hmac`.
+// The key stays in the host; this module builds and checks the token around `sign`/`verify`.
+
+pub enum JwtErr { Malformed(Str), Alg(Str), BadSignature, Expired, NotYet, IssuedLater, Claim(Str), Denied }
+
+pub fn err_text(e: JwtErr) -> Str {
+  match e {
+    JwtErr::Malformed(m) => "malformed token: " + m,
+    JwtErr::Alg(a) => if a == "none" {
+      "alg `none`: unsigned tokens are refused"
+    } else {
+      "alg `" + a + "` is refused: only HS256 is accepted"
+    },
+    JwtErr::BadSignature => "bad signature",
+    JwtErr::Expired => "token expired",
+    JwtErr::NotYet => "token not valid yet (nbf)",
+    JwtErr::IssuedLater => "token issued in the future (iat)",
+    JwtErr::Claim(m) => "claim: " + m,
+    JwtErr::Denied => "this Hmac grant may only verify (:verify)",
+  }
+}
+
+// `leeway_s`: clock skew allowed on `exp`, `nbf` and `iat`, in seconds.
+pub struct Rules { leeway_s: Int, require_exp: Bool, issuer: Option<Str>, audience: Option<Str> }
+
+pub fn rules() -> Rules { Rules { leeway_s: 60, require_exp: false, issuer: None, audience: None } }
+
+pub const MAX_TOKEN: Int = 16384;
+const MAX_TTL_S: Int = 31536000;
+// base64url of {"alg":"HS256","typ":"JWT"}
+const HEADER: Str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
+
+pub fn sign(key: Hmac, claims: Json) -> Result<Str, JwtErr> {
+  let Json::Obj(_) = claims else { return Err(JwtErr::Claim("claims must be a JSON object")); };
+  let input = HEADER + "." + claims.to_json().to_bytes().to_base64url();
+  match key.sign(input.to_bytes()) {
+    Ok(mac) => Ok(input + "." + mac.to_base64url()),
+    Err(_) => Err(JwtErr::Denied),
+  }
+}
+
+// Sets `iat` to now and `exp` to `iat + ttl_s` (seconds), replacing any the claims hold.
+pub fn issue(key: Hmac, clock: Clock, claims: Json, ttl_s: Int) -> Result<Str, JwtErr> {
+  let Json::Obj(_) = claims else { return Err(JwtErr::Claim("claims must be a JSON object")); };
+  if ttl_s < 1 || ttl_s > MAX_TTL_S { return Err(JwtErr::Claim("ttl_s must be 1 to 31536000 seconds")); }
+  let now_s = clock.now_ms() / 1000;
+  sign(key, claims.with("iat", Json::Num(now_s)).with("exp", Json::Num(now_s + ttl_s)))
+}
+
+pub fn verify(key: Hmac, clock: Clock, token: Str, r: Rules) -> Result<Json, JwtErr> {
+  verify_at(key, clock.now_ms(), token, r)
+}
+
+fn malformed<T>(m: Str) -> Result<T, JwtErr> { Err(JwtErr::Malformed(m)) }
+
+// A segment's JSON object, or why not.
+fn segment(s: Str, what: Str) -> Result<Json, JwtErr> {
+  let Some(b) = s.from_base64url() else { return malformed(what + " is not base64url (unpadded)"); };
+  let Some(text) = b.try_to_str() else { return malformed(what + " is not UTF-8"); };
+  let Ok(j) = text.parse_json() else { return malformed(what + " is not JSON"); };
+  let Json::Obj(_) = j else { return malformed(what + " is not a JSON object"); };
+  Ok(j)
+}
+
+// A NumericDate claim in milliseconds: `None` when absent.
+fn date_ms(claims: Json, name: Str) -> Result<Option<Int>, JwtErr> {
+  match claims.get(name) {
+    None => Ok(None),
+    Some(Json::Num(n)) => match n.checked_mul(1000) {
+      Some(ms) => Ok(Some(ms)),
+      None => Err(JwtErr::Claim("`" + name + "` is out of range")),
+    },
+    Some(Json::Float(f)) => match (f * 1000.0).floor().to_int() {
+      Some(ms) => Ok(Some(ms)),
+      None => Err(JwtErr::Claim("`" + name + "` is out of range")),
+    },
+    Some(_) => Err(JwtErr::Claim("`" + name + "` must be a number of seconds")),
+  }
+}
+
+fn add(a: Int, b: Int) -> Int { a.checked_add(b).unwrap_or(if b < 0 { -9223372036854775807 } else { 9223372036854775807 }) }
+
+pub fn verify_at(key: Hmac, now_ms: Int, token: Str, r: Rules) -> Result<Json, JwtErr> {
+  if token.len() > MAX_TOKEN { return malformed("longer than 16384 bytes"); }
+  let parts = token.split(".");
+  if parts.len() != 3 { return malformed("expected three segments separated by `.`"); }
+  let header = segment(parts[0], "header")?;
+  let Some(alg) = header.get("alg") else { return malformed("header has no `alg`"); };
+  let Some(a) = alg.as_str() else { return malformed("header `alg` is not a string"); };
+  if a != "HS256" { return Err(JwtErr::Alg(a)); }
+  if header.get("crit").is_some() { return malformed("header `crit` names extensions this library does not understand"); }
+  let Some(mac) = parts[2].from_base64url() else { return Err(JwtErr::BadSignature); };
+  if !key.verify((parts[0] + "." + parts[1]).to_bytes(), mac) { return Err(JwtErr::BadSignature); }
+  let claims = segment(parts[1], "payload")?;
+  let leeway = r.leeway_s.max(0).min(MAX_TTL_S) * 1000;
+  match date_ms(claims, "exp")? {
+    Some(exp) => if now_ms >= add(exp, leeway) { return Err(JwtErr::Expired); },
+    None => if r.require_exp { return Err(JwtErr::Claim("`exp` is required")); },
+  }
+  if let Some(nbf) = date_ms(claims, "nbf")? { if add(now_ms, leeway) < nbf { return Err(JwtErr::NotYet); } }
+  if let Some(iat) = date_ms(claims, "iat")? { if add(now_ms, leeway) < iat { return Err(JwtErr::IssuedLater); } }
+  if let Some(iss) = r.issuer {
+    if claims.get_str("iss") != Some(iss) { return Err(JwtErr::Claim("`iss` is not `" + iss + "`")); }
+  }
+  if let Some(aud) = r.audience {
+    let ok = match claims.get("aud") {
+      Some(Json::Str(s)) => s == aud,
+      Some(Json::Arr(xs)) => xs.contains(Json::Str(aud)),
+      _ => false,
+    };
+    if !ok { return Err(JwtErr::Claim("`aud` does not include `" + aud + "`")); }
+  }
+  Ok(claims)
+}

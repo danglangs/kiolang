@@ -1,0 +1,36 @@
+// Shows what changed between two versions of a config file, and checks that the patch
+// takes the old version to the new one before printing it.
+//   kio run review.kio --dir input=data:ro
+mod diff;
+
+fn read(d: Dir, name: Str) -> Result<Str, Str> {
+  let b = d.read(name).map_err(|e| name + ": " + e.to_str())?;
+  b.try_to_str().ok_or(name + ": not UTF-8")
+}
+
+fn review(old: Str, new: Str) -> Result<Str, Str> {
+  let o = diff::Opts { from: "old/app.toml", to: "new/app.toml", ..diff::opts() };
+  let patch = diff::unified(old, new, o).map_err(|e| e.msg)?;
+  let back = diff::apply(patch, old).map_err(diff::err_text)?;
+  if back != new { return Err("the patch does not rebuild the new version"); }
+  Ok(patch)
+}
+
+fn main(input: Dir) -> Result<Str, Str> {
+  review(read(input, "old.toml")?, read(input, "new.toml")?)
+}
+
+#[test]
+fn the_patch_names_each_change(input: Dir) -> Result<(), Str> {
+  let _ = input.create("old.toml", "name = \"app\"\nport = 8080\nworkers = 4\n".to_bytes());
+  let _ = input.create("new.toml", "name = \"app\"\nport = 9090\nworkers = 4\ndebug = true\n".to_bytes());
+  let p = main(input)?;
+  assert_eq(p, "--- old/app.toml\n+++ new/app.toml\n@@ -1,3 +1,4 @@\n name = \"app\"\n-port = 8080\n+port = 9090\n workers = 4\n+debug = true\n");
+  Ok(())
+}
+
+#[test]
+fn a_patch_for_another_file_is_refused() {
+  let p = review("a\nb\n", "a\nc\n").unwrap();
+  assert_eq(diff::apply(p, "a\nB\n").map_err(diff::err_text), Err("hunk 1 (patch line 5): line 2 of the input is `B`, the patch expects `b`"));
+}

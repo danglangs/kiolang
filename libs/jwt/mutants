@@ -1,0 +1,65 @@
+# Written mutants of jwt.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+jwt::verify_at: any alg is accepted, so an HS512 or `none` header passes once signed
+- if a != "HS256" { return Err(JwtErr::Alg(a)); }
++
+---
+jwt::verify_at: a `crit` header is ignored, so an extension the issuer requires is skipped
+- if header.get("crit").is_some() {
++ if header.get("crit").is_none() && false {
+---
+jwt::verify_at: the signature is never checked
+- if !key.verify((parts[0] + "." + parts[1]).to_bytes(), mac) {
++ if false && !key.verify((parts[0] + "." + parts[1]).to_bytes(), mac) {
+---
+jwt::verify_at: a token is still valid at exactly exp + leeway
+- now_ms >= add(exp, leeway)
++ now_ms > add(exp, leeway)
+---
+jwt::verify_at: nbf ignores the leeway, so a clock a few seconds behind refuses a fresh token
+- if add(now_ms, leeway) < nbf
++ if now_ms < nbf
+---
+jwt::verify_at: a token issued in the future is accepted
+- if let Some(iat) = date_ms(claims, "iat")? { if add(now_ms, leeway) < iat { return Err(JwtErr::IssuedLater); } }
++
+---
+jwt::verify_at: any non-empty `aud` array passes, whatever it names
+- Some(Json::Arr(xs)) => xs.contains(Json::Str(aud)),
++ Some(Json::Arr(xs)) => xs.len() > 0,
+---
+jwt::verify_at: a token without `iss` passes an issuer check
+- if claims.get_str("iss") != Some(iss) {
++ if claims.get_str("iss") != Some(iss) && claims.get_str("iss").is_some() {
+---
+jwt::verify_at: a negative leeway is used as given, so tokens expire early
+- r.leeway_s.max(0).min(MAX_TTL_S)
++ r.leeway_s.min(MAX_TTL_S)
+---
+jwt::verify_at: a missing `exp` passes even when required
+- None => if r.require_exp {
++ None => if false && r.require_exp {
+---
+jwt::verify_at: the token's length is not capped
+- if token.len() > MAX_TOKEN {
++ if token.len() > MAX_TOKEN * 2 {
+---
+jwt::date_ms: a fractional exp rounds up, so a token lives up to a second longer
+- (f * 1000.0).floor()
++ (f * 1000.0).ceil()
+---
+jwt::date_ms: an `exp` too large for milliseconds is clamped (never expiring) instead of an error
+- Some(Json::Num(n)) => match n.checked_mul(1000) {
++ Some(Json::Num(n)) => match Some(n.min(9223372036854775) * 1000) {
+---
+jwt::sign: the payload is padded base64url, which verifiers refuse
+- claims.to_json().to_bytes().to_base64url()
++ claims.to_json().to_bytes().to_base64url() + "="
+---
+jwt::issue: exp is one second past the ttl
+- Json::Num(now_s + ttl_s)
++ Json::Num(now_s + ttl_s + 1)
+---
+jwt::issue: a ttl of 0 is accepted, issuing a token that is born expired
+- if ttl_s < 1 ||
++ if ttl_s < 0 ||

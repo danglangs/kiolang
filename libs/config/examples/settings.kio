@@ -1,0 +1,44 @@
+// Reads a service's settings from a TOML file and checks them before anything starts:
+// a missing or mistyped key is one line naming it.
+//   kio run settings.kio --dir conf=data:ro
+mod config;
+
+struct Settings { name: Str, host: Str, port: Int, tls: Bool, routes: List<Str> }
+
+fn load(text: Str) -> Result<Settings, Str> {
+  let doc = config::parse(text).map_err(|e| "app.toml: " + config::err_text(e))?;
+  let port = config::get_int(doc, "server.port")?;
+  if port < 1 || port > 65535 { return Err("`server.port` must be 1 to 65535, found " + port.to_str()); }
+  let mut routes: List<Str> = [];
+  for r in doc.get_list("route").unwrap_or([]) {
+    routes.push(config::get_str(r, "path")?);
+  }
+  Ok(Settings {
+    name: config::get_str(doc, "name")?,
+    host: config::get_str(doc, "server.host")?,
+    port: port,
+    tls: config::get_bool(doc, "server.tls.enabled")?,
+    routes: routes,
+  })
+}
+
+fn main(conf: Dir) -> Result<Str, Str> {
+  let b = conf.read("app.toml").map_err(|e| "app.toml: " + e.to_str())?;
+  let s = load(b.try_to_str().ok_or("app.toml: not UTF-8")?)?;
+  Ok(s.name + " on " + s.host + ":" + s.port.to_str() + (if s.tls { " (tls)" } else { "" }) + ", routes " + s.routes.join(" "))
+}
+
+#[test]
+fn reads_the_shipped_settings(conf: Dir) -> Result<(), Str> {
+  let _ = conf.create("app.toml", "name = \"n\"\n[server]\nhost = \"h\"\nport = 80\ntls.enabled = true\n[[route]]\npath = \"/a\"\n".to_bytes());
+  assert_eq(main(conf), Ok("n on h:80 (tls), routes /a"));
+  Ok(())
+}
+
+#[test]
+fn each_mistake_is_named() {
+  assert_eq(load("name = \"n\"\n[server]\nhost = \"h\"\n").err(), Some("missing key `server.port`"));
+  assert_eq(load("name = \"n\"\n[server]\nhost = \"h\"\nport = \"80\"\n").err(), Some("`server.port` must be an integer, found a string"));
+  assert_eq(load("name = \"n\"\n[server]\nhost = \"h\"\nport = 99999\n").err(), Some("`server.port` must be 1 to 65535, found 99999"));
+  assert_eq(load("name = \"n\"\n[server]\nport = 80\nport = 81\n").err(), Some("app.toml: line 4, column 1: `server.port` is defined twice"));
+}

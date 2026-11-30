@@ -1,0 +1,195 @@
+// kio test tests.kio
+mod diff;
+
+fn u(a: Str, b: Str) -> Str {
+  match diff::unified(a, b, diff::opts()) { Ok(s) => s, Err(e) => "error: " + e.msg }
+}
+
+fn ap(p: Str, a: Str) -> Str {
+  match diff::apply(p, a) { Ok(s) => s, Err(e) => "error: " + diff::err_text(e) }
+}
+
+// GNU/BSD `diff -u --label a --label b` output, and the patch applies back.
+fn check(a: Str, b: Str, want: Str) {
+  assert_eq(u(a, b), want);
+  assert_eq(diff::apply(want, a), Ok(b));
+}
+
+fn ops_text(ops: List<diff::Op>) -> Str {
+  let mut s = "";
+  for o in ops {
+    s = s + match o { diff::Op::Keep(t) => " " + t, diff::Op::Del(t) => "-" + t, diff::Op::Add(t) => "+" + t } + "|";
+  }
+  s
+}
+
+fn edits(ops: List<diff::Op>) -> Int { ops.filter(|o| match o { diff::Op::Keep(_) => false, _ => true }).len() }
+
+fn side(ops: List<diff::Op>, old: Bool) -> Str {
+  let mut s = "";
+  for o in ops {
+    match o {
+      diff::Op::Keep(t) => s = s + t,
+      diff::Op::Del(t) => if old { s = s + t; },
+      diff::Op::Add(t) => if !old { s = s + t; },
+    }
+  }
+  s
+}
+
+// Generated text as lines from a small alphabet, so lines repeat and match often.
+fn text(xs: List<Int>, newline_at_end: Bool) -> Str {
+  let words = ["a", "b", "c", "d", "", "a b"];
+  let mut s = "";
+  for i in 0..xs.len() {
+    let w = words[idx(xs[i], words.len())];
+    s = s + w;
+    if i + 1 < xs.len() || newline_at_end { s = s + "\n"; }
+  }
+  s
+}
+
+fn idx(at: Int, m: Int) -> Int { let r = at % m; if r < 0 { r + m } else { r } }
+
+// The length of a longest common subsequence, by the textbook table.
+fn lcs(a: List<Str>, b: List<Str>) -> Int {
+  let mut prev: List<Int> = [];
+  for _ in 0..b.len() + 1 { prev.push(0); }
+  for i in 0..a.len() {
+    let mut cur = [0];
+    for j in 0..b.len() {
+      cur.push(if a[i] == b[j] { prev[j] + 1 } else { prev[j + 1].max(cur[j]) });
+    }
+    prev = cur;
+  }
+  prev[b.len()]
+}
+
+#[test]
+fn unified_matches_diff_u() {
+  check("line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n", "line 1\nline 2\nline 3\nline 4\nline five\nline 6\nline 7\nline 8\nline 9\nline 10\n", "--- a\n+++ b\n@@ -2,7 +2,7 @@\n line 2\n line 3\n line 4\n-line 5\n+line five\n line 6\n line 7\n line 8\n");
+  check("line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\n", "line 1\nline 2\nTHREE\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 18\nline 19\nline 20\n", "--- a\n+++ b\n@@ -1,6 +1,6 @@\n line 1\n line 2\n-line 3\n+THREE\n line 4\n line 5\n line 6\n@@ -14,7 +14,6 @@\n line 14\n line 15\n line 16\n-line 17\n line 18\n line 19\n line 20\n");
+  check("line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\n", "line 1\nline 2\nline 3\nline 4\nFIVE\nline 6\nline 7\nline 8\nline 9\nline 10\nELEVEN\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\n", "--- a\n+++ b\n@@ -2,13 +2,13 @@\n line 2\n line 3\n line 4\n-line 5\n+FIVE\n line 6\n line 7\n line 8\n line 9\n line 10\n-line 11\n+ELEVEN\n line 12\n line 13\n line 14\n");
+  // Six unchanged lines between two changes still make one hunk; seven would split it.
+  check("line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\n", "line 1\nline 2\nline 3\nline 4\nFIVE\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nTWELVE\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\n", "--- a\n+++ b\n@@ -2,14 +2,14 @@\n line 2\n line 3\n line 4\n-line 5\n+FIVE\n line 6\n line 7\n line 8\n line 9\n line 10\n line 11\n-line 12\n+TWELVE\n line 13\n line 14\n line 15\n");
+  check("line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n", "zero\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n", "--- a\n+++ b\n@@ -1,3 +1,4 @@\n+zero\n line 1\n line 2\n line 3\n@@ -7,4 +8,3 @@\n line 7\n line 8\n line 9\n-line 10\n");
+  check("line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n", "line 1\nline 2\nline 3\nline 4\nline 5\nnew\nline 6\nline 7\nline 8\nline 9\nline 10\n", "--- a\n+++ b\n@@ -3,6 +3,7 @@\n line 3\n line 4\n line 5\n+new\n line 6\n line 7\n line 8\n");
+}
+
+#[test]
+fn empty_sides_and_missing_newlines() {
+  check("", "a\nb\n", "--- a\n+++ b\n@@ -0,0 +1,2 @@\n+a\n+b\n");
+  check("a\nb\n", "", "--- a\n+++ b\n@@ -1,2 +0,0 @@\n-a\n-b\n");
+  check("a\nb\nc", "a\nb\nc\n", "--- a\n+++ b\n@@ -1,3 +1,3 @@\n a\n b\n-c\n\\ No newline at end of file\n+c\n");
+  check("a\nb\nc\n", "a\nb\nd", "--- a\n+++ b\n@@ -1,3 +1,3 @@\n a\n b\n-c\n+d\n\\ No newline at end of file\n");
+  check("a\nb\nc", "a\nB\nc", "--- a\n+++ b\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n\\ No newline at end of file\n");
+  assert_eq(u("same\n", "same\n"), "");
+  assert_eq(u("", ""), "");
+  assert_eq(diff::apply("", "x\n"), Ok("x\n"));
+}
+
+#[test]
+fn options() {
+  let o = diff::Opts { context: 0, from: "old/f.txt", to: "new/f.txt", ..diff::opts() };
+  assert_eq(diff::unified("a\nb\nc\n", "a\nB\nc\n", o), Ok("--- old/f.txt\n+++ new/f.txt\n@@ -2 +2 @@\n-b\n+B\n"));
+  assert_eq(diff::unified("a\nb\nc\n", "a\nc\n", o), Ok("--- old/f.txt\n+++ new/f.txt\n@@ -2 +1,0 @@\n-b\n"));
+  assert_eq(diff::apply("--- x\n+++ y\n@@ -2 +1,0 @@\n-b\n", "a\nb\nc\n"), Ok("a\nc\n"));
+}
+
+#[test]
+fn lines_and_words() {
+  // Myers' paper: ABCABBA to CBABAC takes 5 edits.
+  let a = "A\nB\nC\nA\nB\nB\nA\n";
+  let b = "C\nB\nA\nB\nA\nC\n";
+  let ops = diff::lines(a, b, 100).unwrap();
+  assert_eq(edits(ops), 5);
+  assert_eq(side(ops, true), a);
+  assert_eq(side(ops, false), b);
+  assert_eq(ops_text(diff::lines("x\ny\n", "x\nz\n", 10).unwrap()), " x\n|-y\n|+z\n|");
+  // Deletions come before additions in a change.
+  assert_eq(ops_text(diff::lines("a\nb\n", "c\nd\n", 10).unwrap()), "-a\n|-b\n|+c\n|+d\n|");
+  assert_eq(diff::split_lines("a\nb"), ["a\n", "b"]);
+  assert_eq(diff::split_lines(""), []);
+  assert_eq(diff::split_lines("\n\n"), ["\n", "\n"]);
+  let w = diff::words("the quick brown fox", "the slow brown  cat", 10).unwrap();
+  assert_eq(diff::word_text(w), "the [-quick-]{+slow+} brown[- fox-]{+  cat+}");
+  assert_eq(diff::word_text(diff::words("a b", "a b", 10).unwrap()), "a b");
+  assert_eq(diff::word_text(diff::words("", "new", 10).unwrap()), "{+new+}");
+  assert_eq(diff::word_text(diff::words("été ça", "été là", 10).unwrap()), "été [-ça-]{+là+}");
+}
+
+#[test]
+fn the_edit_cap() {
+  let mut a = "";
+  let mut b = "";
+  for i in 0..50 { a = a + "a" + i.to_str() + "\n"; b = b + "b" + i.to_str() + "\n"; }
+  assert_eq(diff::lines(a, b, 99).err().map(|e| e.msg), Some("more than 99 lines differ (a: 50 lines, b: 50): raise max_edits or diff smaller pieces"));
+  assert_eq(edits(diff::lines(a, b, 100).unwrap()), 100);
+  assert_eq(diff::words("a b", "c d", 2).err().map(|e| e.msg), Some("more than 2 words differ (a: 3 words, b: 3): raise max_edits or diff smaller pieces"));
+  assert_eq(diff::lines("a", "b", 0).err().map(|e| e.msg), Some("max_edits must be 1 to 4000"));
+  assert_eq(diff::lines("a", "b", 4001).err().map(|e| e.msg), Some("max_edits must be 1 to 4000"));
+  // A common prefix and suffix cost nothing against the cap.
+  assert_eq(edits(diff::lines(a + "x\n" + b, a + "y\n" + b, 2).unwrap()), 2);
+  let o = diff::Opts { max_edits: 3, ..diff::opts() };
+  assert_eq(diff::unified(a, b, o).err().map(|e| e.msg), Some("more than 3 lines differ (a: 50 lines, b: 50): raise max_edits or diff smaller pieces"));
+}
+
+#[test]
+fn apply_refuses_mismatches() {
+  let a = "one\ntwo\nthree\nfour\n";
+  let p = "--- a\n+++ b\n@@ -2,2 +2,2 @@\n two\n-three\n+3\n";
+  assert_eq(ap(p, a), "one\ntwo\n3\nfour\n");
+  assert_eq(ap(p, "one\nTWO\nthree\nfour\n"), "error: hunk 1 (patch line 4): line 2 of the input is `TWO`, the patch expects `two`");
+  assert_eq(ap(p, "one\ntwo\n"), "error: hunk 1 (patch line 5): the input ends at line 2, the patch expects `three`");
+  // No offset: the same lines one further down are not found.
+  assert_eq(ap(p, "zero\none\ntwo\nthree\nfour\n"), "error: hunk 1 (patch line 4): line 2 of the input is `one`, the patch expects `two`");
+  assert_eq(ap(p, "one\ntwo\nthree"), "error: hunk 1 (patch line 5): line 3 of the input is `three` (no newline at end), the patch expects `three`");
+  assert_eq(ap("", a), a);
+  assert_eq(ap("diff --git a/x b/x\n", a), "error: patch line 1: expected `--- from` and `+++ to` lines first");
+  assert_eq(ap("--- a\n+++ b\nhello\n", a), "error: hunk 1 (patch line 3): expected a hunk header `@@ -s,l +s,l @@`");
+  assert_eq(ap("--- a\n+++ b\n@@ -x +1 @@\n", a), "error: hunk 1 (patch line 3): bad range `-x`");
+  assert_eq(ap("--- a\n+++ b\n@@ -1 +1,y @@\n", a), "error: hunk 1 (patch line 3): bad range `+1,y`");
+  assert_eq(ap("--- a\n+++ b\n@@ -1,2 +1,2 @@\n one\n", a), "error: hunk 1 (patch line 4): the patch ends inside the hunk");
+  // A line past the header's counts starts the next hunk.
+  assert_eq(ap("--- a\n+++ b\n@@ -1,1 +1,1 @@\n one\n+x\n", a), "error: hunk 2 (patch line 5): expected a hunk header `@@ -s,l +s,l @@`");
+  assert_eq(ap("--- a\n+++ b\n@@ -1,0 +1,1 @@\n-one\n", a), "error: hunk 1 (patch line 4): more lines than the header counts");
+  assert_eq(ap("--- a\n+++ b\n@@ -1,1 +1,0 @@\n one\n", a), "error: hunk 1 (patch line 4): more lines than the header counts");
+  assert_eq(ap("--- a\n+++ b\n@@ -1,1 +1,1 @@\n*one\n", a), "error: hunk 1 (patch line 4): expected a line starting with ` `, `-` or `+`");
+  assert_eq(ap("--- a\n+++ b\n@@ -9,1 +9,1 @@\n-x\n+y\n", a), "error: hunk 1 (patch line 3): starts past the end of the input (4 lines)");
+  let two = "--- a\n+++ b\n@@ -3 +3 @@\n-three\n+3\n@@ -1 +1 @@\n-one\n+1\n";
+  assert_eq(ap(two, a), "error: hunk 2 (patch line 6): hunks out of order or overlapping (starts at line 1)");
+  assert_eq(ap("--- a\n+++ b\n@@ -1 +1 @@\n-one\n\\ No newline at end of file\n+1\n", a),
+    "error: hunk 1 (patch line 4): line 1 of the input is `one`, the patch expects `one` (no newline at end)");
+  assert_eq(ap("--- a\n+++ b\n@@ -1 +1 @@\n-é\n+1\n", a), "error: hunk 1 (patch line 4): line 1 of the input is `one`, the patch expects `é`");
+  assert_eq(ap("--- a\n+++ b\n@@ -1 +1 @@\né\n", a), "error: hunk 1 (patch line 4): expected a line starting with ` `, `-` or `+`");
+}
+
+#[test]
+fn diff_then_apply(xs: List<Int>, ys: List<Int>, ea: Bool, eb: Bool, ctx: Int) {
+  let a = text(xs, ea);
+  let b = text(ys, eb);
+  let o = diff::Opts { context: idx(ctx, 5), ..diff::opts() };
+  let p = diff::unified(a, b, o).unwrap();
+  assert_eq(diff::apply(p, a), Ok(b));
+}
+
+#[test]
+fn ops_rebuild_both_sides_minimally(xs: List<Int>, ys: List<Int>, ea: Bool, eb: Bool) {
+  let a = text(xs, ea);
+  let b = text(ys, eb);
+  let ops = diff::lines(a, b, 1000).unwrap();
+  assert_eq(side(ops, true), a);
+  assert_eq(side(ops, false), b);
+  let la = diff::split_lines(a);
+  let lb = diff::split_lines(b);
+  assert_eq(edits(ops), la.len() + lb.len() - 2 * lcs(la, lb));
+}
+
+#[test]
+fn words_rebuild_both_sides(xs: List<Int>, ys: List<Int>) {
+  let a = text(xs, false).replace("\n", " ");
+  let b = text(ys, true).replace("\n", "  ");
+  let ops = diff::words(a, b, 1000).unwrap();
+  assert_eq(side(ops, true), a);
+  assert_eq(side(ops, false), b);
+}

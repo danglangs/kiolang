@@ -1,0 +1,51 @@
+// Session tokens for an API: `login` issues one for a user, `whoami` checks one.
+// The signing key stays in the host; a service that only checks tokens gets `:verify`.
+//   KEY=... kio run session.kio --hmac key=env:KEY --clock clock --value token=
+//   KEY=... kio run session.kio --hmac key=env:KEY:verify --clock clock --value token=<token>
+mod jwt;
+
+const ISSUER: Str = "auth.example";
+
+fn rules() -> jwt::Rules {
+  jwt::Rules { require_exp: true, issuer: Some(ISSUER), audience: Some("api"), ..jwt::rules() }
+}
+
+fn login(key: Hmac, clock: Clock, user: Str) -> Result<Str, Str> {
+  let claims = Json::obj().with("sub", Json::Str(user)).with("iss", Json::Str(ISSUER)).with("aud", Json::Str("api"));
+  jwt::issue(key, clock, claims, 900).map_err(jwt::err_text)
+}
+
+fn whoami(key: Hmac, clock: Clock, token: Str) -> Result<Str, Str> {
+  let claims = jwt::verify(key, clock, token, rules()).map_err(jwt::err_text)?;
+  claims.get_str("sub").ok_or("token has no `sub`")
+}
+
+// An empty `token` logs in as `demo` (the key must be able to sign); otherwise checks it.
+fn main(key: Hmac, clock: Clock, token: Value) -> Result<Str, Str> {
+  let t = token.get();
+  if t == "" { login(key, clock, "demo") } else { whoami(key, clock, t) }
+}
+
+#[test]
+fn a_login_token_lasts_fifteen_minutes(key: Hmac, clock: Clock) -> Result<(), Str> {
+  let t = login(key, clock, "ada")?;
+  assert_eq(whoami(key, clock, t), Ok("ada"));
+  // 15 minutes plus the 60 s leeway: refused from then on.
+  for _ in 0..15 { clock.sleep_ms(60000); }
+  clock.sleep_ms(59999);
+  assert_eq(whoami(key, clock, t), Ok("ada"));
+  clock.sleep_ms(1);
+  assert_eq(whoami(key, clock, t), Err("token expired"));
+  Ok(())
+}
+
+#[test]
+fn a_verifier_checks_issuer_and_signature(key: Hmac, verifier: Hmac, clock: Clock) -> Result<(), Str> {
+  let t = login(key, clock, "ada")?;
+  assert_eq(whoami(verifier, clock, t), Ok("ada"));
+  assert_eq(whoami(verifier, clock, t + "x"), Err("bad signature"));
+  // Signed with the same key, but not by this issuer for this audience.
+  let bare = jwt::issue(key, clock, Json::obj().with("sub", Json::Str("eve")), 60).map_err(jwt::err_text)?;
+  assert_eq(whoami(verifier, clock, bare), Err("claim: `iss` is not `auth.example`"));
+  Ok(())
+}

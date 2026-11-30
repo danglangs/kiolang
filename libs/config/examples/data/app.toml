@@ -1,0 +1,29 @@
+# The settings a deployment of the notes service reads at start.
+name = "notes"
+started = 2026-11-29T09:00:00Z
+
+[server]
+host = "127.0.0.1"
+port = 8080
+request_timeout_s = 20
+max_body = 1_048_576
+
+[server.tls]
+enabled = false
+
+[database]
+path = "notes.db"
+pool = 4
+
+[limits]
+rps = 50.0
+burst = 100
+
+[[route]]
+path = "/notes"
+methods = ["GET", "POST"]
+
+[[route]]
+path = "/notes/:id"
+methods = ["GET", "PUT", "DELETE"]
+auth = { kind = "bearer", header = "authorization" }

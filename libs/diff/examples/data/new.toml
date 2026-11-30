@@ -1,0 +1,5 @@
+name = "app"
+port = 9090
+workers = 4
+log = "debug"
+debug = true

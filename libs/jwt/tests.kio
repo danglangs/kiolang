@@ -1,0 +1,221 @@
+// kio test tests.kio --grants tests.grants (the keys: testdata/*.key, through --hmac)
+mod jwt;
+
+// RFC 7515 appendix A.1 (the token of RFC 7519 section 3.1). Its key is 64 random bytes, not
+// UTF-8, which `--hmac` cannot hold (FRICTION.md), so RFC_JWTIO is its header and payload bytes
+// (CRLFs and spaces included) signed by Python's hmac with the `jwtio` key.
+const RFC: Str = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const RFC_JWTIO: Str = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.GKDsyPCodxYIait_SnHYpt3iGC0IQHg9WoRVj4te1nM";
+const RFC_EXP_MS: Int = 1300819380000;
+// jwt.io's HS256 example, key `jwtio` ("your-256-bit-secret").
+const JWTIO: Str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+// The same claims as `to_json` orders them, signed by Python's hmac with header {"alg":"HS256","typ":"JWT"}.
+const JWTIO_SORTED: Str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpYXQiOjE1MTYyMzkwMjIsIm5hbWUiOiJKb2huIERvZSIsInN1YiI6IjEyMzQ1Njc4OTAifQ.fdOPQ05ZfRhkST2-rIWgUpbqUsVhkkNVNcuG7Ki0s-8";
+const T2026: Int = 1767225600000;
+
+fn err<T>(r: Result<T, jwt::JwtErr>) -> Str {
+  match r { Ok(_) => "ok", Err(e) => jwt::err_text(e) }
+}
+
+fn obj(pairs: List<Str>) -> Json {
+  let mut j = Json::obj();
+  let mut i = 0;
+  while i + 1 < pairs.len() { j = j.with(pairs[i], Json::Str(pairs[i + 1])); i += 2; }
+  j
+}
+
+fn idx(at: Int, m: Int) -> Int { let r = at % m; if r < 0 { r + m } else { r } }
+
+#[test]
+fn rfc7515_a1_verifies_before_exp(jwtio: Hmac) -> Result<(), jwt::JwtErr> {
+  let r = jwt::rules();
+  let c = jwt::verify_at(jwtio, RFC_EXP_MS - 61000, RFC_JWTIO, r)?;
+  assert_eq(c.get_str("iss"), Some("joe"));
+  assert_eq(c.get_int("exp"), Some(1300819380));
+  assert_eq(c.get_bool("http://example.com/is_root"), Some(true));
+  // The 60 s leeway: still valid until exp + 60 s, refused from then.
+  assert_eq(err(jwt::verify_at(jwtio, RFC_EXP_MS + 59999, RFC_JWTIO, r)), "ok");
+  assert_eq(err(jwt::verify_at(jwtio, RFC_EXP_MS + 60000, RFC_JWTIO, r)), "token expired");
+  let strict = jwt::Rules { leeway_s: 0, ..r };
+  assert_eq(err(jwt::verify_at(jwtio, RFC_EXP_MS - 1, RFC_JWTIO, strict)), "ok");
+  assert_eq(err(jwt::verify_at(jwtio, RFC_EXP_MS, RFC_JWTIO, strict)), "token expired");
+  Ok(())
+}
+
+#[test]
+fn rfc_token_is_expired_on_the_test_clock(jwtio: Hmac, clock: Clock) {
+  assert_eq(err(jwt::verify(jwtio, clock, RFC_JWTIO, jwt::rules())), "token expired");
+  // The RFC's own signature, under another key, is refused before its claims are read.
+  assert_eq(err(jwt::verify_at(jwtio, 0, RFC, jwt::rules())), "bad signature");
+}
+
+#[test]
+fn jwtio_example(jwtio: Hmac, clock: Clock) -> Result<(), jwt::JwtErr> {
+  let c = jwt::verify(jwtio, clock, JWTIO, jwt::rules())?;
+  assert_eq(c, obj(["sub", "1234567890", "name", "John Doe"]).with("iat", Json::Num(1516239022)));
+  assert_eq(jwt::sign(jwtio, c)?, JWTIO_SORTED);
+  assert_eq(err(jwt::verify(jwtio, clock, JWTIO_SORTED, jwt::rules())), "ok");
+  Ok(())
+}
+
+#[test]
+fn wrong_key_is_a_bad_signature(other: Hmac, clock: Clock) {
+  assert_eq(err(jwt::verify(other, clock, JWTIO, jwt::rules())), "bad signature");
+  assert_eq(err(jwt::verify_at(other, 0, RFC_JWTIO, jwt::rules())), "bad signature");
+}
+
+#[test]
+fn only_hs256(jwtio: Hmac, clock: Clock) {
+  let r = jwt::rules();
+  // Each correctly signed with the jwtio key, so only the header refuses it.
+  assert_eq(err(jwt::verify(jwtio, clock, "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ4In0.3sy6DBLHr8AgCmMl0ffekeTTboIfcPEqo8Ed3AXriDM", r)),
+    "alg `none`: unsigned tokens are refused");
+  assert_eq(err(jwt::verify(jwtio, clock, "eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ4In0.qCO_BYNeey_k5IPSGyL2ITVb4VLNz5AYFhDb5oBsLVY", r)),
+    "alg `HS512` is refused: only HS256 is accepted");
+  assert_eq(err(jwt::verify(jwtio, clock, "eyJ0eXAiOiJKV1QifQ.eyJzdWIiOiJ4In0.pCg95kML-LjMs5b5TpSjqs7Kd-zh7u_oSy9Ioy9vOAM", r)),
+    "malformed token: header has no `alg`");
+  assert_eq(err(jwt::verify(jwtio, clock, "eyJhbGciOiJIUzI1NiIsImNyaXQiOlsiZXhwIl19.eyJzdWIiOiJ4In0.m9ouEE5qxOd4mLagWxNZSQ4R8ja3SKi5VnQHW1WRxR8", r)),
+    "malformed token: header `crit` names extensions this library does not understand");
+  // `none` with an empty signature, as an attacker sends it.
+  assert_eq(err(jwt::verify(jwtio, clock, "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ4In0.", r)),
+    "alg `none`: unsigned tokens are refused");
+  assert_eq(err(jwt::verify(jwtio, clock, "eyJhbGciOiJSUzI1NiJ9.e30.", r)), "alg `RS256` is refused: only HS256 is accepted");
+}
+
+fn v(k: Hmac, t: Str) -> Str { err(jwt::verify_at(k, T2026, t, jwt::rules())) }
+
+#[test]
+fn malformed_tokens(jwtio: Hmac) {
+  assert_eq(v(jwtio, ""), "malformed token: expected three segments separated by `.`");
+  assert_eq(v(jwtio, "a.b"), "malformed token: expected three segments separated by `.`");
+  assert_eq(v(jwtio, "a.b.c.d"), "malformed token: expected three segments separated by `.`");
+  assert_eq(v(jwtio, ".."), "malformed token: header is not JSON");
+  assert_eq(v(jwtio, "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9=.e30.x"), "malformed token: header is not base64url (unpadded)");
+  assert_eq(v(jwtio, "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.x+y"), "bad signature");
+  assert_eq(v(jwtio, "bm90IGpzb24.e30.x"), "malformed token: header is not JSON");
+  assert_eq(v(jwtio, "W10.e30.VwsblWC29v_6YSv5Ov7dPfvu9719uoeik4iojQI9SVs"), "malformed token: header is not a JSON object");
+  assert_eq(v(jwtio, "eyJhbGciOjF9.e30.x"), "malformed token: header `alg` is not a string");
+  assert_eq(v(jwtio, "_w.e30.x"), "malformed token: header is not UTF-8");
+  // Signed, so the payload is read: an array, text, a string `exp`.
+  assert_eq(v(jwtio, "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.WzEsMl0.qSLf8I3yH4z4__MwCHHBej7M8tpPIKVZc2Js8vKjUy8"), "malformed token: payload is not a JSON object");
+  assert_eq(v(jwtio, "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.bm90IGpzb24.VzmPzZL40TsK3bK9DcIDXrlxGRNxjQaF7mlJan7Gh78"), "malformed token: payload is not JSON");
+  assert_eq(v(jwtio, "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOiJzb29uIn0.yGVk0gKmLniGmoThAn9TGdu07GgVLRXquZ5UMqaRbxk"), "claim: `exp` must be a number of seconds");
+  // An unsigned payload is never parsed: a bad signature first.
+  assert_eq(v(jwtio, "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.bm90IGpzb24.AAAA"), "bad signature");
+  let long = "a".pad_start(jwt::MAX_TOKEN + 1, "a");
+  assert_eq(v(jwtio, long), "malformed token: longer than 16384 bytes");
+}
+
+#[test]
+fn float_exp_counts_milliseconds(jwtio: Hmac) {
+  let t = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjEzMDA4MTkzODAuNX0.gZ7Oz6sxG-QO8lOdhewtjaRn1OaXR5AIrc0W6pny3rk";
+  let r = jwt::Rules { leeway_s: 0, ..jwt::rules() };
+  assert_eq(err(jwt::verify_at(jwtio, RFC_EXP_MS + 499, t, r)), "ok");
+  assert_eq(err(jwt::verify_at(jwtio, RFC_EXP_MS + 500, t, r)), "token expired");
+  // 1300819380.0005 s: the half millisecond is dropped, not rounded up.
+  let u = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjEzMDA4MTkzODAuMDAwNX0.S388urZIhGAS1wYXvy2EbpF1FvHxD8zrL7YBYu8yCls";
+  assert_eq(err(jwt::verify_at(jwtio, RFC_EXP_MS - 1, u, r)), "ok");
+  assert_eq(err(jwt::verify_at(jwtio, RFC_EXP_MS, u, r)), "token expired");
+}
+
+#[test]
+fn time_rules_at_the_leeway_edge(jwtio: Hmac) -> Result<(), jwt::JwtErr> {
+  let r = jwt::Rules { leeway_s: 10, ..jwt::rules() };
+  let s = 1800000000;
+  let nbf = jwt::sign(jwtio, Json::obj().with("nbf", Json::Num(s)))?;
+  assert_eq(err(jwt::verify_at(jwtio, s * 1000 - 10000, nbf, r)), "ok");
+  assert_eq(err(jwt::verify_at(jwtio, s * 1000 - 10001, nbf, r)), "token not valid yet (nbf)");
+  let iat = jwt::sign(jwtio, Json::obj().with("iat", Json::Num(s)))?;
+  assert_eq(err(jwt::verify_at(jwtio, s * 1000 - 10000, iat, r)), "ok");
+  assert_eq(err(jwt::verify_at(jwtio, s * 1000 - 10001, iat, r)), "token issued in the future (iat)");
+  let exp = jwt::sign(jwtio, Json::obj().with("exp", Json::Num(s)))?;
+  assert_eq(err(jwt::verify_at(jwtio, s * 1000 + 9999, exp, r)), "ok");
+  assert_eq(err(jwt::verify_at(jwtio, s * 1000 + 10000, exp, r)), "token expired");
+  // A negative leeway counts as 0; a huge `exp` does not overflow.
+  let neg = jwt::Rules { leeway_s: -5, ..r };
+  assert_eq(err(jwt::verify_at(jwtio, s * 1000 - 1000, exp, neg)), "ok");
+  assert_eq(err(jwt::verify_at(jwtio, s * 1000, exp, neg)), "token expired");
+  let far = jwt::sign(jwtio, Json::obj().with("exp", Json::Num(9223372036854775807)))?;
+  assert_eq(err(jwt::verify_at(jwtio, s * 1000, far, r)), "claim: `exp` is out of range");
+  let bad = jwt::sign(jwtio, Json::obj().with("nbf", Json::Bool(true)))?;
+  assert_eq(err(jwt::verify_at(jwtio, 0, bad, r)), "claim: `nbf` must be a number of seconds");
+  Ok(())
+}
+
+#[test]
+fn required_exp_issuer_and_audience(jwtio: Hmac) -> Result<(), jwt::JwtErr> {
+  let t = jwt::sign(jwtio, obj(["iss", "auth.example", "aud", "api"]))?;
+  let base = jwt::rules();
+  assert_eq(err(jwt::verify_at(jwtio, T2026, t, jwt::Rules { require_exp: true, ..base })), "claim: `exp` is required");
+  assert_eq(err(jwt::verify_at(jwtio, T2026, t, jwt::Rules { issuer: Some("auth.example"), audience: Some("api"), ..base })), "ok");
+  assert_eq(err(jwt::verify_at(jwtio, T2026, t, jwt::Rules { issuer: Some("evil.example"), ..base })), "claim: `iss` is not `evil.example`");
+  assert_eq(err(jwt::verify_at(jwtio, T2026, t, jwt::Rules { audience: Some("web"), ..base })), "claim: `aud` does not include `web`");
+  let many = jwt::sign(jwtio, Json::obj().with("aud", Json::Arr([Json::Str("web"), Json::Str("api")])))?;
+  assert_eq(err(jwt::verify_at(jwtio, T2026, many, jwt::Rules { audience: Some("api"), ..base })), "ok");
+  assert_eq(err(jwt::verify_at(jwtio, T2026, many, jwt::Rules { audience: Some("cli"), ..base })), "claim: `aud` does not include `cli`");
+  let none = jwt::sign(jwtio, Json::obj())?;
+  assert_eq(err(jwt::verify_at(jwtio, T2026, none, jwt::Rules { audience: Some("api"), ..base })), "claim: `aud` does not include `api`");
+  assert_eq(err(jwt::verify_at(jwtio, T2026, none, jwt::Rules { issuer: Some("x"), ..base })), "claim: `iss` is not `x`");
+  Ok(())
+}
+
+#[test]
+fn issue_sets_iat_and_exp(jwtio: Hmac, clock: Clock) -> Result<(), jwt::JwtErr> {
+  // The test clock is fixed at 2026-01-01T00:00:00Z.
+  let t = jwt::issue(jwtio, clock, obj(["sub", "u1"]).with("exp", Json::Num(1)), 3600)?;
+  let c = jwt::verify(jwtio, clock, t, jwt::rules())?;
+  assert_eq(c.get_int("iat"), Some(T2026 / 1000));
+  assert_eq(c.get_int("exp"), Some(T2026 / 1000 + 3600));
+  assert_eq(c.get_str("sub"), Some("u1"));
+  assert_eq(err(jwt::verify_at(jwtio, T2026 + 3659999, t, jwt::rules())), "ok");
+  assert_eq(err(jwt::verify_at(jwtio, T2026 + 3660000, t, jwt::rules())), "token expired");
+  assert_eq(err(jwt::issue(jwtio, clock, Json::obj(), 0)), "claim: ttl_s must be 1 to 31536000 seconds");
+  assert_eq(err(jwt::issue(jwtio, clock, Json::Arr([]), 60)), "claim: claims must be a JSON object");
+  assert_eq(err(jwt::sign(jwtio, Json::Str("x"))), "claim: claims must be a JSON object");
+  Ok(())
+}
+
+#[test]
+fn a_verify_only_grant_verifies(ro: Hmac, clock: Clock) {
+  // A test (or program) that could call `sign` on `ro` is refused at startup, so `Denied` is
+  // never seen through the host; `verify` and `verify_at` need only `verify`.
+  assert_eq(err(jwt::verify(ro, clock, JWTIO, jwt::rules())), "ok");
+  assert_eq(err(jwt::verify_at(ro, T2026, JWTIO_SORTED, jwt::rules())), "ok");
+}
+
+#[test]
+fn sign_then_verify(jwtio: Hmac, keys: List<Str>, vals: List<Str>, n: Int) -> Result<(), jwt::JwtErr> {
+  let mut c = Json::obj().with("n", Json::Num(n));
+  for i in 0..keys.len().min(vals.len()) {
+    if keys[i] != "exp" && keys[i] != "nbf" && keys[i] != "iat" && keys[i] != "n" { c = c.with(keys[i], Json::Str(vals[i])); }
+  }
+  let t = jwt::sign(jwtio, c)?;
+  assert_eq(jwt::verify_at(jwtio, T2026, t, jwt::rules())?, c);
+  Ok(())
+}
+
+#[test]
+fn any_changed_character_fails(jwtio: Hmac, sub: Str, at: Int, pick: Int) -> Result<(), jwt::JwtErr> {
+  let t = jwt::sign(jwtio, obj(["sub", sub]))?;
+  let i = idx(at, t.len());
+  let alphabet = ["A", "B", "Q", "g", "w", "0", "9", "-", "_", ".", "=", " "];
+  let c = alphabet[idx(pick, alphabet.len())];
+  assume(t.slice(i, i + 1) != c);
+  let changed = t.slice(0, i) + c + t.slice(i + 1, t.len());
+  assert(jwt::verify_at(jwtio, T2026, changed, jwt::rules()).is_err(), "changed at " + i.to_str() + " to " + c + ": " + changed);
+  Ok(())
+}
+
+#[test]
+fn expiry_is_monotone(jwtio: Hmac, e: Int, a: Int, b: Int, l: Int) -> Result<(), jwt::JwtErr> {
+  let exp_s = idx(e, 4000000000);
+  let leeway = idx(l, 1000);
+  let t = jwt::sign(jwtio, Json::obj().with("exp", Json::Num(exp_s)))?;
+  let r = jwt::Rules { leeway_s: leeway, ..jwt::rules() };
+  let early = exp_s * 1000 + idx(a, 2000000) - 1000000;
+  let late = early + idx(b, 2000000);
+  // Valid exactly before exp + leeway, and once refused, refused later too.
+  assert_eq(jwt::verify_at(jwtio, early, t, r).is_ok(), early < (exp_s + leeway) * 1000);
+  if jwt::verify_at(jwtio, early, t, r).is_err() { assert(jwt::verify_at(jwtio, late, t, r).is_err(), "expired, then valid"); }
+  Ok(())
+}

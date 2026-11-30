@@ -1,0 +1,319 @@
+// diff: Myers line and word diffs, unified output, and a strict patch apply. Pure.
+// A line keeps its "\n", so text without a final newline round-trips.
+
+pub enum Op { Keep(Str), Del(Str), Add(Str) }
+
+pub struct DiffErr { msg: Str }
+
+// `hunk`: 1-based, 0 for the header; `line`: the patch's line, 1-based.
+pub struct PatchErr { hunk: Int, line: Int, msg: Str }
+
+pub fn err_text(e: PatchErr) -> Str {
+  if e.hunk == 0 { "patch line " + e.line.to_str() + ": " + e.msg }
+  else { "hunk " + e.hunk.to_str() + " (patch line " + e.line.to_str() + "): " + e.msg }
+}
+
+pub const MAX_EDITS: Int = 4000;
+
+pub struct Opts { context: Int, max_edits: Int, from: Str, to: Str }
+
+pub fn opts() -> Opts { Opts { context: 3, max_edits: 1000, from: "a", to: "b" } }
+
+// ---- tokens ----
+
+pub fn split_lines(s: Str) -> List<Str> {
+  let parts = s.split("\n");
+  let mut out: List<Str> = [];
+  let last = parts.len() - 1;
+  for i in 0..last { out.push(parts[i] + "\n"); }
+  if parts[last] != "" { out.push(parts[last]); }
+  out
+}
+
+fn is_space(c: Int) -> Bool { c == 32 || c == 9 || c == 10 || c == 13 }
+
+// Each run of whitespace and each run of other bytes.
+fn split_words(s: Str) -> List<Str> {
+  let b = s.to_bytes();
+  let mut out: List<Str> = [];
+  let mut start = 0;
+  for i in 1..b.len() {
+    if is_space(b[i]) != is_space(b[i - 1]) { out.push(s.slice(start, i)); start = i; }
+  }
+  if start < b.len() { out.push(s.slice(start, b.len())); }
+  out
+}
+
+// ---- Myers ----
+
+pub fn lines(a: Str, b: Str, max_edits: Int) -> Result<List<Op>, DiffErr> {
+  script(split_lines(a), split_lines(b), max_edits, "lines")
+}
+
+pub fn words(a: Str, b: Str, max_edits: Int) -> Result<List<Op>, DiffErr> {
+  script(split_words(a), split_words(b), max_edits, "words")
+}
+
+fn script(xs: List<Str>, ys: List<Str>, max_edits: Int, what: Str) -> Result<List<Op>, DiffErr> {
+  if max_edits < 1 || max_edits > MAX_EDITS {
+    return Err(DiffErr { msg: "max_edits must be 1 to " + MAX_EDITS.to_str() });
+  }
+  let n = xs.len();
+  let m = ys.len();
+  let mut p = 0;
+  while p < n && p < m && xs[p] == ys[p] { p += 1; }
+  let mut q = 0;
+  while q < n - p && q < m - p && xs[n - 1 - q] == ys[m - 1 - q] { q += 1; }
+  // Lines as ids, so the inner loop compares Ints.
+  let mut ids: HashMap<Str, Int> = HashMap::new();
+  let mut a: List<Int> = [];
+  let mut b: List<Int> = [];
+  for i in p..n - q { a.push(id(ids, xs[i])); ids.insert(xs[i], a[a.len() - 1]); }
+  for i in p..m - q { b.push(id(ids, ys[i])); ids.insert(ys[i], b[b.len() - 1]); }
+  let mid = middle(a, b, max_edits, what)?;
+  let mut out: List<Op> = [];
+  for i in 0..p { out.push(Op::Keep(xs[i])); }
+  // Each change's deletions first, then its additions.
+  let mut dels: List<Op> = [];
+  let mut adds: List<Op> = [];
+  let mut x = p;
+  for e in mid {
+    if e > 0 { adds.push(Op::Add(ys[p + e - 1])); }
+    else if e < 0 { dels.push(Op::Del(xs[x])); x += 1; }
+    else {
+      for d in dels { out.push(d); }
+      for d in adds { out.push(d); }
+      dels = [];
+      adds = [];
+      out.push(Op::Keep(xs[x]));
+      x += 1;
+    }
+  }
+  for d in dels { out.push(d); }
+  for d in adds { out.push(d); }
+  for i in n - q..n { out.push(Op::Keep(xs[i])); }
+  Ok(out)
+}
+
+fn id(ids: HashMap<Str, Int>, s: Str) -> Int {
+  match ids.get(s) { Some(k) => k, None => ids.len() }
+}
+
+// The shortest edit script of `a` to `b`: 0 keeps a line, -(i+1) deletes a[i], j+1 adds b[j].
+// Myers 1986, the greedy forward pass, then back through each step's saved frontier.
+fn middle(a: List<Int>, b: List<Int>, max_edits: Int, what: Str) -> Result<List<Int>, DiffErr> {
+  let n = a.len();
+  let m = b.len();
+  let off = max_edits + 1;
+  let mut v: List<Int> = [];
+  for _ in 0..2 * off + 1 { v.push(0); }
+  // trace[d]: v[k] for k in -d..=d step 2 before step d+1 (index (k + d) / 2).
+  let mut trace: List<List<Int>> = [];
+  let mut found = -1;
+  let mut d = 0;
+  while found < 0 {
+    if d > max_edits {
+      return Err(DiffErr { msg: "more than " + max_edits.to_str() + " " + what + " differ (a: "
+        + n.to_str() + " " + what + ", b: " + m.to_str() + "): raise max_edits or diff smaller pieces" });
+    }
+    let mut k = -d;
+    while k <= d {
+      let mut x = if k == -d || (k != d && v[off + k - 1] < v[off + k + 1]) { v[off + k + 1] } else { v[off + k - 1] + 1 };
+      let mut y = x - k;
+      while x < n && y < m && a[x] == b[y] { x += 1; y += 1; }
+      v[off + k] = x;
+      if x >= n && y >= m { found = d; }
+      k += 2;
+    }
+    let mut row: List<Int> = [];
+    let mut j = -d;
+    while j <= d { row.push(v[off + j]); j += 2; }
+    trace.push(row);
+    d += 1;
+  }
+  let mut rev: List<Int> = [];
+  let mut x = n;
+  let mut y = m;
+  let mut s = found;
+  while s >= 0 {
+    let k = x - y;
+    if s == 0 {
+      while x > 0 { rev.push(0); x -= 1; }
+      s = -1;
+    } else {
+      let prev = trace[s - 1];
+      let down = k == -s || (k != s && at(prev, s - 1, k - 1) < at(prev, s - 1, k + 1));
+      let pk = if down { k + 1 } else { k - 1 };
+      let px = at(prev, s - 1, pk);
+      let py = px - pk;
+      while x > px && y > py { rev.push(0); x -= 1; y -= 1; }
+      if down { rev.push(py + 1); } else { rev.push(-(px + 1)); }
+      x = px;
+      y = py;
+      s -= 1;
+    }
+  }
+  rev.reverse();
+  Ok(rev)
+}
+
+fn at(row: List<Int>, d: Int, k: Int) -> Int { row[(k + d) / 2] }
+
+// ---- output ----
+
+pub fn word_text(ops: List<Op>) -> Str {
+  let mut out = "".to_bytes();
+  let mut i = 0;
+  while i < ops.len() {
+    match ops[i] {
+      Op::Keep(t) => { out.extend(t.to_bytes()); i += 1; }
+      Op::Del(_) => {
+        out.extend("[-".to_bytes());
+        while i < ops.len() { let Op::Del(t) = ops[i] else { break; }; out.extend(t.to_bytes()); i += 1; }
+        out.extend("-]".to_bytes());
+      }
+      Op::Add(_) => {
+        out.extend("{+".to_bytes());
+        while i < ops.len() { let Op::Add(t) = ops[i] else { break; }; out.extend(t.to_bytes()); i += 1; }
+        out.extend("+}".to_bytes());
+      }
+    }
+  }
+  out.to_str()
+}
+
+fn range(start: Int, len: Int) -> Str {
+  // GNU: an empty range names the line before it; `,1` is left out.
+  let s = if len == 0 { start } else { start + 1 };
+  if len == 1 { s.to_str() } else { s.to_str() + "," + len.to_str() }
+}
+
+fn put(out: Bytes, mark: Str, t: Str) -> Bytes {
+  let mut o = out;
+  o.extend(mark.to_bytes());
+  o.extend(t.to_bytes());
+  if !t.ends_with("\n") { o.extend("\n\\ No newline at end of file\n".to_bytes()); }
+  o
+}
+
+pub fn unified(a: Str, b: Str, o: Opts) -> Result<Str, DiffErr> {
+  let ops = lines(a, b, o.max_edits)?;
+  let ctx = o.context.max(0);
+  let mut changes: List<Int> = [];
+  for i in 0..ops.len() { if let Op::Keep(_) = ops[i] {} else { changes.push(i); } }
+  if changes.len() == 0 { return Ok(""); }
+  // Line numbers in a and b before each op.
+  let mut la: List<Int> = [];
+  let mut lb: List<Int> = [];
+  let mut x = 0;
+  let mut y = 0;
+  for op in ops {
+    la.push(x);
+    lb.push(y);
+    match op { Op::Keep(_) => { x += 1; y += 1; } Op::Del(_) => x += 1, Op::Add(_) => y += 1 }
+  }
+  la.push(x);
+  lb.push(y);
+  let mut out = ("--- " + o.from + "\n+++ " + o.to + "\n").to_bytes();
+  let mut c = 0;
+  while c < changes.len() {
+    let mut last = c;
+    while last + 1 < changes.len() && changes[last + 1] - changes[last] - 1 <= 2 * ctx { last += 1; }
+    let lo = (changes[c] - ctx).max(0);
+    let hi = (changes[last] + ctx + 1).min(ops.len());
+    out.extend(("@@ -" + range(la[lo], la[hi] - la[lo]) + " +" + range(lb[lo], lb[hi] - lb[lo]) + " @@\n").to_bytes());
+    for i in lo..hi {
+      out = match ops[i] { Op::Keep(t) => put(out, " ", t), Op::Del(t) => put(out, "-", t), Op::Add(t) => put(out, "+", t) };
+    }
+    c = last + 1;
+  }
+  Ok(out.to_str())
+}
+
+// ---- apply ----
+
+fn perr<T>(hunk: Int, line: Int, msg: Str) -> Result<T, PatchErr> { Err(PatchErr { hunk: hunk, line: line, msg: msg }) }
+
+// "12" or "12,3" from a hunk header: start and length.
+fn header_range(s: Str) -> Option<List<Int>> {
+  let parts = s.split(",");
+  if parts.len() > 2 { return None; }
+  let start = digits(parts[0])?;
+  let len = if parts.len() == 2 { digits(parts[1])? } else { 1 };
+  Some([start, len])
+}
+
+fn digits(s: Str) -> Option<Int> {
+  if s.len() == 0 || s.len() > 9 { return None; }
+  for c in s.to_bytes() { if c < 48 || c > 57 { return None; } }
+  s.parse_int()
+}
+
+fn show(t: Str) -> Str {
+  match t.strip_suffix("\n") { Some(s) => "`" + s + "`", None => "`" + t + "` (no newline at end)" }
+}
+
+pub fn apply(patch: Str, a: Str) -> Result<Str, PatchErr> {
+  if patch == "" { return Ok(a); }
+  let pl = split_lines(patch);
+  let src = split_lines(a);
+  if pl.len() < 2 || !pl[0].starts_with("--- ") || !pl[1].starts_with("+++ ") {
+    return perr(0, 1, "expected `--- from` and `+++ to` lines first");
+  }
+  let mut out = "".to_bytes();
+  let mut pos = 0;
+  let mut i = 2;
+  let mut hunk = 0;
+  while i < pl.len() {
+    hunk += 1;
+    let h = pl[i].trim();
+    let Some(rest) = h.strip_prefix("@@ -") else { return perr(hunk, i + 1, "expected a hunk header `@@ -s,l +s,l @@`"); };
+    let Some(end) = rest.find(" @@") else { return perr(hunk, i + 1, "expected a hunk header `@@ -s,l +s,l @@`"); };
+    let ranges = rest.slice(0, end).split(" +");
+    if ranges.len() != 2 { return perr(hunk, i + 1, "expected a hunk header `@@ -s,l +s,l @@`"); }
+    let Some(ra) = header_range(ranges[0]) else { return perr(hunk, i + 1, "bad range `-" + ranges[0] + "`"); };
+    let Some(rb) = header_range(ranges[1]) else { return perr(hunk, i + 1, "bad range `+" + ranges[1] + "`"); };
+    let start = if ra[1] == 0 { ra[0] } else { ra[0] - 1 };
+    if start < pos { return perr(hunk, i + 1, "hunks out of order or overlapping (starts at line " + ra[0].to_str() + ")"); }
+    if start > src.len() { return perr(hunk, i + 1, "starts past the end of the input (" + src.len().to_str() + " lines)"); }
+    for k in pos..start { out.extend(src[k].to_bytes()); }
+    pos = start;
+    let mut left_a = ra[1];
+    let mut left_b = rb[1];
+    i += 1;
+    while left_a > 0 || left_b > 0 {
+      if i >= pl.len() { return perr(hunk, i, "the patch ends inside the hunk"); }
+      let line = pl[i];
+      let c = line.to_bytes()[0];
+      if c != 32 && c != 45 && c != 43 { return perr(hunk, i + 1, "expected a line starting with ` `, `-` or `+`"); }
+      let mark = line.slice(0, 1);
+      let mut text = line.slice(1, line.len());
+      if i + 1 < pl.len() && pl[i + 1].starts_with("\\") {
+        let Some(t) = text.strip_suffix("\n") else { return perr(hunk, i + 2, "`\\ No newline` after a line that has none"); };
+        text = t;
+      }
+      if mark == " " || mark == "-" {
+        if mark == " " && (left_a == 0 || left_b == 0) || mark == "-" && left_a == 0 {
+          return perr(hunk, i + 1, "more lines than the header counts");
+        }
+        if pos >= src.len() {
+          return perr(hunk, i + 1, "the input ends at line " + src.len().to_str() + ", the patch expects " + show(text));
+        }
+        if src[pos] != text {
+          return perr(hunk, i + 1, "line " + (pos + 1).to_str() + " of the input is " + show(src[pos]) + ", the patch expects " + show(text));
+        }
+        if mark == " " { out.extend(text.to_bytes()); left_b -= 1; }
+        left_a -= 1;
+        pos += 1;
+      } else {
+        if left_b == 0 { return perr(hunk, i + 1, "more lines than the header counts"); }
+        out.extend(text.to_bytes());
+        left_b -= 1;
+      }
+      i += 1;
+      if i < pl.len() && pl[i].starts_with("\\") { i += 1; }
+    }
+  }
+  for k in pos..src.len() { out.extend(src[k].to_bytes()); }
+  Ok(out.to_str())
+}

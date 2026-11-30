@@ -1,0 +1,61 @@
+# Written mutants of config.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+config::comment: control characters pass in comments
+- if !is_text(c) {
++ if false {
+---
+config::line_end: a CRLF line end is refused
+- if src.b[j] == 13 && at(src, j + 1) == 10 { return Ok(j + 2); }
++
+---
+config::escape: a surrogate escape (`\uD800`) makes text that is not UTF-8
+- (cp >= 55296 && cp <= 57343)
++ (cp >= 55296 && cp <= 55295)
+---
+config::string: six quotes closing a multi-line string are taken as three of content
+- if run > 5 {
++ if run > 6 {
+---
+config::days_in: every year divisible by 100 is a leap year
+- y % 100 != 0
++ y % 100 == 0
+---
+config::datetime: any day up to 31 is accepted in every month
+- d > days_in(y, mo)
++ d > 31
+---
+config::digits: a doubled underscore in a number is accepted
+- if b[k - 1] == 95 { return None; }
++ if false { return None; }
+---
+config::number: leading zeros are accepted
+- if int_part.len() > 1 && int_part.starts_with("0") {
++ if false {
+---
+config::inline: an inline table may span lines
+- if at(src, j) != 44 {
++ if at(src, j) != 44 && at(src, j) != 10 {
+---
+config::put: dotted keys add to tables made by headers
+- else if k != DOTTED {
++ else if k == AOT {
+---
+config::put: a repeated key replaces the first
+- if exists(s, pk) {
++ if false {
+---
+config::table: a table header may repeat
+- if k == EXPLICIT { return Err(
++ if false { return Err(
+---
+config::table: a header reopens a table made with dotted keys
+- if k == DOTTED { return Err(
++ if false { return Err(
+---
+config::array_table: `[[a]]` appends to an implicitly made table
+- if k != 0 && k != AOT {
++ if k != 0 && k != AOT && k != IMPLICIT {
+---
+config::float_text: a whole float is written without `.0`, so it reads back as an integer
+- if s.contains(".") { s } else { s + ".0" }
++ s

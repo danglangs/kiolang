@@ -1,0 +1,57 @@
+# Written mutants of diff.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+diff::split_lines: an empty last piece becomes a line, so text ending in a newline gains one
+- if parts[last] != "" {
++ if true {
+---
+diff::script: a deletion does not advance through the old text, so later lines shift
+- dels.push(Op::Del(xs[x])); x += 1; }
++ dels.push(Op::Del(xs[x])); }
+---
+diff::middle: one edit past the cap is allowed
+- if d > max_edits {
++ if d > max_edits + 1 {
+---
+diff::middle: the backtrack breaks ties the other way from the forward pass, so it follows a path not taken
+- at(prev, s - 1, k - 1) < at(prev, s - 1, k + 1)
++ at(prev, s - 1, k - 1) <= at(prev, s - 1, k + 1)
+---
+diff::range: an empty range names the line after it, not before
+- let s = if len == 0 { start } else { start + 1 };
++ let s = start + 1;
+---
+diff::range: `,1` is written out
+- if len == 1 {
++ if len == 0 {
+---
+diff::put: a last line without a newline is not marked
+- if !t.ends_with("\n") {
++ if false {
+---
+diff::unified: changes six lines apart get separate hunks
+- changes[last + 1] - changes[last] - 1 <= 2 * ctx
++ changes[last + 1] - changes[last] - 1 < 2 * ctx
+---
+diff::unified: a hunk's leading context never includes the first line
+- let lo = (changes[c] - ctx).max(0);
++ let lo = (changes[c] - ctx).max(1);
+---
+diff::apply: a context or deleted line is not compared with the input
+- if src[pos] != text {
++ if false {
+---
+diff::apply: hunks out of order are applied
+- if start < pos {
++ if start < 0 {
+---
+diff::apply: `\ No newline at end of file` is ignored, so the newline stays
+- text = t;
++
+---
+diff::word_text: a deleted run is not bracketed
+- out.extend("[-".to_bytes());
++ out.extend("".to_bytes());
+---
+diff::split_words: whitespace joins the word before it
+- if is_space(b[i]) != is_space(b[i - 1]) {
++ if is_space(b[i - 1]) && !is_space(b[i]) {

@@ -1,0 +1,5 @@
+# kio test tests.kio --grants tests.grants, from libs/jwt/. The keys stay in the host.
+# jwtio: "your-256-bit-secret"; ro: the same, verify only.
+--hmac jwtio=file:testdata/jwtio.key
+--hmac other=file:testdata/other.key
+--hmac ro=file:testdata/jwtio.key:verify

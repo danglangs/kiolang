@@ -1,0 +1,246 @@
+// kio test tests.kio --grants tests.grants (cases: testdata/, read-only)
+// testdata/toml-test.json: toml-test v1.5.0's TOML 1.0.0 cases (testdata/gen.py builds it).
+mod config;
+
+
+fn perr(s: Str) -> Str {
+  match config::parse(s) { Ok(j) => "parsed: " + j.to_json(), Err(e) => config::err_text(e) }
+}
+
+// A date-time's fraction without trailing zeros, as toml-test compares them.
+fn norm_time(s: Str) -> Str {
+  let Some(dot) = s.find(".") else { return s; };
+  let b = s.to_bytes();
+  let mut end = dot + 1;
+  while end < b.len() && b[end] >= 48 && b[end] <= 57 { end += 1; }
+  let mut cut = end;
+  while cut > dot + 1 && b[cut - 1] == 48 { cut -= 1; }
+  let frac = if cut == dot + 1 { "" } else { s.slice(dot, cut) };
+  s.slice(0, dot) + frac + s.slice(end, s.len())
+}
+
+// Whether `got` is the value toml-test's tagged JSON describes.
+fn matches(got: Json, want: Json) -> Bool {
+  match want {
+    Json::Arr(ws) => {
+      let Json::Arr(gs) = got else { return false; };
+      if gs.len() != ws.len() { return false; }
+      for k in 0..ws.len() { if !matches(gs[k], ws[k]) { return false; } }
+      true
+    }
+    Json::Obj(wm) => {
+      let t = want.get_str("type");
+      let v = want.get_str("value");
+      if wm.len() == 2 && t.is_some() && v.is_some() { return leaf(got, t.unwrap_or(""), v.unwrap_or("")); }
+      let Json::Obj(gm) = got else { return false; };
+      if gm.len() != wm.len() { return false; }
+      for k in wm.keys() {
+        let Some(g) = gm.get(k) else { return false; };
+        if !matches(g, wm.get(k).unwrap_or(Json::Null)) { return false; }
+      }
+      true
+    }
+    _ => false,
+  }
+}
+
+fn leaf(got: Json, t: Str, v: Str) -> Bool {
+  match t {
+    "string" => got == Json::Str(v),
+    "integer" => v.parse_int().is_some() && got == Json::Num(v.parse_int().unwrap_or(0)),
+    "bool" => got == Json::Bool(v == "true"),
+    "float" => {
+      let Json::Float(f) = got else { return false; };
+      if v.ends_with("nan") { return f.is_nan(); }
+      let w = if v == "inf" || v == "+inf" { 1.0 / 0.0 } else if v == "-inf" { -1.0 / 0.0 } else { v.parse_float().unwrap_or(0.5) };
+      f == w
+    }
+    _ => match got { Json::Str(s) => norm_time(s) == norm_time(v), _ => false },
+  }
+}
+
+#[test]
+fn toml_test_suite(cases: Dir) -> Result<(), IoErr> {
+  let doc = cases.read("toml-test.json")?.to_str().parse_json().unwrap();
+  let skip = cases.read("excluded.txt")?.to_str();
+  let mut excluded: List<Str> = [];
+  for l in skip.lines() { if !l.starts_with("#") && l.trim() != "" { excluded.push(l.split("\t")[0]); } }
+  let mut failed: List<Str> = [];
+  let mut ran = 0;
+  let mut not_utf8 = 0;
+  for c in doc.get_list("valid").unwrap() {
+    let name = c.get_str("name").unwrap();
+    if excluded.contains(name) { continue; }
+    ran += 1;
+    match config::parse(c.get_str("toml").unwrap()) {
+      Ok(j) => if !matches(j, c.get("json").unwrap()) { failed.push(name + ": got " + j.to_json()); },
+      Err(e) => failed.push(name + ": " + config::err_text(e)),
+    }
+  }
+  for c in doc.get_list("invalid").unwrap() {
+    let name = c.get_str("name").unwrap();
+    if excluded.contains(name) { continue; }
+    ran += 1;
+    // Text that is not UTF-8 never reaches `parse`, whose parameter is `Str`.
+    let Some(text) = c.get_str("toml_b64").unwrap().from_base64().unwrap().try_to_str() else { not_utf8 += 1; continue; };
+    if let Ok(j) = config::parse(text) { failed.push(name + ": accepted as " + j.to_json()); }
+  }
+  assert_eq(failed, []);
+  assert_eq(ran + excluded.len(), 182 + 371);
+  assert_eq(not_utf8, 10);
+  Ok(())
+}
+
+#[test]
+fn errors_name_line_and_column() {
+  assert_eq(perr("a = 1\na = 2\n"), "line 2, column 1: `a` is defined twice");
+  assert_eq(perr("[a]\nx = 1\n[a]\n"), "line 3, column 1: table `a` is defined twice");
+  assert_eq(perr("a = 1\n[a]\n"), "line 2, column 1: `a` is a value, not a table");
+  assert_eq(perr("a.b = 1\n[a]\n"), "line 2, column 1: table `a` was defined with dotted keys; add to it there");
+  assert_eq(perr("[a.b.c]\n[a]\nb.c.d = 1\n"), "line 3, column 1: table `a.b` is defined elsewhere; dotted keys cannot add to it");
+  assert_eq(perr("a = [1]\n[[a]]\n"), "line 2, column 1: `a` is a value, not an array of tables");
+  assert_eq(perr("[[a]]\n[a]\n"), "line 2, column 1: `a` is an array of tables; write `[[a]]`");
+  assert_eq(perr("[a]\n[[a]]\n"), "line 2, column 1: `a` is a table, not an array of tables");
+  assert_eq(perr("a = {x = 1}\na.y = 2\n"), "line 2, column 1: `a` is a value, so `y` cannot be added to it");
+  assert_eq(perr("a = {x = 1,}\n"), "line 1, column 12: expected a key (letters, digits, `_`, `-`, or a quoted string)");
+  assert_eq(perr("a = {x = 1\n}\n"), "line 1, column 11: expected `,` or `}` in an inline table (on one line, no trailing comma)");
+  assert_eq(perr("a = {x = 1, x = 2}\n"), "line 1, column 13: `x` is defined twice");
+  assert_eq(perr("x = 1\na = \"abc\n"), "line 2, column 9: newline in a single-line string");
+  assert_eq(perr("a = \"\\q\"\n"), "line 1, column 6: unknown escape `\\q`; escapes are \\b \\t \\n \\f \\r \\\" \\\\ \\uXXXX \\UXXXXXXXX");
+  assert_eq(perr("a = \"\\uD800\"\n"), "line 1, column 6: escape is not a Unicode scalar value");
+  assert_eq(perr("a = \"\\u12\"\n"), "line 1, column 6: `\\u` needs 4 hex digits");
+  assert_eq(perr("a = \"abc"), "line 1, column 5: unterminated string");
+  assert_eq(perr("a = 01\n"), "line 1, column 5: invalid value `01`: leading zeros are not allowed");
+  assert_eq(perr("a = 1__0\n"), "line 1, column 5: invalid value `1__0`");
+  assert_eq(perr("a = 9223372036854775808\n"), "line 1, column 5: invalid value `9223372036854775808`: out of range for a 64-bit integer");
+  assert_eq(perr("a = +0x10\n"), "line 1, column 5: invalid value `+0x10`: a sign is not allowed before 0x");
+  assert_eq(perr("a = 1.\n"), "line 1, column 5: invalid value `1.`");
+  assert_eq(perr("a = 2023-02-29\n"), "line 1, column 5: invalid date or time `2023-02-29` (YYYY-MM-DD, HH:MM:SS, or both with T and an offset)");
+  assert_eq(perr("a = 07:32\n"), "line 1, column 5: invalid date or time `07:32` (YYYY-MM-DD, HH:MM:SS, or both with T and an offset)");
+  assert_eq(perr("a = 1 2\n"), "line 1, column 7: expected a newline after a value");
+  assert_eq(perr("[a] b = 1\n"), "line 1, column 5: expected a newline after a table header");
+  assert_eq(perr("a = [1 2]\n"), "line 1, column 8: expected `,` or `]` in an array");
+  assert_eq(perr("[a\nb = 1\n"), "line 1, column 3: expected `]` after the table name");
+  assert_eq(perr("[[a]\n"), "line 1, column 4: expected `]]` after the table name");
+  assert_eq(perr("a = true\nb = tru\n"), "line 2, column 5: invalid value `tru`");
+  assert_eq(perr("a = 1\rb = 2\n"), "line 1, column 6: expected a newline after a value");
+  assert_eq(perr("a\n"), "line 1, column 2: expected `=` after a key");
+  assert_eq(perr("a =\n"), "line 1, column 4: expected a value");
+  assert_eq(perr("\"\"\"k\"\"\" = 1\n"), "line 1, column 1: a key cannot be a multi-line string");
+  assert_eq(perr("a = \"\"\"x\"\"\"\"\"\"\n"), "line 1, column 9: too many quotes at the end of a multi-line string");
+  // A control character, raw in a string or comment.
+  let mut b = "a = \"x".to_bytes();
+  b.push(1);
+  b.extend("\" # c".to_bytes());
+  b.push(127);
+  assert_eq(perr(b.to_str()), "line 1, column 7: control character 1 in a string; write it as an escape");
+  let mut c = "# ok".to_bytes();
+  c.push(0);
+  assert_eq(perr(c.to_str()), "line 1, column 5: control character 0 in a comment");
+  // Columns count bytes: `é` is two.
+  assert_eq(perr("\"é\" = 1 x\n"), "line 1, column 10: expected a newline after a value");
+}
+
+#[test]
+fn values() {
+  let j = config::parse("s = \"a\\tb\\u00e9\\U0001F600\"\nl = 'C:\\path'\nm = \"\"\"\nline1\nline2 \\\n   more\"\"\"\nr = '''\n'q' '''\ni = [+1, -0, 0x_ff, 0xff, 0o17, 0b101, 1_000, -9223372036854775808]\nf = [1.5, -0.0, 1e3, 6.02E+23, 1_0.2_5, inf, -inf]\nb = [true, false]\nd = [1979-05-27T07:32:00Z, 1979-05-27 07:32:00.999-07:00, 1979-05-27t00:32:00z, 1979-05-27T07:32:00, 1979-05-27, 07:32:00.5]\n");
+  assert(j.is_err(), "0x_ff is refused");
+  let doc = config::parse("s = \"a\\tb\\u00e9\\U0001F600\"\nl = 'C:\\path'\nm = \"\"\"\nline1\nline2 \\\n   more\"\"\"\nr = '''\n'q' '''\ni = [+1, -0, 0xff, 0o17, 0b101, 1_000, -9223372036854775808]\nf = [1.5, 1e3, 6.02E+23, 1_0.2_5, inf]\nb = [true, false]\nd = [1979-05-27T07:32:00Z, 1979-05-27 07:32:00.999-07:00, 1979-05-27t00:32:00z, 1979-05-27T07:32:00, 1979-05-27, 07:32:00.5]\n").unwrap();
+  assert_eq(doc.get_str("s"), Some("a\tbé😀"));
+  assert_eq(doc.get_str("l"), Some("C:\\path"));
+  assert_eq(doc.get_str("m"), Some("line1\nline2 more"));
+  assert_eq(doc.get_str("r"), Some("'q' "));
+  assert_eq(doc.get("i"), Some(Json::Arr([Json::Num(1), Json::Num(0), Json::Num(255), Json::Num(15), Json::Num(5), Json::Num(1000), Json::Num(-9223372036854775807 - 1)])));
+  assert_eq(doc.get("f"), Some(Json::Arr([Json::Float(1.5), Json::Float(1000.0), Json::Float(6.02e23), Json::Float(10.25), Json::Float(1.0 / 0.0)])));
+  assert_eq(doc.get("b"), Some(Json::Arr([Json::Bool(true), Json::Bool(false)])));
+  assert_eq(doc.get("d"), Some(Json::Arr([Json::Str("1979-05-27T07:32:00Z"), Json::Str("1979-05-27T07:32:00.999-07:00"),
+    Json::Str("1979-05-27T00:32:00Z"), Json::Str("1979-05-27T07:32:00"), Json::Str("1979-05-27"), Json::Str("07:32:00.5")])));
+  let nan = config::parse("n = nan\nm = -nan\n").unwrap();
+  assert(nan.get_float("n").unwrap().is_nan() && nan.get_float("m").unwrap().is_nan(), "nan");
+}
+
+#[test]
+fn tables() {
+  let doc = config::parse("top = 1\n[server]\nhost = \"h\"\nlimits.rps = 10\n[server.tls]\ncert = \"c\"\n[[route]]\npath = \"/a\"\n[route.auth]\nkind = \"none\"\n[[route]]\npath = \"/b\"\n[x.y.z]\n[x]\nw = 1\nq = { a.b = 1, c = [ { d = 2 } ] }\n\"quoted key\".'and.dots' = true\n").unwrap();
+  assert_eq(doc.to_json(), "{\"route\":[{\"auth\":{\"kind\":\"none\"},\"path\":\"/a\"},{\"path\":\"/b\"}],\"server\":{\"host\":\"h\",\"limits\":{\"rps\":10},\"tls\":{\"cert\":\"c\"}},\"top\":1,\"x\":{\"q\":{\"a\":{\"b\":1},\"c\":[{\"d\":2}]},\"quoted key\":{\"and.dots\":true},\"w\":1,\"y\":{\"z\":{}}}}");
+  // An inline table or a static array is closed.
+  assert_eq(perr("a = {}\n[a.b]\n"), "line 2, column 1: `a` is a value, not a table");
+  assert_eq(perr("a = [{}]\n[[a]]\n"), "line 2, column 1: `a` is a value, not an array of tables");
+  // A BOM, comments and blank lines are not content.
+  let mut bom = "".to_bytes();
+  bom.push(239); bom.push(187); bom.push(191);
+  bom.extend("# c\n\n  \t\na = 1 # c\n".to_bytes());
+  assert_eq(config::parse(bom.to_str()), Ok(Json::obj().with("a", Json::Num(1))));
+  assert_eq(config::parse(""), Ok(Json::obj()));
+}
+
+#[test]
+fn lookups() {
+  let doc = config::parse("name = \"app\"\n[server]\nport = 8080\ndebug = false\nhost = \"0.0.0.0\"\n").unwrap();
+  assert_eq(config::get_str(doc, "name"), Ok("app"));
+  assert_eq(config::get_int(doc, "server.port"), Ok(8080));
+  assert_eq(config::get_bool(doc, "server.debug"), Ok(false));
+  assert_eq(config::get(doc, "server.missing"), None);
+  assert_eq(config::required(doc, "server.missing"), Err("missing key `server.missing`"));
+  assert_eq(config::get_int(doc, "server.host"), Err("`server.host` must be an integer, found a string"));
+  assert_eq(config::get_str(doc, "server"), Err("`server` must be a string, found a table"));
+  assert_eq(config::get_bool(doc, "server.port"), Err("`server.port` must be a boolean, found an integer"));
+  assert_eq(config::get_int(doc, "name.x"), Err("missing key `name.x`"));
+}
+
+#[test]
+fn format_writes_tables_last() {
+  let doc = Json::obj().with("title", Json::Str("t \"q\"\n")).with("n", Json::Num(-3)).with("f", Json::Float(2.0))
+    .with("server", Json::obj().with("port", Json::Num(80)).with("tls", Json::obj().with("on", Json::Bool(true))))
+    .with("route", Json::Arr([Json::obj().with("p", Json::Str("/a")), Json::obj()]))
+    .with("mixed", Json::Arr([Json::Num(1), Json::obj().with("k v", Json::Float(1.0 / 0.0)), Json::Arr([])]))
+    .with("", Json::obj());
+  let text = config::format(doc).unwrap();
+  assert_eq(text, "f = 2.0\nmixed = [1, { \"k v\" = inf }, []]\nn = -3\ntitle = \"t \\\"q\\\"\\n\"\n\n[\"\"]\n\n[[route]]\np = \"/a\"\n\n[[route]]\n\n[server]\nport = 80\n\n[server.tls]\non = true\n");
+  assert_eq(config::parse(text), Ok(doc));
+  assert_eq(config::format(Json::obj().with("a", Json::Arr([Json::Null]))), Err("`a[0]` is null, which TOML cannot write"));
+  assert_eq(config::format(Json::obj().with("a", Json::obj().with("b c", Json::Null))), Err("`a.\"b c\"` is null, which TOML cannot write"));
+  assert_eq(config::format(Json::Num(1)), Err("a TOML document is a table: pass a JSON object"));
+}
+
+struct Leaf { key: Str, kind: Int, s: Str, i: Int, f: Float, b: Bool }
+
+fn idx(at: Int, m: Int) -> Int { let r = at % m; if r < 0 { r + m } else { r } }
+
+fn scalar(l: Leaf) -> Json {
+  match idx(l.kind, 4) {
+    0 => Json::Str(l.s),
+    1 => Json::Num(l.i),
+    2 => Json::Float(if l.f.is_nan() { 0.25 } else { l.f }),
+    _ => Json::Bool(l.b),
+  }
+}
+
+#[test]
+fn format_then_parse(leaves: List<Leaf>) {
+  let mut doc = Json::obj();
+  for l in leaves {
+    let v = match idx(l.kind, 8) {
+      4 => Json::Arr([scalar(Leaf { kind: 0, ..l }), scalar(Leaf { kind: 1, ..l })]),
+      5 => Json::obj().with(l.s, scalar(Leaf { kind: 2, ..l })).with("in", Json::obj().with(l.key, Json::Bool(l.b))),
+      6 => Json::Arr([Json::obj().with(l.s, Json::Num(l.i)), Json::obj()]),
+      7 => Json::Arr([Json::obj().with("x", Json::Arr([Json::obj().with(l.key, Json::Str(l.s))]))]),
+      _ => scalar(l),
+    };
+    doc = doc.with(l.key, v);
+  }
+  let text = config::format(doc).unwrap();
+  assert_eq(config::parse(text), Ok(doc));
+}
+
+#[test]
+fn errors_land_on_their_line(n: Int, m: Int, bad: Int) {
+  let before = idx(n, 30);
+  let mut text = "";
+  for k in 0..before { text = text + "k" + k.to_str() + " = " + k.to_str() + "\n"; }
+  let line = ["x = 01", "k0 = 1", "= 1", "x = [1 2]", "x = \"open"][idx(bad, 5)];
+  text = text + line + "\n";
+  for k in 0..idx(m, 5) { text = text + "z" + k.to_str() + " = 1\n"; }
+  let Err(e) = config::parse(text) else { assert(before == 0 && idx(bad, 5) == 1, "parsed: " + text); return; };
+  assert_eq(e.line, before + 1);
+}
