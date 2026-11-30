@@ -1,0 +1,94 @@
+# router
+
+Request routing for `kio run --listen` handlers: method and path patterns (`/jobs/:id`, `/files/*path`), 404/405/400 answered for you, query parsing, JSON bodies and responses, and middleware as plain functions. Pure over its own `Request`/`Response`; two adapters touch the host.
+
+```rust
+mod router;
+
+enum Act { List, Show }
+
+fn handle(r: router::Request, jobs: Kv) -> Result<router::Response, router::Response> {
+    let routes = [router::get("/jobs", Act::List), router::get("/jobs/:id", Act::Show)];
+    let m = router::route(routes, r)?;               // Err: 404, 405 with `allow`, or 400
+    match m.action {
+        Act::List => list(r, jobs),
+        Act::Show => show(jobs, router::param_int(m, "id")?),
+    }
+}
+
+fn main(req: Incoming, res: Outgoing, jobs: Kv) -> Result<(), WebErr> {
+    let r = router::request(req);
+    router::send(res, handle(r, jobs).unwrap_or_else(|e| e))
+}
+```
+
+Every error the library gives is a `Response`, so handlers returning `Result<Response, Response>` use `?` throughout and `main` sends either side.
+
+## Use
+
+`kio.deps` beside your app (path relative to it), then `kio deps pin app.kio`:
+
+```
+router  path/to/libs/router/router.kio
+```
+
+[examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 22 requests with curl; `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 27 tests (2 properties).
+
+## Authority
+
+Only the two adapters take a capability; everything else is pure. From the example's `kio check`:
+
+```
+router::request : req body header_names header_values method target
+router::send    : res send
+```
+
+A handler's line is its own: `show : jobs get`, `list : jobs scan`. Routes, middleware and dispatch add nothing to any line.
+
+## API
+
+| Function | Does |
+|---|---|
+| `request(req)`, `send(res, r)` | host `Incoming` to `Request`; `Response` to `Outgoing` |
+| `parse(method, target, names, values, body)` | a `Request` from raw parts (tests; header names lowercased, target split at the first `?`) |
+| `get`, `post`, `put`, `patch`, `delete`, `any` `(pattern, action)` | a `Route<A>`; `any` matches every method |
+| `match_path(pattern, path)` | raw (encoded) params or `None` |
+| `dispatch(routes, r) -> Outcome<A>` | `Found(Matched)`, `NotFound`, `NotAllowed(methods)` or `BadPath(param)` |
+| `found(outcome)`, `route(routes, r)` | `Ok(Matched)` or the error `Response` (404; 405 + `allow`; 400) |
+| `param(m, name)`, `param_int(m, name)` | a path parameter, decoded (`""` if absent); as `Int` or a 400 |
+| `problems(routes)` | table mistakes as messages: no leading `/`, empty or repeated name, `*` not last, a shadowed route. Assert `[]` in a test |
+| `query(r)` | `Map<Str, List<Str>>`, form-decoded, repeats kept in order; 400 on bad encoding |
+| `first(q, name)`, `query_int(q, name, default, lo, hi)` | first value; an `Int` in `lo..=hi` or a 400 |
+| `header(r, name)` | first value, any case |
+| `json_body(r)`, `str_field(j, k)`, `int_field(j, k)` | body as `Json`, fields, or a 400 saying why |
+| `json`, `text`, `respond`, `error(status, msg)`, `no_content()`, `with_header` | responses; `error` is `{"error": msg}` |
+| `stack()`, `before(s, f)`, `after(s, f)`, `run_before(s, r)`, `run_after(s, r, res)` | middleware |
+| `max_body(n)`, `require_json`, `trim_slash`, `preflight(origin, methods)` | `before` middleware: 413, 415, `/a/` as `/a`, CORS preflight 204 |
+| `nosniff`, `cors(origin)` | `after` middleware |
+
+**Matching.** First route in list order wins. Segments compare exactly (case-sensitive; `/jobs/` is not `/jobs`, unless `trim_slash` runs). `:name` matches one non-empty segment; a last `*name` matches the rest, possibly empty, slashes included. HEAD matches GET routes. Params are `url_decode`d (`+` stays `+`); a `%2F` in `:id` decodes to `/`, and a `*path` may hold `..`: check before using it as a file name.
+
+**Middleware.** `before`: `fn(Request) -> Result<Request, Response>`, in order, `Err` answers early. `after`: `fn(Request, Response) -> Response`, in order, on every response (an early one included). Function values cannot hold capabilities (rule 1), so there is no "around" middleware and an auth check that needs a `Secret` or `Kv` is a named function the app calls itself:
+
+```rust
+let mw = router::after(router::before(router::stack(), router::max_body(65536)), router::nosniff);
+let out = match router::run_before(mw, r) { Ok(r2) => handle(r2, jobs), Err(early) => early };
+router::send(res, router::run_after(mw, r, out))
+```
+
+**Cost.** One non-matching route costs about 3,600 fuel; a 30-route table missed entirely about 120,000 (1.2% of a request's 10,000,000).
+
+## Compared with kio-web
+
+kio-web's [web.kio](https://github.com/danglangs/kio-web/blob/main/web.kio) routes by hand-written `route`/`dispatch`/`query`/`decode`, with JSON errors in `api.kio`. Code lines (no blanks or comments):
+
+| Part | kio-web | router | Difference |
+|---|---|---|---|
+| Request adapter | 11 | 19 | `send` included; target split at the first `?` (kio-web drops text after a second `?`) |
+| Matching + table | 60 | 100 | 405 with `allow` (kio-web: 404), decoded params (kio-web: raw), empty `:id` refused, `problems()` (30 lines), no `protected` |
+| Query | 47 | 30 | built-in `form_decode` replaces a hand decoder; repeats kept (kio-web: last wins) |
+| JSON in/out | 60 (api.kio, with paging) | 30 | no paging helper; `query_int` covers bounds |
+| Middleware | 0 | 56 | new |
+| **Total** | **178** | **235** | |
+
+The library is longer; apps get shorter. kio-web's sqlnotes routes five paths in 18 lines (table and dispatch), plus a 4-line `match` per handler to turn `api::int_param` or `api::str_fields` into an early return (5 of them, 20 lines). The example here routes six in 16 lines, and each of those early returns is a `?`. The primer's hand-routed `--listen` program (`docs/primer.md`, HTTP handler: its own `query`, `error` and a `match` on method and split path) is 35 lines; the same behaviour with router is 23, and adds a 405, decoded query values and a 400 for a non-UTF-8 body.

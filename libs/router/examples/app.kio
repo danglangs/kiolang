@@ -1,0 +1,95 @@
+// A jobs API over a granted Kv, routed with libs/router.
+// `kio run app.kio --kv jobs=:memory: --listen 127.0.0.1:8080`
+mod router;
+
+enum Act { List, Create, Show, Cancel, Delete, Echo }
+
+fn routes() -> List<router::Route<Act>> {
+    [router::get("/jobs", Act::List), router::post("/jobs", Act::Create), router::get("/jobs/:id", Act::Show),
+     router::post("/jobs/:id/cancel", Act::Cancel), router::delete("/jobs/:id", Act::Delete),
+     router::get("/echo/*rest", Act::Echo)]
+}
+
+fn middleware() -> router::Stack {
+    let s = router::before(router::before(router::stack(), router::trim_slash), router::max_body(65536));
+    router::after(router::before(s, router::require_json), router::nosniff)
+}
+
+fn main(req: Incoming, res: Outgoing, jobs: Kv) -> Result<(), WebErr> {
+    let r = router::request(req);
+    let mw = middleware();
+    let out = match router::run_before(mw, r) {
+        Ok(r2) => handle(r2, jobs).unwrap_or_else(|e| e),
+        Err(early) => early,
+    };
+    router::send(res, router::run_after(mw, r, out))
+}
+
+// Every error is already a Response, so handlers use `?` and the caller sends either side.
+fn handle(r: router::Request, jobs: Kv) -> Result<router::Response, router::Response> {
+    let m = router::route(routes(), r)?;
+    match m.action {
+        Act::List => list(r, jobs),
+        Act::Create => create(r, jobs),
+        Act::Show => show(jobs, router::param_int(m, "id")?),
+        Act::Cancel => cancel(jobs, router::param_int(m, "id")?),
+        Act::Delete => delete(jobs, router::param_int(m, "id")?),
+        Act::Echo => Ok(router::json(200, Json::obj().with("rest", Json::Str(router::param(m, "rest"))))),
+    }
+}
+
+fn key(id: Int) -> Str { "job:" + id.to_str().pad_start(12, "0") }
+
+fn store_err(e: KvErr) -> router::Response { router::error(503, "store: " + e.to_str()) }
+
+fn load(jobs: Kv, id: Int) -> Result<Json, router::Response> {
+    let Some(b) = jobs.get(key(id)).map_err(store_err)? else { return Err(router::error(404, "no job " + id.to_str())); };
+    b.to_str().parse_json().map_err(|e| router::error(500, "corrupt job: " + e))
+}
+
+// GET /jobs?state=queued&limit=10
+fn list(r: router::Request, jobs: Kv) -> Result<router::Response, router::Response> {
+    let q = router::query(r)?;
+    let limit = router::query_int(q, "limit", 50, 1, 500)?;
+    let state = router::first(q, "state");
+    let mut out: List<Json> = [];
+    for e in jobs.scan("job:", None, 1000).map_err(store_err)? {
+        let Ok(j) = e.value.to_str().parse_json() else { continue; };
+        if state.is_some() && j.get_str("state") != state { continue; }
+        if out.len() < limit { out.push(j); }
+    }
+    Ok(router::json(200, Json::Arr(out)))
+}
+
+// POST /jobs {"name": ".."}
+fn create(r: router::Request, jobs: Kv) -> Result<router::Response, router::Response> {
+    let name = router::str_field(router::json_body(r)?, "name")?;
+    let id = jobs.add("seq", 1).map_err(store_err)?;
+    let j = Json::obj().with("id", Json::Num(id)).with("name", Json::Str(name)).with("state", Json::Str("queued"));
+    jobs.set(key(id), j.to_json().to_bytes()).map_err(store_err)?;
+    Ok(router::with_header(router::json(201, j), "location", "/jobs/" + id.to_str()))
+}
+
+fn show(jobs: Kv, id: Int) -> Result<router::Response, router::Response> {
+    Ok(router::json(200, load(jobs, id)?))
+}
+
+// POST /jobs/:id/cancel: a queued job becomes cancelled; anything else is a 409.
+fn cancel(jobs: Kv, id: Int) -> Result<router::Response, router::Response> {
+    let j = load(jobs, id)?;
+    if j.get_str("state") != Some("queued") { return Err(router::error(409, "job " + id.to_str() + " is not queued")); }
+    let done = j.with("state", Json::Str("cancelled"));
+    jobs.set(key(id), done.to_json().to_bytes()).map_err(store_err)?;
+    Ok(router::json(200, done))
+}
+
+fn delete(jobs: Kv, id: Int) -> Result<router::Response, router::Response> {
+    load(jobs, id)?;
+    jobs.delete(key(id)).map_err(store_err)?;
+    Ok(router::no_content())
+}
+
+#[test]
+fn routes_have_no_problems() {
+    assert_eq(router::problems(routes()), []);
+}

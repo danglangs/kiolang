@@ -1,0 +1,320 @@
+// Tests for router.kio: `kio test tests.kio`.
+mod router;
+
+enum Act { List, Show, Make, Cancel, Files, Ping }
+
+fn table() -> List<router::Route<Act>> {
+    [router::get("/jobs", Act::List), router::post("/jobs", Act::Make), router::get("/jobs/:id", Act::Show),
+     router::post("/jobs/:id/cancel", Act::Cancel), router::get("/files/*path", Act::Files),
+     router::any("/ping", Act::Ping)]
+}
+
+fn req(method: Str, target: Str) -> router::Request {
+    router::parse(method, target, [], [], "".to_bytes())
+}
+
+fn req_body(method: Str, target: Str, ctype: Str, body: Str) -> router::Request {
+    router::parse(method, target, ["Content-Type"], [ctype], body.to_bytes())
+}
+
+fn action(method: Str, target: Str) -> Option<Act> {
+    match router::dispatch(table(), req(method, target)) {
+        router::Outcome::Found(m) => Some(m.action),
+        _ => None,
+    }
+}
+
+fn status(r: Result<router::Matched<Act>, router::Response>) -> Int {
+    match r {
+        Ok(_) => 200,
+        Err(res) => res.status,
+    }
+}
+
+fn body_str(res: router::Response) -> Str { res.body.try_to_str().unwrap_or("<binary>") }
+
+fn res_header(res: router::Response, name: Str) -> Option<Str> {
+    for h in res.headers {
+        if h.name == name { return Some(h.value); }
+    }
+    None
+}
+
+// ---- parse
+
+#[test]
+fn parse_splits_target_at_first_question_mark() {
+    let r = router::parse("GET", "/a/b?x=1?y=2", ["X-Token", "accept"], ["t", "*/*"], "".to_bytes());
+    assert_eq(r.path, "/a/b");
+    assert_eq(r.query, "x=1?y=2");
+    assert_eq(router::header(r, "x-token"), Some("t"));
+    assert_eq(router::header(r, "ACCEPT"), Some("*/*"));
+    assert_eq(router::header(r, "missing"), None);
+    assert_eq(req("GET", "/").query, "");
+}
+
+// ---- match_path
+
+#[test]
+fn literal_and_param_segments() {
+    assert_eq(router::match_path("/jobs", "/jobs"), Some(Map::new()));
+    let mut m: Map<Str, Str> = Map::new();
+    m.insert("id", "42");
+    assert_eq(router::match_path("/jobs/:id", "/jobs/42"), Some(m));
+    assert_eq(router::match_path("/jobs/:id", "/jobs"), None);
+    assert_eq(router::match_path("/jobs/:id", "/jobs/"), None);            // a param is never empty
+    assert_eq(router::match_path("/jobs/:id", "/jobs/4/x"), None);
+    assert_eq(router::match_path("/jobs", "/jobs/"), None);                // trailing slash differs
+    assert_eq(router::match_path("/jobs", "/Jobs"), None);                 // case-sensitive
+    assert_eq(router::match_path("/", "/"), Some(Map::new()));
+}
+
+#[test]
+fn several_params() {
+    let p = router::match_path("/u/:user/repos/:repo", "/u/ann/repos/kio").unwrap();
+    assert_eq(p.get("user"), Some("ann"));
+    assert_eq(p.get("repo"), Some("kio"));
+    assert_eq(p.keys(), ["repo", "user"]);
+}
+
+#[test]
+fn wildcard_tail() {
+    assert_eq(router::match_path("/files/*path", "/files/a/b.css").unwrap().get("path"), Some("a/b.css"));
+    assert_eq(router::match_path("/files/*path", "/files/").unwrap().get("path"), Some(""));
+    assert_eq(router::match_path("/files/*path", "/files").unwrap().get("path"), Some(""));
+    assert_eq(router::match_path("/files/*path", "/filesx"), None);
+    assert_eq(router::match_path("/files/*path", "/"), None);
+    assert_eq(router::match_path("/*all", "/anything/at/all").unwrap().get("all"), Some("anything/at/all"));
+    assert_eq(router::match_path("/f/*p", "/f//x//").unwrap().get("p"), Some("/x//"));
+}
+
+// ---- dispatch
+
+#[test]
+fn dispatch_picks_by_method_and_path() {
+    assert_eq(action("GET", "/jobs"), Some(Act::List));
+    assert_eq(action("POST", "/jobs"), Some(Act::Make));
+    assert_eq(action("GET", "/jobs/7"), Some(Act::Show));
+    assert_eq(action("POST", "/jobs/7/cancel"), Some(Act::Cancel));
+    assert_eq(action("GET", "/files/x/y"), Some(Act::Files));
+    assert_eq(action("DELETE", "/ping"), Some(Act::Ping));
+    assert_eq(action("GET", "/nope"), None);
+}
+
+#[test]
+fn head_matches_get() {
+    assert_eq(action("HEAD", "/jobs/7"), Some(Act::Show));
+}
+
+#[test]
+fn first_route_wins() {
+    let routes = [router::get("/jobs/new", Act::Make), router::get("/jobs/:id", Act::Show)];
+    let m = router::route(routes, req("GET", "/jobs/new")).unwrap();
+    assert_eq(m.action, Act::Make);
+}
+
+#[test]
+fn not_found_is_404_json() {
+    let Err(res) = router::route(table(), req("GET", "/nope")) else { return assert(false, "matched"); };
+    assert_eq(res.status, 404);
+    assert_eq(body_str(res), "{\"error\":\"not found\"}");
+    assert_eq(res_header(res, "content-type"), Some("application/json"));
+}
+
+#[test]
+fn wrong_method_is_405_with_allow() {
+    let Err(res) = router::route(table(), req("DELETE", "/jobs")) else { return assert(false, "matched"); };
+    assert_eq(res.status, 405);
+    assert_eq(res_header(res, "allow"), Some("GET, HEAD, POST"));
+    match router::dispatch(table(), req("PUT", "/jobs/1/cancel")) {
+        router::Outcome::NotAllowed(m) => assert_eq(m, ["POST"]),
+        _ => assert(false, "expected NotAllowed"),
+    }
+}
+
+#[test]
+fn params_are_percent_decoded() {
+    let m = router::route(table(), req("GET", "/jobs/a%20b%2Fc+d")).unwrap();
+    assert_eq(router::param(m, "id"), "a b/c+d");                          // `+` is not a space in a path
+    let f = router::route(table(), req("GET", "/files/dir%20one/%E6%97%A5.txt")).unwrap();
+    assert_eq(router::param(f, "path"), "dir one/日.txt");
+    assert_eq(router::param(f, "nope"), "");
+}
+
+#[test]
+fn bad_percent_encoding_is_400() {
+    assert_eq(status(router::route(table(), req("GET", "/jobs/%zz"))), 400);
+    assert_eq(status(router::route(table(), req("GET", "/jobs/%ff"))), 400);   // not UTF-8
+    let Err(res) = router::route(table(), req("GET", "/jobs/%")) else { return assert(false, "matched"); };
+    assert_eq(body_str(res), "{\"error\":\"path parameter `id` is not valid percent-encoding\"}");
+}
+
+#[test]
+fn param_int() {
+    let m = router::route(table(), req("GET", "/jobs/12")).unwrap();
+    assert_eq(router::param_int(m, "id"), Ok(12));
+    let bad = router::route(table(), req("GET", "/jobs/x")).unwrap();
+    let Err(res) = router::param_int(bad, "id") else { return assert(false, "parsed"); };
+    assert_eq(res.status, 400);
+    assert_eq(body_str(res), "{\"error\":\"path parameter `id` must be an integer\"}");
+}
+
+// ---- problems
+
+#[test]
+fn table_has_no_problems() {
+    assert_eq(router::problems(table()), []);
+}
+
+#[test]
+fn problems_are_named() {
+    let bad = [router::get("jobs", Act::List), router::get("/a/:", Act::List), router::get("/a/:x/:x", Act::List),
+               router::get("/f/*p/x", Act::List), router::get("/j/:id", Act::Show), router::get("/j/:key", Act::Show)];
+    assert_eq(router::problems(bad), [
+        "GET jobs: a pattern starts with `/`",
+        "GET /a/:: a parameter needs a name",
+        "GET /a/:x/:x: parameter `x` twice",
+        "GET /f/*p/x: `*p` must be the last segment",
+        "GET /j/:key: shadowed by an earlier route",
+    ]);
+}
+
+// ---- query
+
+#[test]
+fn query_decodes_and_keeps_repeats() {
+    let q = router::query(req("GET", "/jobs?state=queued&tag=a&tag=b+c&flag&eq=x%3Dy=z&&e=")).unwrap();
+    assert_eq(router::first(q, "state"), Some("queued"));
+    assert_eq(q.get("tag"), Some(["a", "b c"]));
+    assert_eq(router::first(q, "flag"), Some(""));
+    assert_eq(router::first(q, "eq"), Some("x=y=z"));
+    assert_eq(router::first(q, "e"), Some(""));
+    assert_eq(router::first(q, "missing"), None);
+    assert_eq(router::query(req("GET", "/jobs")).unwrap(), Map::new());
+}
+
+#[test]
+fn query_bad_encoding_is_400() {
+    let Err(res) = router::query(req("GET", "/x?a=%ff")) else { return assert(false, "decoded"); };
+    assert_eq(res.status, 400);
+    assert_eq(body_str(res), "{\"error\":\"query parameter `a` is not valid percent-encoding\"}");
+}
+
+#[test]
+fn query_int_bounds() {
+    let q = router::query(req("GET", "/x?limit=20&big=900&word=ten")).unwrap();
+    assert_eq(router::query_int(q, "limit", 50, 1, 500), Ok(20));
+    assert_eq(router::query_int(q, "absent", 50, 1, 500), Ok(50));
+    assert_eq(router::query_int(q, "big", 50, 1, 500).is_err(), true);
+    let Err(res) = router::query_int(q, "word", 50, 1, 500) else { return assert(false, "parsed"); };
+    assert_eq(body_str(res), "{\"error\":\"query parameter `limit` must be an integer from 1 to 500\"}".replace("limit", "word"));
+}
+
+// A value encoded with url_encode always decodes back through query().
+#[test]
+fn query_round_trip(name: Str, value: Str) {
+    assume(name != "");
+    let q = router::query(req("GET", "/x?" + name.url_encode() + "=" + value.url_encode())).unwrap();
+    assert_eq(router::first(q, name), Some(value));
+}
+
+// A segment encoded with url_encode always comes back as the `:id` parameter.
+#[test]
+fn param_round_trip(seg: Str) {
+    assume(seg != "");
+    let m = router::route(table(), req("GET", "/jobs/" + seg.url_encode())).unwrap();
+    assert_eq(router::param(m, "id"), seg);
+}
+
+// ---- bodies and responses
+
+#[test]
+fn json_body_and_fields() {
+    let j = router::json_body(req_body("POST", "/jobs", "application/json", "{\"name\":\"a\",\"n\":3}")).unwrap();
+    assert_eq(router::str_field(j, "name"), Ok("a"));
+    assert_eq(router::int_field(j, "n"), Ok(3));
+    assert_eq(router::str_field(j, "n").is_err(), true);
+    let Err(res) = router::json_body(req_body("POST", "/jobs", "application/json", "{")) else { return assert(false, "parsed"); };
+    assert_eq(res.status, 400);
+    assert(body_str(res).starts_with("{\"error\":\"body is not JSON: "), body_str(res));
+    let mut bin = "".to_bytes();
+    bin.push(255);
+    let r = router::parse("POST", "/jobs", [], [], bin);
+    assert_eq(router::json_body(r).err().map(|e| e.status), Some(400));
+}
+
+#[test]
+fn response_builders() {
+    let r = router::json(201, Json::obj().with("id", Json::Num(1)));
+    assert_eq(r.status, 201);
+    assert_eq(body_str(r), "{\"id\":1}");
+    let t = router::with_header(router::with_header(router::text(200, "hi"), "X-A", "1"), "x-a", "2");
+    assert_eq(t.headers.len(), 2);
+    assert_eq(res_header(t, "x-a"), Some("2"));
+    assert_eq(router::no_content().status, 204);
+    assert_eq(router::no_content().body.len(), 0);
+}
+
+// ---- middleware
+
+fn tag(r: router::Request) -> Result<router::Request, router::Response> {
+    Ok(router::Request { path: r.path + "+tag", ..r })
+}
+
+#[test]
+fn before_runs_in_order_and_stops_early() {
+    let s = router::before(router::before(router::stack(), tag), router::max_body(3));
+    assert_eq(router::run_before(s, req("GET", "/a")).unwrap().path, "/a+tag");
+    let Err(res) = router::run_before(s, req_body("POST", "/a", "application/json", "{\"a\":1}")) else { return assert(false, "passed"); };
+    assert_eq(res.status, 413);
+    assert_eq(body_str(res), "{\"error\":\"body over 3 bytes\"}");
+}
+
+#[test]
+fn after_runs_on_every_response() {
+    let s = router::after(router::after(router::stack(), router::nosniff), router::cors("https://app.example"));
+    let plain = router::run_after(s, req("GET", "/"), router::text(200, "x"));
+    assert_eq(res_header(plain, "x-content-type-options"), Some("nosniff"));
+    assert_eq(res_header(plain, "access-control-allow-origin"), None);
+    let from = router::parse("GET", "/", ["origin"], ["https://app.example"], "".to_bytes());
+    let res = router::run_after(s, from, router::error(404, "not found"));
+    assert_eq(res.status, 404);
+    assert_eq(res_header(res, "access-control-allow-origin"), Some("https://app.example"));
+    let other = router::parse("GET", "/", ["origin"], ["https://evil.example"], "".to_bytes());
+    assert_eq(res_header(router::run_after(s, other, router::text(200, "x")), "access-control-allow-origin"), None);
+}
+
+#[test]
+fn require_json_checks_writes_with_bodies() {
+    assert_eq(router::require_json(req_body("POST", "/j", "application/json; charset=utf-8", "{}")).is_ok(), true);
+    assert_eq(router::require_json(req_body("PUT", "/j", "Application/JSON", "{}")).is_ok(), true);
+    assert_eq(router::require_json(req_body("GET", "/j", "text/plain", "x")).is_ok(), true);
+    assert_eq(router::require_json(req("POST", "/j/1/cancel")).is_ok(), true);   // no body
+    assert_eq(router::require_json(req_body("POST", "/j", "text/plain", "{}")).err().map(|e| e.status), Some(415));
+}
+
+#[test]
+fn trim_slash() {
+    assert_eq(router::trim_slash(req("GET", "/jobs/")).unwrap().path, "/jobs");
+    assert_eq(router::trim_slash(req("GET", "/")).unwrap().path, "/");
+}
+
+#[test]
+fn preflight_answers_options() {
+    let pre = router::preflight("https://app.example", ["GET", "POST"]);
+    let ask = router::parse("OPTIONS", "/jobs", ["origin", "access-control-request-method"], ["https://app.example", "POST"], "".to_bytes());
+    let Err(res) = pre(ask) else { return assert(false, "passed"); };
+    assert_eq(res.status, 204);
+    assert_eq(res_header(res, "access-control-allow-methods"), Some("GET, POST"));
+    assert_eq(res_header(res, "access-control-allow-origin"), Some("https://app.example"));
+    assert_eq(pre(req("OPTIONS", "/jobs")).is_ok(), true);                   // not a preflight
+}
+
+// Fuel for one dispatch over a 30-route table, the last route matching (see README, Cost).
+#[test]
+fn dispatch_cost_30_routes() {
+    let mut routes: List<router::Route<Int>> = [];
+    for i in 0..30 { routes.push(router::get("/r" + i.to_str() + "/:id/x", i)); }
+    let m = router::route(routes, req("GET", "/r29/7/x")).unwrap();
+    assert_eq(m.action, 29);
+}

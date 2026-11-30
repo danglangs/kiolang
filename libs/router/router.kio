@@ -1,0 +1,342 @@
+// router: request routing for `kio run --listen` handlers.
+// Everything here is pure over Request and Response except `request` and `send`, the two
+// adapters to the host's Incoming and Outgoing.
+
+pub struct Header { name: Str, value: Str }
+pub struct Request { method: Str, path: Str, query: Str, headers: List<Header>, body: Bytes }
+pub struct Response { status: Int, headers: List<Header>, body: Bytes }
+
+// ---- Host adapters
+
+// The request the host handed over.
+pub fn request(req: Incoming) -> Request {
+    parse(req.method(), req.target(), req.header_names(), req.header_values(), req.body())
+}
+
+// A Request from raw parts. The target splits at its first `?` into path and raw query;
+// header names are lowercased.
+pub fn parse(method: Str, target: Str, names: List<Str>, values: List<Str>, body: Bytes) -> Request {
+    let mut hs: List<Header> = [];
+    for i in 0..names.len().min(values.len()) {
+        hs.push(Header { name: names[i].to_lowercase(), value: values[i] });
+    }
+    let mut path = target;
+    let mut query = "";
+    if let Some(i) = target.find("?") {
+        path = target.slice(0, i);
+        query = target.slice(i + 1, target.len());
+    }
+    Request { method: method, path: path, query: query, headers: hs, body: body }
+}
+
+// Send `r` through the host.
+pub fn send(res: Outgoing, r: Response) -> Result<(), WebErr> {
+    res.send(r.status, r.headers.map(|h| h.name), r.headers.map(|h| h.value), r.body)
+}
+
+// ---- Routes
+
+// A route selects `action`, a value the app defines (usually an enum). Handlers that use a
+// capability cannot be function values (kio's rule 1), so the app matches on the action.
+// `method` "*" matches any method.
+pub struct Route<A> { method: Str, pattern: Str, action: A }
+
+// The route a request selected and its path parameters, percent-decoded, keyed by name
+// without the `:` or `*`.
+pub struct Matched<A> { action: A, params: Map<Str, Str> }
+
+// What `dispatch` found: a route; no pattern matched the path; patterns matched but none for
+// this method (the methods that would, for `allow`); or a parameter that is not valid
+// percent-encoding (its name).
+pub enum Outcome<A> { Found(Matched<A>), NotFound, NotAllowed(List<Str>), BadPath(Str) }
+
+pub fn get<A>(pattern: Str, action: A) -> Route<A> { Route { method: "GET", pattern: pattern, action: action } }
+pub fn post<A>(pattern: Str, action: A) -> Route<A> { Route { method: "POST", pattern: pattern, action: action } }
+pub fn put<A>(pattern: Str, action: A) -> Route<A> { Route { method: "PUT", pattern: pattern, action: action } }
+pub fn patch<A>(pattern: Str, action: A) -> Route<A> { Route { method: "PATCH", pattern: pattern, action: action } }
+pub fn delete<A>(pattern: Str, action: A) -> Route<A> { Route { method: "DELETE", pattern: pattern, action: action } }
+pub fn any<A>(pattern: Str, action: A) -> Route<A> { Route { method: "*", pattern: pattern, action: action } }
+
+// Match `path` against `pattern`, giving the raw (still encoded) parameters. Segments split
+// at `/` and compare exactly; `:name` matches one non-empty segment; a last segment `*name`
+// matches the rest, possibly empty, slashes included ("/static/*p" matches "/static",
+// "/static/" and "/static/a/b", with p "", "" and "a/b"). A trailing slash is a different path.
+pub fn match_path(pattern: Str, path: Str) -> Option<Map<Str, Str>> {
+    let want = pattern.split("/");
+    let got = path.split("/");
+    let last = want.len() - 1;
+    let tail = want[last].starts_with("*");
+    let fixed = if tail { last } else { want.len() };
+    if tail {
+        if got.len() < fixed { return None; }
+    } else if got.len() != fixed {
+        return None;
+    }
+    let mut params: Map<Str, Str> = Map::new();
+    for i in 0..fixed {
+        let w = want[i];
+        if w.starts_with(":") {
+            if got[i] == "" { return None; }
+            params.insert(w.slice(1, w.len()), got[i]);
+        } else if w != got[i] {
+            return None;
+        }
+    }
+    if tail {
+        params.insert(want[last].slice(1, want[last].len()), got.slice(fixed, got.len()).join("/"));
+    }
+    Some(params)
+}
+
+fn method_matches(route: Str, req: Str) -> Bool {
+    route == "*" || route == req || (req == "HEAD" && route == "GET")
+}
+
+// The first route, in list order, whose pattern and method match. A HEAD request matches GET
+// routes (the host sends no body for HEAD).
+pub fn dispatch<A>(routes: List<Route<A>>, r: Request) -> Outcome<A> {
+    let mut allow: List<Str> = [];
+    for rt in routes {
+        let Some(raw) = match_path(rt.pattern, r.path) else { continue; };
+        if method_matches(rt.method, r.method) {
+            let mut params: Map<Str, Str> = Map::new();
+            for k in raw.keys() {
+                let Some(v) = raw.get(k).unwrap_or("").url_decode() else { return Outcome::BadPath(k); };
+                params.insert(k, v);
+            }
+            return Outcome::Found(Matched { action: rt.action, params: params });
+        }
+        if !allow.contains(rt.method) { allow.push(rt.method); }
+        if rt.method == "GET" && !allow.contains("HEAD") { allow.push("HEAD"); }
+    }
+    if allow.len() == 0 { Outcome::NotFound } else { Outcome::NotAllowed(allow) }
+}
+
+// An Outcome as the match, or the error response: 404, 405 with `allow`, or 400.
+pub fn found<A>(o: Outcome<A>) -> Result<Matched<A>, Response> {
+    match o {
+        Outcome::Found(m) => Ok(m),
+        Outcome::NotFound => Err(error(404, "not found")),
+        Outcome::NotAllowed(allow) => Err(with_header(error(405, "method not allowed"), "allow", allow.join(", "))),
+        Outcome::BadPath(name) => Err(error(400, "path parameter `" + name + "` is not valid percent-encoding")),
+    }
+}
+
+// `found(dispatch(routes, r))`.
+pub fn route<A>(routes: List<Route<A>>, r: Request) -> Result<Matched<A>, Response> {
+    found(dispatch(routes, r))
+}
+
+// The path parameter `name`, or "" when the route has none by that name.
+pub fn param<A>(m: Matched<A>, name: Str) -> Str {
+    m.params.get(name).unwrap_or("")
+}
+
+// The path parameter `name` as an Int, or a 400 naming it.
+pub fn param_int<A>(m: Matched<A>, name: Str) -> Result<Int, Response> {
+    param(m, name).parse_int().ok_or(error(400, "path parameter `" + name + "` must be an integer"))
+}
+
+// Mistakes in a route table, one message each: a pattern not starting with `/`, an empty or
+// repeated parameter name, a `*` segment that is not last, and a route an earlier one shadows
+// (same method, same pattern up to parameter names). Assert it is empty in a test.
+pub fn problems<A>(routes: List<Route<A>>) -> List<Str> {
+    let mut out: List<Str> = [];
+    let mut seen: List<Str> = [];
+    for rt in routes {
+        let at = rt.method + " " + rt.pattern;
+        if !rt.pattern.starts_with("/") { out.push(at + ": a pattern starts with `/`"); }
+        let segs = rt.pattern.split("/");
+        let mut names: List<Str> = [];
+        let mut shape: List<Str> = [];
+        for i in 0..segs.len() {
+            let s = segs[i];
+            if s.starts_with(":") || s.starts_with("*") {
+                let name = s.slice(1, s.len());
+                if name == "" { out.push(at + ": a parameter needs a name"); }
+                if names.contains(name) { out.push(at + ": parameter `" + name + "` twice"); }
+                names.push(name);
+                if s.starts_with("*") && i != segs.len() - 1 { out.push(at + ": `" + s + "` must be the last segment"); }
+                shape.push(s.slice(0, 1));
+            } else {
+                shape.push(s);
+            }
+        }
+        let key = rt.method + " " + shape.join("/");
+        if seen.contains(key) { out.push(at + ": shadowed by an earlier route"); }
+        seen.push(key);
+    }
+    out
+}
+
+// ---- Query strings
+
+// The query parameters, form-decoded (`+` is a space), each name with its values in order:
+// `a=1&a=2&b` is a: ["1", "2"], b: [""]. A pair splits at its first `=`. A 400 when a name or
+// value is not valid percent-encoding or not UTF-8.
+pub fn query(r: Request) -> Result<Map<Str, List<Str>>, Response> {
+    let mut m: Map<Str, List<Str>> = Map::new();
+    for pair in r.query.split("&") {
+        if pair == "" { continue; }
+        let mut k = pair;
+        let mut v = "";
+        if let Some(i) = pair.find("=") {
+            k = pair.slice(0, i);
+            v = pair.slice(i + 1, pair.len());
+        }
+        let bad = error(400, "query parameter `" + k + "` is not valid percent-encoding");
+        let Some(name) = k.form_decode() else { return Err(bad); };
+        let Some(value) = v.form_decode() else { return Err(bad); };
+        let mut vs = m.get(name).unwrap_or([]);
+        vs.push(value);
+        m.insert(name, vs);
+    }
+    Ok(m)
+}
+
+// The first value of `name`, if present.
+pub fn first(q: Map<Str, List<Str>>, name: Str) -> Option<Str> {
+    let vs = q.get(name)?;
+    if vs.len() == 0 { None } else { Some(vs[0]) }
+}
+
+// The first value of `name` as an Int in lo..=hi, `default` when absent, else a 400.
+pub fn query_int(q: Map<Str, List<Str>>, name: Str, default: Int, lo: Int, hi: Int) -> Result<Int, Response> {
+    let Some(s) = first(q, name) else { return Ok(default); };
+    let msg = "query parameter `" + name + "` must be an integer from " + lo.to_str() + " to " + hi.to_str();
+    let Some(n) = s.parse_int() else { return Err(error(400, msg)); };
+    if n < lo || n > hi { return Err(error(400, msg)); }
+    Ok(n)
+}
+
+// ---- Requests and responses
+
+// The first value of header `name`, any case.
+pub fn header(r: Request, name: Str) -> Option<Str> {
+    let want = name.to_lowercase();
+    for h in r.headers {
+        if h.name == want { return Some(h.value); }
+    }
+    None
+}
+
+// The body as JSON, or a 400 saying why not.
+pub fn json_body(r: Request) -> Result<Json, Response> {
+    let Some(s) = r.body.try_to_str() else { return Err(error(400, "body is not UTF-8")); };
+    s.parse_json().map_err(|e| error(400, "body is not JSON: " + e))
+}
+
+// The string field `k` of an object, or a 400 naming it.
+pub fn str_field(j: Json, k: Str) -> Result<Str, Response> {
+    j.get_str(k).ok_or(error(400, "missing string field `" + k + "`"))
+}
+
+// The integer field `k` of an object, or a 400 naming it.
+pub fn int_field(j: Json, k: Str) -> Result<Int, Response> {
+    j.get_int(k).ok_or(error(400, "missing integer field `" + k + "`"))
+}
+
+pub fn respond(status: Int, ctype: Str, body: Bytes) -> Response {
+    Response { status: status, headers: [Header { name: "content-type", value: ctype }], body: body }
+}
+
+pub fn json(status: Int, j: Json) -> Response { respond(status, "application/json", j.to_json().to_bytes()) }
+pub fn text(status: Int, s: Str) -> Response { respond(status, "text/plain; charset=utf-8", s.to_bytes()) }
+
+// `{"error": msg}` with `status`.
+pub fn error(status: Int, msg: Str) -> Response { json(status, Json::obj().with("error", Json::Str(msg))) }
+
+// 204 with no body.
+pub fn no_content() -> Response { Response { status: 204, headers: [], body: "".to_bytes() } }
+
+// `res` with header `name` set to `value`, replacing any of that name.
+pub fn with_header(res: Response, name: Str, value: Str) -> Response {
+    let n = name.to_lowercase();
+    let mut hs = res.headers.filter(|h| h.name != n);
+    hs.push(Header { name: n, value: value });
+    Response { headers: hs, ..res }
+}
+
+// ---- Middleware
+
+// Middleware is plain function values: `before` ones run in order on the request and may
+// answer early; `after` ones run in order on every response, an early one included. They
+// hold no capability (rule 1): an auth check that needs a Secret or Kv is a named function
+// the app calls before dispatch.
+pub struct Stack {
+    before: List<fn(Request) -> Result<Request, Response>>,
+    after: List<fn(Request, Response) -> Response>,
+}
+
+pub fn stack() -> Stack { Stack { before: [], after: [] } }
+
+pub fn before(s: Stack, f: fn(Request) -> Result<Request, Response>) -> Stack {
+    let mut b = s.before;
+    b.push(f);
+    Stack { before: b, ..s }
+}
+
+pub fn after(s: Stack, f: fn(Request, Response) -> Response) -> Stack {
+    let mut a = s.after;
+    a.push(f);
+    Stack { after: a, ..s }
+}
+
+// Run the `before` functions: the request they leave, or the first early answer.
+pub fn run_before(s: Stack, r: Request) -> Result<Request, Response> {
+    let mut cur = r;
+    for f in s.before { cur = f(cur)?; }
+    Ok(cur)
+}
+
+// Run the `after` functions over `res`; `r` is the request as received.
+pub fn run_after(s: Stack, r: Request, res: Response) -> Response {
+    let mut cur = res;
+    for f in s.after { cur = f(r, cur); }
+    cur
+}
+
+// A 413 for a body over `n` bytes.
+pub fn max_body(n: Int) -> fn(Request) -> Result<Request, Response> {
+    |r: Request| if r.body.len() > n { Err(error(413, "body over " + n.to_str() + " bytes")) } else { Ok(r) }
+}
+
+// A 415 for a POST, PUT or PATCH with a body whose content-type is not application/json.
+pub fn require_json(r: Request) -> Result<Request, Response> {
+    if !["POST", "PUT", "PATCH"].contains(r.method) || r.body.len() == 0 { return Ok(r); }
+    let ct = header(r, "content-type").unwrap_or("").to_lowercase();
+    let base = ct.split(";")[0].trim();
+    if base == "application/json" { Ok(r) } else { Err(error(415, "content-type must be application/json")) }
+}
+
+// "/a/b/" read as "/a/b" (the root "/" unchanged), so routes need no slash variants.
+pub fn trim_slash(r: Request) -> Result<Request, Response> {
+    if r.path.len() > 1 && r.path.ends_with("/") {
+        return Ok(Request { path: r.path.slice(0, r.path.len() - 1), ..r });
+    }
+    Ok(r)
+}
+
+// `x-content-type-options: nosniff` on every response.
+pub fn nosniff(r: Request, res: Response) -> Response {
+    with_header(res, "x-content-type-options", "nosniff")
+}
+
+// CORS for one origin: answers a preflight (OPTIONS with access-control-request-method) with
+// 204 and the allowed methods, before routing.
+pub fn preflight(origin: Str, methods: List<Str>) -> fn(Request) -> Result<Request, Response> {
+    |r: Request| {
+        if r.method != "OPTIONS" || header(r, "access-control-request-method").is_none() { return Ok(r); }
+        let res = with_header(no_content(), "access-control-allow-methods", methods.join(", "));
+        Err(with_header(cors_headers(origin, res), "access-control-allow-headers", "content-type, authorization"))
+    }
+}
+
+// CORS for one origin on every response to a request that sent `origin: <origin>`.
+pub fn cors(origin: Str) -> fn(Request, Response) -> Response {
+    |r: Request, res: Response| if header(r, "origin") == Some(origin) { cors_headers(origin, res) } else { res }
+}
+
+fn cors_headers(origin: Str, res: Response) -> Response {
+    with_header(with_header(res, "access-control-allow-origin", origin), "vary", "origin")
+}
