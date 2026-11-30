@@ -64,6 +64,8 @@ pub struct Program {
     pub(crate) instances: HashMap<Span, (String, Vec<Ty>)>,
     /// The program lowered, which `run` evaluates.
     pub(crate) ir: ir::Module,
+    /// Warnings, in source order: each a `Result` discarded by an expression statement (LIB16).
+    pub(crate) warnings: Vec<Diag>,
 }
 
 /// A `#[test]` function of a checked program.
@@ -97,6 +99,11 @@ impl Program {
     /// validate grants before running.
     pub fn main_params(&self) -> Vec<(String, String)> {
         cap_params(&self.funcs["main"])
+    }
+
+    /// What the checker warns about without refusing the program, in source order.
+    pub fn warnings(&self) -> &[Diag] {
+        &self.warnings
     }
 
     /// The test functions, sorted by key.
@@ -2582,6 +2589,7 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
     let mut item_uses = HashMap::new();
     let mut uses = HashMap::new();
     let mut seeds = HashMap::new();
+    let mut warnings = Vec::new();
     for ((module, f), sig_err) in fns.iter().zip(sig_errs) {
         let mut c = Checker {
             caps,
@@ -2614,6 +2622,7 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
             uses: Vec::new(),
             in_test: false,
             entry: false,
+            warnings: Vec::new(),
         };
         // A use of a refused function is that function's error, already reported.
         diags.extend(sig_err.or_else(|| c.function(f).err().filter(|d| d.msg != REFUSED)));
@@ -2637,6 +2646,7 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
         captures.extend(c.captures);
         item_uses.extend(c.item_uses);
         uses.insert(key(module, &f.name).into_owned(), c.uses);
+        warnings.extend(c.warnings);
     }
     let has_main = fns.iter().any(|(m, f)| m.is_empty() && f.name == "main");
     if need_main && !has_main {
@@ -2667,6 +2677,7 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
         }
     }
     instantiate(&sigs, &uses, &seeds, &mut insts, &structs, &enums).map_err(|d| vec![d])?;
+    warnings.sort_by_key(|d: &Diag| (d.span.file, d.span.start));
     let instances = (uses.into_values().flatten())
         .map(|(span, g, args)| (span, (g, args)))
         .collect();
@@ -2686,6 +2697,7 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
         captures,
         item_uses,
         instances,
+        warnings,
         // Replaced below: lowering reads the rest of the program.
         ir: ir::Module {
             funcs: Vec::new(),
@@ -2912,6 +2924,8 @@ struct Checker<'a> {
     /// Whether the function being checked is `main` or a `#[test]`, whose capability
     /// parameters are named by their grants.
     entry: bool,
+    /// As `Program::warnings`, for this function.
+    warnings: Vec<Diag>,
 }
 
 impl<'a> Checker<'a> {
@@ -3242,6 +3256,12 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Expr(e) => Ok(match self.expr(e, None)? {
                 Ty::Never => Ty::Never,
+                ty @ Ty::Result(..) => {
+                    let msg = format!("this `{ty}` is discarded, so an `Err` here goes unnoticed");
+                    let hint = "handle it with `?` or `match`, or write `let _ = ..;` to discard it on purpose";
+                    self.warnings.push(err(e.span, msg, Some(hint)));
+                    Ty::Unit
+                }
                 _ => Ty::Unit,
             }),
         }

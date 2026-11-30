@@ -50,7 +50,7 @@ fn migrate_applies_in_order_once(db: Db) -> Result<(), DbErr> {
 
 #[test]
 fn appended_migration_runs_alone(db: Db) {
-  sqlmigrate::migrate(db, base());
+  assert_eq(err_text(sqlmigrate::migrate(db, base())), "ok 1,2");
   let mut more = base();
   more.push(mig(5, "tags", ["CREATE TABLE tags (note INTEGER NOT NULL REFERENCES notes (id), tag TEXT NOT NULL)"]));
   assert_eq(sqlmigrate::plan(db, more).map(sqlmigrate::plan_str), Ok("would apply 5 tags (1 statements)"));
@@ -60,7 +60,7 @@ fn appended_migration_runs_alone(db: Db) {
 
 #[test]
 fn edited_after_apply_is_refused(db: Db) {
-  sqlmigrate::migrate(db, base());
+  assert_eq(err_text(sqlmigrate::migrate(db, base())), "ok 1,2");
   let edited = [base()[0], mig(2, "note_titles", ["ALTER TABLE notes ADD COLUMN title TEXT"])];
   assert_eq(states(db, edited), "1 notes: applied\n2 note_titles: edited after it was applied");
   assert_eq(err_text(sqlmigrate::migrate(db, edited)), "migration 2 note_titles changed after it was applied; restore it and put the change in a new migration");
@@ -70,7 +70,7 @@ fn edited_after_apply_is_refused(db: Db) {
 
 #[test]
 fn removed_migration_is_refused(db: Db) {
-  sqlmigrate::migrate(db, base());
+  assert_eq(err_text(sqlmigrate::migrate(db, base())), "ok 1,2");
   let older = [base()[0]];
   assert_eq(states(db, older), "1 notes: applied\n2 note_titles: applied, not in the list");
   assert_eq(err_text(sqlmigrate::migrate(db, older)), "migration 2 note_titles is applied to this database but not in the list; migrations are never removed (is this program older than the database?)");
@@ -79,7 +79,7 @@ fn removed_migration_is_refused(db: Db) {
 #[test]
 fn out_of_order_is_refused(db: Db) {
   let ms = [mig(1, "a", ["CREATE TABLE a (x)"]), mig(3, "c", ["CREATE TABLE c (x)"])];
-  sqlmigrate::migrate(db, ms);
+  assert_eq(err_text(sqlmigrate::migrate(db, ms)), "ok 1,3");
   let late = [ms[0], mig(2, "b", ["CREATE TABLE b (x)"]), ms[1]];
   assert_eq(states(db, late), "1 a: applied\n2 b: pending below an applied version\n3 c: applied");
   assert_eq(err_text(sqlmigrate::migrate(db, late)), "migration 2 is not applied but 3 is; give it a version above 3");

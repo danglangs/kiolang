@@ -32,6 +32,8 @@ thread_local! {
 struct JsonOut {
     value: Option<String>,
     errors: Vec<serde_json::Value>,
+    /// The checker's warnings (LIB16): `{message, hint, file, line, col}` each.
+    warnings: Vec<serde_json::Value>,
     report: Vec<String>,
     /// The lines of functions only a test reaches (P8).
     report_tests: Vec<String>,
@@ -100,6 +102,7 @@ fn cli() -> i32 {
         "ok": o.errors.is_empty(),
         "value": o.value,
         "errors": o.errors,
+        "warnings": o.warnings,
         "report": o.report,
         "report_tests": o.report_tests,
         "hidden": o.hidden,
@@ -283,6 +286,7 @@ fn check(path: &str, all: bool) -> i32 {
             return print_diags(&prog, diags, "check");
         }
     };
+    print_warnings(&prog, &p);
     match (all, json_out()) {
         (true, true) => set_json(|o| o.report = lang::report(&p).lines().map(String::from).collect()),
         (true, false) => println!("{}", lang::report(&p)),
@@ -304,6 +308,7 @@ fn check_library(prog: &Program) -> i32 {
         Ok(p) => p,
         Err(diags) => return print_diags(prog, diags.into_iter().map(Diag::from).collect(), "check"),
     };
+    print_warnings(prog, &p);
     let report = lang::library_report(&p);
     set_json(|o| (o.report, o.deps) = (report.lines().map(String::from).collect(), prog.deps.clone()));
     if !json_out() {
@@ -1113,6 +1118,7 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
                 Ok(p) => p,
                 Err(diags) => return print_diags(prog, diags.into_iter().map(Diag::from).collect(), "check"),
             };
+            print_warnings(prog, &owned);
             &owned
         }
     };
@@ -1636,6 +1642,11 @@ fn test(path: &str, flags: &[&str], json: bool, verbose: bool) -> i32 {
             return 2;
         }
     };
+    // Printed before any test runs; in `--json`, the object's `warnings` (LIB16).
+    let warnings = warning_rows(&tests.prog, &tests.program);
+    if !json {
+        eprint_warnings(&warnings);
+    }
     let mut profile_file = None;
     if let Some(p) = profile_path {
         // The grants file's flags as written, fakes and records included.
@@ -1674,6 +1685,7 @@ fn test(path: &str, flags: &[&str], json: bool, verbose: bool) -> i32 {
         println!(
             "{}",
             json!({"ok": failed == 0, "passed": passed, "failed": failed, "tests": rows,
+                "warnings": warnings.into_iter().map(|(w, _)| w).collect::<Vec<_>>(),
                 "runtime_cache": runtime_cache_json(tests.engine.runtime_cache_served())})
         );
     } else {
@@ -1787,7 +1799,8 @@ fn jobs(flags: &[String], db: bool) -> usize {
         match p[0].as_str() {
             "--hmac" | "--secret" | "--value" | "--http-methods" | "--http-header" | "--kv-mb" | "--db-mb" => true,
             "--dir" => target.ends_with(":ro"),
-            "--kv" | "--db" => target == ":memory:",
+            "--kv" => target == ":memory:",
+            "--db" => target == ":memory:" || target == ":memory::ro",
             "--clock" => target.starts_with("fixed:"),
             "--rng" => target.starts_with("seed:"),
             f => LIMIT_FLAGS.contains(&f),
@@ -2366,6 +2379,8 @@ fn run_once(tests: &Tests, t: &lang::TestFn, case: Option<(lang::prop::Case, boo
     // can grant `k: Kv` to one test and `k: Hmac` to another.
     let mut flags: Vec<String> = Vec::new();
     let mut named = Vec::new();
+    let mut temps = Vec::new();
+    let mut missing = None;
     for pair in tests.flags.chunks(2) {
         if let Some((_, ty)) = NAMED.iter().find(|(f, _)| *f == pair[0]) {
             let name = pair[1].split('=').next().unwrap_or_default();
@@ -2373,6 +2388,20 @@ fn run_once(tests: &Tests, t: &lang::TestFn, case: Option<(lang::prop::Case, boo
                 continue;
             }
             named.push(name.to_string());
+            // `--db name=:memory::ro` (LIB16): an empty database, read-only, in a fresh file.
+            if pair[0] == "--db" && pair[1] == format!("{name}=:memory::ro") {
+                match TempDir::new().and_then(|d| std::fs::File::create(d.0.join("empty.db")).map(|_| d)) {
+                    Ok(d) => {
+                        flags.extend([
+                            "--db".to_string(),
+                            format!("{name}={}:ro", d.0.join("empty.db").display()),
+                        ]);
+                        temps.push(d);
+                    }
+                    Err(e) => missing = Some(("internal", format!("cannot make an empty database: {e}"), None)),
+                }
+                continue;
+            }
         }
         flags.extend(pair.iter().cloned());
     }
@@ -2383,10 +2412,8 @@ fn run_once(tests: &Tests, t: &lang::TestFn, case: Option<(lang::prop::Case, boo
     named.extend(bound.iter().map(|(name, _)| name.clone()));
     // `(dir, handle)` of each default temporary `Dir` an `--http-record` of a bound fake names.
     let mut opened: Vec<(String, cap_std::fs::Dir)> = Vec::new();
-    let mut temps = Vec::new();
     let mut logs = Vec::new();
     let log = SharedBuf::default();
-    let mut missing = None;
     for (name, ty) in t.params.iter().filter(|(n, _)| !named.contains(n)) {
         let default = match ty.as_str() {
             "Dir" => match TempDir::new() {
@@ -3058,6 +3085,43 @@ fn print_diags(prog: &Program, diags: Vec<Diag>, kind: &str) -> i32 {
         }
     }
     1
+}
+
+/// The checker's warnings on `p` (LIB16): on stderr as `file:line:col: warning: ..`, or in
+/// `--json`'s `warnings`. A warning never changes the exit code.
+fn print_warnings(prog: &Program, p: &lang::Program) {
+    let rows = warning_rows(prog, p);
+    if json_out() {
+        set_json(|o| o.warnings = rows.into_iter().map(|(w, _)| w).collect());
+    } else {
+        eprint_warnings(&rows);
+    }
+}
+
+/// `warning_rows` on stderr.
+fn eprint_warnings(rows: &[(serde_json::Value, String)]) {
+    for (w, shown) in rows {
+        let message = kio_host::escape_shown(w["message"].as_str().unwrap_or_default());
+        eprintln!("{shown}:{}:{}: warning: {message}", w["line"], w["col"]);
+        if let Some(h) = w["hint"].as_str() {
+            eprintln!("  hint: {}", kio_host::escape_shown(h));
+        }
+    }
+}
+
+/// `p`'s warnings as `--json` rows `{message, hint, file, line, col}`, each with its file as
+/// plain output names it.
+fn warning_rows(prog: &Program, p: &lang::Program) -> Vec<(serde_json::Value, String)> {
+    let diags: Vec<Diag> = p.warnings().iter().cloned().map(Diag::from).collect();
+    let at = locate(&prog.files, &diags);
+    (diags.iter().zip(at))
+        .map(|(d, (file, line))| {
+            let col = lang::line_col(&prog.files[file].1, d.start as usize).1;
+            let row =
+                json!({"message": d.message, "hint": d.hint, "file": json_path(prog, file), "line": line, "col": col});
+            (row, kio_host::escape_shown(&prog.shown(file)))
+        })
+        .collect()
 }
 
 /// A malformed command line: exit 2.

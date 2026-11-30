@@ -15,7 +15,7 @@ kio deps pin [<prog.kio>]        rewrite the hashes in kio.deps beside prog (def
 kio mcp                          the MCP server (README, "Use from an agent")
 ```
 
-`kio run` prints the authority report, then `main`'s value. The report shows `main` and each function it reaches that uses a capability, then under `reached only from tests:` those only a `#[test]` reaches, then a count of the rest ([language.md](language.md#authority-report)); `kio check --all` lists every function. A file with a `pub fn` and no `main` is a library: `kio check lib.kio` prints the line of each `pub fn` in it (its private helpers' authority shows through the `pub fn`s that call them; `--json` puts the lines in `report`), exit 0; `kio run` still needs `main`. The host holds a run to `main`'s line, the same in every form. An `Err` from `main` exits 1. Every parameter of `main` is a capability, and each needs its grant: the flag's `name` is the parameter's name.
+`kio run` prints the authority report, then `main`'s value. The report shows `main` and each function it reaches that uses a capability, then under `reached only from tests:` those only a `#[test]` reaches, then a count of the rest ([language.md](language.md#authority-report)); `kio check --all` lists every function. A file with a `pub fn` and no `main` is a library: `kio check lib.kio` prints the line of each `pub fn` in it (its private helpers' authority shows through the `pub fn`s that call them; `--json` puts the lines in `report`), exit 0; `kio run` still needs `main`. `kio check`, `kio run` and `kio test` warn on stderr (`file:line:col: warning: ..`) about a `Result` discarded as a statement: `save(d, x);` gets "this `Result<(), IoErr>` is discarded, so an `Err` here goes unnoticed", hint "handle it with `?` or `match`, or write `let _ = ..;` to discard it on purpose"; a warning never changes the exit code. The host holds a run to `main`'s line, the same in every form. An `Err` from `main` exits 1. Every parameter of `main` is a capability, and each needs its grant: the flag's `name` is the parameter's name.
 
 ```
 $ kio run examples/fx/report.kio --dir input=examples/in --dir out=examples/tour/out
@@ -701,6 +701,7 @@ Each run writes a `start` line (program hash, dependencies, grants, limits, and 
 | `ok` | no errors |
 | `value` | `run`: `main`'s value as text; for a `Result`, the `Ok` payload alone, a `Str` unquoted (return `Ok(j.to_json())` to hand back JSON); `null` for `()` and failures |
 | `errors` | `[{"kind", "message", "hint", "file", "line", "col"}]`; `file`, `line`, `col` (1-based, in characters) are `null` without a place |
+| `warnings` | `check`, `run` (and `kio test --json`): `[{"message", "hint", "file", "line", "col"}]`, the checker's warnings; they never set `ok` |
 | `report` | the authority report's lines: `main`'s, then each function it reaches that uses a capability (`check --all`: every function) |
 | `report_tests` | the lines of functions only a test reaches |
 | `hidden` | the functions counted without a line: `{"no_capability", "unreached", "unreached_with_capability"}`; `null` when no report was made |
@@ -714,11 +715,11 @@ Kinds: `check`, `grant` (a grant that does not bind: missing, extra or the wrong
 
 ```
 $ kio run job.kio --dir input=in:ro --json
-{"audit":null,"deps":[],"diff":null,"errors":[],"hidden":{"no_capability":0,"unreached":0,"unreached_with_capability":0},"ok":true,"report":["main : input read"],"report_tests":[],"runtime_cache":{"hits":1028,"misses":32,"served":true},"used":{"calls":1,"engine":"c8730b254c66fadf","fuel":98619,"fuel_model":1,"io":5,"ms":0.5,"peak_memory":1966080,"wasmtime":"50.0.1"},"value":"{\"alice\": 1}"}
+{"audit":null,"deps":[],"diff":null,"errors":[],"hidden":{"no_capability":0,"unreached":0,"unreached_with_capability":0},"ok":true,"report":["main : input read"],"report_tests":[],"runtime_cache":{"hits":1028,"misses":32,"served":true},"used":{"calls":1,"engine":"c8730b254c66fadf","fuel":98619,"fuel_model":1,"io":5,"ms":0.5,"peak_memory":1966080,"wasmtime":"50.0.1"},"value":"{\"alice\": 1}","warnings":[]}
 $ kio run job.kio --json
-{"audit":null,"deps":[],"diff":null,"errors":[{"col":9,"file":"job.kio","hint":"grant it: `--dir input=path`","kind":"grant","line":1,"message":"no grant for `input: Dir`"}],"hidden":{"no_capability":0,"unreached":0,"unreached_with_capability":0},"ok":false,"report":["main : input read"],"report_tests":[],"runtime_cache":{"hits":1028,"misses":32,"served":true},"used":null,"value":null}
+{"audit":null,"deps":[],"diff":null,"errors":[{"col":9,"file":"job.kio","hint":"grant it: `--dir input=path`","kind":"grant","line":1,"message":"no grant for `input: Dir`"}],"hidden":{"no_capability":0,"unreached":0,"unreached_with_capability":0},"ok":false,"report":["main : input read"],"report_tests":[],"runtime_cache":{"hits":1028,"misses":32,"served":true},"used":null,"value":null,"warnings":[]}
 $ kio run spin.kio --fuel 1000 --json
-{"audit":null,"deps":[],"diff":null,"errors":[{"col":null,"file":null,"hint":"raise it with --fuel","kind":"fuel","line":null,"message":"out of fuel (limit 1000)"}],"hidden":{"no_capability":0,"unreached":0,"unreached_with_capability":0},"ok":false,"report":["main : none"],"report_tests":[],"runtime_cache":{"hits":1028,"misses":32,"served":true},"used":{"calls":0,"engine":"c8730b254c66fadf","fuel":1000,"fuel_model":1,"io":0,"ms":0.2,"peak_memory":1179648,"wasmtime":"50.0.1"},"value":null}
+{"audit":null,"deps":[],"diff":null,"errors":[{"col":null,"file":null,"hint":"raise it with --fuel","kind":"fuel","line":null,"message":"out of fuel (limit 1000)"}],"hidden":{"no_capability":0,"unreached":0,"unreached_with_capability":0},"ok":false,"report":["main : none"],"report_tests":[],"runtime_cache":{"hits":1028,"misses":32,"served":true},"used":{"calls":0,"engine":"c8730b254c66fadf","fuel":1000,"fuel_model":1,"io":0,"ms":0.2,"peak_memory":1179648,"wasmtime":"50.0.1"},"value":null,"warnings":[]}
 ```
 
 ## Tests
@@ -728,7 +729,7 @@ $ kio run spin.kio --fuel 1000 --json
 | Type | Default |
 |---|---|
 | `Dir` | a new empty directory under the system's temporary directory (`$TMPDIR`), mode 0700, removed afterwards |
-| `Kv`, `Db` | `:memory:` |
+| `Kv`, `Db` | `:memory:`; a grants file's `--db name=:memory::ro` (tests only) is an empty database opened read-only, in a fresh file removed afterwards |
 | `Clock` | fixed at 2026-01-01T00:00:00Z |
 | `Rng` | `seed:1`; in a property, a seed per case from `--seed` and the case number |
 | `Log` | a buffer, printed when the test fails |

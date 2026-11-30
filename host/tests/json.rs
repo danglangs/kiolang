@@ -29,7 +29,8 @@ fn kio(cwd: &Path, args: &[&str]) -> (i32, Value, String) {
             "report_tests",
             "runtime_cache",
             "used",
-            "value"
+            "value",
+            "warnings"
         ]
     );
     assert_eq!(v["ok"], json!(v["errors"].as_array().unwrap().is_empty()));

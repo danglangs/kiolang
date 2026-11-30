@@ -112,7 +112,7 @@ fn json_results() {
         (Some(false), Some(1), Some(5))
     );
     let keys: Vec<_> = j.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(keys, ["failed", "ok", "passed", "runtime_cache", "tests"]);
+    assert_eq!(keys, ["failed", "ok", "passed", "runtime_cache", "tests", "warnings"]);
     assert!(j["runtime_cache"]["served"].is_boolean());
     let tests = j["tests"].as_array().unwrap();
     let names: Vec<_> = tests.iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -1168,4 +1168,72 @@ fn check_of_a_test_root_is_not_called_a_module() {
         "tests.kio:1:1: error: no `main` function\n  hint: `kio check` needs `fn main() {{ .. }}`; `kio test {tests}` runs its tests\n"
     );
     assert!(err.ends_with(&want), "{err}");
+}
+
+/// LIB16: `--db name=:memory::ro` in a test's grants file is an empty database opened read-only,
+/// in a fresh file removed after the run; `kio run` still refuses it.
+#[test]
+fn a_read_only_empty_database() {
+    let c = Case::new(
+        r#"fn main(db: Db) {}
+
+#[test]
+fn reads(ro: Db) -> Result<(), DbErr> {
+  let rows = ro.query("SELECT count(*) FROM sqlite_master", [])?;
+  assert_eq(rows[0][0].as_int(), Some(0));
+  Ok(())
+}
+
+#[test]
+fn writes(ro: Db) -> Result<(), DbErr> { ro.exec("CREATE TABLE t (x INTEGER)", [])?; Ok(()) }
+
+#[test]
+fn own(db: Db) -> Result<(), DbErr> { db.exec("CREATE TABLE t (x INTEGER)", [])?; Ok(()) }
+"#,
+    );
+    let g = c.file("t.grants", "--db ro=:memory::ro\n");
+    let (code, j) = c.json(&["--grants", &g]);
+    assert_eq!(code, 1);
+    let tests = j["tests"].as_array().unwrap();
+    assert_eq!(tests[0]["name"], "own");
+    assert!(tests[0]["ok"].as_bool().unwrap(), "{}", tests[0]);
+    assert!(tests[1]["ok"].as_bool().unwrap(), "{}", tests[1]);
+    let e = &tests[2]["error"];
+    assert_eq!(e["kind"], "grant");
+    assert_eq!(e["message"], "`ro` is granted read-only but `main` can call `ro exec`");
+    assert_eq!(std::fs::read_dir(c.dir.path().join("tmp")).unwrap().count(), 0);
+    let tmp = c.dir.path().join("tmp");
+    let (code, _, err) = kio_in(&tmp, &["run", &c.app, "--db", "db=:memory::ro"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("an in-memory database is never read-only"), "{err}");
+}
+
+/// LIB16: a discarded `Result` is a warning on stderr from `kio check`, `kio run` and `kio test`
+/// (in `--json`, `warnings`), at the expression with its hint; it never changes the exit code.
+#[test]
+fn a_discarded_result_warns() {
+    let c = Case::new(
+        "fn f(n: Int) -> Result<Int, Str> { if n > 0 { Ok(n) } else { Err(\"neg\") } }\n\
+         fn main() -> Int { f(-1); 7 }\n\
+         #[test]\nfn t() { let _ = f(1); }\n",
+    );
+    let msg = "this `Result<Int, Str>` is discarded, so an `Err` here goes unnoticed";
+    let hint = "handle it with `?` or `match`, or write `let _ = ..;` to discard it on purpose";
+    let want = format!("app.kio:2:20: warning: {msg}\n  hint: {hint}\n");
+    let tmp = c.dir.path().join("tmp");
+    let (code, out, err) = kio_in(&tmp, &["check", &c.app]);
+    assert_eq!((code, out.starts_with("main : none")), (0, true), "{out}");
+    assert!(err.ends_with(&want), "{err}");
+    let (code, out, err) = kio_in(&tmp, &["run", &c.app]);
+    assert_eq!((code, out.as_str()), (0, "7\n"));
+    assert!(err.ends_with(&want), "{err}");
+    let (code, out, err) = c.kio(&[]);
+    assert_eq!((code, out.as_str()), (0, "ok   t\n1 passed, 0 failed\n"));
+    assert!(err.ends_with(&want), "{err}");
+    let row = serde_json::json!([{"message": msg, "hint": hint, "file": c.app, "line": 2, "col": 20}]);
+    let (code, j) = c.json(&[]);
+    assert_eq!((code, &j["warnings"]), (0, &row));
+    let (code, out, _) = kio_in(&tmp, &["check", &c.app, "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &j["ok"], &j["warnings"]), (0, &serde_json::json!(true), &row));
 }

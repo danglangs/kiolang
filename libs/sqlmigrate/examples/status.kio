@@ -21,6 +21,13 @@ fn fresh_database(db: Db) {
   assert_eq(main(db), "1 notes: pending\n2 note_titles: pending\n3 tags: pending\nwould apply 1 notes (1 statements)\nwould apply 2 note_titles (2 statements)\nwould apply 3 tags (1 statements)");
 }
 
+// As `kio run status.kio --db db=..:ro` runs: test.grants grants `ro` an empty database opened
+// read-only (`--db ro=:memory::ro`).
+#[test]
+fn fresh_database_read_only(ro: Db) {
+  assert_eq(main(ro), "1 notes: pending\n2 note_titles: pending\n3 tags: pending\nwould apply 1 notes (1 statements)\nwould apply 2 note_titles (2 statements)\nwould apply 3 tags (1 statements)");
+}
+
 #[test]
 fn after_two(db: Db) {
   let first = migrations::all().slice(0, 2);

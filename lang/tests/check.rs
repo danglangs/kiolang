@@ -2487,3 +2487,38 @@ fn main(api: Http) -> Int { twice(|a| 1, api) + twice(|a| 2, api) }";
         .collect();
     assert_eq!(msgs, ["unknown type `Nope`", "unknown name `y`"]);
 }
+
+/// LIB16: a `Result` discarded by an expression statement is a warning at the expression, with
+/// the `let _ = ..` hint; the program still checks. A `?`, a `let`, a tail and a statement of
+/// another type are not warned about.
+#[test]
+fn discarded_result_warns() {
+    let src = "\
+fn f(n: Int) -> Result<Int, Str> { if n > 0 { Ok(n) } else { Err(\"neg\") } }
+fn g() -> Result<(), Str> { f(1)?; let _ = f(2); let x = f(3); f(4); Ok(()) }
+fn main() -> Result<Int, Str> { 1 + 1; g(); f(5) }";
+    let p = check(src, &CapTable::default()).unwrap();
+    let got: Vec<(&str, &str, Option<&str>)> = (p.warnings().iter())
+        .map(|w| (w.msg.as_str(), &src[w.span.start..w.span.end], w.hint.as_deref()))
+        .collect();
+    let hint = Some("handle it with `?` or `match`, or write `let _ = ..;` to discard it on purpose");
+    assert_eq!(
+        got,
+        [
+            (
+                "this `Result<Int, Str>` is discarded, so an `Err` here goes unnoticed",
+                "f(4)",
+                hint
+            ),
+            (
+                "this `Result<(), Str>` is discarded, so an `Err` here goes unnoticed",
+                "g()",
+                hint
+            ),
+        ]
+    );
+    assert!(check("fn main() { let _ = 1; }", &CapTable::default())
+        .unwrap()
+        .warnings()
+        .is_empty());
+}

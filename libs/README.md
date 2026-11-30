@@ -23,6 +23,8 @@ libs/<name>/
   authority.txt     `kio check <name>.kio`: each `pub fn`'s line, committed
   examples/
     <prog>.kio      a program with `main` (and tests) that uses the library
+    <shared>.kio    optional: a module (no `main`) that sibling programs declare with `mod`
+    test.grants     optional: grants for the examples' tests
     kio.deps        `<name>  ../<name>.kio  sha256:..`
     data/           what the example reads
 ```
@@ -47,7 +49,7 @@ and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test
 `libs/check.sh` (CI: [.github/workflows/libs.yml](../.github/workflows/libs.yml)), for each `libs/<name>/`:
 
 1. `kio test tests.kio`: every test passes.
-2. For each `examples/*.kio`: `kio check` (which also checks the `kio.deps` pin against the library) and `kio test`.
+2. For each `examples/*.kio`: `kio check` (which also checks the `kio.deps` pin against the library) and `kio test` (with `examples/test.grants` when there is one). A file without `main` that a sibling declares (`mod shared;`) is checked and tested through that sibling.
 3. `kio check <name>.kio` (each `pub fn`'s report line, spaces squeezed) equals `authority.txt`, so a change to what a library may touch fails CI until `authority.txt` is updated in the same change.
 
 ```
@@ -61,7 +63,7 @@ After editing `<name>.kio`, every example's pin is stale: `kio check` refuses it
 for f in libs/*/examples/*.kio; do (cd "$(dirname "$f")" && kio deps pin "$(basename "$f")"); done
 ```
 
-If `authority.txt` differs, check.sh prints the command that regenerates it; the diff is the authority change a reviewer approves.
+If `authority.txt` differs, check.sh prints the command that regenerates it; the diff is the authority change a reviewer approves. When `$KIO` was built from a commit whose compiler (`lang`, `host`, `runtime`, `codegen`, `caps.wit`) differs from the checkout's (`kio --version`'s commit), it says to rebuild kio instead.
 
 ## Writing one
 
