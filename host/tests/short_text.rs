@@ -114,3 +114,30 @@ fn split_with_an_empty_separator_is_an_error() {
     let (msg, start, end) = both(src).expect_err("an error");
     assert_eq!(&src[start..end], "s.split(e)", "{msg}");
 }
+
+/// P14: case mapping of ASCII strings under and over 8 bytes, changed or not (an unchanged one is
+/// the receiver itself, then appended to and compared), and non-ASCII; `contains` on lists of
+/// `Str`, `Int`, `Float` and `Option`. Compiled and interpreted agree and leave no object.
+#[test]
+fn case_mapping_and_list_contains() {
+    let src = r##"fn main() -> Str {
+            let words = ["", "a", "Z", "hello", "Hello", "HELLO", "content-type", "Content-Type", "@[`{", "straße", "ΣΑΣ", "İx", "abcdefgh", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"];
+            let mut out = "";
+            for w in words {
+                let mut l = w.to_lowercase();
+                let u = w.to_uppercase();
+                let same = l == w;
+                l = l + "!";
+                out = out + l + "/" + u + "/" + same.to_str() + "/" + w + ";";
+                out = out + words.contains(l).to_str() + words.contains(u).to_str() + words.contains(w).to_str() + ";";
+            }
+            let ints = [1, -5, 9, 13];
+            let floats = [1.5, -0.0, 9.0];
+            let opts = [Some(1), None, Some(13)];
+            out + ints.contains(13).to_str() + ints.contains(7).to_str() + floats.contains(0.0).to_str()
+                + opts.contains(Some(13)).to_str() + opts.contains(Some(2)).to_str() + opts.contains(None).to_str()
+        }"##;
+    let v = value(src);
+    assert!(v.contains("content-type!/CONTENT-TYPE/true/content-type;"), "{v}");
+    assert!(v.ends_with("truefalsetruetruefalsetrue"), "{v}");
+}

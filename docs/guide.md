@@ -710,13 +710,15 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `"abc/def".replace("~", "~0")`, nothing to replace (gives back the receiver, no copy) | 170 |
 | `"abc/def".replace("/", "~1")`, one match | 700 |
 | `"short-value".slice(2, 7)` | 280 |
+| `"hello".to_lowercase()`, already lowercase (gives back the receiver); `"Hello".to_lowercase()`; non-ASCII `"Ärger"` (P14) | 150; 370; 1,050 |
+| `xs.contains(s)` on 4 short words, `List<Str>`, a match; none; `List<Int>` (P14) | 200; 240; 170 |
 | `m.get("email")` on a 4-key `Map<Str, Int>`; `j.get("email")` on a 4-key `Json` object | 370; 350 |
 | `m.keys()` on a 4-key `Map<Str, Int>` (a new `Str` per key, and the list freed) | 1,320 |
 | a function returning a 3-`Int` struct, or an `Option<Int>` (unboxed) | 16; 18 |
 | a function returning `Result<V, Str>` holding a 3-`Int` struct (boxed), matched | 190 |
 | a list literal of three `Option<Int>`, or of three `Str` literals, freed | 700; 470 |
 
-So a `contains` guard before `replace` no longer pays; a `Json` object whose fields are read more than once is cheaper read once into a struct; and a list literal in a function called per item (`[a, b, c]` to loop over) allocates each call, where separate calls do not.
+So a `contains` guard before `replace` no longer pays; a case-insensitive compare of ASCII names through `to_lowercase` allocates only when a name has a capital; a `Json` object whose fields are read more than once is cheaper read once into a struct; and a list literal in a function called per item (`[a, b, c]` to loop over) allocates each call, where separate calls do not.
 
 ## Audit log
 

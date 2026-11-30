@@ -77,6 +77,27 @@ pub fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
     }
 }
 
+/// Whether one of `xs`, the elements of a `List<Str>` or `List<Bytes>`, has the bytes of `v`.
+/// A `v` under 8 bytes is read as one `tail_word` once, and each element of its length
+/// compared with it as one word (P14).
+///
+/// # Safety
+/// The module's contract; each of `xs` is a live `Str` or `Bytes`.
+pub(crate) unsafe fn any_eq(xs: &[u64], v: &[u8]) -> bool {
+    // SAFETY: the caller's guarantee.
+    let each = |x: u64| unsafe { obj::bytes(obj::from_slot(x)) };
+    match v.len() < 8 {
+        true => {
+            let w = tail_word(v);
+            xs.iter().any(|&x| {
+                let b = each(x);
+                b.len() == v.len() && tail_word(b) == w
+            })
+        }
+        false => xs.iter().any(|&x| bytes_eq(each(x), v)),
+    }
+}
+
 /// `a.cmp(b)` by bytes: 8 at a time while 8 are left in both, then byte by byte, so a short
 /// string that differs early costs no more than `memcmp`. In an unequal word the lowest
 /// differing byte (the word is little-endian) is the first: Wasm has no byte swap, so this
@@ -505,8 +526,8 @@ fn tail_equal(s: &[u8], i: usize, c: u8) -> u64 {
 fn tail_word(s: &[u8]) -> u64 {
     let n = s.len();
     assert!(n < 8);
-    let two = |a: usize| u64::from(u16::from_le_bytes([s[a], s[a + 1]]));
-    let four = |a: usize| u64::from(u32::from_le_bytes([s[a], s[a + 1], s[a + 2], s[a + 3]]));
+    let two = |a: usize| u64::from(u16::from_le_bytes(*s[a..].first_chunk().expect("2 bytes")));
+    let four = |a: usize| u64::from(u32::from_le_bytes(*s[a..].first_chunk().expect("4 bytes")));
     match n {
         0 => 0,
         1 => u64::from(s[0]),
@@ -845,7 +866,7 @@ pub unsafe fn push(t: &Table, b: *mut Header, n: i64) -> Result<*mut Header, Err
 /// The module's contract.
 pub unsafe fn to_lowercase(s: *mut Header) -> *mut Header {
     // SAFETY: the caller's guarantee.
-    unsafe { new_str(&str_of(s).to_lowercase()) }
+    unsafe { ascii_case(s, b'A').unwrap_or_else(|| new_str(&str_of(s).to_lowercase())) }
 }
 
 /// `Str.to_uppercase()`: Rust's Unicode mapping.
@@ -854,7 +875,59 @@ pub unsafe fn to_lowercase(s: *mut Header) -> *mut Header {
 /// The module's contract.
 pub unsafe fn to_uppercase(s: *mut Header) -> *mut Header {
     // SAFETY: the caller's guarantee.
-    unsafe { new_str(&str_of(s).to_uppercase()) }
+    unsafe { ascii_case(s, b'a').unwrap_or_else(|| new_str(&str_of(s).to_uppercase())) }
+}
+
+const HIGH: u64 = 0x8080_8080_8080_8080;
+const ONES: u64 = 0x0101_0101_0101_0101;
+
+/// The case mapping of `s` if it is all ASCII, where Rust's Unicode mapping is the ASCII one:
+/// the 26 letters from `from` (`b'A'` or `b'a'`) have their 0x20 bit flipped. With no such
+/// letter the result is `s` itself, one more reference, as `replace` with no match; else one
+/// allocation, filled a word at a time (P14). `None` if a byte is not ASCII.
+///
+/// # Safety
+/// The module's contract.
+unsafe fn ascii_case(s: *mut Header, from: u8) -> Option<*mut Header> {
+    // The high bit of each byte of ASCII `w` that is one of the letters: adding `0x80 - from`
+    // sets it from `from` on, adding `0x80 - from - 26` from just past the last letter. No byte
+    // carries into the next (the largest sum is 0x7f + 0x3f).
+    let from = u64::from(from);
+    let letters = |w: u64| w.wrapping_add((0x80 - from) * ONES) & !w.wrapping_add((0x80 - from - 26) * ONES) & HIGH;
+    // SAFETY: the caller's guarantee.
+    let h = unsafe { obj::bytes(s) };
+    let (whole, rest) = h.split_at(h.len() / 8 * 8);
+    let last = tail_word(rest);
+    let (mut all, mut any) = (last, letters(last));
+    for i in (0..whole.len()).step_by(8) {
+        let w = word(whole, i);
+        all |= w;
+        any |= letters(w);
+    }
+    if all & HIGH != 0 {
+        return None;
+    }
+    if any == 0 {
+        // SAFETY: `s` is live; the caller owns the new reference.
+        unsafe { obj::inc(s) };
+        return Some(s);
+    }
+    let data = obj::bytes_room(h.len());
+    // SAFETY: `data` has room for `h.len()` bytes, written in order: each word of `whole`, then
+    // `rest.len()` bytes of `last`. ASCII mapped to ASCII is UTF-8.
+    unsafe {
+        for i in (0..whole.len()).step_by(8) {
+            let w = word(whole, i);
+            data.add(i)
+                .cast::<[u8; 8]>()
+                .write_unaligned((w ^ (letters(w) >> 2)).to_le_bytes());
+        }
+        copy_bytes(
+            &(last ^ (letters(last) >> 2)).to_le_bytes()[..rest.len()],
+            data.add(whole.len()),
+        );
+        Some(obj::adopt(desc::STR, data, h.len()))
+    }
 }
 
 /// `sha256()` of a `Str` or `Bytes`: a new `Bytes` of 32.

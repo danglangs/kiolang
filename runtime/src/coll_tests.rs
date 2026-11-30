@@ -682,6 +682,66 @@ fn list_contains_compares_by_value() {
     assert_eq!(obj::live(), before);
 }
 
+/// P14: a `List<Str>` against `Vec::contains`, for needles under and over 8 bytes and elements
+/// differing from them at each byte or in length.
+#[test]
+fn list_contains_strs_as_vec() {
+    let _l = lock();
+    let before = obj::live();
+    let mut words: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
+    for len in 0..20 {
+        let base: alloc::string::String = (0..len).map(|i| (b'a' + i as u8) as char).collect();
+        for i in 0..len {
+            let mut w = base.clone().into_bytes();
+            w[i] = b'Z';
+            words.push(alloc::string::String::from_utf8(w).unwrap());
+        }
+        words.push(base);
+    }
+    for (k, want) in words.iter().enumerate() {
+        // Every other word, and the ones near `want`, without `want` itself.
+        let others: alloc::vec::Vec<&str> = words
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != k && (j % 2 == 0 || j.abs_diff(k) < 30))
+            .map(|(_, w)| w.as_str())
+            .collect();
+        let (without, v) = (strs(&others), s(want));
+        let with = strs(&[others.as_slice(), &[want.as_str()]].concat());
+        // SAFETY: live lists and a live `Str`.
+        unsafe {
+            assert_eq!(
+                coll::list_contains(&T, without, v),
+                others.contains(&want.as_str()),
+                "{want:?}"
+            );
+            assert!(coll::list_contains(&T, with, v), "{want:?}");
+        }
+        [without, with, from_slot(v)].into_iter().for_each(dec);
+    }
+    assert_eq!(obj::live(), before);
+}
+
+/// P14: `list_contains` keeps one worklist across elements; an element that differs leaves
+/// pairs in it, which must not count against the next.
+#[test]
+fn list_contains_lists_after_a_partial_match() {
+    let _l = lock();
+    let before = obj::live();
+    let (a, b, c) = (ints(&[9, 2, 3]), ints(&[1, 2, 4]), ints(&[1, 2]));
+    let xs = coll::list_new(LIST_LIST, [a, b].map(to_slot).to_vec());
+    let v = ints(&[1, 2, 4]);
+    // SAFETY: a live `List<List<Int>>` and live `List<Int>`s.
+    unsafe {
+        obj::inc(a);
+        obj::inc(b);
+        assert!(coll::list_contains(&T, xs, to_slot(v)));
+        assert!(!coll::list_contains(&T, xs, to_slot(c)));
+    }
+    [xs, v, a, b, c].into_iter().for_each(dec);
+    assert_eq!(obj::live(), before);
+}
+
 #[test]
 fn list_sort_ints_signed_and_strs_by_bytes() {
     let _l = lock();

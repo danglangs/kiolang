@@ -1027,6 +1027,50 @@ fn keys_order_as_bytes() {
     assert_eq!(*unsafe { Key::probe(b"abcdefghij") }, k(b"abcdefghij"));
 }
 
+/// P14: case mapping matches Rust's on every ASCII byte at each position of strings of 0 to 24
+/// bytes, and on strings with a non-ASCII character anywhere; an ASCII string it leaves
+/// unchanged is returned itself, one reference more.
+#[test]
+fn case_mapping_as_std() {
+    let _g = lock();
+    let base = obj::live();
+    let mut xs: Vec<String> = Vec::new();
+    for len in 0..25 {
+        let fill: String = (0..len).map(|i| ["a", "Z", "m", "0"][i % 4]).collect();
+        for i in 0..len {
+            for b in (0..128u8).chain([0xc4]) {
+                let mut x = fill.clone().into_bytes();
+                x[i] = b;
+                if b == 0xc4 {
+                    x.insert(i + 1, 0x80); // U+0100, whose lowercase is U+0101
+                }
+                xs.push(String::from_utf8(x).unwrap());
+            }
+        }
+        xs.push(fill.clone());
+        xs.push(fill.to_lowercase());
+        xs.push(fill.to_uppercase());
+    }
+    let step = if cfg!(miri) { 37 } else { 1 };
+    for x in xs.iter().step_by(step) {
+        let a = s(x);
+        for (f, want) in [
+            (
+                text::to_lowercase as unsafe fn(*mut Header) -> *mut Header,
+                x.to_lowercase(),
+            ),
+            (text::to_uppercase, x.to_uppercase()),
+        ] {
+            // SAFETY: a live `Str`.
+            let out = unsafe { f(a) };
+            assert_eq!(out == a, x.is_ascii() && want == *x, "{x:?}");
+            assert_eq!(take(out), want, "{x:?}");
+        }
+        dec(a);
+    }
+    assert_eq!(obj::live(), base);
+}
+
 /// L11 (C14): case mapping, SHA-256, hex and `ct_eq` match lang's, and free what they make.
 #[test]
 fn l11_text() {

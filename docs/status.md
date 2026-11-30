@@ -183,6 +183,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | H52 | `Log` escaping specified in guide.md (set, reversibility, Python `unescape`; tested over every code point); opt-in `--log name=path:json` writes one JSON value per line (valid JSON as is, other text as a JSON string, `{"req":N,"line":..}` under `--listen`), no existing log byte changed; options in [proposals/log-json.md](proposals/log-json.md) (FRICTION 88) |
 | P7c | a method passed to a helper's `Str` parameter shows each caller's literal on that caller's line (`get : api send GET` through `req(api, "GET")`, any depth, request builders one level); `*` for any other argument or a rebound name; libs/httpjson shares one `send` with the same authority.txt; corpus unchanged |
 | H54 | audit log strings escape what `Log` escapes (DEL, C1, U+2028-202E, U+2066-2069 now `\uXXXX`, as C0 was), one shared predicate; every value parses unchanged, tested over all 1,112,064 scalar values |
+| P14 | `to_lowercase`/`to_uppercase` ASCII fast path: 5 bytes unchanged 564 -> 149 fuel (the receiver back), changed 564 -> 373; `List.contains` on 4 short `Str`s 577 -> 243, `Int` 314 -> 168; bench csv -7% (`tail_word` single loads) |
 
 ## Next
 

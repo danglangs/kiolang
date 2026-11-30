@@ -245,15 +245,25 @@ pub unsafe fn map_lookup(t: &Table, p: *mut Header, k: u64) -> Option<u64> {
     }
 }
 
-/// `xs.contains(v)`: `==` with each element. `v` is borrowed.
+/// `xs.contains(v)`: `==` with each element. `v` is borrowed. A scalar, `Str` or `Bytes`
+/// element is compared in the loop, with no call to `eq` per element; any other shares one
+/// worklist across the elements (P14).
 ///
 /// # Safety
 /// `p` is a `List`; `v` a slot value of its element type.
 pub unsafe fn list_contains(t: &Table, p: *mut Header, v: u64) -> bool {
-    // SAFETY: the caller's guarantee.
+    // SAFETY: the caller's guarantee; a `List<Str>` or `List<Bytes>` holds live objects.
     unsafe {
-        let d = elem(t, p);
-        elems(p).iter().any(|&x| eq(t, d, x, v))
+        let (d, xs) = (elem(t, p), elems(p));
+        match t.desc(d) {
+            Desc::Float => xs.iter().any(|&x| f64::from_bits(x) == f64::from_bits(v)),
+            Desc::Str | Desc::Bytes => text::any_eq(xs, bytes(from_slot(v))),
+            _ if !t.is_ptr(d) => xs.contains(&v),
+            _ => {
+                let mut work = Vec::new();
+                xs.iter().any(|&x| eq_in(t, &mut work, d, x, v))
+            }
+        }
     }
 }
 
@@ -484,16 +494,25 @@ pub unsafe fn map_remove(t: &Table, p: *mut Header, k: u64) {
 /// # Safety
 /// `a` and `b` are slot values of descriptor `d`.
 pub unsafe fn eq(t: &Table, d: u32, a: u64, b: u64) -> bool {
+    // SAFETY: the caller's guarantee.
+    unsafe { eq_in(t, &mut Vec::new(), d, a, b) }
+}
+
+/// `eq` with the worklist `work`, whose contents are dropped first and whose room is kept.
+///
+/// # Safety
+/// As `eq`.
+unsafe fn eq_in(t: &Table, work: &mut Vec<(u32, u64, u64)>, d: u32, a: u64, b: u64) -> bool {
+    work.clear();
     // The first pair outside the list: a `Str` or scalar needs no more, so `==` on one
     // allocates nothing (P9).
-    let mut work = Vec::new();
     // SAFETY: the caller's guarantee.
-    if !unsafe { eq_one(t, &mut work, d, a, b) } {
+    if !unsafe { eq_one(t, work, d, a, b) } {
         return false;
     }
     while let Some((d, a, b)) = work.pop() {
         // SAFETY: each pair is slot values of its descriptor, by the caller and by induction.
-        if !unsafe { eq_one(t, &mut work, d, a, b) } {
+        if !unsafe { eq_one(t, work, d, a, b) } {
             return false;
         }
     }
