@@ -1,0 +1,44 @@
+// Checks input/config.json against input/schema.json before a deploy uses it.
+//   kio run config.kio --dir input=data:ro
+mod jsonschema;
+
+fn read_json(input: Dir, name: Str) -> Result<Json, Str> {
+  let b = input.read(name).map_err(|e| name + ": " + e.to_str())?;
+  let text = b.try_to_str().ok_or(name + ": not UTF-8")?;
+  text.parse_json().map_err(|e| name + ": " + e)
+}
+
+fn check(schema: Json, config: Json) -> Result<Str, Str> {
+  let s = jsonschema::compile(schema).map_err(|es| jsonschema::schema_errors_text(es))?;
+  let errs = jsonschema::validate(s, config);
+  if errs.len() > 0 {
+    return Err(errs.len().to_str() + " problems in config.json\n" + jsonschema::errors_text(errs));
+  }
+  Ok("config.json is valid: " + config.get_list("services").unwrap_or([]).len().to_str() + " services")
+}
+
+fn main(input: Dir) -> Result<Str, Str> {
+  check(read_json(input, "schema.json")?, read_json(input, "config.json")?)
+}
+
+#[test]
+fn the_shipped_files_agree(input: Dir) -> Result<(), IoErr> {
+  input.write("schema.json", "{\"required\": [\"services\"], \"properties\": {\"services\": {\"type\": \"array\", \"minItems\": 1}}}".to_bytes())?;
+  input.write("config.json", "{\"services\": [{}, {}]}".to_bytes())?;
+  assert_eq(main(input), Ok("config.json is valid: 2 services"));
+  Ok(())
+}
+
+#[test]
+fn problems_are_listed_by_pointer() {
+  let schema = "{\"properties\": {\"region\": {\"enum\": [\"eu\", \"us\"]}, \"services\": {\"items\": {\"required\": [\"port\"], \"properties\": {\"port\": {\"type\": \"integer\", \"maximum\": 65535}}}}}}";
+  let config = "{\"region\": \"mars\", \"services\": [{\"port\": 80}, {\"port\": 99999}, {}]}";
+  let r = check(schema.parse_json().unwrap(), config.parse_json().unwrap());
+  assert_eq(r, Err("3 problems in config.json\n/region: \"mars\" is not one of [\"eu\",\"us\"]\n/services/1/port: 99999 is greater than the maximum 65535\n/services/2: missing required property `port`"));
+}
+
+#[test]
+fn an_unsupported_keyword_stops_the_check() {
+  let r = check("{\"properties\": {\"name\": {\"pattern\": \"^[a-z]+$\"}}}".parse_json().unwrap(), Json::obj());
+  assert(r.err().unwrap_or("").starts_with("schema/properties/name/pattern: `pattern` is not supported"), "refused");
+}

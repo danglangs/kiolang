@@ -1,0 +1,213 @@
+mod jsonschema;
+
+fn j(text: Str) -> Json {
+  match text.parse_json() {
+    Ok(v) => v,
+    Err(e) => {
+      assert(false, text + ": " + e);
+      Json::Null
+    }
+  }
+}
+
+fn schema(text: Str) -> jsonschema::Schema {
+  match jsonschema::compile(j(text)) {
+    Ok(s) => s,
+    Err(es) => {
+      assert(false, jsonschema::schema_errors_text(es));
+      jsonschema::Schema { root: Json::Bool(false), nodes: [] }
+    }
+  }
+}
+
+// The errors of `value` against `s`, as `errors_text` writes them.
+fn errs(s: Str, value: Str) -> Str { jsonschema::errors_text(jsonschema::validate(schema(s), j(value))) }
+
+fn ok(s: Str, value: Str) -> Bool { jsonschema::is_valid(schema(s), j(value)) }
+
+fn schema_errs(s: Str) -> Str {
+  match jsonschema::compile(j(s)) { Ok(_) => "ok", Err(es) => jsonschema::schema_errors_text(es) }
+}
+
+#[test]
+fn type_names() {
+  let values = ["null", "true", "1", "1.0", "1.5", "\"s\"", "[]", "{}"];
+  let cases = [["null", "null"], ["boolean", "true"], ["integer", "1 1.0"], ["number", "1 1.0 1.5"],
+               ["string", "\"s\""], ["array", "[]"], ["object", "{}"]];
+  for c in cases {
+    let s = schema("{\"type\": \"" + c[0] + "\"}");
+    for v in values {
+      let want = c[1].split(" ").contains(v);
+      assert(jsonschema::is_valid(s, j(v)) == want, c[0] + " on " + v);
+    }
+  }
+  assert_eq(errs("{\"type\": [\"integer\", \"null\"]}", "\"7\""), "(root): expected integer or null, got string");
+  assert_eq(errs("{\"type\": \"integer\"}", "2.5"), "(root): expected integer, got number");
+  assert(ok("{\"type\": [\"integer\", \"null\"]}", "null"), "a list of types");
+}
+
+#[test]
+fn enum_and_const_compare_as_json() {
+  assert(ok("{\"enum\": [1, \"a\", null]}", "1.0"), "1.0 is 1");
+  assert(ok("{\"enum\": [{\"a\": [1, 2]}]}", "{\"a\": [1.0, 2]}"), "deep");
+  assert(!ok("{\"enum\": [[1, 2]]}", "[2, 1]"), "arrays in order");
+  assert(!ok("{\"enum\": [{\"a\": 1}]}", "{\"a\": 1, \"b\": 2}"), "object keys");
+  assert(!ok("{\"enum\": [false]}", "0"), "no conversions");
+  assert_eq(errs("{\"enum\": [\"red\", \"green\"]}", "\"blue\""), "(root): \"blue\" is not one of [\"red\",\"green\"]");
+  assert_eq(errs("{\"const\": {\"v\": 2}}", "{\"v\": 3}"), "(root): expected {\"v\":2}, got {\"v\":3}");
+  assert(ok("{\"const\": 100}", "1e2"), "1e2 is 100");
+}
+
+#[test]
+fn numeric_bounds() {
+  let s = "{\"minimum\": 1, \"maximum\": 10.5}";
+  assert(ok(s, "1") && ok(s, "10.5") && ok(s, "10") && !ok(s, "0.999") && !ok(s, "11"), "inclusive");
+  let x = "{\"exclusiveMinimum\": 0, \"exclusiveMaximum\": 1}";
+  assert(ok(x, "0.5") && !ok(x, "0") && !ok(x, "1") && !ok(x, "1.0"), "exclusive");
+  assert(ok(s, "\"100\"") && ok(s, "null"), "bounds apply to numbers only");
+  assert_eq(errs(s, "-3"), "(root): -3 is less than the minimum 1");
+  assert_eq(errs(s, "11"), "(root): 11 is greater than the maximum 10.5");
+  assert_eq(errs(x, "1"), "(root): 1 is not less than 1 (exclusiveMaximum)");
+  assert_eq(errs(x, "-0.0"), "(root): -0.0 is not greater than 0 (exclusiveMinimum)");
+}
+
+#[test]
+fn int_and_float_compare_exactly() {
+  // 2^53 + 1 is not a Float: comparing through Float would call these equal.
+  assert(!ok("{\"maximum\": 9007199254740992.0}", "9007199254740993"), "Int above the Float bound");
+  assert(ok("{\"maximum\": 9007199254740993}", "9007199254740992.0"), "Float below the Int bound");
+  assert(!ok("{\"const\": 9007199254740993}", "9007199254740992.0"), "not equal");
+  assert(ok("{\"minimum\": -9223372036854775808}", "-9223372036854775808"), "i64 min");
+  assert(!ok("{\"maximum\": 9223372036854775807}", "1e19"), "past i64");
+  assert(ok("{\"maximum\": -1}", "-1.5") && !ok("{\"minimum\": -1}", "-1.5"), "negative fractions");
+}
+
+#[test]
+fn lengths_count_characters() {
+  let s = "{\"minLength\": 2, \"maxLength\": 3}";
+  assert(ok(s, "\"é中😀\"") && !ok(s, "\"é中😀ß\"") && !ok(s, "\"😀\""), "characters, not bytes");
+  assert_eq(errs(s, "\"abcd\""), "(root): string has 4 characters; maxLength is 3");
+  assert_eq(errs("{\"minItems\": 1, \"maxItems\": 2}", "[]"), "(root): array has 0 items; minItems is 1");
+  assert_eq(errs("{\"minItems\": 1, \"maxItems\": 2}", "[1, 2, 3]"), "(root): array has 3 items; maxItems is 2");
+  assert(ok(s, "5") && ok("{\"maxItems\": 0}", "\"ab\""), "each applies to its type");
+}
+
+#[test]
+fn objects_required_properties_additional() {
+  let s = "{\"type\": \"object\", \"required\": [\"id\", \"name\"],
+            \"properties\": {\"id\": {\"type\": \"integer\", \"minimum\": 1}, \"name\": {\"type\": \"string\"}},
+            \"additionalProperties\": false}";
+  assert(ok(s, "{\"id\": 1, \"name\": \"a\"}"), "valid");
+  assert_eq(errs(s, "{\"id\": 0, \"nmae\": \"a\"}"),
+    "(root): missing required property `name`\n/id: 0 is less than the minimum 1\n/nmae: property `nmae` is not allowed (additionalProperties is false)");
+  let open = "{\"properties\": {\"a\": {\"type\": \"string\"}}, \"additionalProperties\": {\"type\": \"integer\"}}";
+  assert_eq(errs(open, "{\"a\": \"x\", \"b\": 1, \"c\": \"no\"}"), "/c: expected integer, got string");
+  assert(ok("{\"properties\": {\"a\": {\"type\": \"string\"}}}", "{\"b\": 1}"), "other keys allowed by default");
+  assert(ok("{\"required\": [\"a\"]}", "[1]"), "required applies to objects only");
+}
+
+#[test]
+fn nested_paths_are_json_pointers() {
+  let s = "{\"properties\": {\"a/b\": {\"items\": {\"properties\": {\"m~n\": {\"type\": \"string\"}}}}}}";
+  let v = "{\"a/b\": [{\"m~n\": \"ok\"}, {\"m~n\": 5}]}";
+  let es = jsonschema::validate(schema(s), j(v));
+  assert_eq(es.len(), 1);
+  assert_eq(es[0].path, "/a~1b/1/m~0n");
+  assert_eq(es[0].schema_path, "/properties/a~1b/items/properties/m~0n/type");
+  assert_eq(jsonschema::resolve(j(v), es[0].path), Some(Json::Num(5)));
+}
+
+#[test]
+fn every_error_in_order() {
+  let s = "{\"type\": \"object\", \"required\": [\"tags\"], \"properties\": {
+             \"port\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 65535},
+             \"tags\": {\"type\": \"array\", \"maxItems\": 2, \"items\": {\"type\": \"string\", \"minLength\": 1}},
+             \"mode\": {\"enum\": [\"dev\", \"prod\"]}}}";
+  assert_eq(errs(s, "{\"port\": 70000.5, \"mode\": \"test\"}"),
+    "(root): missing required property `tags`\n/mode: \"test\" is not one of [\"dev\",\"prod\"]\n/port: expected integer, got number\n/port: 70000.5 is greater than the maximum 65535");
+  assert_eq(errs(s, "{\"tags\": [\"a\", \"\", 3]}"),
+    "/tags: array has 3 items; maxItems is 2\n/tags/1: string has 0 characters; minLength is 1\n/tags/2: expected string, got integer");
+  assert_eq(errs(s, "[]"), "(root): expected object, got array");
+}
+
+#[test]
+fn boolean_schemas() {
+  assert(ok("true", "{\"x\": [1]}") && ok("{}", "null"), "true and {} accept anything");
+  assert_eq(errs("false", "1"), "(root): no value is allowed here (the schema is `false`)");
+  assert_eq(errs("{\"items\": false}", "[]"), "");
+  assert_eq(errs("{\"items\": false}", "[1]"), "/0: no value is allowed here (the schema is `false`)");
+}
+
+#[test]
+fn annotations_are_allowed() {
+  assert(ok("{\"$schema\": \"https://json-schema.org/draft/2020-12/schema\", \"$id\": \"x\", \"title\": \"t\", \"description\": \"d\", \"default\": 1, \"examples\": [1], \"$comment\": \"c\"}", "2"), "ignored");
+}
+
+#[test]
+fn schema_errors_name_the_place() {
+  assert_eq(schema_errs("{\"properties\": {\"a\": {\"pattern\": \"^x\"}}}"),
+    "schema/properties/a/pattern: `pattern` is not supported, and ignoring it would pass values the schema refuses; supported: type, enum, const, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems, maxItems, required, properties, additionalProperties, items");
+  assert(schema_errs("{\"requird\": [\"a\"]}").starts_with("schema/requird: unknown keyword `requird`; supported: type,"), "a typo");
+  assert_eq(schema_errs("{\"type\": [\"string\", \"int\", \"string\", 3]}"),
+    "schema/type/1: unknown type `int`; use null, boolean, integer, number, string, array or object\nschema/type/2: `string` is listed twice\nschema/type/3: `type` names types as strings");
+  assert_eq(schema_errs("{\"enum\": []}"), "schema/enum: `enum` lists no value, so no value passes; use the schema `false`");
+  assert_eq(schema_errs("{\"required\": [\"a\", 1, \"a\"]}"), "schema/required/1: `required` lists property names: strings\nschema/required/2: `a` is required twice");
+  assert_eq(schema_errs("{\"minLength\": -1, \"maxItems\": 2.0, \"minimum\": \"0\"}"),
+    "schema/maxItems: `maxItems` is an integer 0 or more\nschema/minLength: `minLength` is an integer 0 or more\nschema/minimum: `minimum` is a number");
+  assert_eq(schema_errs("{\"items\": [{}, {}]}"), "schema/items: the list form of `items` (one schema per position) is not supported; give one schema for every item");
+  assert_eq(schema_errs("{\"properties\": {\"a/b\": 3}, \"additionalProperties\": \"no\"}"),
+    "schema/additionalProperties: a schema is an object or `true`/`false`, not string\nschema/properties/a~1b: a schema is an object or `true`/`false`, not integer");
+  assert_eq(schema_errs("[]"), "schema: a schema is an object or `true`/`false`, not array");
+  for k in ["$ref", "allOf", "anyOf", "oneOf", "not", "format", "multipleOf", "uniqueItems", "patternProperties", "if"] {
+    assert(schema_errs("{\"" + k + "\": {}}").contains("is not supported"), k);
+  }
+}
+
+// RFC 6901 section 5.
+#[test]
+fn rfc_6901_pointers() {
+  let doc = j("{\"foo\": [\"bar\", \"baz\"], \"\": 0, \"a/b\": 1, \"c%d\": 2, \"e^f\": 3, \"g|h\": 4, \"i\\\\j\": 5, \"k\\\"l\": 6, \" \": 7, \"m~n\": 8}");
+  let cases = [["", "{\"\":0,\" \":7,\"a/b\":1,\"c%d\":2,\"e^f\":3,\"foo\":[\"bar\",\"baz\"],\"g|h\":4,\"i\\\\j\":5,\"k\\\"l\":6,\"m~n\":8}"],
+               ["/foo", "[\"bar\",\"baz\"]"], ["/foo/0", "\"bar\""], ["/", "0"], ["/a~1b", "1"], ["/c%d", "2"],
+               ["/e^f", "3"], ["/g|h", "4"], ["/i\\j", "5"], ["/k\"l", "6"], ["/ ", "7"], ["/m~0n", "8"]];
+  for c in cases {
+    assert_eq(jsonschema::resolve(doc, c[0]).map(|v| v.to_json()), Some(c[1]));
+  }
+  for bad in ["foo", "/foo/01", "/foo/2", "/foo/-", "/foo/+1", "/foo/-1", "/nope", "/foo/0/x"] {
+    assert_eq(jsonschema::resolve(doc, bad), None);
+  }
+  assert_eq(jsonschema::pointer(["a/b", "m~n", "0", ""]), "/a~1b/m~0n/0/");
+}
+
+// Properties over generated JSON values.
+
+fn kind_of(v: Json) -> Str {
+  match v {
+    Json::Null => "null", Json::Bool(_) => "boolean", Json::Num(_) => "integer", Json::Float(_) => "number",
+    Json::Str(_) => "string", Json::Arr(_) => "array", Json::Obj(_) => "object",
+  }
+}
+
+#[test]
+fn every_error_path_resolves(v: Json) {
+  let s = schema("{\"type\": [\"object\", \"array\"], \"required\": [\"a\"], \"maxItems\": 3,
+                   \"properties\": {\"a\": {\"type\": \"integer\", \"minimum\": 0}},
+                   \"additionalProperties\": {\"type\": \"array\", \"items\": {\"type\": \"string\", \"maxLength\": 2}},
+                   \"items\": {\"enum\": [1, \"a\"], \"properties\": {\"b\": false}}}");
+  for e in jsonschema::validate(s, v) {
+    assert(jsonschema::resolve(v, e.path).is_some(), e.path + " resolves");
+  }
+}
+
+#[test]
+fn a_value_is_its_own_const_enum_and_type(v: Json) {
+  let ws = [Json::obj().with("const", v), Json::obj().with("enum", Json::Arr([Json::Null, v])),
+                Json::obj().with("type", Json::Str(kind_of(v))), Json::Bool(true), Json::obj()];
+  for w in ws {
+    match jsonschema::compile(w) {
+      Ok(s) => assert_eq(jsonschema::validate(s, v).len(), 0),
+      Err(es) => assert(false, jsonschema::schema_errors_text(es)),
+    }
+  }
+  assert_eq(jsonschema::validate(schema("false"), v).len(), 1);
+}

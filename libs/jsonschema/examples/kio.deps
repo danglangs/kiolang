@@ -1,0 +1,2 @@
+# jsonschema from this repository; re-pin after jsonschema.kio changes: kio deps pin config.kio
+jsonschema  ../jsonschema.kio  sha256:efa7c97b3f8698880842156118f3b2ddf2f76a92b8cc454c80ffccb7e6ced046

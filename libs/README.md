@@ -11,6 +11,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [template](template) | HTML templates (a Mustache subset), escaped by default | none |
 | [sqlmigrate](sqlmigrate) | ordered SQL migrations with a hashed `schema_migrations` table; a read-only status | `db query`; `migrate` adds `db transaction` |
 | [semver](semver) | SemVer 2.0.0 versions, npm-style ranges, `satisfies`, `max_satisfying` | none |
+| [jsonschema](jsonschema) | validate `Json` against a JSON Schema subset, errors as JSON pointers | none |
 
 ## Layout
 

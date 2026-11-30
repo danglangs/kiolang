@@ -1,0 +1,444 @@
+// jsonschema: validate a `Json` value against a JSON Schema subset (draft 2020-12 meanings).
+// Pure: no capability parameters.
+
+// A schema `compile` accepted, and its keywords read once (the root is the last node).
+// One built by a literal, `Schema { root: j, nodes: [] }`, skips the checks: `validate`
+// then reads `root` and ignores a malformed keyword.
+pub struct Schema { root: Json, nodes: List<Node> }
+
+// A problem in the schema itself: `at` is a JSON pointer into the schema.
+pub struct SchemaErr { at: Str, msg: Str }
+
+// A value that fails: `path` is a JSON pointer into the value (`""` the whole value),
+// `schema_path` one to the keyword that refused it.
+pub struct Error { path: Str, schema_path: Str, msg: Str }
+
+const SUPPORTED: Str = "type, enum, const, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems, maxItems, required, properties, additionalProperties, items";
+
+// One reference token: `~` as `~0`, `/` as `~1` (RFC 6901).
+fn escape(key: Str) -> Str {
+  if !key.contains("~") && !key.contains("/") { return key; }
+  key.replace("~", "~0").replace("/", "~1")
+}
+
+// The pointer of a list of keys and indexes: `["a/b", "0"]` is `/a~1b/0`.
+pub fn pointer(tokens: List<Str>) -> Str {
+  tokens.map(|t| "/" + escape(t)).join("")
+}
+
+// The value a pointer names, or `None`.
+pub fn resolve(value: Json, ptr: Str) -> Option<Json> {
+  if ptr == "" { return Some(value); }
+  let rest = ptr.strip_prefix("/")?;
+  let mut cur = value;
+  for raw in rest.split("/") {
+    let tok = raw.replace("~1", "/").replace("~0", "~");
+    cur = match cur {
+      Json::Obj(m) => m.get(tok)?,
+      Json::Arr(xs) => {
+        if tok.len() > 1 && tok.starts_with("0") { return None; }
+        let i = tok.parse_int()?;
+        if i < 0 || i >= xs.len() || tok.starts_with("+") || tok.starts_with("-") { return None; }
+        xs[i]
+      }
+      _ => return None,
+    };
+  }
+  Some(cur)
+}
+
+fn kind(v: Json) -> Str {
+  match v {
+    Json::Null => "null",
+    Json::Bool(_) => "boolean",
+    Json::Num(_) => "integer",
+    Json::Float(_) => "number",
+    Json::Str(_) => "string",
+    Json::Arr(_) => "array",
+    Json::Obj(_) => "object",
+  }
+}
+
+fn is_type_name(t: Str) -> Bool {
+  ["null", "boolean", "integer", "number", "string", "array", "object"].contains(t)
+}
+
+fn is_number(v: Json) -> Bool {
+  match v { Json::Num(_) | Json::Float(_) => true, _ => false }
+}
+
+fn se(at: Str, msg: Str) -> SchemaErr { SchemaErr { at: at, msg: msg } }
+
+fn check_type(t: Json, at: Str) -> List<SchemaErr> {
+  let names = match t {
+    Json::Str(s) => [Json::Str(s)],
+    Json::Arr(xs) => xs,
+    _ => return [se(at, "`type` is a type name or a list of them")],
+  };
+  if names.len() == 0 { return [se(at, "`type` lists no type, so no value passes; use the schema `false`")]; }
+  let mut errs: List<SchemaErr> = [];
+  let mut seen: List<Str> = [];
+  let list = match t { Json::Arr(_) => true, _ => false };
+  for i in 0..names.len() {
+    let here = if list { at + "/" + i.to_str() } else { at };
+    let Json::Str(n) = names[i] else {
+      errs.push(se(here, "`type` names types as strings"));
+      continue;
+    };
+    if !is_type_name(n) {
+      errs.push(se(here, "unknown type `" + n + "`; use null, boolean, integer, number, string, array or object"));
+    } else if seen.contains(n) {
+      errs.push(se(here, "`" + n + "` is listed twice"));
+    }
+    seen.push(n);
+  }
+  errs
+}
+
+fn plus(a: List<SchemaErr>, b: List<SchemaErr>) -> List<SchemaErr> {
+  let mut out = a;
+  for x in b { out.push(x); }
+  out
+}
+
+fn check_keyword(key: Str, val: Json, at: Str) -> List<SchemaErr> {
+  match key {
+    "type" => check_type(val, at),
+    "enum" => match val {
+      Json::Arr(xs) => if xs.len() == 0 { [se(at, "`enum` lists no value, so no value passes; use the schema `false`")] } else { [] },
+      _ => [se(at, "`enum` is a list of the allowed values")],
+    },
+    "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => {
+      if is_number(val) { [] } else { [se(at, "`" + key + "` is a number")] }
+    }
+    "minLength" | "maxLength" | "minItems" | "maxItems" => match val {
+      Json::Num(n) => if n >= 0 { [] } else { [se(at, "`" + key + "` is an integer 0 or more")] },
+      _ => [se(at, "`" + key + "` is an integer 0 or more")],
+    },
+    "required" => {
+      let Json::Arr(xs) = val else { return [se(at, "`required` is a list of property names")]; };
+      let mut errs: List<SchemaErr> = [];
+      let mut seen: List<Str> = [];
+      for i in 0..xs.len() {
+        let Json::Str(n) = xs[i] else {
+          errs.push(se(at + "/" + i.to_str(), "`required` lists property names: strings"));
+          continue;
+        };
+        if seen.contains(n) { errs.push(se(at + "/" + i.to_str(), "`" + n + "` is required twice")); }
+        seen.push(n);
+      }
+      errs
+    }
+    "properties" => {
+      let Json::Obj(m) = val else { return [se(at, "`properties` is an object of a schema per property")]; };
+      let mut errs: List<SchemaErr> = [];
+      for k in m.keys() { errs = plus(errs, check(m.get(k).unwrap_or(Json::Null), at + "/" + escape(k))); }
+      errs
+    }
+    "items" => match val {
+      Json::Arr(_) => [se(at, "the list form of `items` (one schema per position) is not supported; give one schema for every item")],
+      _ => check(val, at),
+    },
+    "additionalProperties" => check(val, at),
+    "const" | "$schema" | "$id" | "$comment" | "title" | "description" | "default" | "examples" => [],
+    "$ref" | "$defs" | "definitions" | "$anchor" | "$dynamicRef" | "$dynamicAnchor" | "$vocabulary"
+      | "pattern" | "format" | "multipleOf" | "allOf" | "anyOf" | "oneOf" | "not" | "if" | "then" | "else"
+      | "patternProperties" | "propertyNames" | "minProperties" | "maxProperties" | "dependentRequired"
+      | "dependentSchemas" | "dependencies" | "unevaluatedProperties" | "unevaluatedItems" | "prefixItems"
+      | "additionalItems" | "contains" | "minContains" | "maxContains" | "uniqueItems"
+      | "contentEncoding" | "contentMediaType" | "contentSchema" | "readOnly" | "writeOnly" | "deprecated" =>
+      [se(at, "`" + key + "` is not supported, and ignoring it would pass values the schema refuses; supported: " + SUPPORTED)],
+    _ => [se(at, "unknown keyword `" + key + "`; supported: " + SUPPORTED)],
+  }
+}
+
+fn check(s: Json, at: Str) -> List<SchemaErr> {
+  match s {
+    Json::Bool(_) => [],
+    Json::Obj(m) => {
+      let mut errs: List<SchemaErr> = [];
+      for k in m.keys() { errs = plus(errs, check_keyword(k, m.get(k).unwrap_or(Json::Null), at + "/" + escape(k))); }
+      errs
+    }
+    _ => [se(at, "a schema is an object or `true`/`false`, not " + kind(s))],
+  }
+}
+
+// The schema, once every keyword is one this subset knows and well formed; else every problem.
+pub fn compile(schema: Json) -> Result<Schema, List<SchemaErr>> {
+  let errs = check(schema, "");
+  if errs.len() == 0 { Ok(Schema { root: schema, nodes: build([], schema).nodes }) } else { Err(errs) }
+}
+
+fn cmp_int(a: Int, b: Int) -> Int { if a < b { -1 } else if a > b { 1 } else { 0 } }
+
+// An `Int` against a `Float`, exactly (no rounding of large `Int`s).
+fn cmp_int_float(i: Int, f: Float) -> Int {
+  if f >= 9223372036854775808.0 { return -1; }
+  if f < -9223372036854775808.0 { return 1; }
+  let t = f.to_int().unwrap_or(0);
+  if i != t { return cmp_int(i, t); }
+  let frac = f - t.to_float();
+  if frac > 0.0 { -1 } else if frac < 0.0 { 1 } else { 0 }
+}
+
+// Two JSON numbers by value: -1, 0 or 1.
+fn num_cmp(a: Json, b: Json) -> Int {
+  match a {
+    Json::Num(x) => match b {
+      Json::Num(y) => cmp_int(x, y),
+      Json::Float(y) => cmp_int_float(x, y),
+      _ => 0,
+    },
+    Json::Float(x) => match b {
+      Json::Num(y) => 0 - cmp_int_float(y, x),
+      Json::Float(y) => if x < y { -1 } else if x > y { 1 } else { 0 },
+      _ => 0,
+    },
+    _ => 0,
+  }
+}
+
+// JSON equality: numbers by value (`1` equals `1.0`), arrays in order, objects by keys and values.
+fn json_eq(a: Json, b: Json) -> Bool {
+  if is_number(a) && is_number(b) { return num_cmp(a, b) == 0; }
+  match a {
+    Json::Arr(xs) => {
+      let Json::Arr(ys) = b else { return false; };
+      if xs.len() != ys.len() { return false; }
+      for i in 0..xs.len() { if !json_eq(xs[i], ys[i]) { return false; } }
+      true
+    }
+    Json::Obj(m) => {
+      let Json::Obj(n) = b else { return false; };
+      if m.keys() != n.keys() { return false; }
+      for k in m.keys() { if !json_eq(m.get(k).unwrap_or(Json::Null), n.get(k).unwrap_or(Json::Null)) { return false; } }
+      true
+    }
+    _ => a == b,
+  }
+}
+
+fn type_is(name: Str, v: Json) -> Bool {
+  match name {
+    "integer" => match v { Json::Num(_) => true, Json::Float(f) => f.is_finite() && f.floor() == f, _ => false },
+    "number" => is_number(v),
+    _ => kind(v) == name,
+  }
+}
+
+// Unicode scalar values: bytes that do not continue a UTF-8 sequence.
+fn char_count(s: Str) -> Int {
+  let b = s.to_bytes();
+  let mut n = 0;
+  for i in 0..b.len() { if b[i] < 128 || b[i] >= 192 { n += 1; } }
+  n
+}
+
+fn er(path: Str, sp: Str, msg: Str) -> Error { Error { path: path, schema_path: sp, msg: msg } }
+
+// One schema object read once by `compile`; children are indexes into `Schema.nodes`, -1 none.
+// A bound or length that is absent is `Json::Null` or -1.
+struct Node {
+  never: Bool,
+  types: List<Str>,
+  has_enum: Bool,
+  allowed: List<Json>,
+  has_const: Bool,
+  equals: Json,
+  min: Json,
+  max: Json,
+  xmin: Json,
+  xmax: Json,
+  min_len: Int,
+  max_len: Int,
+  min_items: Int,
+  max_items: Int,
+  required: List<Str>,
+  props: HashMap<Str, Int>,
+  extra: Int,
+  items: Int,
+}
+
+struct Built { nodes: List<Node>, at: Int }
+
+fn bound(m: Map<Str, Json>, key: Str) -> Json {
+  match m.get(key) { Some(Json::Num(n)) => Json::Num(n), Some(Json::Float(f)) => Json::Float(f), _ => Json::Null }
+}
+
+fn count(m: Map<Str, Json>, key: Str) -> Int {
+  match m.get(key) { Some(Json::Num(n)) => if n >= 0 { n } else { -1 }, _ => -1 }
+}
+
+fn strs(v: Option<Json>) -> List<Str> {
+  match v {
+    Some(Json::Str(s)) => [s],
+    Some(Json::Arr(xs)) => {
+      let mut out: List<Str> = [];
+      for x in xs { if let Json::Str(s) = x { out.push(s); } }
+      out
+    }
+    _ => [],
+  }
+}
+
+fn child(nodes: List<Node>, m: Map<Str, Json>, key: Str) -> Built {
+  match m.get(key) {
+    Some(s) => build(nodes, s),
+    None => Built { nodes: nodes, at: -1 },
+  }
+}
+
+// Appends the nodes of `schema` (children first) and returns its index.
+fn build(nodes: List<Node>, schema: Json) -> Built {
+  let mut n = Node {
+    never: false, types: [], has_enum: false, allowed: [], has_const: false, equals: Json::Null,
+    min: Json::Null, max: Json::Null, xmin: Json::Null, xmax: Json::Null,
+    min_len: -1, max_len: -1, min_items: -1, max_items: -1,
+    required: [], props: HashMap::new(), extra: -1, items: -1,
+  };
+  let mut all = nodes;
+  if let Json::Obj(m) = schema {
+    n.types = strs(m.get("type"));
+    if let Some(Json::Arr(xs)) = m.get("enum") {
+      n.has_enum = true;
+      n.allowed = xs;
+    }
+    if let Some(c) = m.get("const") {
+      n.has_const = true;
+      n.equals = c;
+    }
+    n.min = bound(m, "minimum");
+    n.max = bound(m, "maximum");
+    n.xmin = bound(m, "exclusiveMinimum");
+    n.xmax = bound(m, "exclusiveMaximum");
+    n.min_len = count(m, "minLength");
+    n.max_len = count(m, "maxLength");
+    n.min_items = count(m, "minItems");
+    n.max_items = count(m, "maxItems");
+    n.required = strs(m.get("required"));
+    if let Some(Json::Obj(ps)) = m.get("properties") {
+      for k in ps.keys() {
+        let b = build(all, ps.get(k).unwrap_or(Json::Bool(true)));
+        all = b.nodes;
+        n.props.insert(k, b.at);
+      }
+    }
+    let e = child(all, m, "additionalProperties");
+    all = e.nodes;
+    n.extra = e.at;
+    let it = child(all, m, "items");
+    all = it.nodes;
+    n.items = it.at;
+  } else if let Json::Bool(false) = schema {
+    n.never = true;
+  }
+  all.push(n);
+  Built { nodes: all, at: all.len() - 1 }
+}
+
+// `out` with `child`'s errors under the value token `vt` and the schema pointer `st`.
+fn nest(out: List<Error>, sub: List<Error>, vt: Str, st: Str) -> List<Error> {
+  let mut all = out;
+  for e in sub { all.push(er(vt + e.path, st + e.schema_path, e.msg)); }
+  all
+}
+
+// The errors of `v` against node `i`, with pointers relative to both; a pointer is built
+// only for an error.
+fn walk(nodes: List<Node>, i: Int, v: Json) -> List<Error> {
+  let mut out: List<Error> = [];
+  if i < 0 || i >= nodes.len() { return out; }
+  let n = nodes[i];
+  if n.never {
+    out.push(er("", "", "no value is allowed here (the schema is `false`)"));
+    return out;
+  }
+  if n.types.len() > 0 && !n.types.any(|t| type_is(t, v)) {
+    out.push(er("", "/type", "expected " + n.types.join(" or ") + ", got " + kind(v)));
+  }
+  if n.has_enum && !n.allowed.any(|x| json_eq(x, v)) {
+    out.push(er("", "/enum", v.to_json() + " is not one of " + Json::Arr(n.allowed).to_json()));
+  }
+  if n.has_const && !json_eq(n.equals, v) {
+    out.push(er("", "/const", "expected " + n.equals.to_json() + ", got " + v.to_json()));
+  }
+  match v {
+    Json::Num(_) | Json::Float(_) => {
+      if is_number(n.min) && num_cmp(v, n.min) < 0 {
+        out.push(er("", "/minimum", v.to_json() + " is less than the minimum " + n.min.to_json()));
+      }
+      if is_number(n.max) && num_cmp(v, n.max) > 0 {
+        out.push(er("", "/maximum", v.to_json() + " is greater than the maximum " + n.max.to_json()));
+      }
+      if is_number(n.xmin) && num_cmp(v, n.xmin) <= 0 {
+        out.push(er("", "/exclusiveMinimum", v.to_json() + " is not greater than " + n.xmin.to_json() + " (exclusiveMinimum)"));
+      }
+      if is_number(n.xmax) && num_cmp(v, n.xmax) >= 0 {
+        out.push(er("", "/exclusiveMaximum", v.to_json() + " is not less than " + n.xmax.to_json() + " (exclusiveMaximum)"));
+      }
+    }
+    Json::Str(s) => {
+      if n.min_len >= 0 || n.max_len >= 0 {
+        let c = char_count(s);
+        if n.min_len >= 0 && c < n.min_len {
+          out.push(er("", "/minLength", "string has " + c.to_str() + " characters; minLength is " + n.min_len.to_str()));
+        }
+        if n.max_len >= 0 && c > n.max_len {
+          out.push(er("", "/maxLength", "string has " + c.to_str() + " characters; maxLength is " + n.max_len.to_str()));
+        }
+      }
+    }
+    Json::Arr(xs) => {
+      if n.min_items >= 0 && xs.len() < n.min_items {
+        out.push(er("", "/minItems", "array has " + xs.len().to_str() + " items; minItems is " + n.min_items.to_str()));
+      }
+      if n.max_items >= 0 && xs.len() > n.max_items {
+        out.push(er("", "/maxItems", "array has " + xs.len().to_str() + " items; maxItems is " + n.max_items.to_str()));
+      }
+      if n.items >= 0 {
+        for k in 0..xs.len() {
+          let sub = walk(nodes, n.items, xs[k]);
+          if sub.len() > 0 { out = nest(out, sub, "/" + k.to_str(), "/items"); }
+        }
+      }
+    }
+    Json::Obj(o) => {
+      for k in n.required {
+        if o.get(k).is_none() { out.push(er("", "/required", "missing required property `" + k + "`")); }
+      }
+      for k in o.keys() {
+        let at = n.props.get(k).unwrap_or(-1);
+        if at >= 0 {
+          let sub = walk(nodes, at, o.get(k).unwrap_or(Json::Null));
+          if sub.len() > 0 { out = nest(out, sub, "/" + escape(k), "/properties/" + escape(k)); }
+        } else if n.extra >= 0 && n.extra < nodes.len() && nodes[n.extra].never {
+          out.push(er("/" + escape(k), "/additionalProperties", "property `" + k + "` is not allowed (additionalProperties is false)"));
+        } else if n.extra >= 0 {
+          let sub = walk(nodes, n.extra, o.get(k).unwrap_or(Json::Null));
+          if sub.len() > 0 { out = nest(out, sub, "/" + escape(k), "/additionalProperties"); }
+        }
+      }
+    }
+    _ => {}
+  }
+  out
+}
+
+// Every way `value` fails the schema; empty when it is valid.
+pub fn validate(s: Schema, value: Json) -> List<Error> {
+  let nodes = if s.nodes.len() == 0 { build([], s.root).nodes } else { s.nodes };
+  walk(nodes, nodes.len() - 1, value)
+}
+
+pub fn is_valid(s: Schema, value: Json) -> Bool { validate(s, value).len() == 0 }
+
+// One line per error: `<path>: <msg>`, the whole value's path written `(root)`.
+pub fn errors_text(errs: List<Error>) -> Str {
+  errs.map(|e| (if e.path == "" { "(root)" } else { e.path }) + ": " + e.msg).join("\n")
+}
+
+// One line per schema problem: `schema<at>: <msg>`.
+pub fn schema_errors_text(errs: List<SchemaErr>) -> Str {
+  errs.map(|e| "schema" + e.at + ": " + e.msg).join("\n")
+}
