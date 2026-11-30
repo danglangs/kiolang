@@ -275,7 +275,7 @@ fn kio_run_writes_the_profile_and_prints_the_top_20() {
     let (code, _, stderr) = run(&["--fuel-profile", prog.to_str().unwrap()]);
     assert_eq!(code, 2, "{stderr}");
     assert!(
-        stderr.contains("is the same file as") && stderr.contains("hint: write the profile to its own file"),
+        stderr.contains("the program's source file") && stderr.contains("hint: give it a file of its own"),
         "{stderr}"
     );
     assert_eq!(std::fs::read_to_string(&prog).unwrap(), SPLIT);

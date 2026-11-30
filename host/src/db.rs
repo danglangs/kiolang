@@ -109,8 +109,14 @@ pub fn write_in_report(report: &str, name: &str) -> Option<&'static str> {
         .find(|m| calls.contains(&(name.to_string(), m.to_string())))
 }
 
-/// Open every `(name, spec)` grant, each at most `mb` MB, or say which one cannot be and why.
-pub fn open_all(specs: &[(String, String)], mb: u64) -> std::result::Result<Vec<(String, Arc<Db>)>, String> {
+/// Open every `(name, spec)` grant, each at most `mb` MB, or say which one cannot be and why. A
+/// database's file must not be one of `own` (the program's files and the grants file, by device
+/// and inode) once SQLite has opened it, before any statement runs (H53).
+pub fn open_all(
+    specs: &[(String, String)],
+    mb: u64,
+    own: &[crate::FileId],
+) -> std::result::Result<Vec<(String, Arc<Db>)>, String> {
     let mut out: Vec<(String, Arc<Db>)> = Vec::new();
     for (name, spec) in specs {
         let flag = format!("--db {name}={spec}");
@@ -127,7 +133,7 @@ pub fn open_all(specs: &[(String, String)], mb: u64) -> std::result::Result<Vec<
         }
         let db = match spec.as_str() {
             ":memory:" => Db::memory(mb),
-            _ => Db::open(Path::new(path), ro, mb),
+            _ => Db::open(Path::new(path), ro, mb, own),
         };
         let db = db.map_err(|e| format!("{flag}: {e}"))?;
         if let Some((other, _)) = out.iter().find(|(_, d)| db.id.is_some() && d.id == db.id) {
@@ -232,8 +238,8 @@ impl Db {
 
     /// Open (or create) the SQLite file at `path`, to grow to at most `mb` MB; read-only with
     /// `ro`, which needs the file to exist. Never through a symlink. Errors name the file and say
-    /// what to do.
-    pub fn open(path: &Path, ro: bool, mb: u64) -> std::result::Result<Self, String> {
+    /// what to do. A file that is one of `own` once open is refused before any statement runs.
+    pub fn open(path: &Path, ro: bool, mb: u64, own: &[crate::FileId]) -> std::result::Result<Self, String> {
         let shown = path.display();
         if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(format!(
@@ -264,6 +270,13 @@ impl Db {
         let conn =
             Connection::open_with_flags_and_vfs(&real, flags, VFS).map_err(|e| format!("{shown}: {}", message(&e)))?;
         let id = std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
+        // SQLite holds the only handle, so the path is compared just after SQLite opened it: a
+        // file swapped in for the open and out again before this is not seen (open_questions #440).
+        if id.is_some_and(|id| own.contains(&id)) {
+            return Err(format!(
+                "{shown} changed while kio was starting: the file opened is the program's or the grants file\n  hint: run again once nothing is changing it"
+            ));
+        }
         Db::fence(conn, shown.to_string(), ro, id, mb).map_err(|e| format!("{shown}: {e}"))
     }
 

@@ -93,7 +93,13 @@ pub fn write_in_report(report: &str, name: &str) -> Option<&'static str> {
 }
 
 /// Open every `(name, spec)` grant with `mb` megabytes each, or say which one cannot be and why.
-pub fn open_all(specs: &[(String, String)], mb: u64) -> std::result::Result<Vec<(String, Arc<Store>)>, String> {
+/// A writer's file must not be one of `own` (the program's files and the grants file, by device
+/// and inode), compared on the open file before anything is written (H53).
+pub fn open_all(
+    specs: &[(String, String)],
+    mb: u64,
+    own: &[crate::FileId],
+) -> std::result::Result<Vec<(String, Arc<Store>)>, String> {
     let limit = mb.saturating_mul(1 << 20);
     let mut out: Vec<(String, Arc<Store>)> = Vec::new();
     for (name, spec) in specs {
@@ -121,7 +127,7 @@ pub fn open_all(specs: &[(String, String)], mb: u64) -> std::result::Result<Vec<
         }
         let store = match ro {
             true => Store::open_read_only(Path::new(path), limit),
-            false => Store::open(Path::new(path), limit),
+            false => Store::open_unless(Path::new(path), limit, own),
         };
         out.push((name.clone(), Arc::new(store.map_err(|e| format!("{flag}: {e}"))?)));
     }
@@ -175,6 +181,12 @@ impl Store {
     /// Open (or create) the log at `path`, lock it, replay it, drop a truncated last record and
     /// compact it when it is over twice its live records. Errors name the file and say what to do.
     pub fn open(path: &Path, limit: u64) -> std::result::Result<Self, String> {
+        Store::open_unless(path, limit, &[])
+    }
+
+    /// `open`, refusing a file that is one of `own` (by device and inode) once it is open and
+    /// locked, before anything is written.
+    pub fn open_unless(path: &Path, limit: u64, own: &[crate::FileId]) -> std::result::Result<Self, String> {
         let shown = path.display();
         let io = |e: io::Error| format!("{shown}: {e}");
         if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -188,7 +200,13 @@ impl Store {
                 "{shown} is in use by another process (it holds the file's lock)\n  hint: stop the other kio, or grant another file"
             ));
         };
-        let mut len = file.metadata().map_err(io)?.len();
+        let m = file.metadata().map_err(io)?;
+        if own.contains(&(m.dev(), m.ino())) {
+            return Err(format!(
+                "{shown} changed while kio was starting: the file opened is the program's or the grants file\n  hint: run again once nothing is changing it"
+            ));
+        }
+        let mut len = m.len();
         let mut head = Vec::new();
         (&file).take(8).read_to_end(&mut head).map_err(io)?;
         if head.len() < MAGIC.len() && MAGIC.starts_with(&head) {

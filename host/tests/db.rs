@@ -546,7 +546,7 @@ fn busy_when_another_run_keeps_the_connection() {
 fn busy_when_another_connection_holds_the_lock() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("b.db");
-    let dbs = open_all(&[("db".into(), path.display().to_string())], DB_MB).unwrap();
+    let dbs = open_all(&[("db".into(), path.display().to_string())], DB_MB, &[]).unwrap();
     let other = rusqlite::Connection::open(&path).unwrap();
     other
         .execute_batch("CREATE TABLE t (n); BEGIN IMMEDIATE; INSERT INTO t VALUES (1);")
@@ -850,7 +850,7 @@ fn a_write_to_a_read_only_db_stops_the_run() {
         ("exec", r#"db.exec("DELETE FROM t", [])"#),
         ("transaction", r#"db.transaction(["DELETE FROM t"], [[]])"#),
     ] {
-        let dbs = open_all(&[("db".into(), format!("{}:ro", path.display()))], DB_MB).unwrap();
+        let dbs = open_all(&[("db".into(), format!("{}:ro", path.display()))], DB_MB, &[]).unwrap();
         let log = Log(Arc::default());
         let mut kio = Kio::new(Limits::default()).unwrap();
         kio.audit(Log(log.0.clone()), vec![]);

@@ -517,8 +517,8 @@ fn fifty_concurrent_swap_increments_end_at_fifty() {
 fn open_all_refuses_a_locked_file_in_process() {
     let t = tempfile::tempdir().unwrap();
     let db = t.path().join("s.kv").display().to_string();
-    let first = open_all(&[("a".into(), db.clone())], 1).unwrap();
-    let Err(e) = open_all(&[("b".into(), db.clone())], 1) else {
+    let first = open_all(&[("a".into(), db.clone())], 1, &[]).unwrap();
+    let Err(e) = open_all(&[("b".into(), db.clone())], 1, &[]) else {
         panic!("opened a locked store")
     };
     assert!(e.contains("is in use by another process"), "{e}");
@@ -526,7 +526,7 @@ fn open_all_refuses_a_locked_file_in_process() {
     // Other tests fork children, which hold the open file until they exec: retry briefly.
     let reopened = (0..50).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(20));
-        open_all(&[("b".into(), db.clone())], 1).is_ok()
+        open_all(&[("b".into(), db.clone())], 1, &[]).is_ok()
     });
     assert!(reopened);
 }
@@ -606,7 +606,7 @@ fn replay_refuses_crafted_records_without_panicking() {
         let mut data = b"kio-kv1\n".to_vec();
         data.extend_from_slice(rec);
         std::fs::write(&db, &data).unwrap();
-        let err = open_all(&[("s".into(), db.to_str().unwrap().into())], 1)
+        let err = open_all(&[("s".into(), db.to_str().unwrap().into())], 1, &[])
             .err()
             .unwrap_or_default();
         assert!(err.contains("is corrupt at byte 8"), "{what}: {err}");
@@ -654,7 +654,7 @@ fn writes_compact_the_log_online() {
     let len = std::fs::metadata(&db).unwrap().len();
     assert!(len < 4 << 20, "{len}");
     assert!(!t.path().join("s.kv.tmp").exists());
-    let Err(e) = open_all(&[("b".into(), db.display().to_string())], 1) else {
+    let Err(e) = open_all(&[("b".into(), db.display().to_string())], 1, &[]) else {
         panic!("opened a store another grant holds")
     };
     assert!(e.contains("is in use by another process"), "{e}");
@@ -917,7 +917,7 @@ fn a_write_to_a_read_only_store_stops_the_run() {
         ("swap", r#"store.swap("a", None, None)"#),
         ("add", r#"store.add("a", 1)"#),
     ] {
-        let kvs = open_all(&[("store".into(), format!("{}:ro", db.display()))], 1).unwrap();
+        let kvs = open_all(&[("store".into(), format!("{}:ro", db.display()))], 1, &[]).unwrap();
         let log = Log::default();
         let mut kio = Kio::new(Limits::default()).unwrap();
         kio.audit(log.clone(), vec![]);
@@ -1288,8 +1288,8 @@ fn a_long_after_is_cut_in_the_audit_line() {
 fn a_reader_follows_add() {
     let t = tempfile::tempdir().unwrap();
     let db = t.path().join("s.kv");
-    let writer = open_all(&[("store".into(), db.display().to_string())], 64).unwrap();
-    let reader = open_all(&[("store".into(), format!("{}:ro", db.display()))], 64).unwrap();
+    let writer = open_all(&[("store".into(), db.display().to_string())], 64, &[]).unwrap();
+    let reader = open_all(&[("store".into(), format!("{}:ro", db.display()))], 64, &[]).unwrap();
     // A run takes its grants, so each run is a fresh `Kio` on the same stores.
     let on = |stores: &Vec<(String, Arc<Store>)>, src: &str| {
         let mut kio = Kio::new(Limits::default()).unwrap();

@@ -458,7 +458,7 @@ fn serve(src: &str, fuel: u64, limits: kio_host::listen::ListenLimits) -> u16 {
     use kio_host::{Limits, Server};
     let run = Limits { fuel, ..Limits::web() };
     let mut server = Server::new(vec![("app.kio".into(), src.into())], run).unwrap().unwrap();
-    server.grant_kvs(open_all(&[("c".into(), ":memory:".into())], 64).unwrap());
+    server.grant_kvs(open_all(&[("c".into(), ":memory:".into())], 64, &[]).unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = kio_host::listen::serve_with(server, vec![], "127.0.0.1:0".parse().unwrap(), limits, |a| {

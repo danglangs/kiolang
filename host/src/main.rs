@@ -1081,15 +1081,27 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
     written.extend(audit.as_deref().map(|p| ("--audit".to_string(), p)));
     written.extend(log_paths.iter().map(|(n, p, _)| (format!("--log {n}"), p.as_str())));
     written.extend(fuel_profile.map(|p| ("--fuel-profile".to_string(), p)));
-    if let Some(g) = &grants_file {
-        let stores = (kv_specs.iter().map(|(n, s)| (format!("--kv {n}"), s)))
-            .chain(db_specs.iter().map(|(n, s)| (format!("--db {n}"), s)))
-            .map(|(f, s)| (f, kio_host::kv::split_spec(s).0));
-        let written: Vec<(String, &str)> = written.iter().cloned().chain(stores).collect();
-        if let Some(why) = grants_refusal(g, &granted, &written) {
-            return refuse(why);
-        }
+    // With every file a store writes (`store_files`): none may be the program's or the grants
+    // file, or the run could change what runs next (H53).
+    let store_writes: Vec<(String, String)> = (kv_specs.iter().map(|(n, s)| (format!("--kv {n}"), s)))
+        .chain(db_specs.iter().map(|(n, s)| (format!("--db {n}"), s)))
+        .map(|(f, s)| (f, kio_host::kv::split_spec(s).0))
+        .filter(|(_, p)| *p != ":memory:")
+        .flat_map(|(f, p)| store_files(&f, p).into_iter().map(move |o| (f.clone(), o)))
+        .collect();
+    let every_write: Vec<(String, &str)> = (written.iter().cloned())
+        .chain(store_writes.iter().map(|(f, p)| (f.clone(), p.as_str())))
+        .collect();
+    if let Some(why) = own_source_refusal(&every_write, &own_files(prog)) {
+        return refuse(why);
     }
+    if let Some(why) = grants_file.and_then(|g| grants_refusal(g, &granted, &every_write)) {
+        return refuse(why);
+    }
+    // What each file opened for writing must not be: compared on the open handle (H53).
+    let own_ids: Vec<FileId> = (prog.ids.iter().copied())
+        .chain(grants_file.and_then(|g| kio_host::path_id(g.as_ref()).ok()))
+        .collect();
     for spec in http_headers {
         if let Err(e) = http_header(spec, &mut https, &granted, &written, dry) {
             return refuse(flag_error("--http-header", header_label(spec), &e));
@@ -1288,12 +1300,7 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
                 "`{flag}` is the same file as `{other}`\n  hint: give each its own file"
             ));
         }
-        let own: &[&str] = if flag.starts_with("--kv") {
-            &["", ".tmp"]
-        } else {
-            &["", "-wal", "-shm", "-journal"]
-        };
-        let own: Vec<String> = own.iter().map(|s| format!("{path}{s}")).collect();
+        let own = store_files(&flag, &path);
         // A grant naming another's `-wal` (or the other way round) shares a file with it. Two
         // grants of one file are `open_all`'s to refuse.
         for (other, theirs) in grants.iter().filter(|(o, _)| o.starts_with(&flag[..4])) {
@@ -1319,15 +1326,8 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         files_to_check.push(("--audit".into(), path));
     }
     files_to_check.extend(log_paths.iter().map(|(n, p, _)| (format!("--log {n}"), p.as_str())));
-    if let Some(path) = fuel_profile {
-        let ours = (prog.paths.iter().map(|p| p.display().to_string())).chain(grants_file.map(String::from));
-        if let Some(src) = ours.into_iter().find(|p| same_file(path, p)) {
-            return refuse(format!(
-                "`--fuel-profile {path}` is the same file as {src}\n  hint: write the profile to its own file"
-            ));
-        }
-        files_to_check.push(("--fuel-profile".into(), path));
-    }
+    // Not the program's files or the grants file: refused above (H53).
+    files_to_check.extend(fuel_profile.map(|p| ("--fuel-profile".to_string(), p)));
     for (flag, path) in files_to_check {
         if let Some(why) = file_refusal(&flag, path, &stores, &granted, &taken) {
             return refuse(why);
@@ -1361,24 +1361,32 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
     // Opened before the run, so a path that cannot be written stops it before it starts. Every
     // refusal that needs no open came first; an open that fails can leave the files the opens
     // before it created, which kio never deletes (open_questions #403).
+    #[cfg(debug_assertions)]
+    pause_before_opens();
     let mut profile_file = None;
     if let Some(path) = fuel_profile {
         match open_profile(path) {
-            Ok(f) => profile_file = Some(f),
+            Ok(f) => match opened_refusal(&f, "--fuel-profile", path, &own_ids, true) {
+                Some(why) => return refuse(why),
+                None => profile_file = Some(f),
+            },
             Err(e) => return refuse(format!("--fuel-profile {path}: {e}")),
         }
     }
-    let kvs = match kio_host::kv::open_all(&kv_specs, kv_mb) {
+    let kvs = match kio_host::kv::open_all(&kv_specs, kv_mb, &own_ids) {
         Ok(kvs) => kvs,
         Err(e) => return refuse(e),
     };
-    match kio_host::db::open_all(&db_specs, db_mb) {
+    match kio_host::db::open_all(&db_specs, db_mb, &own_ids) {
         Ok(dbs) => sources.dbs = dbs,
         Err(e) => return refuse(e),
     }
     for (name, path, json) in &log_paths {
         match open_append(path) {
             Ok(f) => {
+                if let Some(why) = opened_refusal(&f, &format!("--log {name}"), path, &own_ids, true) {
+                    return refuse(why);
+                }
                 let sink = LogSink::file(f, path);
                 sources
                     .logs
@@ -1390,7 +1398,10 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
     let mut audit_file = None;
     if let Some(path) = &audit {
         match open_append(path) {
-            Ok(f) => audit_file = Some(f),
+            Ok(f) => match opened_refusal(&f, "--audit", path, &own_ids, true) {
+                Some(why) => return refuse(why),
+                None => audit_file = Some(f),
+            },
             Err(e) => return refuse(format!("--audit {path}: {e}")),
         }
     }
@@ -1727,8 +1738,19 @@ fn test(path: &str, flags: &[&str], json: bool, verbose: bool) -> i32 {
         if let Some(why) = test_profile_refusal(p, &tests, &given) {
             return refuse(why);
         }
+        let own: Vec<FileId> = (tests.prog.ids.iter().copied())
+            .chain(
+                tests
+                    .grants_file
+                    .as_ref()
+                    .and_then(|g| kio_host::path_id(g.as_ref()).ok()),
+            )
+            .collect();
         match open_profile(p) {
-            Ok(f) => profile_file = Some(f),
+            Ok(f) => match opened_refusal(&f, "--fuel-profile", p, &own, true) {
+                Some(why) => return refuse(why),
+                None => profile_file = Some(f),
+            },
             Err(e) => return refuse(format!("--fuel-profile {p}: {e}")),
         }
         tests.setup.profile = Some(Arc::default());
@@ -3008,6 +3030,67 @@ fn link_target(path: &str) -> String {
     p.display().to_string()
 }
 
+/// The files the store of `flag` (`--kv name`, `--db name`) at `path` writes: its own first, then
+/// a compaction's `.tmp`, or SQLite's `-wal`, `-shm` and `-journal`.
+fn store_files(flag: &str, path: &str) -> Vec<String> {
+    let own: &[&str] = if flag.starts_with("--kv") {
+        &["", ".tmp"]
+    } else {
+        &["", "-wal", "-shm", "-journal"]
+    };
+    own.iter().map(|s| format!("{path}{s}")).collect()
+}
+
+/// Each file `prog`'s runs read as code, with what it is: the files this run read (the root, each
+/// module and dependency, `kio.deps`), then the ones the next run reads if they exist: `kio.deps`
+/// beside the root, and `NAME.kio` beside it for each module `kio.deps` supplies (the next run
+/// refuses both, and runs the one beside the root once `kio.deps` drops its line).
+fn own_files(prog: &Program) -> Vec<(&'static str, String)> {
+    // None for a program read from no file (`kio review`'s empty OLD).
+    let dir = prog.paths.first().map(|root| root.parent().unwrap_or(".".as_ref()));
+    let next = dir.into_iter().flat_map(|dir| {
+        std::iter::once(dir.join("kio.deps")).chain(prog.deps.iter().map(|d| dir.join(format!("{}.kio", d.name))))
+    });
+    (prog
+        .paths
+        .iter()
+        .map(|p| ("the program's source file", p.display().to_string())))
+    .chain(next.map(|p| ("a file the next run would read", p.display().to_string())))
+    .collect()
+}
+
+/// Why a file a flag writes (`written`: `--audit`, `--log`, `--fuel-profile`, each store file) is
+/// refused, if one is: it is, or links to, one of `own` (`own_files`), so the run could change
+/// the program that runs next (H53).
+fn own_source_refusal(written: &[(String, &str)], own: &[(&str, String)]) -> Option<String> {
+    for (flag, path) in written {
+        if let Some((what, src)) = own.iter().find(|(_, s)| same_file(path, s)) {
+            return Some(format!(
+                "`{flag}` writes {path}, {what} {src}; the run could change the program that runs next\n  hint: give it a file of its own, outside the program's files"
+            ));
+        }
+    }
+    None
+}
+
+/// Why the file `f`, just opened for `flag` at `path`, is refused, if it is: it is one of `own`
+/// (the program's files and the grants file, as read) or, with `one_name`, has other hard links.
+/// Checked on the open handle, so a path changed after its checks is seen (H53).
+fn opened_refusal(f: &std::fs::File, flag: &str, path: &str, own: &[FileId], one_name: bool) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let changed = |why: &str| {
+        Some(format!(
+            "`{flag} {path}` changed while kio was starting: the file opened {why}\n  hint: run again once nothing is changing it"
+        ))
+    };
+    match f.metadata() {
+        Err(e) => changed(&format!("cannot be read: {e}")),
+        Ok(m) if own.contains(&(m.dev(), m.ino())) => changed("is the program's or the grants file"),
+        Ok(m) if one_name && m.nlink() > 1 => changed("has another hard link"),
+        Ok(_) => None,
+    }
+}
+
 /// Whether `a` and `b` name one file: the same path once symlinks resolve, or the same device
 /// and inode (so a hard link too).
 fn same_file(a: &str, b: &str) -> bool {
@@ -3068,6 +3151,24 @@ fn file_refusal(
     None
 }
 
+/// Tests only (debug builds): with `KIO_TEST_PAUSE=P`, create `P.ready` once every path is
+/// checked and wait (at most 10 s) for `P.go` before the first open, so a test can change a path
+/// between its check and its open (H53).
+#[cfg(debug_assertions)]
+fn pause_before_opens() {
+    let Some(p) = std::env::var_os("KIO_TEST_PAUSE") else {
+        return;
+    };
+    let p = std::path::PathBuf::from(p);
+    let _ = std::fs::write(p.with_extension("ready"), "");
+    for _ in 0..2000 {
+        if p.with_extension("go").exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// Open the `--fuel-profile` file before the run, creating it, as `open_append` opens a log: a
 /// symlink is never followed, and nothing is truncated until `write_profile`.
 fn open_profile(path: &str) -> std::io::Result<std::fs::File> {
@@ -3091,8 +3192,8 @@ fn write_profile(mut f: std::fs::File, table: &str) -> std::io::Result<()> {
 /// store's or a log's file, inside a granted `--dir`, or with other hard links.
 fn test_profile_refusal(path: &str, tests: &Tests, given: &[String]) -> Option<String> {
     let flag = "--fuel-profile";
-    let mut ours: Vec<(String, String)> = (tests.prog.paths.iter())
-        .map(|p| ("the program's".to_string(), p.display().to_string()))
+    let mut ours: Vec<(String, String)> = (own_files(&tests.prog).into_iter())
+        .map(|(what, p)| (what.to_string(), p))
         .chain(tests.grants_file.clone().map(|g| ("--grants".to_string(), g)))
         .collect();
     let mut granted: Vec<Granted> = Vec::new();
@@ -3111,12 +3212,7 @@ fn test_profile_refusal(path: &str, tests: &Tests, given: &[String]) -> Option<S
             }
             "--kv" | "--db" if value != ":memory:" => {
                 let p = kio_host::kv::split_spec(value).0;
-                let own: &[&str] = if f == "--kv" {
-                    &["", ".tmp"]
-                } else {
-                    &["", "-wal", "-shm", "-journal"]
-                };
-                stores.extend(own.iter().map(|s| (label.clone(), format!("{p}{s}"))));
+                stores.extend(store_files(f, p).into_iter().map(|s| (label.clone(), s)));
             }
             "--audit" if spec != "-" => logs.push((label, spec)),
             "--log" if kio_host::log_split(value).0 != "-" => logs.push((label, kio_host::log_split(value).0)),
