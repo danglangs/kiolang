@@ -1,0 +1,437 @@
+// semver: SemVer 2.0.0 versions and npm-style ranges. Pure: no capability parameters.
+
+// A version. `pre` and `build` are the dot-separated identifiers after `-` and `+`.
+pub struct Version { major: Int, minor: Int, patch: Int, pre: List<Str>, build: List<Str> }
+
+pub enum Op { Lt, Le, Eq, Ge, Gt }
+
+pub struct Comparator { op: Op, version: Version }
+
+// Sets of comparators: a version satisfies the range when it satisfies every comparator of
+// some set. An empty set matches every version.
+pub struct Range { sets: List<List<Comparator>> }
+
+// A parse error at byte offset `at`.
+pub struct ParseErr { at: Int, msg: Str }
+
+// A version that may have wildcards or missing parts (`1.x`, `1.2`); `None` is either.
+struct Partial { major: Option<Int>, minor: Option<Int>, patch: Option<Int>, pre: List<Str>, build: List<Str> }
+
+struct Num { value: Int, end: Int }
+
+struct Idents { list: List<Str>, end: Int }
+
+struct Tok { text: Str, at: Int }
+
+struct Set { toks: List<Tok>, at: Int }
+
+pub fn err_text(e: ParseErr) -> Str {
+  e.msg + " (at byte " + e.at.to_str() + ")"
+}
+
+fn err(at: Int, msg: Str) -> ParseErr { ParseErr { at: at, msg: msg } }
+
+fn is_digit(c: Int) -> Bool { c >= 48 && c <= 57 }
+
+fn is_ident(c: Int) -> Bool {
+  is_digit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45
+}
+
+// `x`, `X` or `*`.
+fn is_wild(c: Int) -> Bool { c == 120 || c == 88 || c == 42 }
+
+// The character starting at byte `i`, for messages.
+fn char_at(s: Str, i: Int) -> Str {
+  let b = s.to_bytes();
+  let mut j = i + 1;
+  while j < b.len() && b[j] >= 128 && b[j] < 192 { j += 1; }
+  s.slice(i, j)
+}
+
+fn num(s: Str, i: Int, what: Str) -> Result<Num, ParseErr> {
+  let b = s.to_bytes();
+  let mut j = i;
+  while j < b.len() && is_digit(b[j]) { j += 1; }
+  if j == i {
+    return Err(err(i, "expected the " + what + " version: digits"));
+  }
+  if b[i] == 48 && j > i + 1 {
+    return Err(err(i, "the " + what + " version `" + s.slice(i, j) + "` has a leading zero; SemVer numbers have none"));
+  }
+  let Some(v) = s.slice(i, j).parse_int() else {
+    return Err(err(i, "the " + what + " version is larger than 9223372036854775807"));
+  };
+  Ok(Num { value: v, end: j })
+}
+
+fn is_numeric(s: Str) -> Bool {
+  let b = s.to_bytes();
+  if b.len() == 0 { return false; }
+  for i in 0..b.len() { if !is_digit(b[i]) { return false; } }
+  true
+}
+
+// Dot-separated identifiers from `from` to the end or the byte `stop` (-1: none).
+fn idents(s: Str, from: Int, kind: Str, numeric_rule: Bool, stop: Int) -> Result<Idents, ParseErr> {
+  let b = s.to_bytes();
+  let mut list: List<Str> = [];
+  let mut i = from;
+  loop {
+    let start = i;
+    while i < b.len() && is_ident(b[i]) { i += 1; }
+    if i < b.len() && b[i] != 46 && b[i] != stop {
+      return Err(err(i, "`" + char_at(s, i) + "` in a " + kind + " identifier; use 0-9, A-Z, a-z and `-`"));
+    }
+    if i == start {
+      return Err(err(i, "empty " + kind + " identifier; each one between dots has at least one character"));
+    }
+    let id = s.slice(start, i);
+    if numeric_rule && id.len() > 1 && b[start] == 48 && is_numeric(id) {
+      return Err(err(start, "numeric " + kind + " identifier `" + id + "` has a leading zero"));
+    }
+    list.push(id);
+    if i < b.len() && b[i] == 46 {
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  Ok(Idents { list: list, end: i })
+}
+
+fn part_name(k: Int) -> Str { if k == 0 { "major" } else if k == 1 { "minor" } else { "patch" } }
+
+// A version; with `wild`, parts may be `x`, `X`, `*` or missing (`1.2`).
+fn partial(s: Str, wild: Bool) -> Result<Partial, ParseErr> {
+  let b = s.to_bytes();
+  let n = b.len();
+  if n > 0 && (b[0] == 118 || b[0] == 86) {
+    return Err(err(0, "a leading `v` is not part of a version; write `" + s.slice(1, n) + "`"));
+  }
+  let mut parts: List<Option<Int>> = [];
+  let mut wildcard = false;
+  let mut i = 0;
+  for k in 0..3 {
+    if wild && i < n && is_wild(b[i]) {
+      parts.push(None);
+      wildcard = true;
+      i += 1;
+    } else {
+      if wildcard && i < n && is_digit(b[i]) {
+        return Err(err(i, "a number after a wildcard; write the rest as wildcards too, as in `1.x`"));
+      }
+      let p = num(s, i, part_name(k))?;
+      parts.push(Some(p.value));
+      i = p.end;
+    }
+    if k < 2 {
+      if i < n && b[i] == 46 {
+        i += 1;
+      } else if wild && i == n {
+        break;
+      } else if wild && (b[i] == 45 || b[i] == 43) {
+        return Err(err(i, "a prerelease or build needs a full version: `1.2.3-beta`"));
+      } else {
+        return Err(err(i, "expected `.` and the " + part_name(k + 1) + " version"));
+      }
+    }
+  }
+  if i < n && (b[i] == 45 || b[i] == 43) && wildcard {
+    return Err(err(i, "a prerelease or build needs a full version: `1.2.3-beta`"));
+  }
+  let mut pre: List<Str> = [];
+  let mut build: List<Str> = [];
+  if i < n && b[i] == 45 {
+    let p = idents(s, i + 1, "prerelease", true, 43)?;
+    pre = p.list;
+    i = p.end;
+  }
+  if i < n && b[i] == 43 {
+    let p = idents(s, i + 1, "build", false, -1)?;
+    build = p.list;
+    i = p.end;
+  }
+  if i < n {
+    return Err(err(i, "unexpected `" + char_at(s, i) + "` after the version"));
+  }
+  while parts.len() < 3 { parts.push(None); }
+  Ok(Partial { major: parts[0], minor: parts[1], patch: parts[2], pre: pre, build: build })
+}
+
+// A SemVer 2.0.0 version: `MAJOR.MINOR.PATCH`, then `-prerelease` and `+build`, nothing else.
+pub fn parse(s: Str) -> Result<Version, ParseErr> {
+  let p = partial(s, false)?;
+  Ok(Version { major: p.major.unwrap_or(0), minor: p.minor.unwrap_or(0), patch: p.patch.unwrap_or(0), pre: p.pre, build: p.build })
+}
+
+pub fn format(v: Version) -> Str {
+  let mut s = v.major.to_str() + "." + v.minor.to_str() + "." + v.patch.to_str();
+  if v.pre.len() > 0 { s += "-" + v.pre.join("."); }
+  if v.build.len() > 0 { s += "+" + v.build.join("."); }
+  s
+}
+
+fn cmp_int(a: Int, b: Int) -> Int { if a < b { -1 } else if a > b { 1 } else { 0 } }
+
+fn cmp_str(a: Str, b: Str) -> Int { if a < b { -1 } else if a > b { 1 } else { 0 } }
+
+// Numeric identifiers by value (as digits, so any length), below alphanumeric ones, which
+// compare by ASCII bytes.
+fn cmp_ident(a: Str, b: Str) -> Int {
+  let na = is_numeric(a);
+  let nb = is_numeric(b);
+  if na && nb {
+    if a.len() != b.len() { cmp_int(a.len(), b.len()) } else { cmp_str(a, b) }
+  } else if na {
+    -1
+  } else if nb {
+    1
+  } else {
+    cmp_str(a, b)
+  }
+}
+
+// Precedence (semver.org section 11): -1, 0 or 1. Build metadata is ignored.
+pub fn compare(a: Version, b: Version) -> Int {
+  if a.major != b.major { return cmp_int(a.major, b.major); }
+  if a.minor != b.minor { return cmp_int(a.minor, b.minor); }
+  if a.patch != b.patch { return cmp_int(a.patch, b.patch); }
+  // A release is above its prereleases.
+  if a.pre.len() == 0 || b.pre.len() == 0 {
+    return cmp_int(b.pre.len().min(1), a.pre.len().min(1));
+  }
+  let n = a.pre.len().min(b.pre.len());
+  for i in 0..n {
+    let k = cmp_ident(a.pre[i], b.pre[i]);
+    if k != 0 { return k; }
+  }
+  cmp_int(a.pre.len(), b.pre.len())
+}
+
+// Ascending by precedence; versions of equal precedence keep their order.
+pub fn sort(vs: List<Version>) -> List<Version> {
+  let mut out = vs;
+  out.sort_by(|a, b| compare(a, b) < 0);
+  out
+}
+
+fn ver(major: Int, minor: Int, patch: Int) -> Version {
+  Version { major: major, minor: minor, patch: patch, pre: [], build: [] }
+}
+
+// The next version; `None` past `Int`.
+pub fn bump_major(v: Version) -> Option<Version> { v.major.checked_add(1).map(|m| ver(m, 0, 0)) }
+
+pub fn bump_minor(v: Version) -> Option<Version> { v.minor.checked_add(1).map(|m| ver(v.major, m, 0)) }
+
+pub fn bump_patch(v: Version) -> Option<Version> { v.patch.checked_add(1).map(|p| ver(v.major, v.minor, p)) }
+
+fn cmp_of(op: Op, v: Version) -> Comparator { Comparator { op: op, version: v } }
+
+// `<x.y.z-0`: below every version of x.y.z, prereleases included.
+fn below(major: Int, minor: Int, patch: Int) -> Comparator {
+  cmp_of(Op::Lt, Version { major: major, minor: minor, patch: patch, pre: ["0"], build: [] })
+}
+
+fn nothing() -> List<Comparator> { [below(0, 0, 0)] }
+
+// Below the next major, minor or patch; no bound when it would pass `Int`.
+fn upper_major(major: Int) -> List<Comparator> {
+  match major.checked_add(1) { Some(m) => [below(m, 0, 0)], None => [] }
+}
+
+fn upper_minor(major: Int, minor: Int) -> List<Comparator> {
+  match minor.checked_add(1) { Some(m) => [below(major, m, 0)], None => upper_major(major) }
+}
+
+fn upper_patch(major: Int, minor: Int, patch: Int) -> List<Comparator> {
+  match patch.checked_add(1) { Some(p) => [below(major, minor, p)], None => upper_minor(major, minor) }
+}
+
+// At or above the next major or minor; nothing when it would pass `Int`.
+fn after_major(major: Int) -> List<Comparator> {
+  match major.checked_add(1) { Some(m) => [cmp_of(Op::Ge, ver(m, 0, 0))], None => nothing() }
+}
+
+fn after_minor(major: Int, minor: Int) -> List<Comparator> {
+  match minor.checked_add(1) { Some(m) => [cmp_of(Op::Ge, ver(major, m, 0))], None => after_major(major) }
+}
+
+fn plus(a: List<Comparator>, b: List<Comparator>) -> List<Comparator> {
+  let mut out = a;
+  for x in b { out.push(x); }
+  out
+}
+
+// What one comparator means; `prefix` is "", "=", "<", "<=", ">", ">=", "^" or "~".
+fn desugar(prefix: Str, p: Partial) -> List<Comparator> {
+  let full = Version { major: p.major.unwrap_or(0), minor: p.minor.unwrap_or(0), patch: p.patch.unwrap_or(0), pre: p.pre, build: p.build };
+  let n = if p.major.is_none() { 0 } else if p.minor.is_none() { 1 } else if p.patch.is_none() { 2 } else { 3 };
+  let ma = full.major;
+  let mi = full.minor;
+  let pa = full.patch;
+  let lower = cmp_of(Op::Ge, ver(ma, mi, 0));
+  match prefix {
+    "" | "=" => match n {
+      0 => [],
+      1 => plus([lower], upper_major(ma)),
+      2 => plus([lower], upper_minor(ma, mi)),
+      _ => [cmp_of(Op::Eq, full)],
+    },
+    "^" => match n {
+      0 => [],
+      1 => plus([lower], upper_major(ma)),
+      2 => if ma > 0 { plus([lower], upper_major(ma)) } else { plus([lower], upper_minor(ma, mi)) },
+      _ => {
+        let up = if ma > 0 { upper_major(ma) } else if mi > 0 { upper_minor(ma, mi) } else { upper_patch(ma, mi, pa) };
+        plus([cmp_of(Op::Ge, full)], up)
+      }
+    },
+    "~" => match n {
+      0 => [],
+      1 => plus([lower], upper_major(ma)),
+      2 => plus([lower], upper_minor(ma, mi)),
+      _ => plus([cmp_of(Op::Ge, full)], upper_minor(ma, mi)),
+    },
+    ">" => match n {
+      0 => nothing(),
+      1 => after_major(ma),
+      2 => after_minor(ma, mi),
+      _ => [cmp_of(Op::Gt, full)],
+    },
+    ">=" => match n {
+      0 => [],
+      1 | 2 => [lower],
+      _ => [cmp_of(Op::Ge, full)],
+    },
+    "<" => match n {
+      0 => nothing(),
+      1 => [below(ma, 0, 0)],
+      2 => [below(ma, mi, 0)],
+      _ => [cmp_of(Op::Lt, full)],
+    },
+    _ => match n {
+      0 => [],
+      1 => upper_major(ma),
+      2 => upper_minor(ma, mi),
+      _ => [cmp_of(Op::Le, full)],
+    },
+  }
+}
+
+// Splits at `||` into sets and at spaces into tokens.
+fn sets(s: Str) -> Result<List<Set>, ParseErr> {
+  let b = s.to_bytes();
+  let n = b.len();
+  let mut out: List<Set> = [];
+  let mut toks: List<Tok> = [];
+  let mut set_at = 0;
+  let mut start = -1;
+  let mut i = 0;
+  while i <= n {
+    let end = i == n || b[i] == 32 || b[i] == 9 || b[i] == 124;
+    if end && start >= 0 {
+      toks.push(Tok { text: s.slice(start, i), at: start });
+      start = -1;
+    } else if !end && start < 0 {
+      start = i;
+    }
+    if i < n && b[i] == 124 {
+      if !(i + 1 < n && b[i + 1] == 124) {
+        return Err(err(i, "a single `|`; sets of comparators are separated by `||`"));
+      }
+      out.push(Set { toks: toks, at: i });
+      toks = [];
+      set_at = i;
+      i += 1;
+    }
+    i += 1;
+  }
+  out.push(Set { toks: toks, at: set_at });
+  if out.len() > 1 {
+    for st in out {
+      if st.toks.len() == 0 {
+        return Err(err(st.at, "nothing on one side of `||`; remove the `||` or write `*` for any version"));
+      }
+    }
+  }
+  Ok(out)
+}
+
+fn prefix_of(t: Str) -> Str {
+  for p in [">=", "<=", ">", "<", "=", "^", "~"] {
+    if t.starts_with(p) { return p; }
+  }
+  ""
+}
+
+fn offset(e: ParseErr, by: Int) -> ParseErr { ParseErr { at: e.at + by, msg: e.msg } }
+
+// npm-style ranges: `^1.2.3`, `~1.2`, `>=1.0.0 <2.0.0`, `1.x || >=3.1.0-rc.1`, `*`.
+pub fn parse_range(s: Str) -> Result<Range, ParseErr> {
+  let mut out: List<List<Comparator>> = [];
+  for st in sets(s)? {
+    let mut cs: List<Comparator> = [];
+    let mut k = 0;
+    while k < st.toks.len() {
+      let t = st.toks[k];
+      if t.text == "-" {
+        return Err(err(t.at, "hyphen ranges are not supported; write `>=A <=B`"));
+      }
+      if t.text.starts_with("~>") {
+        return Err(err(t.at, "`~>` is not an operator here; write `~1.2` (same minor) or `^1.2` (same major)"));
+      }
+      let pre = prefix_of(t.text);
+      let mut rest = t.text.slice(pre.len(), t.text.len());
+      let mut at = t.at + pre.len();
+      if rest == "" {
+        if k + 1 >= st.toks.len() {
+          return Err(err(at, "expected a version after `" + pre + "`"));
+        }
+        k += 1;
+        rest = st.toks[k].text;
+        at = st.toks[k].at;
+      }
+      let p = partial(rest, true).map_err(|e| offset(e, at))?;
+      cs = plus(cs, desugar(pre, p));
+      k += 1;
+    }
+    out.push(cs);
+  }
+  Ok(Range { sets: out })
+}
+
+fn op_text(op: Op) -> Str {
+  match op { Op::Lt => "<", Op::Le => "<=", Op::Eq => "=", Op::Ge => ">=", Op::Gt => ">" }
+}
+
+// The desugared range: `>=1.2.0 <1.3.0-0 || =2.0.0`; `*` for a set that matches everything.
+pub fn format_range(r: Range) -> Str {
+  r.sets.map(|cs| if cs.len() == 0 { "*" } else { cs.map(|x| op_text(x.op) + format(x.version)).join(" ") }).join(" || ")
+}
+
+fn holds(v: Version, x: Comparator) -> Bool {
+  let k = compare(v, x.version);
+  match x.op { Op::Lt => k < 0, Op::Le => k <= 0, Op::Eq => k == 0, Op::Ge => k >= 0, Op::Gt => k > 0 }
+}
+
+fn same_release(a: Version, b: Version) -> Bool {
+  a.major == b.major && a.minor == b.minor && a.patch == b.patch
+}
+
+// Some set holds for `v`; a prerelease only when a comparator of that set names a prerelease
+// of the same `major.minor.patch` (so `^1.0.0` never picks `1.5.0-beta`).
+pub fn satisfies(v: Version, r: Range) -> Bool {
+  r.sets.any(|cs| cs.all(|x| holds(v, x)) && (v.pre.len() == 0 || cs.any(|x| x.version.pre.len() > 0 && same_release(v, x.version))))
+}
+
+// The highest version that satisfies the range; the first of equal ones.
+pub fn max_satisfying(vs: List<Version>, r: Range) -> Option<Version> {
+  let mut best: Option<Version> = None;
+  for v in vs {
+    if !satisfies(v, r) { continue; }
+    let better = match best { None => true, Some(b) => compare(v, b) > 0 };
+    if better { best = Some(v); }
+  }
+  best
+}

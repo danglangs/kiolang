@@ -1,0 +1,62 @@
+// For each dependency in input/deps.txt (`name range` per line), the highest version in
+// input/registry.json that its range allows, and the latest release when that is newer.
+//   kio run outdated.kio --dir input=data:ro
+mod semver;
+
+fn versions(registry: Json, name: Str) -> Result<List<semver::Version>, Str> {
+  let mut out: List<semver::Version> = [];
+  for j in registry.get_list(name).unwrap_or([]) {
+    let s = j.as_str().unwrap_or("");
+    let v = semver::parse(s).map_err(|e| "registry.json: " + name + " " + s + ": " + semver::err_text(e))?;
+    out.push(v);
+  }
+  Ok(out)
+}
+
+fn show(v: Option<semver::Version>) -> Str { v.map(semver::format).unwrap_or("none") }
+
+fn report(deps: Str, registry_text: Str) -> Result<Str, Str> {
+  let registry = registry_text.parse_json().map_err(|e| "registry.json: " + e)?;
+  let mut lines: List<Str> = [];
+  let mut n = 0;
+  for line in deps.lines() {
+    n += 1;
+    let t = line.trim();
+    if t == "" || t.starts_with("#") { continue; }
+    let Some(sp) = t.find(" ") else { return Err("deps.txt:" + n.to_str() + ": expected `name range`"); };
+    let name = t.slice(0, sp);
+    let text = t.slice(sp + 1, t.len()).trim();
+    let range = semver::parse_range(text).map_err(|e| "deps.txt:" + n.to_str() + ": " + semver::err_text(e))?;
+    let vs = versions(registry, name)?;
+    let latest = semver::max_satisfying(vs, semver::Range { sets: [[]] });
+    let allowed = semver::max_satisfying(vs, range);
+    let newer = match latest { None => false, Some(l) => allowed.map(|a| semver::compare(l, a) > 0).unwrap_or(true) };
+    let mark = if newer { "  (latest release " + show(latest) + " is outside the range)" } else { "" };
+    lines.push(name + " " + text + " -> " + show(allowed) + mark);
+  }
+  Ok(lines.join("\n"))
+}
+
+fn main(input: Dir) -> Result<Str, Str> {
+  report(text(input, "deps.txt")?, text(input, "registry.json")?)
+}
+
+fn text(input: Dir, name: Str) -> Result<Str, Str> {
+  let b = input.read(name).map_err(|e| name + ": " + e.to_str())?;
+  b.try_to_str().ok_or(name + ": not UTF-8")
+}
+
+#[test]
+fn picks_within_each_range() {
+  let reg = "{\"a\": [\"1.2.0\", \"1.4.1\", \"2.0.0\", \"2.1.0-rc.1\"], \"b\": [\"0.3.1\", \"0.3.9\", \"0.4.0\"]}";
+  let r = report("a ^1.2\nb ~0.3.1\n# comment\n\nc >=1", reg);
+  assert_eq(r, Ok("a ^1.2 -> 1.4.1  (latest release 2.0.0 is outside the range)\nb ~0.3.1 -> 0.3.9  (latest release 0.4.0 is outside the range)\nc >=1 -> none"));
+}
+
+#[test]
+fn errors_name_the_line(input: Dir) -> Result<(), IoErr> {
+  input.write("deps.txt", "a ^1.2\nb 1.2.3 - 2\n".to_bytes())?;
+  input.write("registry.json", "{}".to_bytes())?;
+  assert_eq(main(input), Err("deps.txt:2: hyphen ranges are not supported; write `>=A <=B` (at byte 6)"));
+  Ok(())
+}

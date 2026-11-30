@@ -1,0 +1,5 @@
+# name range
+left-pad ^1.1
+kio-web ~0.4.2
+chrono >=0.4.20 <0.5
+serde 1.x || >=2.0.0-rc.1

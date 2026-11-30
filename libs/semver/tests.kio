@@ -1,0 +1,301 @@
+mod semver;
+
+fn v(s: Str) -> semver::Version {
+  match semver::parse(s) {
+    Ok(x) => x,
+    Err(e) => {
+      assert(false, s + ": " + semver::err_text(e));
+      semver::Version { major: 0, minor: 0, patch: 0, pre: [], build: [] }
+    }
+  }
+}
+
+fn r(s: Str) -> semver::Range {
+  match semver::parse_range(s) {
+    Ok(x) => x,
+    Err(e) => {
+      assert(false, s + ": " + semver::err_text(e));
+      semver::Range { sets: [] }
+    }
+  }
+}
+
+fn parse_err(s: Str) -> Str {
+  match semver::parse(s) { Ok(_) => "ok", Err(e) => semver::err_text(e) }
+}
+
+fn range_err(s: Str) -> Str {
+  match semver::parse_range(s) { Ok(_) => "ok", Err(e) => semver::err_text(e) }
+}
+
+fn sat(ver: Str, range: Str) -> Bool { semver::satisfies(v(ver), r(range)) }
+
+// semver.org section 11 and its regex page (regex101.com/r/vkijKf).
+
+#[test]
+fn precedence_chain_from_the_spec() {
+  let chain = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2",
+               "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "2.0.0", "2.1.0", "2.1.1"];
+  for i in 0..chain.len() {
+    for j in 0..chain.len() {
+      let want = if i < j { -1 } else if i > j { 1 } else { 0 };
+      assert(semver::compare(v(chain[i]), v(chain[j])) == want, chain[i] + " vs " + chain[j]);
+    }
+  }
+}
+
+#[test]
+fn build_metadata_has_no_precedence() {
+  assert_eq(semver::compare(v("1.0.0+20130313144700"), v("1.0.0+exp.sha.5114f85")), 0);
+  assert_eq(semver::compare(v("1.0.0-beta+exp.sha.5114f85"), v("1.0.0-beta")), 0);
+  assert(v("1.0.0+a") != v("1.0.0+b"), "== still sees the build");
+}
+
+#[test]
+fn numeric_identifiers_compare_by_value_at_any_length() {
+  assert_eq(semver::compare(v("1.0.0-99999999999999999999999"), v("1.0.0-100000000000000000000000")), -1);
+  assert_eq(semver::compare(v("1.0.0-9"), v("1.0.0-10")), -1);
+  assert_eq(semver::compare(v("1.0.0-999"), v("1.0.0-a")), -1);
+  assert_eq(semver::compare(v("1.0.0-B"), v("1.0.0-a")), -1);
+  assert_eq(semver::compare(v("1.0.0-0A"), v("1.0.0-1")), 1);
+}
+
+#[test]
+fn valid_versions_from_the_regex_page() {
+  let ok = ["0.0.4", "1.2.3", "10.20.30", "1.1.2-prerelease+meta", "1.1.2+meta", "1.1.2+meta-valid",
+            "1.0.0-alpha", "1.0.0-beta", "1.0.0-alpha.beta", "1.0.0-alpha.beta.1", "1.0.0-alpha.1",
+            "1.0.0-alpha0.valid", "1.0.0-alpha.0valid", "1.0.0-alpha-a.b-c-somethinglong+build.1-aef.1-its-okay",
+            "1.0.0-rc.1+build.1", "2.0.0-rc.1+build.123", "1.2.3-beta", "10.2.3-DEV-SNAPSHOT",
+            "1.2.3-SNAPSHOT-123", "1.0.0", "2.0.0", "1.1.7", "2.0.0+build.1848", "2.0.1-alpha.1227",
+            "1.0.0-alpha+beta", "1.2.3----RC-SNAPSHOT.12.9.1--.12+788", "1.2.3----R-S.12.9.1--.12+meta",
+            "1.2.3----RC-SNAPSHOT.12.9.1--.12", "1.0.0+0.build.1-rc.10000aaa-kk-0.1", "1.0.0-0A.is.legal",
+            "9223372036854775807.0.0"];
+  for s in ok {
+    let x = v(s);
+    assert_eq(semver::format(x), s);
+  }
+  let x = v("1.1.2-prerelease.7+meta.01");
+  assert_eq(x, semver::Version { major: 1, minor: 1, patch: 2, pre: ["prerelease", "7"], build: ["meta", "01"] });
+}
+
+#[test]
+fn invalid_versions_from_the_regex_page() {
+  let bad = ["1", "1.2", "1.2.3-0123", "1.2.3-0123.0123", "1.1.2+.123", "+invalid", "-invalid",
+             "-invalid+invalid", "-invalid.01", "alpha", "alpha.beta", "alpha.beta.1", "alpha.1",
+             "alpha+beta", "alpha_beta", "alpha.", "alpha..", "beta", "1.0.0-alpha_beta", "-alpha.",
+             "1.0.0-alpha..", "1.0.0-alpha..1", "1.0.0-alpha...1", "01.1.1", "1.01.1", "1.1.01",
+             "1.2.3.DEV", "1.2-SNAPSHOT", "1.2.31.2.3----RC-SNAPSHOT.12.09.1--..12+788", "1.2-RC-SNAPSHOT",
+             "-1.0.3-gamma+b7718", "+justmeta", "9.8.7+meta+meta", "9.8.7-whatever+meta+meta",
+             "99999999999999999999999.999999999999999999.99999999999999999----RC-SNAPSHOT.12.09.1--------------------------------..12",
+             "", " 1.2.3", "1.2.3 ", "1.2.3-", "1.2.3+", "1.x.0", "=1.2.3"];
+  for s in bad {
+    assert(semver::parse(s).is_err(), s + " should be refused");
+  }
+}
+
+#[test]
+fn parse_errors_name_the_byte() {
+  assert_eq(parse_err("v1.2.3"), "a leading `v` is not part of a version; write `1.2.3` (at byte 0)");
+  assert_eq(parse_err("1.02.3"), "the minor version `02` has a leading zero; SemVer numbers have none (at byte 2)");
+  assert_eq(parse_err("1.2"), "expected `.` and the patch version (at byte 3)");
+  assert_eq(parse_err("1.2.3-beta.01"), "numeric prerelease identifier `01` has a leading zero (at byte 11)");
+  assert_eq(parse_err("1.2.3-be_ta"), "`_` in a prerelease identifier; use 0-9, A-Z, a-z and `-` (at byte 8)");
+  assert_eq(parse_err("1.2.3-a..b"), "empty prerelease identifier; each one between dots has at least one character (at byte 8)");
+  assert_eq(parse_err("1.2.3+é"), "`é` in a build identifier; use 0-9, A-Z, a-z and `-` (at byte 6)");
+  assert_eq(parse_err("1.2.3 "), "unexpected ` ` after the version (at byte 5)");
+  assert_eq(parse_err("9223372036854775808.0.0"), "the major version is larger than 9223372036854775807 (at byte 0)");
+  assert_eq(parse_err(""), "expected the major version: digits (at byte 0)");
+}
+
+#[test]
+fn sort_and_bump() {
+  let vs = semver::sort([v("1.0.0"), v("1.0.0-rc.1"), v("0.9.9"), v("1.0.0+b"), v("1.0.0-alpha")]);
+  assert_eq(vs.map(semver::format), ["0.9.9", "1.0.0-alpha", "1.0.0-rc.1", "1.0.0", "1.0.0+b"]);
+  assert_eq(semver::bump_minor(v("1.2.3-rc.1+b")).map(semver::format), Some("1.3.0"));
+  assert_eq(semver::bump_major(v("1.2.3")).map(semver::format), Some("2.0.0"));
+  assert_eq(semver::bump_patch(v("1.2.3")).map(semver::format), Some("1.2.4"));
+  assert_eq(semver::bump_major(v("9223372036854775807.0.0")), None);
+}
+
+// Ranges: each form's desugaring, as node-semver.
+
+#[test]
+fn desugaring() {
+  let cases = [
+    ["1.2.3", "=1.2.3"], ["=1.2.3", "=1.2.3"], ["1.2", ">=1.2.0 <1.3.0-0"], ["1.2.x", ">=1.2.0 <1.3.0-0"],
+    ["1", ">=1.0.0 <2.0.0-0"], ["1.x.x", ">=1.0.0 <2.0.0-0"], ["*", "*"], ["", "*"], ["x", "*"],
+    ["^1.2.3", ">=1.2.3 <2.0.0-0"], ["^0.2.3", ">=0.2.3 <0.3.0-0"], ["^0.0.3", ">=0.0.3 <0.0.4-0"],
+    ["^1.2", ">=1.2.0 <2.0.0-0"], ["^0.0", ">=0.0.0 <0.1.0-0"], ["^0", ">=0.0.0 <1.0.0-0"], ["^1.2.x", ">=1.2.0 <2.0.0-0"],
+    ["^1.2.3-beta.2", ">=1.2.3-beta.2 <2.0.0-0"], ["^*", "*"],
+    ["~1.2.3", ">=1.2.3 <1.3.0-0"], ["~1.2", ">=1.2.0 <1.3.0-0"], ["~1", ">=1.0.0 <2.0.0-0"], ["~0.2.3-rc.1", ">=0.2.3-rc.1 <0.3.0-0"],
+    [">1.2.3", ">1.2.3"], [">1.2", ">=1.3.0"], [">1", ">=2.0.0"], [">=1.2", ">=1.2.0"], [">=1", ">=1.0.0"],
+    ["<1.2.3", "<1.2.3"], ["<1.2", "<1.2.0-0"], ["<1", "<1.0.0-0"], ["<=1.2.3", "<=1.2.3"], ["<=1.2", "<1.3.0-0"], ["<=1", "<2.0.0-0"],
+    [">*", "<0.0.0-0"], ["<*", "<0.0.0-0"], [">=*", "*"],
+    [">= 1.2.3  < 2", ">=1.2.3 <2.0.0-0"], ["  1.x ||  >=2.5.0 ", ">=1.0.0 <2.0.0-0 || >=2.5.0"],
+    ["^1.2 || ~3.4.5", ">=1.2.0 <2.0.0-0 || >=3.4.5 <3.5.0-0"], ["1.2.3+build", "=1.2.3+build"],
+    ["^9223372036854775807.1", ">=9223372036854775807.1.0"], [">9223372036854775807", "<0.0.0-0"],
+    ["<=1.9223372036854775807", "<2.0.0-0"],
+  ];
+  for c in cases {
+    assert_eq(semver::format_range(r(c[0])), c[1]);
+  }
+}
+
+#[test]
+fn range_errors_name_the_byte() {
+  assert_eq(range_err("1.x || >=2.5.0 || 5.0.0 - 7.2.3"), "hyphen ranges are not supported; write `>=A <=B` (at byte 24)");
+  assert_eq(range_err("^1.2 ||"), "nothing on one side of `||`; remove the `||` or write `*` for any version (at byte 5)");
+  assert_eq(range_err("|| 1.2"), "nothing on one side of `||`; remove the `||` or write `*` for any version (at byte 0)");
+  assert_eq(range_err("1.2 | 1.3"), "a single `|`; sets of comparators are separated by `||` (at byte 4)");
+  assert_eq(range_err("~> 1.2"), "`~>` is not an operator here; write `~1.2` (same minor) or `^1.2` (same major) (at byte 0)");
+  assert_eq(range_err(">= 1.2 v2"), "a leading `v` is not part of a version; write `2` (at byte 7)");
+  assert_eq(range_err("1.2 >="), "expected a version after `>=` (at byte 6)");
+  assert_eq(range_err("^1.x.3"), "a number after a wildcard; write the rest as wildcards too, as in `1.x` (at byte 5)");
+  assert_eq(range_err("~1.2-beta"), "a prerelease or build needs a full version: `1.2.3-beta` (at byte 4)");
+  assert_eq(range_err("1.2.x-beta"), "a prerelease or build needs a full version: `1.2.3-beta` (at byte 5)");
+  assert_eq(range_err(">=01.2.3"), "the major version `01` has a leading zero; SemVer numbers have none (at byte 2)");
+}
+
+#[test]
+fn satisfies_basic() {
+  assert(sat("1.2.3", "^1.2.3") && sat("1.9.9", "^1.2.3") && !sat("2.0.0", "^1.2.3") && !sat("1.2.2", "^1.2.3"), "caret");
+  assert(sat("0.2.9", "^0.2.3") && !sat("0.3.0", "^0.2.3"), "caret below 1.0");
+  assert(sat("0.0.3", "^0.0.3") && !sat("0.0.4", "^0.0.3"), "caret below 0.1");
+  assert(sat("1.2.9", "~1.2.3") && !sat("1.3.0", "~1.2.3"), "tilde");
+  assert(sat("1.5.0", ">=1.0.0 <2.0.0") && !sat("2.0.0", ">=1.0.0 <2.0.0"), "and");
+  assert(sat("3.0.0", "<1.0.0 || >=3.0.0") && !sat("2.0.0", "<1.0.0 || >=3.0.0"), "or");
+  assert(sat("1.2.3+build.5", "=1.2.3") && sat("0.0.0", "*") && sat("1.2.3", ""), "build ignored; any");
+  assert(!sat("9.9.9", ">*") && !sat("0.0.0", "<*"), "nothing");
+}
+
+#[test]
+fn prereleases_only_when_named_on_their_release() {
+  assert(sat("1.2.3-beta.4", "^1.2.3-beta.2"), "same release, later prerelease");
+  assert(!sat("1.2.4-beta", "^1.2.3-beta.2"), "another release's prerelease");
+  assert(!sat("1.5.0-beta", "^1.0.0"), "no prerelease named");
+  assert(!sat("2.0.0-alpha", "<2.0.0"), "below 2.0.0 but not named");
+  assert(!sat("2.0.0-alpha", "^1.2"), "the -0 bound excludes it");
+  assert(sat("1.2.3-alpha.7", ">1.2.3-alpha.3"), "named");
+  assert(!sat("3.4.5-alpha.9", ">1.2.3-alpha.3"), "named, but another release");
+  assert(sat("3.4.5-alpha.9", ">1.2.3-alpha.3 || >=3.4.5-alpha.1"), "the second set names it");
+  assert(!sat("1.0.0-rc.1", "*"), "any release, no prerelease");
+}
+
+#[test]
+fn max_satisfying_picks_the_highest() {
+  let vs = [v("1.2.3"), v("1.2.4"), v("1.3.0-beta"), v("1.9.0"), v("2.0.0"), v("1.9.0+b")];
+  assert_eq(semver::max_satisfying(vs, r("^1.2")).map(semver::format), Some("1.9.0"));
+  assert_eq(semver::max_satisfying(vs, r("~1.2")).map(semver::format), Some("1.2.4"));
+  assert_eq(semver::max_satisfying(vs, r(">=1.3.0-alpha <1.4")).map(semver::format), Some("1.3.0-beta"));
+  assert_eq(semver::max_satisfying(vs, r(">2.0.0")), None);
+  assert_eq(semver::max_satisfying([], r("*")), None);
+}
+
+// Properties. Generated parts are mapped into valid versions; small numbers make equal parts
+// common, so prerelease comparison is exercised.
+
+struct Gen { major: Int, minor: Int, patch: Int, pre: Str, build: Str }
+
+fn nonneg(x: Int) -> Int { if x < 0 { -(x + 1) } else { x } }
+
+fn small(x: Int) -> Int { nonneg(x) % 3 }
+
+// A valid identifier from any text: bytes mapped into `0-9a-c-` (numeric ones lose leading zeros).
+fn ident(s: Str, numeric_rule: Bool) -> Str {
+  let alpha = "0123456789abc-".to_bytes();
+  let mut out = "".to_bytes();
+  for b in s.to_bytes() { out.push(alpha[b % alpha.len()]); }
+  let mut t = out.to_str();
+  if t == "" { return "x"; }
+  let mut digits = true;
+  for b in out { if b < 48 || b > 57 { digits = false; } }
+  if numeric_rule && digits {
+    while t.len() > 1 && t.starts_with("0") { t = t.slice(1, t.len()); }
+  }
+  t
+}
+
+fn idents(s: Str, numeric_rule: Bool) -> List<Str> {
+  if s == "" { return []; }
+  s.split(".").map(|p| ident(p, numeric_rule))
+}
+
+fn full(g: Gen) -> semver::Version {
+  semver::Version { major: nonneg(g.major), minor: nonneg(g.minor), patch: nonneg(g.patch), pre: idents(g.pre, true), build: idents(g.build, false) }
+}
+
+fn near(g: Gen) -> semver::Version {
+  semver::Version { major: small(g.major), minor: small(g.minor), patch: small(g.patch), pre: idents(g.pre, true).slice(0, idents(g.pre, true).len().min(2)), build: [] }
+}
+
+#[test]
+fn format_then_parse_is_identity(g: Gen) {
+  let x = full(g);
+  assert_eq(semver::parse(semver::format(x)), Ok(x));
+}
+
+#[test]
+fn compare_is_antisymmetric(a: Gen, b: Gen) {
+  let x = near(a);
+  let y = near(b);
+  assert_eq(semver::compare(x, y), 0 - semver::compare(y, x));
+  assert_eq(semver::compare(x, x), 0);
+}
+
+#[test]
+fn sort_orders_every_pair(gs: List<Gen>) {
+  let vs = semver::sort(gs.map(near));
+  for i in 0..vs.len() {
+    for j in i..vs.len() { assert(semver::compare(vs[i], vs[j]) <= 0, "sorted"); }
+  }
+}
+
+#[test]
+fn a_version_satisfies_its_own_ranges(g: Gen) {
+  let x = full(g);
+  for op in ["", "=", "^", "~", ">=", "<="] {
+    assert(semver::satisfies(x, r(op + semver::format(x))), op + semver::format(x));
+  }
+  assert(!semver::satisfies(x, r(">" + semver::format(x))), "not above itself");
+  assert(!semver::satisfies(x, r("<" + semver::format(x))), "not below itself");
+}
+
+// A comparator text from generated parts: an operator and 0 to 3 parts (0 is `*`).
+struct Cmp { op: Int, parts: Int, g: Gen }
+
+fn cmp_text(c: Cmp) -> Str {
+  let ops = ["", "=", "^", "~", ">", ">=", "<", "<="];
+  let x = near(c.g);
+  let p = nonneg(c.parts) % 4;
+  let body = if p == 0 { "*" } else if p == 1 { x.major.to_str() } else if p == 2 { x.major.to_str() + "." + x.minor.to_str() } else { semver::format(x) };
+  ops[nonneg(c.op) % ops.len()] + body
+}
+
+fn range_text(sets: List<List<Cmp>>) -> Str {
+  sets.map(|cs| if cs.len() == 0 { "*" } else { cs.map(cmp_text).join(" ") }).join(" || ")
+}
+
+#[test]
+fn format_range_then_parse_is_identity(sets: List<List<Cmp>>) {
+  let rg = r(range_text(sets));
+  assert_eq(semver::parse_range(semver::format_range(rg)), Ok(rg));
+}
+
+#[test]
+fn max_satisfying_is_the_greatest_match(gs: List<Gen>, c: Cmp) {
+  let vs = gs.map(near);
+  let rg = r(cmp_text(c));
+  match semver::max_satisfying(vs, rg) {
+    None => assert(!vs.any(|x| semver::satisfies(x, rg)), "none satisfies"),
+    Some(m) => {
+      assert(semver::satisfies(m, rg), "the result satisfies");
+      assert(vs.all(|x| !semver::satisfies(x, rg) || semver::compare(x, m) <= 0), "nothing above it satisfies");
+    }
+  }
+}
+
+#[test]
+fn parsing_never_stops_the_run(s: Str) {
+  match semver::parse(s) { Ok(x) => assert_eq(semver::format(x), s), Err(e) => assert(e.at >= 0 && e.at <= s.len(), "in range") }
+  match semver::parse_range(s) { Ok(_) => {}, Err(e) => assert(e.at >= 0 && e.at <= s.len(), "in range") }
+}
