@@ -51,7 +51,13 @@ KIO=target/release/kio libs/check.sh          # every library
 KIO=target/release/kio libs/check.sh csv      # one
 ```
 
-After editing `<name>.kio`: `kio deps pin` in each `examples/`, and regenerate `authority.txt` as the failure says.
+After editing `<name>.kio`, every example's pin is stale: `kio check` refuses it ("does not match kio.deps"), and check.sh prints the `kio deps pin` command for each. Review the change, then re-pin every example in one go:
+
+```
+for f in libs/*/examples/*.kio; do (cd "$(dirname "$f")" && kio deps pin "$(basename "$f")"); done
+```
+
+If `authority.txt` differs, check.sh prints the command that regenerates it; the diff is the authority change a reviewer approves.
 
 ## Writing one
 

@@ -152,7 +152,7 @@ kio: `totals` is granted read-only but `main` can call `totals add`
 |---|---|
 | `--rng r` | OS randomness: `r.bytes(n)`, `r.int(lo, hi)` |
 | `--rng r=seed:1` | a stream the same every run (under `--listen`, keyed by the request number too). Anyone who knows the seed predicts every value: tests and replay only, never a server facing clients |
-| `--clock now` | the system clock: `now.now_ms()`; `now.sleep_ms(ms)` waits `ms` (0 to 60,000, else a runtime error at the call), never past the run's `--timeout`: a sleep that would pass it ends the run at the deadline, as a timeout (under `--listen`, the request's) |
+| `--clock now` | the system clock: `now.now_ms()`; `now.sleep_ms(ms)` waits `ms` (0 to 60,000, else a runtime error at the call), never past the run's `--timeout`: a sleep that would pass it ends the run at the deadline, as a timeout (under `--listen`, the request's). The cap bounds what one call can hold a run (or a `--listen` worker) for and catches a wait given in the wrong unit; to wait longer, loop over sleeps of at most 60,000 under a `--timeout` that covers the total (libs/retry's `sleep` does) |
 | `--clock now=fixed:2026-11-09T12:00:00Z` | always that time (also `fixed:<ms>`), until `sleep_ms(ms)` moves it forward by `ms` without waiting, so a retry after a backoff is tested with one clock and no wall time; each run (each request) starts at the fixed time again |
 | `--log events=app.log` | one appended line per `write`: control characters escaped, 64 KB a line, 1 MB a run, `req N: ` first under `--listen` |
 | `--log events=-` | the same lines on stderr |
@@ -678,6 +678,8 @@ fn fast(text: Str) -> Int {
 
 fn main(input: Dir) -> Result<Int, IoErr> { Ok(fast(input.read("access.log")?.to_str())) }
 ```
+
+Measured once while writing libs/ (libs/FRICTION.md, datetime 28 and csv 10), not checked in CI: text built with `+` and `pad_start` costs about 3 times the fuel of pushing its bytes into a `Bytes` and converting once (1,000 timestamps: 10.7 M against 3.7 M; a `pad_start` call is about 600 fuel, a `+` about 300), so build output in `Bytes`. Scanning bytes with an index loop costs about 40 fuel a byte bare and about 100 with a test per byte; a `Map` built per row (`Map.get` about 560 fuel a call) costs more than the scan, so a CSV parsed into one `Map` per row needs about 370 fuel a byte and 30 KB of it runs out of `--listen`'s default 10 M fuel.
 
 ## Audit log
 

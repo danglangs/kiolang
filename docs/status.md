@@ -160,6 +160,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | LIB2-LIB4 | `router` (routes, 405/400, query, JSON, middleware; 27 tests), `datetime` (civil dates, ISO 8601 with offsets, durations; 17 tests), `retry` (backoff, jitter, deadline over a passed `Clock`/`Rng`; 16 tests), each written from the public docs; 44 frictions in libs/FRICTION.md |
 | C8c2c | On a test-heap runtime (it exports `rt_test_heap`) codegen's inline `inc`/`dec` call `rt_inc`/`rt_dec`, so every count change is checked; release output byte-identical (PINNED, by hand; a test asserts the mode follows the runtime); a planted bad inline count traps (planted_count.rs); CI `test-heap` job on the compiled-code test files, 126 tests and codegen's 15 pass both ways; test-heap fuel the same to -1.7% |
 | H40 | `fuel_model: 1`, the Wasmtime version and the engine hash in `used`, the audit `start` line, review's Identity and bench/baseline.json; bench/gate.py refuses a baseline of another fuel model, hint `gate.py --update`; fuel counting unchanged |
+| LIB10, LIB12 | `kio check lib.kio` (a `pub fn`, no `main`) prints each `pub fn`'s line from the same derivation; libs/check.sh compares it with authority.txt and prints the re-pin command on a stale pin; library workflow, `sleep_ms` cap and byte-building costs in libs/README.md and guide.md |
 
 ## Next
 

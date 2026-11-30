@@ -23,7 +23,13 @@ for name in $libs; do
   for ex in $examples; do
     # Run from the example's directory: paths in its grants file are relative to it.
     g=; [ -f "$name/examples/test.grants" ] && g="--grants test.grants"
-    (cd "$name/examples" && "$KIO" check "$(basename "$ex")") || no "$name: kio check $ex"
+    if ! (cd "$name/examples" && "$KIO" check "$(basename "$ex")") 2> "$tmp/err"; then
+      cat "$tmp/err" >&2
+      no "$name: kio check $ex"
+      # The library changed since the example pinned it: say how to re-pin.
+      grep -q "does not match kio.deps" "$tmp/err" &&
+        echo "  re-pin after reviewing the change: (cd libs/$name/examples && $KIO deps pin $(basename "$ex"))"
+    fi
     (cd "$name/examples" && "$KIO" test "$(basename "$ex")" $g) || no "$name: kio test $ex"
   done
   # The library's own report (each `pub fn`), spaces squeezed.
