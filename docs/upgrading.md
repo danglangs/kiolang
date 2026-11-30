@@ -4,6 +4,8 @@ What a program, a grants file or a script must change for each release, newest f
 
 ## Unreleased
 
+- `kio test`: a property is compiled once and each case decodes its inputs (LIB14): suites run several times faster, and each case's fuel in `--json`/`--verbose` grows by about 1.9k plus ~400 per non-scalar input. What fuel counts is unchanged (#411).
+
 None breaking.
 
 - What fuel is counted under (H40): `kio run --json`'s `used` and the audit log's `start` line gain `fuel_model` (1), `wasmtime` and `engine`; `kio review`'s Identity gains a `fuel model 1, wasmtime .., engine ..` line after `kio ..` (`identity.fuel_model`, `wasmtime`, `engine` in `--json`). Fuel is unchanged. Scripts that match the audit header or Identity lines by position or exactly: `grep -rnE 'event":"start|kio review' --include='*.sh' --include='*.py' .`. A bench/gate.py baseline without `fuel_model` is refused: `python3 bench/gate.py --update`.
