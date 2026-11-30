@@ -121,7 +121,7 @@ fn rule3_a_group_is_a_capability_everywhere() {
             "fn f(env: Env) { let g = || env.d.list(\"\"); } fn main() {}",
             (
                 "closure captures capability `env`",
-                "use a named function that takes it as a parameter, `env: Env`",
+                "no function value can hold a capability: use `env` outside the closure, in a `for` loop or a direct call to a function that takes `env: Env`",
                 "env",
             ),
         ),
@@ -185,7 +185,7 @@ fn rule4_a_field_stands_as_receiver_or_argument() {
             "fn f(env: Env) { let g = |x: Str| env.d.read(x); }",
             (
                 "closure captures capability `env`",
-                "use a named function that takes it as a parameter, `env: Env`",
+                "no function value can hold a capability: use `env` outside the closure, in a `for` loop or a direct call to a function that takes `env: Env`",
             ),
             "env",
         ),

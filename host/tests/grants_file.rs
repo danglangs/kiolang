@@ -285,3 +285,64 @@ fn a_grants_file_the_program_could_change_is_refused() {
     std::fs::remove_file(&other).unwrap();
     assert_eq!(kio(&["run", &app, "--grants", &g]).0, 0);
 }
+
+/// LIB9: a grants-file path that names nothing, resolved against the working directory, names
+/// the grants file's line and the path tried.
+#[test]
+fn a_missing_path_names_its_line_and_the_path_tried() {
+    let t = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let cwd = elsewhere.path().canonicalize().unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kio"))
+            .args(args)
+            .current_dir(&cwd)
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let hint = "  hint: a grants file's paths are relative to the working directory, not to the file: run kio where they resolve, or fix the path\n";
+    // `--dir`, a fake `Http` under `kio test`, and a secret's `file:`.
+    let app = write(
+        t.path(),
+        "app.kio",
+        "fn main(input: Dir, now: Clock) -> Str { \"x\" }\n",
+    );
+    let g = write(t.path(), "app.grants", "# grants\n--clock now\n--dir input=data\n");
+    let (code, err) = run(&["run", &app, "--grants", &g]);
+    assert_eq!(code, 2, "{err}");
+    let tried = cwd.join("data");
+    assert_eq!(
+        err,
+        format!("kio: {g}:3: `--dir input=data`: nothing at {}\n{hint}", tried.display())
+    );
+    let tests = write(t.path(), "t.kio", "#[test]\nfn t(api: Http) { }\n");
+    let g = write(t.path(), "test.grants", "--http api=fake:status.http\n");
+    let (code, err) = run(&["test", &tests, "--grants", &g]);
+    assert_eq!(code, 2, "{err}");
+    let tried = cwd.join("status.http");
+    let want = format!(
+        "kio: {g}:1: `--http api=fake:status.http`: nothing at {}\n{hint}",
+        tried.display()
+    );
+    assert_eq!(err, want);
+    let app = write(t.path(), "s.kio", "fn main(s: Secret) -> Str { \"x\" }\n");
+    let g = write(t.path(), "s.grants", "--secret s=file:key.txt\n");
+    let (code, err) = run(&["run", &app, "--grants", &g]);
+    assert_eq!(code, 2, "{err}");
+    let tried = cwd.join("key.txt");
+    assert_eq!(
+        err,
+        format!(
+            "kio: --secret s: {g}:1: `--secret s=file:key.txt`: nothing at {}\n{hint}",
+            tried.display()
+        )
+    );
+    // A path given on the command line keeps its message.
+    let (code, err) = run(&["run", &app, "--secret", "s=file:key.txt"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.starts_with("kio: --secret s: cannot read key.txt"), "{err}");
+}

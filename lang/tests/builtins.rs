@@ -850,24 +850,40 @@ fn main() -> Bool {
     assert_eq!(early.0, format!("iso_utc of -62167219200001: {range}"));
 }
 
-/// L29: `unwrap` and `expect` outside a test are refused at the call.
+/// L29: `unwrap` and `expect` outside a test are refused at the call. LIB9: the hint names
+/// let-else and `assert(false, msg)`, which work anywhere.
 #[test]
 fn unwrap_is_for_tests() {
-    let hint = Some("use `?`, `match`, or `unwrap_or`".to_string());
+    let hint = |pat: &str| {
+        Some(format!(
+            "use `?`, `match`, `unwrap_or`, or `let {pat}(x) = .. else {{ return .. }}`; to stop on purpose, `assert(false, msg)`"
+        ))
+    };
     let cases = [
-        ("fn main() -> Int { Some(1).unwrap() }", "unwrap"),
+        (
+            "fn main() -> Int { Some(1).unwrap() }",
+            "unwrap",
+            "Some",
+            "Some(1).unwrap()",
+        ),
         (
             "fn main() -> Int { let r: Result<Int, Str> = Ok(1); r.expect(\"one\") }",
             "expect",
+            "Ok",
+            "r.expect(\"one\")",
         ),
         (
             "fn f(o: Option<Int>) -> Int { o.expect(\"x\") }\nfn main() -> Int { f(Some(1)) }",
             "expect",
+            "Some",
+            "o.expect(\"x\")",
         ),
     ];
-    for (src, name) in cases {
+    for (src, name, pat, at) in cases {
         let want = format!("`{name}` is for tests; a stopped run is a 500");
-        assert_eq!(rejects(src), (want, hint.clone()), "{src}");
+        assert_eq!(rejects(src), (want, hint(pat)), "{src}");
+        let d = &check(src, &CapTable::v0()).unwrap_err()[0];
+        assert_eq!(&src[d.span.start..d.span.end], at, "{src}");
     }
 }
 

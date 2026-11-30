@@ -138,7 +138,7 @@ Everything else is rejected with a message that names the kio alternative, for e
 
 The methods taking `fn(..)` take any function value: a name (`json::as_str`), a closure or a local. A closure written as the argument gets its parameter type from the receiver and its return type from its body: `xs.filter(|x| x > 0).map(|x| x * 2)`. In one given to `and_then`, `?` returns the closure's `None` or `Err`, and `Ok(x)` takes the receiver's error type; `None` or `Err(e)` alone need a typed closure (`let f: fn(Str) -> Option<Int> = |s| ..`). The receiver is evaluated, then the function, then each call in list order; `any` and `all` stop at the first value that decides, as Rust's; `unwrap_or_else` calls only on `None` or `Err`. `sort_by_key` calls its function once per element, in order, then sorts by the keys. `sort_by` is a merge sort that takes the right run's element only when `less(right, left)`: a `less` that is no order (`<=`, or one that is random) still gives a permutation, the same on every run. `push`, `pop`, `sort`, `sort_by`, `sort_by_key`, `reverse` and `extend` change a `let mut` place (`xs`, `s.items[i]`).
 
-**`unwrap` and `expect` are for tests** (L29): only in a `#[test]` function (a property and its closures too) or in `mod tests`. Elsewhere they are a check error, "`unwrap` is for tests; a stopped run is a 500", hinting `?`, `match` or `unwrap_or`. In a test, `None` or `Err` stops it: its FAIL names the call and says "called `unwrap` on `None`", "called `unwrap` on an `Err` value: \"no\"", or `expect`'s message (then `: ` and the `Err` value).
+**`unwrap` and `expect` are for tests** (L29): only in a `#[test]` function (a property and its closures too) or in `mod tests`. Elsewhere they are a check error, "`unwrap` is for tests; a stopped run is a 500", hinting `?`, `match`, `unwrap_or`, let-else, or `assert(false, msg)` to stop on purpose. In a test, `None` or `Err` stops it: its FAIL names the call and says "called `unwrap` on `None`", "called `unwrap` on an `Err` value: \"no\"", or `expect`'s message (then `: ` and the `Err` value).
 
 **`HashMap`.** The same keys, methods, copying and rules as `Map` (`m.insert` on a shared map copies it first), and a different type: no conversion either way. Iteration (`keys()`, display) is in insertion order: replacing a value keeps its key's place, a removed key loses it, and inserting it again puts it last. `==` ignores order: the same keys with equal values. The hash is fixed (an `Rng` grant never seeds it), so keys can be chosen to collide; a bucket of more than 8 is kept sorted, so even then each operation takes O(log n). Use `HashMap` for lookups by key (faster), `Map` when key order matters.
 
@@ -299,7 +299,7 @@ error: cannot infer `T`
   write `empty::<Int>(..)`
 
 error: closure captures capability `out`
-  use a named function that takes it as a parameter: `fn save(out: Dir, ..)`
+  no function value can hold a capability: use `out` outside the closure, in a `for` loop or a direct call to a function that takes `out: Dir`
 
 error: `?` on `Result<Bytes, IoErr>` in a function returning `Option<Int>`
   change the return type or `match` on the result

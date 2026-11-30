@@ -788,7 +788,7 @@ fn a_fake_file_follows_the_grants_file_rules() {
     let (code, _, err) = c.kio(&["--grants", &g]);
     assert_eq!(code, 2);
     assert!(
-        err.starts_with("kio: --http hook=fake:missing.http: cannot read: "),
+        err.starts_with(&format!("kio: {g}:1: `--http hook=fake:missing.http`: nothing at ")),
         "{err}"
     );
     let dir = c.dir.path().display().to_string();
@@ -1149,4 +1149,23 @@ ok   some
 "
     );
     assert_eq!(out, want);
+}
+
+/// LIB9: a root without `main` that declares modules (a `tests.kio` beside a library) is not
+/// called a module.
+#[test]
+fn check_of_a_test_root_is_not_called_a_module() {
+    let t = tempfile::tempdir().unwrap();
+    write(t.path(), "lib.kio", "pub fn one() -> Int { 1 }\n");
+    let tests = write(
+        t.path(),
+        "tests.kio",
+        "mod lib;\n#[test]\nfn one() { assert_eq(lib::one(), 1); }\n",
+    );
+    let (code, _, err) = kio_in(t.path(), &["check", &tests]);
+    assert_eq!(code, 1, "{err}");
+    let want = format!(
+        "tests.kio:1:1: error: no `main` function\n  hint: `kio check` needs `fn main() {{ .. }}`; `kio test {tests}` runs its tests\n"
+    );
+    assert!(err.ends_with(&want), "{err}");
 }

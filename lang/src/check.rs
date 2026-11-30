@@ -432,6 +432,9 @@ impl Scope<'_> {
     }
 }
 
+/// The error for a use of a function whose signature was refused; never shown (LIB9).
+const REFUSED: &str = "a function whose signature was refused";
+
 /// Hint for a name that exists only in the root, used from a module.
 const ROOT_ITEM: &str = "a module cannot use the root's items; define it in this module or pass values as arguments";
 
@@ -2539,6 +2542,8 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
     // Signatures first, so call order in the file does not matter.
     let mut sigs = HashMap::new();
     let mut sig_errs = Vec::new();
+    // The functions whose signatures were refused: a use of one is not reported again.
+    let mut refused = HashSet::new();
     for (module, f) in &fns {
         let scope = Scope {
             module,
@@ -2552,7 +2557,10 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
                 sigs.insert(key(module, &f.name).into_owned(), sig);
                 sig_errs.push(None);
             }
-            Err(d) => sig_errs.push(Some(d)),
+            Err(d) => {
+                refused.insert(key(module, &f.name).into_owned());
+                sig_errs.push(Some(d));
+            }
         }
     }
 
@@ -2599,6 +2607,7 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
             closures: Vec::new(),
             main_caps: &main_caps,
             match_budget: &match_budget,
+            refused: &refused,
             types: HashMap::new(),
             captures: HashMap::new(),
             item_uses: HashMap::new(),
@@ -2606,7 +2615,8 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
             in_test: false,
             entry: false,
         };
-        diags.extend(sig_err.or_else(|| c.function(f).err()));
+        // A use of a refused function is that function's error, already reported.
+        diags.extend(sig_err.or_else(|| c.function(f).err().filter(|d| d.msg != REFUSED)));
         // The types this function's lowering names that are or may become (by substituting
         // a type parameter) instances of generic types: of its expressions and `let`s, and
         // of its parameters and return type.
@@ -2887,6 +2897,8 @@ struct Checker<'a> {
     main_caps: &'a [(String, String)],
     /// What is left of `PROGRAM_MATCH_BUDGET` for this program.
     match_budget: &'a Cell<usize>,
+    /// Functions whose signatures were refused; a use of one stops checking with `REFUSED`.
+    refused: &'a HashSet<String>,
     /// As `Program::types`.
     types: HashMap<Span, Ty>,
     /// As `Program::captures`.
@@ -3023,7 +3035,9 @@ impl<'a> Checker<'a> {
             }
         }
         if let (true, Ty::Cap(ty) | Ty::Group(ty)) = (captured, &self.scopes[i][name].ty) {
-            let hint = format!("use a named function that takes it as a parameter, `{name}: {ty}`");
+            let hint = format!(
+                "no function value can hold a capability: use `{name}` outside the closure, in a `for` loop or a direct call to a function that takes `{name}: {ty}`"
+            );
             return Err(err(span, format!("closure captures capability `{name}`"), Some(&hint)));
         }
         Ok(self.scopes[i].get_mut(name))
@@ -3606,7 +3620,11 @@ impl<'a> Checker<'a> {
         };
         if matches!((&recv_ty, name), (Ty::Option(_) | Ty::Result(..), "unwrap" | "expect")) && !self.in_tests() {
             let msg = format!("`{name}` is for tests; a stopped run is a 500");
-            return Err(err(e.span, msg, Some("use `?`, `match`, or `unwrap_or`")));
+            let pat = if matches!(recv_ty, Ty::Option(_)) { "Some" } else { "Ok" };
+            let hint = format!(
+                "use `?`, `match`, `unwrap_or`, or `let {pat}(x) = .. else {{ return .. }}`; to stop on purpose, `assert(false, msg)`"
+            );
+            return Err(err(e.span, msg, Some(&hint)));
         }
         if args.len() != params.len() {
             let msg = format!("`{name}` takes {} arguments, found {}", params.len(), args.len());
@@ -4794,6 +4812,9 @@ impl<'a> Checker<'a> {
             None => key(self.home.module, name).into_owned(),
         };
         let sigs = self.sigs;
+        if self.refused.contains(&k) {
+            return Err(err(span, REFUSED.to_string(), None));
+        }
         let Some(sig) = sigs.get(&k) else {
             let hint = if module.is_none() && !self.home.module.is_empty() && sigs.contains_key(name) {
                 ROOT_ITEM.to_string()

@@ -405,7 +405,9 @@ fn unwrap_and_expect_in_tests() {
         (d[0].msg.as_str(), d[0].hint.as_deref()),
         (
             "`unwrap` is for tests; a stopped run is a 500",
-            Some("use `?`, `match`, or `unwrap_or`")
+            Some(
+                "use `?`, `match`, `unwrap_or`, or `let Some(x) = .. else { return .. }`; to stop on purpose, `assert(false, msg)`"
+            )
         )
     );
 }

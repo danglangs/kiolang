@@ -162,6 +162,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | H40 | `fuel_model: 1`, the Wasmtime version and the engine hash in `used`, the audit `start` line, review's Identity and bench/baseline.json; bench/gate.py refuses a baseline of another fuel model, hint `gate.py --update`; fuel counting unchanged |
 | LIB10, LIB12 | `kio check lib.kio` (a `pub fn`, no `main`) prints each `pub fn`'s line from the same derivation; libs/check.sh compares it with authority.txt and prints the re-pin command on a stale pin; library workflow, `sleep_ms` cap and byte-building costs in libs/README.md and guide.md |
 | LIB11 | properties: a default `Rng` seeded per case from `--seed` and the case (replays on shrink), generated `Str`s hold `\n \r \t \0` 1 char in 40; `kio test` on threads under T7's rule: libs/csv 11.2 to 5.4 s, libs/router 4.8 to 2.1 s; 75% of a case is Wasmtime compiling the component, cut further only by a data-argument test entry (maintainer) |
+| LIB9 | Seven diagnostics from libs/FRICTION.md: no second error after a refused signature; a test root's `kio check` hint; byte/char literal hints with the byte's `Int`; `unwrap` hint names let-else and `assert(false, msg)`; the smallest `Int`'s form; a missing grants-file path names its line and the path tried; the closure-capture hint no longer points at a function value |
 
 ## Next
 

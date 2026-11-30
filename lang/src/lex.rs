@@ -77,6 +77,40 @@ fn step_over(errs: &mut Vec<Diag>, d: Diag) -> Result<(), Diag> {
     Ok(())
 }
 
+/// The character escape `\c` stands for, as in a string.
+fn unescape(c: char) -> Option<char> {
+    match c {
+        'n' => Some('\n'),
+        't' => Some('\t'),
+        'r' => Some('\r'),
+        '0' => Some('\0'),
+        '\'' | '"' | '\\' => Some(c),
+        _ => None,
+    }
+}
+
+/// The hint for char literal `'c'`, or byte literal `b'c'` when `byte`: kio writes a byte as
+/// its `Int` value.
+fn char_hint(c: Option<char>, byte: bool) -> String {
+    let Some(c) = c else {
+        return "use `Str`".to_string();
+    };
+    let text = match c {
+        '\n' => "\\n".to_string(),
+        '\t' => "\\t".to_string(),
+        '\r' => "\\r".to_string(),
+        '\0' => "\\0".to_string(),
+        '"' | '\\' => format!("\\{c}"),
+        _ => c.to_string(),
+    };
+    let n = c as u32;
+    match (byte, c.is_ascii()) {
+        (true, true) => format!("write the byte as an `Int`: `{n}`, or `\"{text}\".to_bytes()[0]`"),
+        (false, true) => format!("for a byte, write its value as an `Int`: `{n}`; for text, a `Str`: `\"{text}\"`"),
+        (_, false) => format!("use a `Str`: `\"{text}\"`"),
+    }
+}
+
 /// The index after the run of digits at `i`.
 fn digits(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len() && bytes[i].is_ascii_digit() {
@@ -158,23 +192,32 @@ pub fn lex_all(src: &str, errs: &mut Vec<Diag>) -> Result<Vec<Token>, Diag> {
                 continue;
             }
             b'\'' => {
-                step_over(errs, err(i, i + 1, "kio has no chars or lifetimes", Some("use `Str`")))?;
+                const MSG: &str = "kio has no chars or lifetimes";
                 let mut cs = src[i + 1..].chars();
                 let lit = match (cs.next(), cs.next(), cs.next()) {
-                    (Some('\\'), Some(c), Some('\'')) => Some(2 + c.len_utf8()),
-                    (Some(c), Some('\''), _) if c != '\\' && c != '\'' => Some(c.len_utf8() + 1),
+                    (Some('\\'), Some(c), Some('\'')) => Some((2 + c.len_utf8(), unescape(c))),
+                    (Some(c), Some('\''), _) if c != '\\' && c != '\'' => Some((c.len_utf8() + 1, Some(c))),
                     _ => None,
                 };
-                i += 1;
-                let Some(n) = lit else {
+                let Some((n, ch)) = lit else {
                     // A lifetime `'a` is dropped.
+                    step_over(errs, err(i, i + 1, MSG, Some("use `Str`")))?;
+                    i += 1;
                     while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                         i += 1;
                     }
                     continue;
                 };
-                // A char literal reads on as a `Str`.
-                i += n;
+                // In `b'x'` the `b` is part of the literal.
+                let byte =
+                    (tokens.last()).is_some_and(|t: &Token| t.span.end == i && t.kind == Kind::Ident("b".into()));
+                if byte {
+                    tokens.pop();
+                }
+                let from = if byte { i - 1 } else { i };
+                step_over(errs, err(from, i + 1 + n, MSG, Some(&char_hint(ch, byte))))?;
+                // A char or byte literal reads on as a `Str`.
+                i += 1 + n;
                 Kind::Str(String::new())
             }
             b'.' if bytes.get(i + 1).is_some_and(u8::is_ascii_digit) && !tokens.last().is_some_and(ends_operand) => {
@@ -223,7 +266,13 @@ pub fn lex_all(src: &str, errs: &mut Vec<Diag>) -> Result<Vec<Token>, Diag> {
                     match src[start..i].parse::<i64>() {
                         Ok(n) => Kind::Int(n),
                         Err(_) => {
-                            let hint = "Int is 64-bit: at most 9223372036854775807";
+                            let neg = tokens.last().is_some_and(|t: &Token| t.kind == Kind::Sym("-"));
+                            let hint = match (neg, &src[start..i]) {
+                                (true, "9223372036854775808") => {
+                                    "write the smallest `Int` as `-9223372036854775807 - 1` (a `const` cannot hold it: use `fn int_min() -> Int { .. }`)"
+                                }
+                                _ => "Int is 64-bit: at most 9223372036854775807",
+                            };
                             return Err(err(start, i, "integer literal does not fit in `Int` (i64)", Some(hint)));
                         }
                     }

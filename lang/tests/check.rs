@@ -2158,7 +2158,7 @@ fn closures_cannot_reach_capabilities() {
         assert_eq!(
             d.hint.as_deref(),
             Some(&*format!(
-                "use a named function that takes it as a parameter, `{cap}: {ty}`"
+                "no function value can hold a capability: use `{cap}` outside the closure, in a `for` loop or a direct call to a function that takes `{cap}: {ty}`"
             ))
         );
         assert_eq!(&src[d.span.start..d.span.end], cap, "{src}");
@@ -2449,4 +2449,41 @@ fn main(db: Db) -> Result<Int, DbErr> { f(Env { db: db }) }"#;
     let d = &check(src, &caps()).expect_err("a write")[0];
     assert_eq!(d.msg, "`query` only reads; this statement writes");
     assert_eq!(&src[d.span.start..d.span.end], "\"DELETE FROM t\"");
+}
+
+/// LIB9: a use of a function whose signature was refused reports nothing more (no "unknown
+/// function"); the signature's error is the one shown.
+#[test]
+fn refused_signature_is_not_reported_again() {
+    let src = "fn twice(op: fn(Http) -> Int, api: Http) -> Int { op(api) }
+fn main(api: Http) -> Int { twice(|a| 1, api) + twice(|a| 2, api) }";
+    let diags = check(src, &caps()).expect_err("refused");
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    let d = &diags[0];
+    assert_eq!(d.msg, "function values cannot take or return capabilities");
+    assert_eq!(
+        d.hint.as_deref(),
+        Some("pass the capability to a named function instead")
+    );
+    assert_eq!(&src[d.span.start..d.span.end], "fn(Http) -> Int");
+    // Across modules: the private type in `f`'s signature is the only error.
+    let files = [
+        (
+            "app",
+            "mod lib;\nfn f(q: lib::Q) -> Int { q.y }\nfn main() -> Int { f(lib::mk()) }",
+        ),
+        ("lib", "struct Q { y: Int }\npub fn mk() -> Q { Q { y: 1 } }"),
+    ];
+    let diags = lang::check_files(&files, &caps()).expect_err("refused");
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0].msg, "`Q` is private to `lib`");
+    assert_eq!(&files[0].1[diags[0].span.start..diags[0].span.end], "lib::Q");
+    // Other errors in the caller are still reported.
+    let src = "fn g(x: Nope) -> Int { 1 }\nfn main() -> Int { y }";
+    let msgs: Vec<String> = check(src, &caps())
+        .expect_err("refused")
+        .into_iter()
+        .map(|d| d.msg)
+        .collect();
+    assert_eq!(msgs, ["unknown type `Nope`", "unknown name `y`"]);
 }

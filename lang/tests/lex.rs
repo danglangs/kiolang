@@ -273,7 +273,28 @@ fn bar_and_double_bar() {
 
 #[test]
 fn rejects_char_or_lifetime() {
-    rejects("'a'", (0, 1), "kio has no chars or lifetimes", Some("use `Str`"));
+    let msg = "kio has no chars or lifetimes";
+    rejects("<'a>", (1, 2), msg, Some("use `Str`"));
+    // LIB9: a char or byte literal's hint names the byte's `Int` value; the span is the literal.
+    let char_hint = "for a byte, write its value as an `Int`: `97`; for text, a `Str`: `\"a\"`";
+    rejects("'a'", (0, 3), msg, Some(char_hint));
+    let quote = "for a byte, write its value as an `Int`: `34`; for text, a `Str`: `\"\\\"\"`";
+    rejects("x == '\"'", (5, 8), msg, Some(quote));
+    let byte = "write the byte as an `Int`: `34`, or `\"\\\"\".to_bytes()[0]`";
+    rejects("b[i] == b'\"'", (8, 12), msg, Some(byte));
+    let newline = "write the byte as an `Int`: `10`, or `\"\\n\".to_bytes()[0]`";
+    rejects("b'\\n'", (0, 5), msg, Some(newline));
+    rejects("'é'", (0, 4), msg, Some("use a `Str`: `\"é\"`"));
+}
+
+/// LIB9: `-9223372036854775808` cannot be one literal; the hint shows how to write it.
+#[test]
+fn rejects_smallest_int_literal_with_its_form() {
+    let msg = "integer literal does not fit in `Int` (i64)";
+    let min = "write the smallest `Int` as `-9223372036854775807 - 1` (a `const` cannot hold it: use `fn int_min() -> Int { .. }`)";
+    rejects("x = -9223372036854775808", (5, 24), msg, Some(min));
+    let max = "Int is 64-bit: at most 9223372036854775807";
+    rejects("x = 9223372036854775808", (4, 23), msg, Some(max));
 }
 
 #[test]

@@ -267,11 +267,18 @@ fn check(path: &str, all: bool) -> i32 {
                 lang::ast::Item::Const(c) => c.public,
                 lang::ast::Item::Mod(..) => false,
             };
-            let module = lang::parse::parse_all(&prog.files[0].1, 0).items.iter().any(public);
-            for d in diags.iter_mut().filter(|d| module && d.message == "no `main` function") {
-                d.hint = Some(format!(
+            // Only a root declares `mod`, so a file that does is a root without `main` (LIB9).
+            let items = lang::parse::parse_all(&prog.files[0].1, 0).items;
+            let root = items.iter().any(|i| matches!(i, lang::ast::Item::Mod(..)));
+            let hint = match root {
+                true => format!("`kio check` needs `fn main() {{ .. }}`; `kio test {path}` runs its tests"),
+                false => format!(
                     "a module is checked through a program that declares `mod {stem};`; `kio test {path}` runs its tests"
-                ));
+                ),
+            };
+            let module = items.iter().any(public);
+            for d in diags.iter_mut().filter(|d| module && d.message == "no `main` function") {
+                d.hint = Some(hint.clone());
             }
             return print_diags(&prog, diags, "check");
         }
@@ -487,6 +494,7 @@ fn read_regular(path: &std::path::Path, max: u64, nofollow: bool) -> Result<Vec<
 /// `rest` is the command line's other flags, which a `ONCE` flag must not repeat.
 fn grants_flags(text: &str, path: &str, rest: &[String]) -> Result<Vec<String>, i32> {
     let mut out: Vec<String> = Vec::new();
+    (GRANTS_LINES.lock().unwrap_or_else(PoisonError::into_inner)).clear();
     // Each `ONCE` flag in the file and its line.
     let mut once: Vec<(&str, usize)> = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -535,8 +543,27 @@ fn grants_flags(text: &str, path: &str, rest: &[String]) -> Result<Vec<String>, 
         }
         out.push(flag.into());
         out.push(value.into());
+        (GRANTS_LINES.lock().unwrap_or_else(PoisonError::into_inner)).push((at, format!("{flag} {value}")));
     }
     Ok(out)
+}
+
+/// Each line of the grants file read last, as `(file:line, line)`, so a path in one that does
+/// not resolve can name it.
+static GRANTS_LINES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// `msg`, an error about `path`; when `path` does not exist and a grants-file line names it,
+/// instead the line and the path tried.
+fn grants_path(path: &str, msg: String) -> String {
+    let missing = std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let lines = GRANTS_LINES.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some((at, line)) = lines.iter().find(|(_, l)| missing && l.contains(path)) else {
+        return msg;
+    };
+    let tried = std::env::current_dir().map_or(path.into(), |d| d.join(path).display().to_string());
+    format!(
+        "{at}: `{line}`: nothing at {tried}\n  hint: a grants file's paths are relative to the working directory, not to the file: run kio where they resolve, or fix the path"
+    )
 }
 
 /// Why the grants file `path` is refused, if it is: the program could change it, and so its own
@@ -680,7 +707,7 @@ fn read_secret(path: &str, dirs: &[Granted], files: &[(String, &str)]) -> Result
     match std::fs::metadata(path) {
         Ok(m) if m.is_file() => {}
         Ok(_) => return Err(cannot(&"not a regular file")),
-        Err(e) => return Err(cannot(&e)),
+        Err(e) => return Err(grants_path(path, cannot(&e))),
     }
     // Another name for the file could be inside a granted `--dir`, where the check below misses it.
     if std::fs::metadata(path).is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1) {
@@ -993,7 +1020,7 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         }
         match open_dir(dir.as_ref()) {
             Ok(d) => dirs.push((name.to_string(), d)),
-            Err(e) => return refuse(format!("--dir {name}={dir}: {e}")),
+            Err(e) => return refuse(grants_path(dir, format!("--dir {name}={dir}: {e}"))),
         }
     }
     if fuel_profile.is_some() && listen.is_some() {
@@ -2249,7 +2276,7 @@ fn fake_file(name: &str, path: &str, flags: &[String], read: &FakeReads) -> Resu
         Some((_, bytes)) => bytes.clone(),
         None => read_fake(path),
     };
-    let bytes = bytes.map_err(|e| format!("{at}: {e}"))?;
+    let bytes = bytes.map_err(|e| grants_path(path, format!("{at}: {e}")))?;
     let text = String::from_utf8(bytes).map_err(|_| format!("{at}: not UTF-8"))?;
     let file = Arc::new(kio_host::fake::parse(path, &text)?);
     let mut origin = Origin::fake(file.clone(), None);
