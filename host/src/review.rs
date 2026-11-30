@@ -1482,10 +1482,18 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
         .min()
         .unwrap_or(1);
     RUN_LIMIT.store(n, std::sync::atomic::Ordering::Relaxed);
+    // One engine for every suite of both sides, per stack: a function one run compiled is not
+    // compiled again for another suite or side.
+    let engines: std::sync::Mutex<Vec<kio_host::Shared>> = Default::default();
     let threaded = |mut t: Tests| -> Result<Tests, Vec<serde_json::Value>> {
         threads(&mut t, n).map_err(|e| {
             vec![json!({"kind": "internal", "message": format!("{e:#}"), "hint": null, "file": null, "line": null, "col": null})]
         })?;
+        let mut engines = engines.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match engines.iter().find(|e| e.stack() == t.engine.stack()) {
+            Some(e) => t.setup.engine = e.clone(),
+            None => engines.push(t.engine.clone()),
+        }
         Ok(t)
     };
     // OLD's tests set up under T; when they do not, again without the records no OLD test can

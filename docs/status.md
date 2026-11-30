@@ -172,6 +172,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | F1.3 | kio-web flow's `/jobs` API (list, show, requeue) behind a hashed bearer token, routed with the vendored libs/router; found and fixed a lease reuse in F1.2 (requeue reset the lease) |
 | F1.4 | kio-web flow's CLI and schema migrations through vendored libs/sqlmigrate (an explicit `migrate.kio`; server and worker refuse until migrated); upgrade, idempotence and failed-migration recovery tested; found H50 (a refused run created a `--db` file) |
 | P11 | an unused module costs no fuel: only functions `main` reaches are compiled and get descriptors (empty program with an unused `mod router;` 11,906 -> 5,950 fuel, equal to without) |
+| T7 | `kio review` of A4's app 12 s (target 30 s, met after LIB14); profile: 68% Wasmtime compiling (mostly spurious recompiles, an upstream lead), 13% test authority per run; cut: authority once per test, one engine per review, single-flight compiles: user 66 to 49 s, wall 12 to 9-10 s, flow user -10%; pages byte-identical |
 | LIB14 | a property compiled once, its cases' values decoded from a host-only `Value` in IR: libs/csv 51 s CPU / 5.6-7.3 s wall to 4 s / 0.8-1.8 s, libs/router 23 s / 2.5-3.8 s to 4 s / 0.6-1.1 s; fuel per case +4-36% for the decoding (#411) |
 | LIB18, LIB19 | libs/check.sh passes `tests.grants` (sqlmigrate's read-only test in tests.kio); `httpjson` (JSON verbs, bearer, non-2xx errors with the body, `Link`/cursor paging, `retryable` for retry's loop; 31 tests against a fake with recorded requests; authority the passed `Http`, one literal method per function), written from the public docs; frictions 85-87 (med: paging helpers cannot retry) |
 | H49 | `Db` SQL cannot read the clock or randomness: `random()`, `randomblob()`, `CURRENT_TIME`/`DATE`/`TIMESTAMP` and a date function reading "now" or the time zone are `Invalid`, naming `--rng`/`--clock` and a `?` parameter, in the program's SQL and in a schema's DEFAULT, CHECK, trigger or view; date arithmetic on given values unchanged (3,000+ calls agree with SQLite's built-ins); the VFS has no clock; SQLite's PRNG takes a per-grant counter as each statement's seed (150 rows past the largest rowid all insert; one fixed seed failed at 101) |
@@ -191,7 +192,7 @@ Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", set 2026
 2. A6's findings ([proposals/a6-findings.md](proposals/a6-findings.md)): H44 (ranged reads, a proposal for the maintainer); P10, H45-H47 done.
 3. Library frictions (libs/FRICTION.md) into tasks; G4, H48, C8c2c done. Instantiation trimming stays deferred (8-10 µs, under C28's bar).
 
-Open, pinned: T7's 30 s target (38 s with a Db; no higher SQLite heap without a measured review memory budget, #361), F1.3/F1.4 (flow's API and CLI), L18/L19 (concurrency stages 2 and 3, when a program needs them). Not taken: C8c9 (per-loop fuel), C8c5, C8c6. Tuples stay a hint (L20) unless an eval shows models reach for them.
+Open, pinned: F1.3/F1.4 (flow's API and CLI), L18/L19 (concurrency stages 2 and 3, when a program needs them). Not taken: C8c9 (per-loop fuel), C8c5, C8c6. Tuples stay a hint (L20) unless an eval shows models reach for them.
 
 Releases: v0.1.0 to v0.1.13, 2026-11-12 to 2026-11-29; each release's contents in its GitHub notes, breaking changes in [upgrading.md](upgrading.md).
 

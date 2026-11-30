@@ -435,6 +435,11 @@ impl Shared {
         self.cached
     }
 
+    /// The stack limit, in bytes, of the runs this engine is for.
+    pub fn stack(&self) -> usize {
+        self.stack
+    }
+
     /// An engine like this one, for its stack, that compiles on the calling thread alone.
     pub fn one_thread(&self) -> Result<Self> {
         Self::compiling(self.stack, false)

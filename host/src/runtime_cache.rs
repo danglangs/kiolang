@@ -34,7 +34,8 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 use wasmtime::{CacheStore, Config, Engine, Result};
 
 /// host/build.rs's output; its format is described there.
@@ -93,7 +94,12 @@ pub fn stats() -> (u64, u64) {
 }
 
 /// The most bytes of compiled functions the memory layer keeps (T5).
-const MEMORY_MAX: usize = 32 << 20;
+const MEMORY_MAX: usize = 128 << 20;
+
+/// How long a lookup waits for another thread compiling the same function (`Memory::compiling`)
+/// before compiling it too: far longer than a function takes, and bounded, as a compile that
+/// fails inserts nothing.
+const WAIT: Duration = Duration::from_secs(1);
 
 /// Cranelift's cache: the embedded seed, read-only and answering nothing until `armed`, and
 /// behind it, for a `Shared` engine (T5), what this process compiled, by key, as Cranelift
@@ -102,12 +108,17 @@ struct Store {
     seed: &'static Seed,
     armed: AtomicBool,
     memory: Option<Mutex<Memory>>,
+    /// Woken by each insert, for lookups waiting on `Memory::compiling`.
+    inserted: Condvar,
 }
 
 #[derive(Default)]
 struct Memory {
     by_key: HashMap<Vec<u8>, Arc<[u8]>>,
     bytes: usize,
+    /// The keys a thread missed and is compiling (T7): a lookup of one waits for its insert
+    /// rather than compiling the same function at the same time.
+    compiling: std::collections::HashSet<Vec<u8>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -135,13 +146,7 @@ impl CacheStore for Store {
         }
         // `get` may borrow only from `self`, and an entry can go when the memory empties, so the
         // bytes are copied; outside the lock, which holds only while the `Arc` is cloned.
-        let kept = self.memory.as_ref().and_then(|m| {
-            m.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .by_key
-                .get(key)
-                .cloned()
-        });
+        let kept = self.memory.as_ref().and_then(|m| self.kept_or_claimed(m, key));
         match kept {
             Some(code) => Some(Cow::Owned(code.to_vec())),
             None => {
@@ -160,6 +165,8 @@ impl CacheStore for Store {
         };
         let bytes = key.len() + value.len();
         let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
+        memory.compiling.remove(key);
+        self.inserted.notify_all();
         if bytes > MEMORY_MAX || memory.by_key.contains_key(key) {
             return false;
         }
@@ -169,6 +176,30 @@ impl CacheStore for Store {
         memory.bytes += bytes;
         memory.by_key.insert(key.to_vec(), value.into());
         true
+    }
+}
+
+impl Store {
+    /// The entry for `key` in `memory`, once a thread compiling it inserts it; `None` when there
+    /// is none and no thread is compiling it (this caller compiles it, and the key is claimed),
+    /// or after `WAIT`.
+    fn kept_or_claimed(&self, memory: &Mutex<Memory>, key: &[u8]) -> Option<Arc<[u8]>> {
+        let deadline = Instant::now() + WAIT;
+        let mut m = memory.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(code) = m.by_key.get(key) {
+                return Some(code.clone());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || m.compiling.insert(key.to_vec()) {
+                return None;
+            }
+            m = self
+                .inserted
+                .wait_timeout(m, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 }
 
@@ -189,6 +220,7 @@ pub fn engine(mut config: Config, keep: bool) -> Result<(Engine, bool)> {
         seed,
         armed: AtomicBool::new(false),
         memory: keep.then(Mutex::default),
+        inserted: Condvar::new(),
     });
     config.enable_incremental_compilation(store.clone())?;
     let engine = Engine::new(&config)?;
@@ -270,6 +302,32 @@ mod tests {
         );
     }
 
+    /// A key one thread missed is compiled once: another thread's lookup waits for its insert
+    /// (T7). A miss that never inserts (a failed compile) holds a lookup up for `WAIT` at most,
+    /// and that lookup compiles it.
+    #[test]
+    fn a_function_being_compiled_is_waited_for() {
+        let store = Store {
+            seed: seed().unwrap(),
+            armed: AtomicBool::new(true),
+            memory: Some(Mutex::default()),
+            inserted: Condvar::new(),
+        };
+        let (key, never) = ([9u8; 32], [8u8; 32]);
+        assert!(store.get(&key).is_none(), "the first lookup misses and compiles");
+        std::thread::scope(|s| {
+            let waiting = s.spawn(|| store.get(&key).map(|c| c.into_owned()));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!waiting.is_finished());
+            store.insert(&key, vec![4, 5]);
+            assert_eq!(waiting.join().unwrap(), Some(vec![4, 5]));
+        });
+        assert!(store.get(&never).is_none());
+        let start = Instant::now();
+        assert!(store.get(&never).is_none());
+        assert!(start.elapsed() >= WAIT && start.elapsed() < WAIT * 3);
+    }
+
     /// The seed answers first and never changes; the memory layer, when there is one, keeps what
     /// the seed lacks; without one, nothing is kept.
     #[test]
@@ -282,6 +340,7 @@ mod tests {
                 seed,
                 armed: AtomicBool::new(true),
                 memory: keep.then(Mutex::default),
+                inserted: Condvar::new(),
             };
             assert_eq!(store.get(seeded_key).as_deref(), Some(seeded_code));
             assert!(store.get(&unknown).is_none());

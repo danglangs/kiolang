@@ -663,9 +663,9 @@ impl Runner<'_> {
             ids: prog.ids.clone(),
             deps: prog.deps.clone(),
         };
-        Ok(Tests {
+        Ok(Tests::new(
             program,
-            setup: Setup {
+            Setup {
                 prog,
                 flags: Vec::new(),
                 filter: String::new(),
@@ -673,7 +673,7 @@ impl Runner<'_> {
                 mutant: true,
                 ..self.bases[j].0.clone()
             },
-        })
+        ))
     }
 
     /// The tests of `reaching` that are examples (or properties), in run order, then by name.

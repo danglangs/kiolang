@@ -791,6 +791,8 @@ fn run(path: &str, flags: &[&str], dry: bool) -> i32 {
 struct TestRun<'a> {
     program: &'a lang::Program,
     test: &'a lang::TestFn,
+    /// The test's report line and authority (`Tests::authority`).
+    authority: (String, lang::Authority),
     logs: Vec<(String, LogSink)>,
     /// A property's case: its values, and whether it runs in the interpreter (test builds only).
     case: Option<(lang::prop::Case, bool)>,
@@ -1131,11 +1133,7 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
     };
     // A test is held to its own authority, as `main` is to its (`lang::entry_authority`).
     let (params, report, authority) = match &test {
-        Some(t) => (
-            t.test.params.clone(),
-            lang::entry_report(checked, &t.test.name),
-            lang::entry_authority(checked, &t.test.name),
-        ),
+        Some(t) => (t.test.params.clone(), t.authority.0.clone(), t.authority.1.clone()),
         None => (checked.main_params(), lang::report(checked), lang::authority(checked)),
     };
     // The report printed shows what `main` reaches (P8); every check below reads `report`.
@@ -1549,6 +1547,8 @@ const TEST_CLOCK: &str = "fixed:2026-01-01T00:00:00Z";
 struct Tests {
     program: lang::Program,
     setup: Setup,
+    /// Each test's report line and authority (`authority`), once worked out.
+    authorities: std::cell::RefCell<std::collections::BTreeMap<String, (String, lang::Authority)>>,
 }
 
 /// All of `Tests` but the checked program, which holds `Rc`s: a thread running tests (`ordered`)
@@ -1606,10 +1606,30 @@ impl Setup {
             .map(|(n, s)| (n.as_str(), s.as_str()))
             .collect();
         let program = lang::check_files_for_tests(&files, &lang::CapTable::v0()).expect("the program checked before");
+        Tests::new(program, self.clone())
+    }
+}
+
+impl Tests {
+    fn new(program: lang::Program, setup: Setup) -> Tests {
         Tests {
             program,
-            setup: self.clone(),
+            setup,
+            authorities: Default::default(),
         }
+    }
+
+    /// Test `t`'s report line and authority (`lang::entry_report`, `lang::entry_authority`),
+    /// worked out on its first run: a property's cases share them.
+    fn authority(&self, t: &lang::TestFn) -> (String, lang::Authority) {
+        let mut all = self.authorities.borrow_mut();
+        let entry = all.entry(t.name.clone()).or_insert_with(|| {
+            (
+                lang::entry_report(&self.program, &t.name),
+                lang::entry_authority(&self.program, &t.name),
+            )
+        });
+        entry.clone()
     }
 }
 
@@ -2198,9 +2218,9 @@ fn test_setup_of(
         )));
     }
     let engine = Shared::new(stack).map_err(|e| internal(format!("{e:#}")))?;
-    Ok(Tests {
+    Ok(Tests::new(
         program,
-        setup: Setup {
+        Setup {
             prog,
             flags,
             grants_file,
@@ -2217,7 +2237,7 @@ fn test_setup_of(
             skip: Vec::new(),
             profile: None,
         },
-    })
+    ))
 }
 
 /// Each `--http` grant name of a test grants file an identifier: a grant no test takes is never
@@ -2548,6 +2568,7 @@ fn run_once(tests: &Tests, t: &lang::TestFn, case: Option<(lang::prop::Case, boo
             let run = TestRun {
                 program: &tests.program,
                 test: t,
+                authority: tests.authority(t),
                 logs,
                 case,
                 fakes,
