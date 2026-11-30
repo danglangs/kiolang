@@ -1,0 +1,54 @@
+# kio libraries
+
+Libraries written in kio, each a single module used through `kio.deps`. A library takes capabilities only as parameters, so its authority is its report, and a program that uses it is charged with whatever it calls.
+
+| Library | What | Authority |
+|---|---|---|
+
+## Layout
+
+```
+libs/<name>/
+  <name>.kio        the library: one flat module, its API `pub`
+  tests.kio         `mod <name>;` and #[test]s, run by `kio test tests.kio`
+  README.md         the API, its authority, its rules and cost
+  authority.txt     the library's lines of `kio check --all`, committed
+  examples/
+    <prog>.kio      a program with `main` (and tests) that uses the library
+    kio.deps        `<name>  ../<name>.kio  sha256:..`
+    data/           what the example reads
+```
+
+`tests.kio` loads the library beside it, so it needs no `kio.deps`. Its tests see only `pub` items.
+
+## Using a library
+
+Copy or check out the library file (a submodule, a vendored copy, a sibling checkout), then beside your program:
+
+```
+$ cat kio.deps
+csv  ../kiolang/libs/csv/csv.kio
+$ kio deps pin app.kio
+csv  none -> sha256:7692de2bead6..
+```
+
+and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again. Modules are flat: a library that uses another needs that one declared (`mod`) in your root and listed too ([guide](../docs/guide.md#dependencies)).
+
+## What is checked
+
+`libs/check.sh` (CI: [.github/workflows/libs.yml](../.github/workflows/libs.yml)), for each `libs/<name>/`:
+
+1. `kio test tests.kio`: every test passes.
+2. For each `examples/*.kio`: `kio check` (which also checks the `kio.deps` pin against the library) and `kio test`.
+3. The library's lines of `kio check --all` on its first example equal `authority.txt`, so a change to what a library may touch fails CI until `authority.txt` is updated in the same change.
+
+```
+KIO=target/release/kio libs/check.sh          # every library
+KIO=target/release/kio libs/check.sh csv      # one
+```
+
+A library is checked through an example because `kio check` needs a `main` ([FRICTION.md](FRICTION.md)). After editing `<name>.kio`: `kio deps pin` in each `examples/`, and regenerate `authority.txt` as the failure says.
+
+## Writing one
+
+Libraries are written from the public docs only (README, [guide](../docs/guide.md), [language](../docs/language.md), [primer](../docs/primer.md)), as an outside author would. Every friction met on the way (a missing built-in, a misleading diagnostic, a `kio.deps` limit, a test gap, a cost surprise) is a row in [FRICTION.md](FRICTION.md) with a minimal repro and the fix it suggests.

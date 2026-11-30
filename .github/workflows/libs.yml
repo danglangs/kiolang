@@ -1,0 +1,18 @@
+name: libs
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  libs:
+    # Every library in libs/: kio test, kio check of each example, the authority report (libs/README.md).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0 # as rust-toolchain.toml
+          targets: wasm32-unknown-unknown
+      - run: cargo build --release -p kio
+      - run: KIO=$PWD/target/release/kio libs/check.sh
