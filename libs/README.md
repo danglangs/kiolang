@@ -8,6 +8,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [datetime](datetime) | civil dates, ISO 8601 with offsets, durations | none |
 | [retry](retry) | backoff, jitter, try limit, deadline | the `Clock` and `Rng` passed in |
 | [router](router) | routes, 404/405/400, query, JSON, middleware for `--listen` | the `Incoming`/`Response` passed to `request`/`send` |
+| [template](template) | HTML templates (a Mustache subset), escaped by default | none |
 
 ## Layout
 

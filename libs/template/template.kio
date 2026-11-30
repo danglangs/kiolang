@@ -1,0 +1,256 @@
+// template: HTML-escaped templates, a Mustache subset. Pure: no capability parameters.
+// Parse once with `parse`, render many times with `render` (Json data) or `render_map`.
+
+// A parse or render error: 1-based line and column (in characters) of the tag's `{{`.
+pub struct TplErr { line: Int, col: Int, msg: Str }
+
+// A tag's name split on `.` (`["."]` for the current context) and where it starts.
+pub struct Tag { path: List<Str>, line: Int, col: Int }
+
+pub enum Node {
+  Text(Str),
+  Var(Tag),                     // {{name}}: escaped
+  Raw(Tag),                     // {{{name}}}: as is
+  Section(Tag, List<Node>),     // {{#name}}..{{/name}}
+  Inverted(Tag, List<Node>),    // {{^name}}..{{/name}}
+}
+
+pub struct Template { nodes: List<Node> }
+
+// An open section while parsing; the root is the frame with `kind` 0.
+struct Frame { kind: Int, tag: Tag, nodes: List<Node> }
+
+// A byte offset with its 1-based line and column (in characters).
+struct Pos { at: Int, line: Int, col: Int }
+
+pub fn err_to_str(e: TplErr) -> Str {
+  e.line.to_str() + ":" + e.col.to_str() + ": " + e.msg
+}
+
+// `&` `<` `>` `"` `'` as entities: safe in element text and in a quoted attribute value.
+pub fn escape(s: Str) -> Str {
+  let b = s.to_bytes();
+  let mut plain = true;
+  for c in b { if c == 38 || c == 60 || c == 62 || c == 34 || c == 39 { plain = false; break; } }
+  if plain { return s; }
+  let mut out = "".to_bytes();
+  for c in b {
+    if c == 38 { out.extend(AMP.to_bytes()); }
+    else if c == 60 { out.extend(LT.to_bytes()); }
+    else if c == 62 { out.extend(GT.to_bytes()); }
+    else if c == 34 { out.extend(QUOT.to_bytes()); }
+    else if c == 39 { out.extend(APOS.to_bytes()); }
+    else { out.push(c); }
+  }
+  out.to_str()
+}
+
+const AMP: Str = "&amp;";
+const LT: Str = "&lt;";
+const GT: Str = "&gt;";
+const QUOT: Str = "&quot;";
+const APOS: Str = "&#39;";
+
+// Moves `p` forward to byte `to`, counting line ends (LF, CRLF, a lone CR) and characters
+// (bytes that do not continue a UTF-8 sequence).
+fn advance(b: Bytes, p: Pos, to: Int) -> Pos {
+  let mut line = p.line;
+  let mut col = p.col;
+  let mut i = p.at;
+  while i < to {
+    let c = b[i];
+    if c == 10 || (c == 13 && !(i + 1 < b.len() && b[i + 1] == 10)) {
+      line += 1;
+      col = 1;
+    } else if c < 128 || c >= 192 {
+      col += 1;
+    }
+    i += 1;
+  }
+  Pos { at: to, line: line, col: col }
+}
+
+fn err(p: Pos, msg: Str) -> TplErr { TplErr { line: p.line, col: p.col, msg: msg } }
+
+// The first offset at or after `from` where `k` bytes `c` follow in a row, or -1.
+fn find_run(b: Bytes, from: Int, c: Int, k: Int) -> Int {
+  let mut i = from;
+  let mut n = 0;
+  while i < b.len() {
+    if b[i] == c {
+      n += 1;
+      if n == k { return i + 1 - k; }
+    } else {
+      n = 0;
+    }
+    i += 1;
+  }
+  -1
+}
+
+fn name_byte(c: Int) -> Bool {
+  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 45
+}
+
+// `.` or dotted segments of `A-Z a-z 0-9 _ -`; None when malformed.
+fn parse_name(s: Str) -> Option<List<Str>> {
+  if s == "." { return Some(["."]); }
+  let parts = s.split(".");
+  for p in parts {
+    if p == "" { return None; }
+    for c in p.to_bytes() { if !name_byte(c) { return None; } }
+  }
+  Some(parts)
+}
+
+fn kind_name(kind: Int) -> Str { if kind == 1 { "#" } else { "^" } }
+
+fn show(path: List<Str>) -> Str { path.join(".") }
+
+// Parses `src`. Errors are at the offending tag's `{{` (an unclosed section at its opening tag).
+pub fn parse(src: Str) -> Result<Template, TplErr> {
+  let b = src.to_bytes();
+  let n = b.len();
+  let root = Tag { path: [], line: 1, col: 1 };
+  let mut stack: List<Frame> = [Frame { kind: 0, tag: root, nodes: [] }];
+  let mut pos = Pos { at: 0, line: 1, col: 1 };
+  let mut seg = 0;
+  let mut i = 0;
+  while i + 1 < n {
+    if !(b[i] == 123 && b[i + 1] == 123) { i += 1; continue; }
+    let top = stack.len() - 1;
+    if seg < i { stack[top].nodes.push(Node::Text(src.slice(seg, i))); }
+    pos = advance(b, pos, i);
+    let here = Tag { path: [], line: pos.line, col: pos.col };
+    let triple = i + 2 < n && b[i + 2] == 123;
+    let body_at = if triple { i + 3 } else { i + 2 };
+    let close = find_run(b, body_at, 125, if triple { 3 } else { 2 });
+    if close < 0 {
+      let want = if triple { "`}}}`" } else { "`}}`" };
+      return Err(err(pos, "tag is never closed; end it with " + want));
+    }
+    let body = src.slice(body_at, close).trim();
+    i = close + if triple { 3 } else { 2 };
+    seg = i;
+    if triple {
+      let Some(path) = parse_name(body) else {
+        return Err(err(pos, "`" + body + "` is not a name; a name is `.` or letters, digits, `_` and `-`, dotted (`user.name`)"));
+      };
+      stack[top].nodes.push(Node::Raw(Tag { path: path, ..here }));
+      continue;
+    }
+    if body.starts_with("!") { continue; }
+    let sigil = if body.starts_with("#") { 1 } else if body.starts_with("^") { 2 } else if body.starts_with("/") { 3 } else { 0 };
+    let text = if sigil == 0 { body } else { body.slice(1, body.len()).trim() };
+    let Some(path) = parse_name(text) else {
+      return Err(err(pos, "`" + text + "` is not a name; a name is `.` or letters, digits, `_` and `-`, dotted (`user.name`)"));
+    };
+    let tag = Tag { path: path, ..here };
+    if sigil == 0 {
+      stack[top].nodes.push(Node::Var(tag));
+    } else if sigil == 3 {
+      if top == 0 {
+        return Err(err(pos, "`{{/" + text + "}}` closes no section; open it with `{{#" + text + "}}`"));
+      }
+      let Some(f) = stack.pop() else { return Err(err(pos, "no open section")); };
+      if f.tag.path != path {
+        return Err(err(pos, "`{{/" + text + "}}` closes `{{" + kind_name(f.kind) + show(f.tag.path) + "}}` (line " + f.tag.line.to_str() + "); close that first with `{{/" + show(f.tag.path) + "}}`"));
+      }
+      let node = if f.kind == 1 { Node::Section(f.tag, f.nodes) } else { Node::Inverted(f.tag, f.nodes) };
+      stack[top - 1].nodes.push(node);
+    } else {
+      stack.push(Frame { kind: sigil, tag: tag, nodes: [] });
+    }
+  }
+  let top = stack.len() - 1;
+  if seg < n { stack[top].nodes.push(Node::Text(src.slice(seg, n))); }
+  if top > 0 {
+    let f = stack[top];
+    return Err(TplErr { line: f.tag.line, col: f.tag.col, msg: "section `{{" + kind_name(f.kind) + show(f.tag.path) + "}}` is never closed; end it with `{{/" + show(f.tag.path) + "}}`" });
+  }
+  Ok(Template { nodes: stack[0].nodes })
+}
+
+// The value a name refers to: the first segment from the innermost context outward, the rest inside it.
+fn lookup(stack: List<Json>, path: List<Str>) -> Option<Json> {
+  let top = stack.len() - 1;
+  if path[0] == "." { return Some(stack[top]); }
+  let mut k = top;
+  while k >= 0 {
+    if let Some(v) = stack[k].get(path[0]) {
+      let mut cur = v;
+      for s in path.slice(1, path.len()) {
+        let Some(next) = cur.get(s) else { return None; };
+        cur = next;
+      }
+      return Some(cur);
+    }
+    k -= 1;
+  }
+  None
+}
+
+fn tag_err(t: Tag, msg: Str) -> TplErr { TplErr { line: t.line, col: t.col, msg: msg } }
+
+fn value_text(t: Tag, v: Json) -> Result<Str, TplErr> {
+  match v {
+    Json::Str(s) => Ok(s),
+    Json::Num(x) => Ok(x.to_str()),
+    Json::Float(x) => Ok(x.to_str()),
+    Json::Bool(x) => Ok(x.to_str()),
+    Json::Null => Ok(""),
+    Json::Arr(_) => Err(tag_err(t, "`" + show(t.path) + "` is a list; repeat over it with `{{#" + show(t.path) + "}}..{{/" + show(t.path) + "}}`")),
+    Json::Obj(_) => Err(tag_err(t, "`" + show(t.path) + "` is an object; name a field, `{{" + show(t.path) + ".field}}`")),
+  }
+}
+
+fn var_text(t: Tag, stack: List<Json>) -> Result<Str, TplErr> {
+  let Some(v) = lookup(stack, t.path) else {
+    return Err(tag_err(t, "`" + show(t.path) + "` is not in the data; to make it optional, wrap it: `{{#" + show(t.path) + "}}..{{/" + show(t.path) + "}}`"));
+  };
+  value_text(t, v)
+}
+
+// The contexts a section renders in: none (skipped), one, or one per list element.
+fn section_items(v: Option<Json>) -> List<Json> {
+  match v {
+    None | Some(Json::Null) | Some(Json::Bool(false)) => [],
+    Some(Json::Str(s)) => if s == "" { [] } else { [Json::Str(s)] },
+    Some(Json::Arr(xs)) => xs,
+    Some(x) => [x],
+  }
+}
+
+fn render_nodes(nodes: List<Node>, stack: List<Json>) -> Result<Str, TplErr> {
+  let mut out = "";
+  for node in nodes {
+    match node {
+      Node::Text(s) => out += s,
+      Node::Var(t) => out += escape(var_text(t, stack)?),
+      Node::Raw(t) => out += var_text(t, stack)?,
+      Node::Section(t, body) => {
+        for item in section_items(lookup(stack, t.path)) {
+          let mut inner = stack;
+          inner.push(item);
+          out += render_nodes(body, inner)?;
+        }
+      }
+      Node::Inverted(t, body) => {
+        if section_items(lookup(stack, t.path)).len() == 0 { out += render_nodes(body, stack)?; }
+      }
+    }
+  }
+  Ok(out)
+}
+
+// Renders `t` with `data` as the outermost context.
+pub fn render(t: Template, data: Json) -> Result<Str, TplErr> {
+  render_nodes(t.nodes, [data])
+}
+
+// `render` with every value a string.
+pub fn render_map(t: Template, data: Map<Str, Str>) -> Result<Str, TplErr> {
+  let mut obj: Map<Str, Json> = Map::new();
+  for k in data.keys() { obj.insert(k, Json::Str(data.get(k).unwrap_or(""))); }
+  render(t, Json::Obj(obj))
+}

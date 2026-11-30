@@ -1,0 +1,188 @@
+// kio test libs/template/tests.kio
+mod template;
+
+fn obj(keys: List<Str>, vals: List<Json>) -> Json {
+  let mut j = Json::obj();
+  for i in 0..keys.len() { j = j.with(keys[i], vals[i]); }
+  j
+}
+
+fn s(x: Str) -> Json { Json::Str(x) }
+
+// Parses and renders; a parse or render error comes back as its `LINE:COL: msg` text.
+fn fill(src: Str, data: Json) -> Result<Str, Str> {
+  let t = template::parse(src).map_err(template::err_to_str)?;
+  template::render(t, data).map_err(template::err_to_str)
+}
+
+fn unescape(x: Str) -> Str {
+  x.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+}
+
+#[test]
+fn text_only() {
+  assert_eq(fill("", Json::obj()), Ok(""));
+  assert_eq(fill("plain { text } with { braces", Json::obj()), Ok("plain { text } with { braces"));
+}
+
+#[test]
+fn variables_are_escaped() {
+  let d = obj(["name"], [s("<b>Tom & \"Jerry\" 'x'</b>")]);
+  assert_eq(fill("Hi {{name}}!", d), Ok("Hi &lt;b&gt;Tom &amp; &quot;Jerry&quot; &#39;x&#39;&lt;/b&gt;!"));
+  assert_eq(fill("Hi {{ name }}!", d), Ok("Hi &lt;b&gt;Tom &amp; &quot;Jerry&quot; &#39;x&#39;&lt;/b&gt;!"));
+}
+
+#[test]
+fn triple_is_raw() {
+  let d = obj(["html"], [s("<em>&</em>")]);
+  assert_eq(fill("{{{html}}}|{{{ html }}}", d), Ok("<em>&</em>|<em>&</em>"));
+}
+
+#[test]
+fn escape_table() {
+  assert_eq(template::escape("&<>\"'"), "&amp;&lt;&gt;&quot;&#39;");
+  assert_eq(template::escape("&amp;"), "&amp;amp;");
+  assert_eq(template::escape("plain λ"), "plain λ");
+}
+
+#[test]
+fn value_kinds() {
+  let d = obj(["n", "f", "t", "z"], [Json::Num(-3), Json::Float(2.5), Json::Bool(true), Json::Null]);
+  assert_eq(fill("{{n}} {{f}} {{t}} [{{z}}]", d), Ok("-3 2.5 true []"));
+}
+
+#[test]
+fn dotted_names() {
+  let d = obj(["user"], [obj(["name", "home"], [s("ada"), obj(["city"], [s("London")])])]);
+  assert_eq(fill("{{user.name}} of {{user.home.city}}", d), Ok("ada of London"));
+  assert_eq(fill("{{user.age}}", d), Err("1:1: `user.age` is not in the data; to make it optional, wrap it: `{{#user.age}}..{{/user.age}}`"));
+}
+
+#[test]
+fn sections_over_lists() {
+  let d = obj(["items"], [Json::Arr([obj(["n"], [s("a")]), obj(["n"], [s("<b>")])])]);
+  assert_eq(fill("<ul>{{#items}}<li>{{n}}</li>{{/items}}</ul>", d), Ok("<ul><li>a</li><li>&lt;b&gt;</li></ul>"));
+  let tags = obj(["tags"], [Json::Arr([s("x"), s("y&z")])]);
+  assert_eq(fill("{{#tags}}[{{.}}]{{/tags}}", tags), Ok("[x][y&amp;z]"));
+  assert_eq(fill("{{#tags}}{{/tags}}{{^tags}}none{{/tags}}", obj(["tags"], [Json::Arr([])])), Ok("none"));
+}
+
+#[test]
+fn sections_as_conditionals() {
+  let t = template::parse("{{#on}}yes{{/on}}{{^on}}no{{/on}}");
+  let Ok(t) = t else { return assert(false, "parses"); };
+  let r = |v: Json| template::render(t, obj(["on"], [v]));
+  assert_eq(r(Json::Bool(true)), Ok("yes"));
+  assert_eq(r(Json::Bool(false)), Ok("no"));
+  assert_eq(r(Json::Null), Ok("no"));
+  assert_eq(r(s("")), Ok("no"));
+  assert_eq(r(s("x")), Ok("yes"));
+  assert_eq(r(Json::Num(0)), Ok("yes"));
+  assert_eq(template::render(t, Json::obj()), Ok("no"));
+}
+
+#[test]
+fn section_on_an_object_enters_it() {
+  let d = obj(["user", "site"], [obj(["name"], [s("ada")]), s("kio")]);
+  // `site` is not in `user`, so it is found in the outer context.
+  assert_eq(fill("{{#user}}{{name}} on {{site}}{{/user}}", d), Ok("ada on kio"));
+}
+
+#[test]
+fn inner_names_shadow_outer() {
+  let d = obj(["name", "kids"], [s("outer"), Json::Arr([obj(["name"], [s("a")]), Json::obj()])]);
+  assert_eq(fill("{{#kids}}{{name}},{{/kids}}", d), Ok("a,outer,"));
+}
+
+#[test]
+fn nested_sections() {
+  let d = obj(["rows"], [Json::Arr([Json::Arr([Json::Num(1), Json::Num(2)]), Json::Arr([Json::Num(3)])])]);
+  assert_eq(fill("{{#rows}}<tr>{{#.}}<td>{{.}}</td>{{/.}}</tr>{{/rows}}", d), Ok("<tr><td>1</td><td>2</td></tr><tr><td>3</td></tr>"));
+}
+
+#[test]
+fn comments_vanish() {
+  assert_eq(fill("a{{! a note, {braces} and\nlines }}b", Json::obj()), Ok("ab"));
+}
+
+#[test]
+fn render_map_values() -> Result<(), template::TplErr> {
+  let t = template::parse("<a title=\"{{t}}\">{{body}}</a>")?;
+  let mut m: Map<Str, Str> = Map::new();
+  m.insert("t", "\" onclick=\"x");
+  m.insert("body", "<script>");
+  assert_eq(template::render_map(t, m)?, "<a title=\"&quot; onclick=&quot;x\">&lt;script&gt;</a>");
+  Ok(())
+}
+
+#[test]
+fn parse_once_render_many() -> Result<(), template::TplErr> {
+  let t = template::parse("{{n}};")?;
+  let mut out = "";
+  for i in 0..3 { out += template::render(t, obj(["n"], [Json::Num(i)]))?; }
+  assert_eq(out, "0;1;2;");
+  Ok(())
+}
+
+// Errors: line and column of the tag's `{{`, columns in characters.
+
+#[test]
+fn parse_errors() {
+  let e = Json::obj();
+  assert_eq(fill("ab\ncd {{name", e), Err("2:4: tag is never closed; end it with `}}`"));
+  assert_eq(fill("λ{{{raw}}", e), Err("1:2: tag is never closed; end it with `}}}`"));
+  assert_eq(fill("{{}}", e), Err("1:1: `` is not a name; a name is `.` or letters, digits, `_` and `-`, dotted (`user.name`)"));
+  assert_eq(fill("{{a b}}", e), Err("1:1: `a b` is not a name; a name is `.` or letters, digits, `_` and `-`, dotted (`user.name`)"));
+  assert_eq(fill("{{a..b}}", e), Err("1:1: `a..b` is not a name; a name is `.` or letters, digits, `_` and `-`, dotted (`user.name`)"));
+  assert_eq(fill("{{{a b}}}", e), Err("1:1: `a b` is not a name; a name is `.` or letters, digits, `_` and `-`, dotted (`user.name`)"));
+  assert_eq(fill("{{&a}}", e), Err("1:1: `&a` is not a name; a name is `.` or letters, digits, `_` and `-`, dotted (`user.name`)"));
+  assert_eq(fill("x\r\n  {{#items}}\n{{n}}", e), Err("2:3: section `{{#items}}` is never closed; end it with `{{/items}}`"));
+  assert_eq(fill("{{^a}}{{#b}}{{/a}}", e), Err("1:13: `{{/a}}` closes `{{#b}}` (line 1); close that first with `{{/b}}`"));
+  assert_eq(fill("x {{/a}}", e), Err("1:3: `{{/a}}` closes no section; open it with `{{#a}}`"));
+}
+
+#[test]
+fn render_errors() {
+  assert_eq(fill("a\n  {{missing}}", Json::obj()), Err("2:3: `missing` is not in the data; to make it optional, wrap it: `{{#missing}}..{{/missing}}`"));
+  assert_eq(fill("{{xs}}", obj(["xs"], [Json::Arr([])])), Err("1:1: `xs` is a list; repeat over it with `{{#xs}}..{{/xs}}`"));
+  assert_eq(fill("{{{u}}}", obj(["u"], [Json::obj()])), Err("1:1: `u` is an object; name a field, `{{u.field}}`"));
+  // A section over a missing name is skipped, so a name used only inside it is never looked up.
+  assert_eq(fill("{{#opt}}{{nope}}{{/opt}}ok", Json::obj()), Ok("ok"));
+}
+
+// Properties.
+
+// A value's `<` never reaches the output unescaped: the only `<` in the output are the template's own.
+#[test]
+fn values_never_inject_markup(text: Str, v: Str, vs: List<Str>) {
+  let plain = text.replace("<", "").replace("{", "").replace("}", "");
+  let d = obj(["v", "vs"], [s(v), Json::Arr(vs.map(|x| Json::Str(x)))]);
+  let out = fill(plain + "{{v}}" + plain + "{{#vs}}<i>{{.}}</i>{{/vs}}", d).unwrap();
+  assert_eq(count(out, "<"), 2 * vs.len());
+  assert_eq(count(out, ">"), 2 * count(plain, ">") + 2 * vs.len());
+}
+
+fn count(x: Str, of: Str) -> Int { x.split(of).len() - 1 }
+
+#[test]
+fn escape_round_trips(v: Str) {
+  let e = template::escape(v);
+  assert_eq(unescape(e), v);
+  assert(!e.contains("<") && !e.contains(">") && !e.contains("\"") && !e.contains("'"), "no special byte survives");
+}
+
+#[test]
+fn reused_template_renders_the_same(a: Str, b: Str) {
+  let t = template::parse("<p title='{{a}}'>{{b}}</p>").unwrap();
+  let d = obj(["a", "b"], [s(a), s(b)]);
+  let first = template::render(t, d).unwrap();
+  assert_eq(template::render(t, d).unwrap(), first);
+  assert_eq(first, "<p title='" + template::escape(a) + "'>" + template::escape(b) + "</p>");
+}
+
+// Text without `{{` renders as itself.
+#[test]
+fn text_is_kept(text: Str) {
+  assume(!text.contains("{{"));
+  assert_eq(fill(text, Json::obj()), Ok(text));
+}

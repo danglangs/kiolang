@@ -1,0 +1,7 @@
+{
+  "title": "Notes & ideas",
+  "notes": [
+    {"id": 1, "title": "Escaping", "body": "Write <b> and it shows as text.", "tags": ["html", "safety"]},
+    {"id": 2, "title": "Quotes \" and '", "body": "Attribute values stay closed.", "tags": []}
+  ]
+}

@@ -1,0 +1,41 @@
+// Renders input/page.html with input/notes.json to out/index.html.
+// kio run page.kio --dir input=data:ro --dir out=/tmp/page
+mod template;
+
+enum Failed { Io(IoErr), Bad(Str) }
+
+fn text(d: Dir, name: Str) -> Result<Str, Failed> {
+  let bytes = d.read(name).map_err(|e| Failed::Io(e))?;
+  let Some(s) = bytes.try_to_str() else { return Err(Failed::Bad(name + " is not UTF-8")); };
+  Ok(s)
+}
+
+fn page(src: Str, data: Str) -> Result<Str, Failed> {
+  let t = template::parse(src).map_err(|e| Failed::Bad("page.html:" + template::err_to_str(e)))?;
+  let doc = data.parse_json().map_err(|e| Failed::Bad("notes.json: " + e))?;
+  template::render(t, doc).map_err(|e| Failed::Bad("page.html:" + template::err_to_str(e)))
+}
+
+fn main(input: Dir, out: Dir) -> Result<Str, Failed> {
+  let html = page(text(input, "page.html")?, text(input, "notes.json")?)?;
+  out.write("index.html", html.to_bytes()).map_err(|e| Failed::Io(e))?;
+  Ok("index.html: " + html.len().to_str() + " bytes")
+}
+
+#[test]
+fn renders_escaped(input: Dir, out: Dir) -> Result<(), IoErr> {
+  input.write("page.html", "<h1>{{title}}</h1>{{#notes}}<p title=\"{{title}}\">{{body}}</p>{{/notes}}".to_bytes())?;
+  input.write("notes.json", "{\"title\": \"a & b\", \"notes\": [{\"title\": \"\\\"x\", \"body\": \"<i>\"}]}".to_bytes())?;
+  assert(main(input, out).is_ok(), "main succeeds");
+  assert_eq(out.read("index.html")?.to_str(), "<h1>a &amp; b</h1><p title=\"&quot;x\">&lt;i&gt;</p>");
+  Ok(())
+}
+
+#[test]
+fn missing_field_names_the_place(input: Dir, out: Dir) -> Result<(), IoErr> {
+  input.write("page.html", "<h1>{{title}}</h1>\n{{#notes}}{{body}}{{/notes}}".to_bytes())?;
+  input.write("notes.json", "{\"title\": \"t\", \"notes\": [{\"text\": \"x\"}]}".to_bytes())?;
+  let msg = match main(input, out) { Err(Failed::Bad(m)) => m, _ => "" };
+  assert_eq(msg, "page.html:2:11: `body` is not in the data; to make it optional, wrap it: `{{#body}}..{{/body}}`");
+  Ok(())
+}

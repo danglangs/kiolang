@@ -1,0 +1,2 @@
+# template from this repository; re-pin after template.kio changes: kio deps pin page.kio
+template  ../template.kio  sha256:05960d316a57584c871394cc7971bda9768582b34d83bf00c5c9d83cc2f36190

@@ -1,0 +1,11 @@
+<!doctype html>
+<title>{{title}}</title>
+<h1>{{title}}</h1>
+{{#notes}}
+<article id="note-{{id}}">
+  <h2 title="{{title}}">{{title}}</h2>
+  <p>{{body}}</p>
+  {{#tags}}<span class="tag">{{.}}</span>{{/tags}}
+</article>
+{{/notes}}
+{{^notes}}<p>No notes yet.</p>{{/notes}}
