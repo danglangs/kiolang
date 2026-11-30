@@ -1,10 +1,10 @@
-sqlmigrate::applied : db query
-sqlmigrate::check : none
-sqlmigrate::err_to_str : none
-sqlmigrate::hash : none
-sqlmigrate::migrate : db query transaction
-sqlmigrate::plan : db query
-sqlmigrate::plan_str : none
-sqlmigrate::state_str : none
-sqlmigrate::status : db query
-sqlmigrate::status_str : none
+applied : db query
+check : none
+err_to_str : none
+hash : none
+migrate : db query transaction
+plan : db query
+plan_str : none
+state_str : none
+status : db query
+status_str : none
