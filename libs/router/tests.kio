@@ -33,13 +33,6 @@ fn status(r: Result<router::Matched<Act>, router::Response>) -> Int {
 
 fn body_str(res: router::Response) -> Str { res.body.try_to_str().unwrap_or("<binary>") }
 
-fn res_header(res: router::Response, name: Str) -> Option<Str> {
-    for h in res.headers {
-        if h.name == name { return Some(h.value); }
-    }
-    None
-}
-
 // ---- parse
 
 #[test]
@@ -118,14 +111,14 @@ fn not_found_is_404_json() {
     let Err(res) = router::route(table(), req("GET", "/nope")) else { return assert(false, "matched"); };
     assert_eq(res.status, 404);
     assert_eq(body_str(res), "{\"error\":\"not found\"}");
-    assert_eq(res_header(res, "content-type"), Some("application/json"));
+    assert_eq(router::res_header(res, "content-type"), Some("application/json"));
 }
 
 #[test]
 fn wrong_method_is_405_with_allow() {
     let Err(res) = router::route(table(), req("DELETE", "/jobs")) else { return assert(false, "matched"); };
     assert_eq(res.status, 405);
-    assert_eq(res_header(res, "allow"), Some("GET, HEAD, POST"));
+    assert_eq(router::res_header(res, "allow"), Some("GET, HEAD, POST"));
     match router::dispatch(table(), req("PUT", "/jobs/1/cancel")) {
         router::Outcome::NotAllowed(m) => assert_eq(m, ["POST"]),
         _ => assert(false, "expected NotAllowed"),
@@ -210,6 +203,20 @@ fn query_int_bounds() {
     assert_eq(body_str(res), "{\"error\":\"query parameter `limit` must be an integer from 1 to 500\"}".replace("limit", "word"));
 }
 
+#[test]
+fn query_int_within_open_bounds() {
+    let q = router::query(req("GET", "/x?after=9007199254740991&neg=-3&word=x")).unwrap();
+    assert_eq(router::query_int_within(q, "after", 0, Some(0), None), Ok(9007199254740991));
+    assert_eq(router::query_int_within(q, "absent", 7, Some(0), None), Ok(7));
+    assert_eq(router::query_int_within(q, "neg", 0, None, None), Ok(-3));
+    assert_eq(router::query_int_within(q, "neg", 0, None, Some(-3)), Ok(-3));
+    let msg = |r: Result<Int, router::Response>| match r { Ok(_) => "ok", Err(res) => body_str(res) };
+    assert_eq(msg(router::query_int_within(q, "neg", 0, Some(0), None)), "{\"error\":\"query parameter `neg` must be an integer of at least 0\"}");
+    assert_eq(msg(router::query_int_within(q, "after", 0, None, Some(10))), "{\"error\":\"query parameter `after` must be an integer of at most 10\"}");
+    assert_eq(msg(router::query_int_within(q, "word", 0, None, None)), "{\"error\":\"query parameter `word` must be an integer\"}");
+    assert_eq(msg(router::query_int_within(q, "word", 0, Some(1), Some(5))), "{\"error\":\"query parameter `word` must be an integer from 1 to 5\"}");
+}
+
 // A value encoded with url_encode always decodes back through query().
 #[test]
 fn query_round_trip(name: Str, value: Str) {
@@ -250,7 +257,7 @@ fn response_builders() {
     assert_eq(body_str(r), "{\"id\":1}");
     let t = router::with_header(router::with_header(router::text(200, "hi"), "X-A", "1"), "x-a", "2");
     assert_eq(t.headers.len(), 2);
-    assert_eq(res_header(t, "x-a"), Some("2"));
+    assert_eq(router::res_header(t, "x-a"), Some("2"));
     assert_eq(router::no_content().status, 204);
     assert_eq(router::no_content().body.len(), 0);
 }
@@ -274,14 +281,14 @@ fn before_runs_in_order_and_stops_early() {
 fn after_runs_on_every_response() {
     let s = router::after(router::after(router::stack(), router::nosniff), router::cors("https://app.example"));
     let plain = router::run_after(s, req("GET", "/"), router::text(200, "x"));
-    assert_eq(res_header(plain, "x-content-type-options"), Some("nosniff"));
-    assert_eq(res_header(plain, "access-control-allow-origin"), None);
+    assert_eq(router::res_header(plain, "x-content-type-options"), Some("nosniff"));
+    assert_eq(router::res_header(plain, "access-control-allow-origin"), None);
     let from = router::parse("GET", "/", ["origin"], ["https://app.example"], "".to_bytes());
     let res = router::run_after(s, from, router::error(404, "not found"));
     assert_eq(res.status, 404);
-    assert_eq(res_header(res, "access-control-allow-origin"), Some("https://app.example"));
+    assert_eq(router::res_header(res, "access-control-allow-origin"), Some("https://app.example"));
     let other = router::parse("GET", "/", ["origin"], ["https://evil.example"], "".to_bytes());
-    assert_eq(res_header(router::run_after(s, other, router::text(200, "x")), "access-control-allow-origin"), None);
+    assert_eq(router::res_header(router::run_after(s, other, router::text(200, "x")), "access-control-allow-origin"), None);
 }
 
 #[test]
@@ -305,8 +312,8 @@ fn preflight_answers_options() {
     let ask = router::parse("OPTIONS", "/jobs", ["origin", "access-control-request-method"], ["https://app.example", "POST"], "".to_bytes());
     let Err(res) = pre(ask) else { return assert(false, "passed"); };
     assert_eq(res.status, 204);
-    assert_eq(res_header(res, "access-control-allow-methods"), Some("GET, POST"));
-    assert_eq(res_header(res, "access-control-allow-origin"), Some("https://app.example"));
+    assert_eq(router::res_header(res, "access-control-allow-methods"), Some("GET, POST"));
+    assert_eq(router::res_header(res, "access-control-allow-origin"), Some("https://app.example"));
     assert_eq(pre(req("OPTIONS", "/jobs")).is_ok(), true);                   // not a preflight
 }
 
@@ -317,4 +324,43 @@ fn dispatch_cost_30_routes() {
     for i in 0..30 { routes.push(router::get("/r" + i.to_str() + "/:id/x", i)); }
     let m = router::route(routes, req("GET", "/r29/7/x")).unwrap();
     assert_eq(m.action, 29);
+}
+
+// ---- bearer, unauthorized, res_header
+
+fn auth(value: Str) -> router::Request {
+    router::parse("GET", "/", ["Authorization"], [value], "".to_bytes())
+}
+
+#[test]
+fn bearer_reads_the_token() {
+    assert_eq(router::bearer(auth("Bearer abc.def")), Some("abc.def"));
+    assert_eq(router::bearer(auth("bearer  abc ")), Some("abc"));
+    assert_eq(router::bearer(auth("BEARER abc")), Some("abc"));
+    assert_eq(router::bearer(auth("Bearer ")), None);
+    assert_eq(router::bearer(auth("Bearer")), None);
+    assert_eq(router::bearer(auth("Basic dXNlcjpwdw==")), None);
+    assert_eq(router::bearer(auth("Bearerabc")), None);
+    assert_eq(router::bearer(auth("Beaéer abc")), None);
+    assert_eq(router::bearer(auth("é")), None);
+    assert_eq(router::bearer(req("GET", "/")), None);
+}
+
+#[test]
+fn unauthorized_is_401_with_a_challenge() {
+    let res = router::unauthorized("");
+    assert_eq(res.status, 401);
+    assert_eq(router::res_header(res, "www-authenticate"), Some("Bearer"));
+    assert_eq(router::res_header(res, "content-type"), Some("application/json"));
+    assert_eq(body_str(res), "{\"error\":\"a valid bearer token is required\"}");
+    assert_eq(router::res_header(router::unauthorized("api"), "www-authenticate"), Some("Bearer realm=\"api\""));
+    assert_eq(router::res_header(router::unauthorized("a\"b\\c"), "WWW-Authenticate"), Some("Bearer realm=\"a\\\"b\\\\c\""));
+}
+
+#[test]
+fn res_header_any_case() {
+    let res = router::Response { status: 200, headers: [router::Header { name: "X-Mixed", value: "1" }], body: "".to_bytes() };
+    assert_eq(router::res_header(res, "x-mixed"), Some("1"));
+    assert_eq(router::res_header(router::with_header(res, "x-mixed", "2"), "X-MIXED"), Some("2"));
+    assert_eq(router::res_header(res, "absent"), None);
 }

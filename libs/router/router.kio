@@ -202,10 +202,20 @@ pub fn first(q: Map<Str, List<Str>>, name: Str) -> Option<Str> {
 
 // The first value of `name` as an Int in lo..=hi, `default` when absent, else a 400.
 pub fn query_int(q: Map<Str, List<Str>>, name: Str, default: Int, lo: Int, hi: Int) -> Result<Int, Response> {
+    query_int_within(q, name, default, Some(lo), Some(hi))
+}
+
+// As `query_int`, with either bound optional: `None` leaves that side open (a cursor:
+// `query_int_within(q, "after", 0, Some(0), None)`). The 400 states the bounds that apply.
+pub fn query_int_within(q: Map<Str, List<Str>>, name: Str, default: Int, lo: Option<Int>, hi: Option<Int>) -> Result<Int, Response> {
     let Some(s) = first(q, name) else { return Ok(default); };
-    let msg = "query parameter `" + name + "` must be an integer from " + lo.to_str() + " to " + hi.to_str();
-    let Some(n) = s.parse_int() else { return Err(error(400, msg)); };
-    if n < lo || n > hi { return Err(error(400, msg)); }
+    let mut range: List<Str> = [];
+    if let Some(a) = lo { range.push((if hi.is_some() { "from " } else { "of at least " }) + a.to_str()); }
+    if let Some(b) = hi { range.push((if lo.is_some() { "to " } else { "of at most " }) + b.to_str()); }
+    let bad = error(400, "query parameter `" + name + "` must be an integer" + (if range.len() == 0 { "" } else { " " + range.join(" ") }));
+    let Some(n) = s.parse_int() else { return Err(bad); };
+    if let Some(a) = lo { if n < a { return Err(bad); } }
+    if let Some(b) = hi { if n > b { return Err(bad); } }
     Ok(n)
 }
 
@@ -213,11 +223,39 @@ pub fn query_int(q: Map<Str, List<Str>>, name: Str, default: Int, lo: Int, hi: I
 
 // The first value of header `name`, any case.
 pub fn header(r: Request, name: Str) -> Option<Str> {
+    header_in(r.headers, name)
+}
+
+// The first value of response header `name`, any case.
+pub fn res_header(res: Response, name: Str) -> Option<Str> {
+    header_in(res.headers, name)
+}
+
+fn header_in(hs: List<Header>, name: Str) -> Option<Str> {
     let want = name.to_lowercase();
-    for h in r.headers {
-        if h.name == want { return Some(h.value); }
+    for h in hs {
+        if h.name.to_lowercase() == want { return Some(h.value); }
     }
     None
+}
+
+// The token of `authorization: Bearer <token>` (scheme in any case), trimmed; `None` when the
+// header is absent, another scheme, or the token empty. Compare it to a secret with `ct_eq`, or
+// look it up by its hash.
+pub fn bearer(r: Request) -> Option<Str> {
+    let h = header(r, "authorization")?;
+    if h.len() < 7 || h.to_bytes().slice(0, 7).try_to_str().unwrap_or("").to_lowercase() != "bearer " { return None; }
+    let t = h.slice(7, h.len()).trim();
+    if t == "" { None } else { Some(t) }
+}
+
+// 401 `{"error": "a valid bearer token is required"}` with `www-authenticate: Bearer`, plus
+// `realm="<realm>"` unless `realm` is "" (`"` and `\` escaped). The same answer for a missing
+// and a wrong token.
+pub fn unauthorized(realm: Str) -> Response {
+    let mut challenge = "Bearer";
+    if realm != "" { challenge = challenge + " realm=\"" + realm.replace("\\", "\\\\").replace("\"", "\\\"") + "\""; }
+    with_header(error(401, "a valid bearer token is required"), "www-authenticate", challenge)
 }
 
 // The body as JSON, or a 400 saying why not.
@@ -249,10 +287,10 @@ pub fn error(status: Int, msg: Str) -> Response { json(status, Json::obj().with(
 // 204 with no body.
 pub fn no_content() -> Response { Response { status: 204, headers: [], body: "".to_bytes() } }
 
-// `res` with header `name` set to `value`, replacing any of that name.
+// `res` with header `name` set to `value`, replacing any of that name in any case.
 pub fn with_header(res: Response, name: Str, value: Str) -> Response {
     let n = name.to_lowercase();
-    let mut hs = res.headers.filter(|h| h.name != n);
+    let mut hs = res.headers.filter(|h| h.name.to_lowercase() != n);
     hs.push(Header { name: n, value: value });
     Response { headers: hs, ..res }
 }

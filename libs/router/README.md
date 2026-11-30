@@ -32,7 +32,7 @@ Every error the library gives is a `Response`, so handlers returning `Result<Res
 router  path/to/libs/router/router.kio
 ```
 
-[examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 22 requests with curl; `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 27 tests (2 properties).
+[examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 22 requests with curl; `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 31 tests (2 properties).
 
 ## Authority
 
@@ -59,7 +59,10 @@ A handler's line is its own: `show : jobs get`, `list : jobs scan`. Routes, midd
 | `problems(routes)` | table mistakes as messages: no leading `/`, empty or repeated name, `*` not last, a shadowed route. Assert `[]` in a test |
 | `query(r)` | `Map<Str, List<Str>>`, form-decoded, repeats kept in order; 400 on bad encoding |
 | `first(q, name)`, `query_int(q, name, default, lo, hi)` | first value; an `Int` in `lo..=hi` or a 400 |
-| `header(r, name)` | first value, any case |
+| `query_int_within(q, name, default, lo, hi)` | as `query_int` with `Option<Int>` bounds, `None` open (a cursor: `Some(0), None`) |
+| `header(r, name)`, `res_header(res, name)` | first value of a request's or a response's header, any case |
+| `bearer(r)` | the token of `authorization: Bearer <t>` (scheme any case, trimmed), `None` if absent, empty or another scheme |
+| `unauthorized(realm)` | 401 `{"error": "a valid bearer token is required"}` with `www-authenticate: Bearer` (plus `realm=".."` unless `""`) |
 | `json_body(r)`, `str_field(j, k)`, `int_field(j, k)` | body as `Json`, fields, or a 400 saying why |
 | `json`, `text`, `respond`, `error(status, msg)`, `no_content()`, `with_header` | responses; `error` is `{"error": msg}` |
 | `stack()`, `before(s, f)`, `after(s, f)`, `run_before(s, r)`, `run_after(s, r, res)` | middleware |
@@ -69,6 +72,19 @@ A handler's line is its own: `show : jobs get`, `list : jobs scan`. Routes, midd
 **Matching.** First route in list order wins. Segments compare exactly (case-sensitive; `/jobs/` is not `/jobs`, unless `trim_slash` runs). `:name` matches one non-empty segment; a last `*name` matches the rest, possibly empty, slashes included. HEAD matches GET routes. Params are `url_decode`d (`+` stays `+`); a `%2F` in `:id` decodes to `/`, and a `*path` may hold `..`: check before using it as a file name.
 
 **Middleware.** `before`: `fn(Request) -> Result<Request, Response>`, in order, `Err` answers early. `after`: `fn(Request, Response) -> Response`, in order, on every response (an early one included). Function values cannot hold capabilities (rule 1), so there is no "around" middleware and an auth check that needs a `Secret` or `Kv` is a named function the app calls itself:
+
+```rust
+fn authorize(tokens: Kv, r: router::Request) -> Result<(), router::Response> {
+    let Some(t) = router::bearer(r) else { return Err(router::unauthorized("")); };
+    match tokens.get("token:" + t.sha256().to_hex()) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(router::unauthorized("")),
+        Err(_) => Err(router::error(503, "token store unavailable")),
+    }
+}
+```
+
+Middleware then wraps the handler:
 
 ```rust
 let mw = router::after(router::before(router::stack(), router::max_body(65536)), router::nosniff);
