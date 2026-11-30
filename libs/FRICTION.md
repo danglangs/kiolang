@@ -1,7 +1,6 @@
 # Library frictions
 
-Fixed so far: rows 3, 5, 21, 39 (LIB11); library authority report rows (LIB10); re-pin and sleep docs (LIB12); row 51 (P11). Open rows are pinned as LIB9, LIB13, LIB14.
-Fixed so far: rows 3, 5, 21, 39 (LIB11); library authority report rows (LIB10); re-pin and sleep docs (LIB12); rows 60-63 (LIB16). Open rows are pinned as LIB9, LIB13, LIB14.
+Fixed so far: rows 3, 5, 21, 39 (LIB11); library authority report rows (LIB10); re-pin and sleep docs (LIB12); row 51 (P11); rows 60-63 (LIB16); rows 70-72 (LIB17). Open rows are pinned as LIB9, LIB13, LIB14.
 
 One row per friction met writing a library from the public docs, kio 0.1.13. Severity: **high** blocks or forces a worse design; **med** costs time or misleads; **low** a papercut. Each becomes a pinned task or an open_questions row.
 
@@ -90,3 +89,4 @@ One row per friction met writing a library from the public docs, kio 0.1.13. Sev
 | 81 | F1.4: kio (`kio test`) | No per-test fixture: every test migrates its own `:memory:` database (24 `fresh(db)` lines), ~136,000 fuel each, and `kio review`'s Resources reads it as the code under test getting 100-430% slower | `kio review` F1.3 -> F1.4: `bad_signature_beats_bad_json` (never touches the database) 31,642 -> 168,136 | a grants-file fixture (`--db db=:memory:` built by a named setup function or a SQL file, run before each test and charged apart), or Resources separating a test's setup | medium |
 | 82 | F1.4: kio (`kio test`) | Generated `Int`s span i64, so arithmetic on them in a fixture overflows and the property fails on the fixture (libs/FRICTION 30, 40 again) | `migrating_twice_equals_once`: `migrate.kio:33:28: Int overflow` on `r.at + 3000` with `at: 9223372036854772994`; clamped by hand | a ranged `Int` for property parameters | low |
 | 83 | F1.4: kio (`kio check --grants`) | A per-run `Value` cannot live in the grants file, so binding the file alone fails: `kio check cli.kio --grants cli.grants` needs `--value cmd=counts` on the command line | test.sh's binding check | let `kio check --grants` report a missing `Value` as "given per run" (or allow `--value cmd=` with no default as a declared per-run value) | low |
+| 84 | LIB17: sqlmigrate | A library's tests.kio cannot test on a read-only `Db`: libs/check.sh runs `kio test tests.kio` with no grants file, so a `ro: Db` parameter there is a writable `:memory:` (a write through it succeeds); the read-only `is_current` test lives in examples/status.kio, whose test.grants has `--db ro=:memory::ro` | `is_current_read_only(ro: Db)` moved from tests.kio to examples/status.kio | check.sh passes `--grants tests.grants` when a library has one beside tests.kio | low |

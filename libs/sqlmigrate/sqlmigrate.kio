@@ -66,6 +66,20 @@ pub fn applied(db: Db) -> Result<List<Applied>, DbErr> {
   Ok(rows.map(|r| Applied { version: r[0].as_int().unwrap_or(0), name: r[1].as_str().unwrap_or(""), hash: r[2].as_str().unwrap_or("") }))
 }
 
+// Whether the table records exactly the listed versions, in order: the cheap gate for a server
+// or job that needs the schema current on every request. Versions only, no hashing, so it does
+// not see an edited migration; `plan` (or `migrate`) does. Reads only, two queries.
+pub fn is_current(db: Db, ms: List<Migration>) -> Result<Bool, DbErr> {
+  let t = db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'", [])?;
+  if t.len() == 0 { return Ok(ms.len() == 0); }
+  let rows = db.query("SELECT version FROM schema_migrations ORDER BY version", [])?;
+  if rows.len() != ms.len() { return Ok(false); }
+  for i in 0..ms.len() {
+    if rows[i][0].as_int().unwrap_or(0) != ms[i].version { return Ok(false); }
+  }
+  Ok(true)
+}
+
 // Every migration in the list and every row in the table, by version, with its state. Reads only.
 pub fn status(db: Db, ms: List<Migration>) -> Result<List<Row>, MigErr> {
   if let Some(e) = check(ms) { return Err(e); }
@@ -161,7 +175,9 @@ pub fn err_to_str(e: MigErr) -> Str {
     MigErr::Edited(v, n) => "migration " + v.to_str() + " " + n + " changed after it was applied; restore it and put the change in a new migration",
     MigErr::Unknown(v, n) => "migration " + v.to_str() + " " + n + " is applied to this database but not in the list; migrations are never removed (is this program older than the database?)",
     MigErr::OutOfOrder(v, top) => "migration " + v.to_str() + " is not applied but " + top.to_str() + " is; give it a version above " + top.to_str(),
+    MigErr::Db(0, DbErr::Busy) => "reading schema_migrations: another writer holds the database: run again",
     MigErr::Db(0, d) => "reading schema_migrations: " + d.to_str(),
+    MigErr::Db(v, DbErr::Busy) => "migration " + v.to_str() + " not applied: another writer holds the database: run again",
     MigErr::Db(v, DbErr::Constraint(m)) => if m.contains("schema_migrations.version") {
       "migration " + v.to_str() + " was applied by another process meanwhile; run again"
     } else {

@@ -2,6 +2,7 @@ applied : db query
 check : none
 err_to_str : none
 hash : none
+is_current : db query
 migrate : db query transaction
 plan : db query
 plan_str : none

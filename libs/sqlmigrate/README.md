@@ -54,6 +54,7 @@ A `:ro` grant needs the file to exist, so the first `status.kio` on a new path i
 | `hash(m) -> Str` | sha256 hex over the version, the name and each statement, each with its length |
 | `applied(db) -> Result<List<Applied>, DbErr>` | the table's rows by version, `Applied { version, name, hash }`; none when there is no table |
 | `status(db, ms) -> Result<List<Row>, MigErr>` | every listed migration and every recorded row, by version: `Row { version, name, state }` |
+| `is_current(db, ms) -> Result<Bool, DbErr>` | whether the table records exactly the listed versions; the per-request gate (versions only: it does not see an edited migration) |
 | `plan(db, ms) -> Result<List<Migration>, MigErr>` | the dry run: what `migrate` would apply, or the first refusal |
 | `migrate(db, ms) -> Result<List<Int>, MigErr>` | applies the plan in order; the versions applied |
 | `status_str(rows)`, `plan_str(ms)`, `state_str(s)`, `err_to_str(e)` | text, one line per row |
@@ -66,26 +67,46 @@ A `:ro` grant needs the file to exist, so the first `status.kio` on a new path i
 - `migrate` refuses an `Edited`, `Unknown` or `OutOfOrder` state (the first by version) before writing anything; an invalid list is refused before reading.
 - Each migration is one `transaction`: `CREATE TABLE IF NOT EXISTS schema_migrations ..`, the `INSERT` of its row, then its statements. A failing statement rolls back that migration only: `Err(Db(v, e))` means every migration before `v` is applied and `v` changed nothing.
 - Two processes migrating one file: SQLite takes one write at a time; the second inserts a version the first recorded, the primary key refuses it, and its transaction changes nothing ("applied by another process meanwhile; run again").
+- Two processes writing one file: a write that waits over 2 s is `Busy`, and `migrate` stops at that migration with nothing of it applied ("migration v not applied: another writer holds the database: run again").
 - Append only. A change to an applied migration (any byte of its name or SQL, a statement split or joined) is `Edited`: restore it and add a migration. Removing one is `Unknown`, which is also what an older program sees on a newer database.
+- `is_current` compares versions alone (two queries, no hashing), so a server or job can check the schema on every request: false when a listed migration is missing or the table has one the list lacks. An edited migration still reads current; `plan` and `migrate` refuse it, so run them at deploy (migrate.kio) and `is_current` per request.
 - Not done: down migrations; timestamps (the audit log has each run, and the program has no clock); statements with parameters; more than 998 statements in one migration (a `transaction` takes at most 1,000).
+
+## Adopting an existing database
+
+A database created before migrations (a program that ran `CREATE TABLE IF NOT EXISTS ..` on start) is adopted by making migration 1 that same statement, byte for byte, with `IF NOT EXISTS`: on the old database it changes nothing and is only recorded, rows kept; on a new one it creates the table. Every later change is a new migration as usual.
+
+```rust
+const JOBS: Str = "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, state TEXT NOT NULL)";   // the old program's DDL
+
+fn migrations() -> List<sqlmigrate::Migration> {
+  [
+    sqlmigrate::Migration { version: 1, name: "jobs", sql: [JOBS] },
+    sqlmigrate::Migration { version: 2, name: "jobs_error", sql: ["ALTER TABLE jobs ADD COLUMN error TEXT NOT NULL DEFAULT ''"] },
+  ]
+}
+```
+
+Only creation can be made idempotent this way: a later `ALTER TABLE ADD COLUMN` fails if run twice, and it is the record in `schema_migrations` that makes it run once. If the old schema differs between databases, migration 1 must be what every one of them already has; reconcile the rest in migration 2.
 
 ## Authority
 
 Only what it is passed ([authority.txt](authority.txt)):
 
 ```
-sqlmigrate::applied : db query
-sqlmigrate::migrate : db query transaction
-sqlmigrate::plan    : db query
-sqlmigrate::status  : db query
+sqlmigrate::applied    : db query
+sqlmigrate::is_current : db query
+sqlmigrate::migrate    : db query transaction
+sqlmigrate::plan       : db query
+sqlmigrate::status     : db query
 ```
 
-`check`, `hash` and the `_str` functions use no capability. A program that calls only `status`, `plan` or `applied` gets `main : db query` and can be granted `--db name=path:ro`; one that calls `migrate` adds `db transaction`.
+`check`, `hash` and the `_str` functions use no capability. A program that calls only `status`, `plan`, `is_current` or `applied` gets `main : db query` and can be granted `--db name=path:ro`; one that calls `migrate` adds `db transaction`.
 
 ## Cost
 
-Two queries for `status` and `plan`, then one `transaction` per pending migration, plus a sha256 per listed migration. Three migrations on a new `:memory:` database: about 280,000 fuel for `migrate` (a `plan` inside it) and a second `migrate`.
+Two queries for `status` and `plan`, then one `transaction` per pending migration, plus a sha256 per listed migration. Three migrations on a new `:memory:` database: about 280,000 fuel for `migrate` (a `plan` inside it) and a second `migrate`. On the migrated database, `plan` is about 122,000 fuel and `is_current` about 11,600 (two queries, no sha256).
 
 ## Tests
 
-`kio test tests.kio`: 14 tests over fresh `:memory:` databases, 3 of them properties: applying the first k then all leaves the same tables and rows as applying all at once (and a third run applies nothing); any edit to a version, name or statement, or a different split of statements, changes the hash; `check` accepts exactly the positive, strictly increasing version lists.
+`kio test tests.kio`: 17 tests over fresh `:memory:` databases, 3 of them properties (examples/status.kio also runs `is_current` on a read-only grant). Among them: `is_current` behind, current, ahead and on an edited migration; adopting a database from before migrations with its rows kept; `Busy` text; applying the first k then all leaves the same tables and rows as applying all at once (and a third run applies nothing); any edit to a version, name or statement, or a different split of statements, changes the hash; `check` accepts exactly the positive, strictly increasing version lists.

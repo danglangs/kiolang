@@ -205,3 +205,49 @@ fn check_accepts_increasing_versions(vs: List<Int>, steps: List<Int>) {
   }
   assert_eq(sqlmigrate::check(inc), None);
 }
+
+#[test]
+fn is_current_compares_versions(db: Db) {
+  assert_eq(sqlmigrate::is_current(db, []), Ok(true));
+  assert_eq(sqlmigrate::is_current(db, base()), Ok(false));
+  assert_eq(tables(db), []);   // read only
+  assert_eq(err_text(sqlmigrate::migrate(db, [base()[0]])), "ok 1");
+  assert_eq(sqlmigrate::is_current(db, base()), Ok(false));   // behind
+  assert_eq(sqlmigrate::is_current(db, [base()[0]]), Ok(true));
+  assert_eq(err_text(sqlmigrate::migrate(db, base())), "ok 2");
+  assert_eq(sqlmigrate::is_current(db, base()), Ok(true));
+  assert_eq(sqlmigrate::is_current(db, [base()[0]]), Ok(false));   // the database is newer
+  assert_eq(sqlmigrate::is_current(db, [base()[0], mig(3, "c", ["x"])]), Ok(false));
+  assert_eq(sqlmigrate::is_current(db, []), Ok(false));
+  // Versions only: an edited migration still reads current; plan refuses it.
+  let edited = [base()[0], mig(2, "note_titles", ["ALTER TABLE notes ADD COLUMN title TEXT"])];
+  assert_eq(sqlmigrate::is_current(db, edited), Ok(true));
+  assert_eq(sqlmigrate::plan(db, edited).map(sqlmigrate::plan_str), Err(sqlmigrate::MigErr::Edited(2, "note_titles")));
+}
+
+#[test]
+fn busy_says_run_again() {
+  assert_eq(sqlmigrate::err_to_str(sqlmigrate::MigErr::Db(2, DbErr::Busy)), "migration 2 not applied: another writer holds the database: run again");
+  assert_eq(sqlmigrate::err_to_str(sqlmigrate::MigErr::Db(0, DbErr::Busy)), "reading schema_migrations: another writer holds the database: run again");
+}
+
+// README "Adopting an existing database": migration 1 is the old DDL byte for byte, with IF NOT
+// EXISTS, so an old database keeps its rows and only records it, and a new one gets the table.
+const OLD: Str = "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, state TEXT NOT NULL)";
+
+fn adopted() -> List<sqlmigrate::Migration> {
+  [mig(1, "jobs", [OLD]), mig(2, "jobs_error", ["ALTER TABLE jobs ADD COLUMN error TEXT NOT NULL DEFAULT ''"])]
+}
+
+#[test]
+fn a_database_from_before_migrations_is_adopted(old: Db, new: Db) -> Result<(), DbErr> {
+  old.exec(OLD, [])?;
+  old.exec("INSERT INTO jobs (id, state) VALUES ('a', 'done')", [])?;
+  assert_eq(err_text(sqlmigrate::migrate(old, adopted())), "ok 1,2");
+  assert_eq(err_text(sqlmigrate::migrate(new, adopted())), "ok 1,2");
+  let rows = old.query("SELECT id, state, error FROM jobs", [])?;
+  assert_eq(rows.map(|r| r[0].as_str().unwrap_or("") + " " + r[1].as_str().unwrap_or("") + " [" + r[2].as_str().unwrap_or("") + "]"), ["a done []"]);
+  assert_eq(tables(old), tables(new));
+  assert_eq(sqlmigrate::is_current(old, adopted()), Ok(true));
+  Ok(())
+}
