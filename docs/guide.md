@@ -568,7 +568,7 @@ fuel profile (prof.txt has every row): 10,222,358 fuel; 6 of 6 functions and bui
 Fuel counts instructions, so the form of a loop sets the cost. Each program below runs in CI (host/tests/docs_examples.rs) on a 2,000-line access log (113 KB, lines like `2026-11-20T10:00:07 GET /api/items/7 status=200 ms=49`) or 500 orders as JSON (19 KB); its first line has the whole run's fuel with `main` calling each function, and the test fails when a number drifts 5% from it. A loop over `s.chars()` that builds a `Str` with `+` is the slow shape; a built-in that does the scanning is the fast one.
 
 ```
-// The total of `ms=` over the log. Fuel: slow 17,918,946; words 8,314,762; fast 4,601,583.
+// The total of `ms=` over the log. Fuel: slow 17,810,336; words 8,040,620; fast 4,552,291.
 fn slow(text: Str) -> Int {
   let mut total = 0;
   for line in text.lines() {
@@ -602,7 +602,7 @@ fn main(input: Dir) -> Result<Int, IoErr> { Ok(fast(input.read("access.log")?.to
 `parse_json` over a hand-written scanner, which is also wrong on the first escaped quote:
 
 ```
-// The total of qty * price over the orders. Fuel: slow 4,534,617; fast 2,965,506.
+// The total of qty * price over the orders. Fuel: slow 4,515,300; fast 2,768,356.
 fn slow(text: Str) -> Int {
   let mut total = 0;
   let mut qty = 0;
@@ -635,7 +635,7 @@ fn main(input: Dir) -> Result<Int, IoErr> { Ok(fast(input.read("orders.json")?.t
 `HashMap` when key order does not matter (500 distinct paths):
 
 ```
-// The number of distinct paths. Fuel: slow 16,928,989; fast 9,193,381.
+// The number of distinct paths. Fuel: slow 16,192,282; fast 8,719,301.
 fn slow(text: Str) -> Int {
   let mut hits: Map<Str, Int> = Map::new();
   for line in text.lines() { let p = line.split(" ")[2]; hits.insert(p, hits.get(p).unwrap_or(0) + 1); }
@@ -654,7 +654,7 @@ fn main(input: Dir) -> Result<Int, IoErr> { Ok(fast(input.read("access.log")?.to
 Bytes for an ASCII test. `b[i]` has no bounds check under `while i < b.len()` or `for i in 0..b.len()` when `i` starts at a literal and only grows; the `for` form is cheaper still:
 
 ```
-// The number of digits in the log. Fuel: slow 23,136,987; scan 6,359,660; fast 4,216,079.
+// The number of digits in the log. Fuel: slow 23,136,817; scan 6,359,399; fast 4,215,818.
 fn slow(text: Str) -> Int {
   let mut n = 0;
   for c in text.chars() { if c >= "0" && c <= "9" { n += 1; } }
@@ -679,7 +679,24 @@ fn fast(text: Str) -> Int {
 fn main(input: Dir) -> Result<Int, IoErr> { Ok(fast(input.read("access.log")?.to_str())) }
 ```
 
-Measured once while writing libs/ (libs/FRICTION.md, datetime 28 and csv 10), not checked in CI: text built with `+` and `pad_start` costs about 3 times the fuel of pushing its bytes into a `Bytes` and converting once (1,000 timestamps: 10.7 M against 3.7 M; a `pad_start` call is about 600 fuel, a `+` about 300), so build output in `Bytes`. Scanning bytes with an index loop costs about 40 fuel a byte bare and about 100 with a test per byte; a `Map` built per row (`Map.get` about 560 fuel a call) costs more than the scan, so a CSV parsed into one `Map` per row needs about 370 fuel a byte and 30 KB of it runs out of `--listen`'s default 10 M fuel.
+Measured once while writing libs/ (libs/FRICTION.md, datetime 28 and csv 10), not checked in CI: text built with `+` and `pad_start` costs about 3 times the fuel of pushing its bytes into a `Bytes` and converting once (1,000 timestamps: 10.7 M against 3.7 M; a `pad_start` call is about 600 fuel, a `+` about 300), so build output in `Bytes`. Scanning bytes with an index loop costs about 40 fuel a byte bare and about 100 with a test per byte; a `Map` built per row (`Map.get` about 560 fuel a call then, 370 since P12) costs more than the scan, so a CSV parsed into one `Map` per row needs about 370 fuel a byte and 30 KB of it runs out of `--listen`'s default 10 M fuel.
+
+A call costs a fixed part whatever its input's size. Per call on short inputs (P12: 10,000 calls in a loop under `kio run --json`, the empty loop subtracted; not checked in CI):
+
+| Call | Fuel |
+|---|---|
+| `"short".contains("<")`, no match; with a match | 120; 160 |
+| `"short".find("rt")` | 180 |
+| `"abc/def".replace("~", "~0")`, nothing to replace (gives back the receiver, no copy) | 170 |
+| `"abc/def".replace("/", "~1")`, one match | 700 |
+| `"short-value".slice(2, 7)` | 280 |
+| `m.get("email")` on a 4-key `Map<Str, Int>`; `j.get("email")` on a 4-key `Json` object | 370; 350 |
+| `m.keys()` on a 4-key `Map<Str, Int>` (a new `Str` per key, and the list freed) | 1,320 |
+| a function returning a 3-`Int` struct, or an `Option<Int>` (unboxed) | 16; 18 |
+| a function returning `Result<V, Str>` holding a 3-`Int` struct (boxed), matched | 190 |
+| a list literal of three `Option<Int>`, or of three `Str` literals, freed | 700; 470 |
+
+So a `contains` guard before `replace` no longer pays; a `Json` object whose fields are read more than once is cheaper read once into a struct; and a list literal in a function called per item (`[a, b, c]` to loop over) allocates each call, where separate calls do not.
 
 ## Audit log
 

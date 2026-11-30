@@ -81,9 +81,14 @@ pub struct StrKey {
 /// order as the prefixes do: at the first differing byte either both have a byte there, or the
 /// shorter has ended (a 0 against a nonzero byte), which makes it a prefix of the other and so
 /// smaller. Equal prefixes say nothing (`"a"` and `"a\0"`): compare the bytes.
+/// A key of 8 bytes or more is read as one word (P12); a shorter one byte by byte, which costs
+/// less than a byte swap (Wasm has none) up to about 5 bytes.
 fn prefix(b: &[u8]) -> u64 {
+    if let Some(w) = b.first_chunk::<8>() {
+        return u64::from_be_bytes(*w);
+    }
     let mut p = 0;
-    for (i, &c) in b.iter().take(8).enumerate() {
+    for (i, &c) in b.iter().enumerate() {
         p |= u64::from(c) << (56 - 8 * i);
     }
     p
@@ -136,10 +141,20 @@ impl Ord for Key {
     fn cmp(&self, other: &Key) -> core::cmp::Ordering {
         match (self, other) {
             (Key::Int(a), Key::Int(b)) => a.cmp(b),
-            (Key::Str(a), Key::Str(b)) => a.pre.cmp(&b.pre).then_with(|| crate::text::bytes_cmp(a, b)),
+            (Key::Str(a), Key::Str(b)) => a.pre.cmp(&b.pre).then_with(|| after_prefix(a, b)),
             (Key::Int(_), Key::Str(_)) => core::cmp::Ordering::Less,
             (Key::Str(_), Key::Int(_)) => core::cmp::Ordering::Greater,
         }
+    }
+}
+
+/// The order of two keys with equal prefixes: their first 8 bytes, or all of the shorter, are
+/// equal, so a key of at most 8 bytes is a prefix of the other and the lengths decide (P12).
+#[inline(always)]
+fn after_prefix(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
+    match a.len().min(b.len()) <= 8 {
+        true => a.len().cmp(&b.len()),
+        false => crate::text::bytes_cmp(&a[8..], &b[8..]),
     }
 }
 
@@ -153,7 +168,9 @@ impl PartialEq for Key {
     fn eq(&self, other: &Key) -> bool {
         match (self, other) {
             (Key::Int(a), Key::Int(b)) => a == b,
-            (Key::Str(a), Key::Str(b)) => a.pre == b.pre && crate::text::bytes_eq(a, b),
+            (Key::Str(a), Key::Str(b)) => {
+                a.pre == b.pre && a.len() == b.len() && (a.len() <= 8 || crate::text::bytes_eq(&a[8..], &b[8..]))
+            }
             _ => false,
         }
     }
@@ -615,6 +632,7 @@ fn desc_plan(t: &Table, d: Desc) -> Plan {
         Desc::Str | Desc::Bytes => Kind::Bytes,
         Desc::List { elem } => match t.desc(elem) {
             Desc::Str | Desc::Bytes => Kind::ListOfBytes,
+            _ if leaf(t, elem) => Kind::ListOfLeaves,
             _ if t.is_ptr(elem) => Kind::ListOfPtrs,
             _ => Kind::List,
         },
@@ -625,6 +643,20 @@ fn desc_plan(t: &Table, d: Desc) -> Plan {
         Desc::Unit | Desc::Int | Desc::Bool | Desc::Float => Kind::Scalar,
     };
     Plan { mask: 0, size: 0, kind }
+}
+
+/// Whether `d` is a struct, or an enum each of whose variants is, of at most 64 slots none of
+/// which is a pointer (`Option<Int>`, a struct of numbers).
+fn leaf(t: &Table, d: u32) -> bool {
+    let plain = |kind, s| {
+        let p = slots_plan(t, kind, s);
+        p.kind == kind && p.mask == 0
+    };
+    match t.desc(d) {
+        Desc::Record { slots, .. } => plain(Kind::Record, slots),
+        Desc::Enum { variants, .. } => (0..variants.len).all(|v| plain(Kind::Variant, t.variant(variants, v).slots)),
+        _ => false,
+    }
 }
 
 /// The plan of a struct (`Record`), or a variant or closure (`Variant`), whose slots have the
@@ -750,8 +782,10 @@ unsafe fn free(t: &Table, mut p: *mut Header) {
                     plan_size as usize
                 }
                 Kind::Bytes => BYTES_DATA + *field::<u32>(p, 12) as usize,
-                Kind::List | Kind::ListOfBytes | Kind::ListOfPtrs => {
-                    if kind == Kind::ListOfBytes {
+                Kind::List | Kind::ListOfBytes | Kind::ListOfLeaves | Kind::ListOfPtrs => {
+                    if kind == Kind::ListOfPtrs {
+                        elems(p).iter().for_each(|&v| child(from_slot(v)));
+                    } else if kind == Kind::ListOfBytes {
                         // Dying elements that hold nothing are freed here rather than queued
                         // in `work` (C8b6: a list of words grew `work` every few words).
                         for &v in elems(p) {
@@ -761,8 +795,10 @@ unsafe fn free(t: &Table, mut p: *mut Header) {
                                 bytes += free_quiet(c, BYTES_DATA + *field::<u32>(c, 12) as usize);
                             }
                         }
-                    } else if kind == Kind::ListOfPtrs {
-                        elems(p).iter().for_each(|&v| child(from_slot(v)));
+                    } else if kind == Kind::ListOfLeaves {
+                        let (k, b) = free_leaves(plans, p);
+                        n += k;
+                        bytes += b;
                     }
                     // The `Vec`'s buffer, freed as `Vec` would (layout `[u64; cap]`, valid
                     // since `Vec` allocated it), without the call through `alloc::alloc`.
@@ -806,6 +842,29 @@ unsafe fn free(t: &Table, mut p: *mut Header) {
     }
     live_add(-n);
     heap::add_freed(bytes);
+}
+
+/// `free`'s part for a `ListOfLeaves`: its dying elements, which hold no pointers, freed in
+/// place rather than queued in `work` (P12: queueing a second one allocated `work`, about 150
+/// fuel). The objects and bytes listed, for `free`'s counts. Out of line, so `free`'s loop over
+/// other objects is not made longer.
+///
+/// # Safety
+/// `p` is a `ListOfLeaves` being freed.
+#[inline(never)]
+unsafe fn free_leaves(plans: &[Plan], p: *mut Header) -> (isize, usize) {
+    let (mut n, mut bytes) = (0, 0);
+    // SAFETY: the caller's guarantee; a dying element is ours to free.
+    unsafe {
+        for &v in elems(p) {
+            let c = from_slot(v);
+            if release(c) {
+                n += 1;
+                bytes += free_quiet(c, plan_of(plans, c).1 as usize);
+            }
+        }
+    }
+    (n, bytes)
 }
 
 /// `p` if this is its only reference, else a copy with count 1 sharing (inc'ing) its

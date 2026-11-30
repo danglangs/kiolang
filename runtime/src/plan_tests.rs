@@ -3,7 +3,7 @@
 
 use crate::desc::{self, Desc, Kind, Name, Plan, Slice, Table, Variant};
 use crate::heap;
-use crate::obj::{self, to_slot, Header, Key, Map};
+use crate::obj::{self, from_slot, to_slot, Header, Key, Map};
 use crate::tests::lock;
 use alloc::vec::Vec;
 
@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 // enum Shape { Dot, Box(Int, Int), Named(Str, Shape) }
 // List<Int>  List<Str>  List<Pair>  Map<Str, Pair>  HashMap<Str, Int>  HashMap<Int, Str>
 // a closure capturing (Int, Str)    List<Shape>
+// enum Leafy { Dot, Box(Int, Int) } (Shape's first variants)    List<Nums>    List<Leafy>
 const PAIR: u32 = 6;
 const NUMS: u32 = 7;
 const WIDE: u32 = 8;
@@ -23,7 +24,10 @@ const HMAP_INT: u32 = 14;
 const HMAP_STR: u32 = 15;
 const CLOSURE: u32 = 16;
 const LIST_SHAPE: u32 = 17;
-const N: u32 = 18;
+const LEAFY: u32 = 18;
+const LIST_NUMS: u32 = 19;
+const LIST_LEAFY: u32 = 20;
+const N: u32 = 21;
 
 const NO: Name = Name { off: 0, len: 0 };
 
@@ -70,6 +74,12 @@ const DESCS: [Desc; N as usize] = [
         slots: Slice { start: 74, len: 2 },
     },
     Desc::List { elem: SHAPE },
+    Desc::Enum {
+        name: NO,
+        variants: Slice { start: 0, len: 2 },
+    },
+    Desc::List { elem: NUMS },
+    Desc::List { elem: LEAFY },
 ];
 
 /// Slots: Pair, Nums, Wide (Str at 0 and 69, Int between), Box, Named, the closure's.
@@ -135,6 +145,9 @@ fn plans_are_worked_out_from_the_table() {
         other(Kind::HashMapOfPtrs),
         plan(0b10, 32, Kind::Variant),
         other(Kind::ListOfPtrs),
+        plan(2, N, Kind::Enum),
+        other(Kind::ListOfLeaves),
+        other(Kind::ListOfLeaves),
         // Shape's variants: Dot, Box(Int, Int), Named(Str, Shape).
         plan(0, 16, Kind::Variant),
         plan(0, 32, Kind::Variant),
@@ -241,6 +254,19 @@ fn planned_frees_free_every_shape() {
         obj::inc(shared);
         roots.push(obj::new_list(LIST_STR, alloc::vec![to_slot(str("x")), to_slot(shared)]));
         roots.push(obj::new_list(LIST_PAIR, alloc::vec![to_slot(pair(str("y"), 3)), 0]));
+        // Lists of pointer-free structs and variants, freed in place (P12), one shared.
+        let nums = |a: u64| {
+            let p = obj::alloc(&t, NUMS, 0);
+            *obj::slot(&t, p, 0) = a;
+            to_slot(p)
+        };
+        let kept = nums(3);
+        obj::inc(from_slot(kept));
+        roots.push(obj::new_list(LIST_NUMS, alloc::vec![nums(1), nums(2), kept]));
+        let dot = obj::alloc(&t, LEAFY, 0);
+        let boxed = obj::alloc(&t, LEAFY, 1);
+        *obj::slot(&t, boxed, 0) = 4;
+        roots.push(obj::new_list(LIST_LEAFY, alloc::vec![to_slot(dot), to_slot(boxed), 0]));
 
         // Maps.
         let mut m = Map::new();
@@ -271,6 +297,8 @@ fn planned_frees_free_every_shape() {
         }
         assert_eq!(rc(shared), 1, "each holder dropped its reference once");
         obj::dec(&t, shared);
+        assert_eq!(rc(from_slot(kept)), 1);
+        obj::dec(&t, from_slot(kept));
     }
     assert_eq!(obj::live(), before);
 }

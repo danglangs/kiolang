@@ -434,18 +434,52 @@ fn split_short(list: u32, s: &[u8], sep: &[u8]) -> *mut Header {
 /// whose setup costs more than the scan on short strings (C20).
 const SHORT: usize = 8;
 
-/// The offset of the first match of `n` (1 to `SHORT` bytes) in `h`: each byte equal to `n`'s
-/// first, found as `next_byte` finds it, then the rest compared.
+/// The offset of the first match of `n` (1 to `SHORT` bytes) in `h`: the bytes equal to `n`'s
+/// first found 8 at a time (the last fewer than 8 as one `tail_word`), each followed by the
+/// rest of `n` (under 8 bytes) compared as one word. A haystack under 8 bytes takes its own
+/// path with no loop over words, whose setup costs more than the search there (P12).
 fn find_short(h: &[u8], n: &[u8]) -> Option<usize> {
-    let starts = &h[..(h.len() + 1).checked_sub(n.len())?];
-    let mut i = 0;
-    while let Some(k) = next_byte(starts, n[0], i) {
-        if h[k + 1..k + n.len()] == n[1..] {
-            return Some(k);
+    if h.len() < 8 {
+        let mut m = tail_equal(h, 0, n[0]);
+        if n.len() == 1 {
+            return (m != 0).then(|| (m.trailing_zeros() / 8) as usize);
         }
-        i = k + 1;
+        while m != 0 {
+            let k = (m.trailing_zeros() / 8) as usize;
+            if k + n.len() > h.len() {
+                return None;
+            }
+            if rest_eq(h, n, k) {
+                return Some(k);
+            }
+            m &= m - 1;
+        }
+        return None;
+    }
+    let starts = &h[..(h.len() + 1).checked_sub(n.len())?];
+    let rest = tail_word(&n[1..]);
+    let mut i = 0;
+    while i < starts.len() {
+        let mut m = match i + 8 <= starts.len() {
+            true => bytes_equal(word(starts, i), n[0]),
+            false => tail_equal(starts, i, n[0]),
+        };
+        while m != 0 {
+            let k = i + (m.trailing_zeros() / 8) as usize;
+            if n.len() == 1 || tail_word(&h[k + 1..k + n.len()]) == rest {
+                return Some(k);
+            }
+            m &= m - 1;
+        }
+        i += 8;
     }
     None
+}
+
+/// Whether `h` from `k + 1` starts with `n[1..]` (under 8 bytes), compared as one word.
+#[inline(always)]
+fn rest_eq(h: &[u8], n: &[u8], k: usize) -> bool {
+    tail_word(&h[k + 1..k + n.len()]) == tail_word(&n[1..])
 }
 
 const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
@@ -457,21 +491,32 @@ fn bytes_equal(w: u64, c: u8) -> u64 {
     !(((x & LOW7) + LOW7) | x | LOW7)
 }
 
-/// The offset of the first byte of `s` equal to `c` at or after `i`: 8 bytes at a time while 8
-/// are left, then one at a time.
-fn next_byte(s: &[u8], c: u8, mut i: usize) -> Option<usize> {
-    while i + 8 <= s.len() {
-        let m = bytes_equal(word(s, i), c);
-        if m != 0 {
-            return Some(i + (m.trailing_zeros() / 8) as usize);
-        }
-        i += 8;
+/// `bytes_equal` of the bytes of `s` from `i` as one `tail_word`, the padding's bytes cleared;
+/// 0 unless 1 to 7 bytes are left from `i`.
+fn tail_equal(s: &[u8], i: usize, c: u8) -> u64 {
+    match s.len().checked_sub(i) {
+        Some(r @ 1..8) => bytes_equal(tail_word(&s[i..]), c) & (u64::MAX >> (64 - 8 * r)),
+        _ => 0,
     }
-    s.get(i..)?.iter().position(|&b| b == c).map(|k| i + k)
+}
+
+/// `s`, fewer than 8 bytes, as a little-endian word, zero-padded: two loads that may overlap
+/// (P12), where a loop over the bytes costs about 25 fuel a byte.
+fn tail_word(s: &[u8]) -> u64 {
+    let n = s.len();
+    assert!(n < 8);
+    let two = |a: usize| u64::from(u16::from_le_bytes([s[a], s[a + 1]]));
+    let four = |a: usize| u64::from(u32::from_le_bytes([s[a], s[a + 1], s[a + 2], s[a + 3]]));
+    match n {
+        0 => 0,
+        1 => u64::from(s[0]),
+        2..4 => two(0) | two(n - 2) << (8 * (n - 2)),
+        _ => four(0) | four(n - 4) << (8 * (n - 4)),
+    }
 }
 
 /// Calls `f` with the offset of each byte of `s` equal to `c`, in order: 8 bytes at a time
-/// while 8 are left, then one at a time.
+/// while 8 are left, then the rest as one `tail_word`.
 fn each_byte(s: &[u8], c: u8, mut f: impl FnMut(usize)) {
     let mut i = 0;
     while i + 8 <= s.len() {
@@ -482,10 +527,10 @@ fn each_byte(s: &[u8], c: u8, mut f: impl FnMut(usize)) {
         }
         i += 8;
     }
-    for (k, &b) in s[i..].iter().enumerate() {
-        if b == c {
-            f(i + k);
-        }
+    let mut m = tail_equal(s, i, c);
+    while m != 0 {
+        f(i + (m.trailing_zeros() / 8) as usize);
+        m &= m - 1;
     }
 }
 
@@ -685,18 +730,69 @@ unsafe fn search(s: *mut Header, sub: *mut Header) -> Option<usize> {
     let (s, sub) = unsafe { (str_of(s), str_of(sub)) };
     match sub.len() {
         1..=SHORT => find_short(s.as_bytes(), sub.as_bytes()),
-        _ => s.find(sub),
+        _ => find_long(s, sub),
     }
 }
 
+/// `str::find`, out of line so that `search`'s callers do not set up its searcher's frame
+/// (P12).
+#[inline(never)]
+fn find_long(s: &str, sub: &str) -> Option<usize> {
+    s.find(sub)
+}
+
 /// `Str.replace(from, to)`: every non-overlapping match, left to right; an empty `from`
-/// matches before each char and at the end, as Rust's.
+/// matches before each char and at the end, as Rust's. With no match the result is `s` itself,
+/// one more reference (a `Str` is never changed in place while shared); a `from` of 1 to `SHORT`
+/// bytes is found by `find_short` and the result built in one allocation (P12).
 ///
 /// # Safety
 /// The module's contract.
 pub unsafe fn replace(s: *mut Header, from: *mut Header, to: *mut Header) -> *mut Header {
     // SAFETY: the caller's guarantee.
-    unsafe { new_str(&str_of(s).replace(str_of(from), str_of(to))) }
+    let (h, f, t) = unsafe { (str_of(s), str_of(from), str_of(to)) };
+    if f.is_empty() {
+        return new_str(&h.replace(f, t));
+    }
+    // SAFETY: the caller's guarantee.
+    let Some(first) = (unsafe { search(s, from) }) else {
+        // SAFETY: `s` is live; the caller owns the new reference.
+        unsafe { obj::inc(s) };
+        return s;
+    };
+    if f.len() > SHORT {
+        return new_str(&h.replace(f, t));
+    }
+    let (h, f, t) = (h.as_bytes(), f.as_bytes(), t.as_bytes());
+    let mut n = 1;
+    let mut i = first + f.len();
+    while let Some(k) = find_short(&h[i..], f) {
+        n += 1;
+        i += k + f.len();
+    }
+    let len = (h.len() - n * f.len())
+        .checked_add(n.checked_mul(t.len()).expect("over 4 GiB"))
+        .expect("over 4 GiB");
+    let data = obj::bytes_room(len);
+    // SAFETY: `data` has room for `len` bytes, which are the parts between matches and `n`
+    // copies of `t`, written in order. Matches of UTF-8 `f` in UTF-8 `h` start and end at
+    // character boundaries, so the result is UTF-8.
+    unsafe {
+        let (mut from, mut at, mut k) = (0, 0, first);
+        loop {
+            copy_bytes(&h[from..k], data.add(at));
+            at += k - from;
+            copy_bytes(t, data.add(at));
+            at += t.len();
+            from = k + f.len();
+            match find_short(&h[from..], f) {
+                Some(j) => k = from + j,
+                None => break,
+            }
+        }
+        copy_bytes(&h[from..], data.add(at));
+        obj::adopt(desc::STR, data, len)
+    }
 }
 
 /// `bytes[i]`; `OutOfBounds` unless `0 <= i < len`.

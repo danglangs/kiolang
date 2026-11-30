@@ -178,6 +178,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | LIB20 | `log` (JSON lines or logfmt, levels, redaction incl. nested `Json`, request ids; 19 tests, exact lines) from the public docs; authority only the passed `Log` (and `Incoming`/`Rng` for `request_id`); 5 frictions (85-89) |
 | LIB21 | `encoding` (hex, base64url padded or not, RFC 3986 segment/query encoding and query strings, UTF-8 checks as Rust's `Utf8Error`, constant-time compares; errors with byte offsets; 18 tests), authority none; 4 frictions (90-93) |
 | LIB22 | `cron` (5 fields, macros, Vixie day rule, `next`/`prev` in UTC, `L`/`W`/`#`/`?` refused with hints; 18 tests), authority none; a library cannot use libs/datetime and stay checkable alone, so cron repeats its calendar and tests against it (FRICTION 94, high, maintainer) |
+| P12 | fixed cost of short built-in calls: `replace` with nothing to replace 607 -> 167 fuel a call, `contains` 227 -> 123, `find` 275 -> 175, `Map.get` 513 -> 374, a `List<Option<Int>>` literal freed 944 -> 696; bench map -10%, hashmap -13%; per-call table in guide.md Fast forms |
 
 ## Next
 

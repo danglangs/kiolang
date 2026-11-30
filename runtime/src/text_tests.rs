@@ -777,6 +777,79 @@ fn replace_cases() {
     assert_eq!(r("abc", "b", ""), "ac");
     assert_eq!(r("héé", "é", "e"), "hee");
     assert_eq!(r("", "a", "b"), "");
+    assert_eq!(
+        r("a long haystack with no match", "a long needle", "x"),
+        "a long haystack with no match"
+    );
+    assert_eq!(r("one needle, two needle", "needle, ", ""), "one two needle");
+    assert_eq!(obj::live(), base);
+}
+
+/// With nothing to replace, `replace` gives back its receiver, one reference more (P12).
+#[test]
+fn replace_without_a_match_shares_the_receiver() {
+    let _g = lock();
+    let base = obj::live();
+    let x = s("abc/def");
+    with2("~", "~0", |a, b| {
+        // SAFETY: live `Str`s.
+        let out = unsafe { text::replace(x, a, b) };
+        assert_eq!(out, x);
+        // SAFETY: `x` is live.
+        assert_eq!(unsafe { (*x).rc }, 2);
+        dec(out);
+    });
+    dec(x);
+    assert_eq!(obj::live(), base);
+}
+
+/// `find`, `contains`, `replace` and `split` agree with `str`'s on every haystack of up to 11
+/// bytes and needle of up to 9 over an alphabet with a NUL and a two-byte character, so each
+/// path of `find_short` (one word, words then a tail, one-byte and longer needles, a needle
+/// longer than the haystack, matches near the end) is compared (P12).
+#[test]
+fn search_agrees_with_str() {
+    let _g = lock();
+    let base = obj::live();
+    let mut x = 7u64;
+    let mut next = |k: usize| {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (x >> 33) as usize % k
+    };
+    let alphabet = ["a", "b", "\0", "é"];
+    let pick = |n: usize, next: &mut dyn FnMut(usize) -> usize| -> String {
+        let mut out = String::new();
+        while out.len() < n {
+            out.push_str(alphabet[next(alphabet.len())]);
+        }
+        out
+    };
+    let n = if cfg!(miri) { 300 } else { 20_000 };
+    for _ in 0..n {
+        let h = pick(next(41), &mut next);
+        let sub = pick(1 + next(9), &mut next);
+        let (a, b) = (s(&h), s(&sub));
+        // SAFETY: live `Str`s.
+        unsafe {
+            assert_eq!(
+                text::find_opt(a, b),
+                h.find(&sub).map(|i| i as u64),
+                "{h:?}.find({sub:?})"
+            );
+            assert_eq!(text::contains(a, b), h.contains(&sub), "{h:?}.contains({sub:?})");
+            let to = s("<>");
+            assert_eq!(
+                take(text::replace(a, b, to)),
+                h.replace(&sub, "<>"),
+                "{h:?}.replace({sub:?})"
+            );
+            dec(to);
+        }
+        dec(a);
+        dec(b);
+        let parts: Vec<String> = h.split(sub.as_str()).map(String::from).collect();
+        assert_eq!(split(&h, &sub).unwrap(), parts, "{h:?}.split({sub:?})");
+    }
     assert_eq!(obj::live(), base);
 }
 

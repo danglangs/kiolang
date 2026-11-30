@@ -277,7 +277,7 @@ Fuel for a whole run over a 113 KB log or 19 KB of JSON ([guide.md](guide.md#fas
 
 | Slow | Fast | Fuel |
 |---|---|---|
-| `for c in line.chars()` building a word with `+` | `line.split(" ")` with `strip_prefix("ms=")`; `line.find(" ms=")` with `slice` | 17.9M → 8.3M → 4.6M |
-| a hand-written JSON scanner | `text.parse_json()`, `get_int("qty")` | 4.5M → 3.0M |
-| `Map` for counts | `HashMap` when key order does not matter | 16.9M → 9.2M |
+| `for c in line.chars()` building a word with `+` | `line.split(" ")` with `strip_prefix("ms=")`; `line.find(" ms=")` with `slice` | 17.8M → 8.0M → 4.6M |
+| a hand-written JSON scanner | `text.parse_json()`, `get_int("qty")` | 4.5M → 2.8M |
+| `Map` for counts | `HashMap` when key order does not matter | 16.2M → 8.7M |
 | `for c in s.chars()` for an ASCII test | `let b = s.to_bytes();` then `while i < b.len() { b[i] .. }`; `for i in 0..b.len()` | 23.1M → 6.4M → 4.2M |

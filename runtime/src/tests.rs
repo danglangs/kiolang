@@ -294,3 +294,44 @@ fn adopted_bytes_are_objects() {
     }
     assert_eq!(obj::live(), before);
 }
+
+/// A list of dying elements: every one after the first waits in `free`'s work list, and each
+/// is freed.
+#[test]
+fn many_dying_children_are_freed() {
+    let _l = lock();
+    for n in [2, 16, 17, 18, 100] {
+        let before = obj::live();
+        let list = obj::new_list(LIST_INNER, (0..n).map(|i| to_slot(inner("x", i))).collect());
+        assert_eq!(obj::live() - before, 1 + 2 * n as isize);
+        // SAFETY: `list` is live, one reference.
+        unsafe { obj::dec(&T, list) };
+        assert_eq!(obj::live(), before);
+    }
+}
+
+/// `Key`'s order and equality on `Str`s are the bytes' (prefix, then the lengths or the bytes
+/// after 8, P12), on byte strings of up to 20 bytes over `a`, `b` and NUL, so equal prefixes,
+/// zero padding and keys longer than a word all occur; a probe compares as an owned key.
+#[test]
+fn str_keys_order_as_bytes() {
+    let mut x = 5u64;
+    let mut next = |k: usize| {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (x >> 33) as usize % k
+    };
+    let mut pick = || -> Vec<u8> {
+        let n = next(21);
+        (0..n).map(|_| b"ab\0"[next(3)]).collect()
+    };
+    for _ in 0..if cfg!(miri) { 300 } else { 50_000 } {
+        let (a, b) = (pick(), pick());
+        let (ka, kb) = (Key::Str(a.as_slice().into()), Key::Str(b.as_slice().into()));
+        assert_eq!(ka.cmp(&kb), a.cmp(&b), "{a:?} {b:?}");
+        assert_eq!(ka == kb, a == b, "{a:?} {b:?}");
+        // SAFETY: `b` outlives the probe.
+        let probe = unsafe { Key::probe(&b) };
+        assert_eq!(ka.cmp(&probe), a.cmp(&b), "{a:?} probe {b:?}");
+        assert_eq!(ka == *probe, a == b, "{a:?} probe {b:?}");
+    }
+}

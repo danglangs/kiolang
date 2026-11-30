@@ -136,9 +136,11 @@ pub enum Kind {
     Enum,
     Bytes,
     /// A `List` whose elements are not pointers, are `Str` or `Bytes` (objects holding
-    /// nothing), or are other pointers.
+    /// nothing), are structs or enums whose slots hold no pointers (`obj::leaf`), or are other
+    /// pointers.
     List,
     ListOfBytes,
+    ListOfLeaves,
     ListOfPtrs,
     /// A `Map` or `HashMap`, its values pointers or not.
     Map,
