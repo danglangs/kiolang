@@ -21,8 +21,10 @@ for name in $libs; do
   examples=$(ls "$name"/examples/*.kio 2>/dev/null)
   [ -n "$examples" ] || { no "$name: no examples/*.kio"; continue; }
   for ex in $examples; do
-    "$KIO" check "$ex" || no "$name: kio check $ex"
-    "$KIO" test "$ex" || no "$name: kio test $ex"
+    # Run from the example's directory: paths in its grants file are relative to it.
+    g=; [ -f "$name/examples/test.grants" ] && g="--grants test.grants"
+    (cd "$name/examples" && "$KIO" check "$(basename "$ex")") || no "$name: kio check $ex"
+    (cd "$name/examples" && "$KIO" test "$(basename "$ex")" $g) || no "$name: kio test $ex"
   done
   # The library's own lines of the report (every function, `--all`), spaces squeezed.
   first=$(echo "$examples" | head -n 1)

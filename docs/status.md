@@ -156,6 +156,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | H47 | HTTP bodies sized once from `Content-Length` (capped at 10 MB), as H45 did for `Dir.read`: 100 GETs of 9.5 MB 650 MB to 70 MB RSS (a body with no length still grows by chunks); `--kv` under a missing directory or a file names it with `--db`'s hint |
 | H48 | HTTP bodies with no `Content-Length` read in 64 KB pieces joined once: 100 GETs of 9.5 MB read to close 652 MB to 81 MB RSS |
 | LIB0, LIB1 | libs/: layout, `libs/check.sh` in CI (libs.yml), libs/FRICTION.md; `csv` (RFC 4180, 178 lines, 29 tests, authority none) written from the public docs only: 12 frictions, 5 med (no library-only `kio check`, no byte literal, no control characters in generated strings, private types in `pub` signatures, ~370 fuel/byte, i.e. 27 KB per `--listen` request) |
+| LIB2-LIB4 | `router` (routes, 405/400, query, JSON, middleware; 27 tests), `datetime` (civil dates, ISO 8601 with offsets, durations; 17 tests), `retry` (backoff, jitter, deadline over a passed `Clock`/`Rng`; 16 tests), each written from the public docs; 44 frictions in libs/FRICTION.md |
 
 ## Next
 
