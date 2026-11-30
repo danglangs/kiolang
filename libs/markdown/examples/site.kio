@@ -1,0 +1,33 @@
+// Renders every input/*.md to out/*.html, each as a page titled by the file's name.
+//   kio run site.kio --dir input=data:ro --dir out=/tmp/site
+mod markdown;
+
+enum Failed { Io(IoErr), Bad(Str) }
+
+fn page(name: Str, md: Str) -> Str {
+  "<!doctype html>\n<meta charset=\"utf-8\">\n<title>" + markdown::escape(name) + "</title>\n" + markdown::to_html(md)
+}
+
+fn main(input: Dir, out: Dir) -> Result<Str, Failed> {
+  let mut done: List<Str> = [];
+  for name in input.list("").map_err(|e| Failed::Io(e))? {
+    let Some(stem) = name.strip_suffix(".md") else { continue; };
+    let bytes = input.read(name).map_err(|e| Failed::Io(e))?;
+    let Some(md) = bytes.try_to_str() else { return Err(Failed::Bad(name + " is not UTF-8")); };
+    out.write(stem + ".html", page(stem, md).to_bytes()).map_err(|e| Failed::Io(e))?;
+    done.push(stem + ".html");
+  }
+  Ok(done.join(" "))
+}
+
+#[test]
+fn renders_the_notes(input: Dir, out: Dir) -> Result<(), IoErr> {
+  assert(main(input, out).is_ok(), "main succeeds");
+  let html = out.read("notes.html")?.to_str();
+  assert(html.starts_with("<!doctype html>\n<meta charset=\"utf-8\">\n<title>notes</title>\n<h1>Release notes</h1>\n"), "the page head");
+  assert(html.contains("<li><strong>Faster</strong> startup: <code>kio run</code> is 2x quicker.</li>"), "a list item");
+  assert(html.contains("<p>&lt;script&gt;alert(&quot;no&quot;)&lt;/script&gt; stays text, and "), "raw HTML is text");
+  assert(html.contains("<a href=\"https://example.com/changelog\">the changelog</a>"), "a safe link");
+  assert(html.contains("a <a href=\"https://example.com\">good link</a> and a bad one."), "javascript: is not linked");
+  Ok(())
+}

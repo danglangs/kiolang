@@ -1,0 +1,953 @@
+// markdown: a CommonMark 0.31.2 subset to HTML. Pure: no capability parameters.
+// Raw HTML, entities, reference links and images are not supported and come out as
+// escaped text, so the only markup in the output is what the renderer writes.
+
+// ---------------------------------------------------------------- escaping
+
+// `&` `<` `>` `"` `'` as entities: safe in element text and in a quoted attribute value.
+pub fn escape(s: Str) -> Str {
+  let b = s.to_bytes();
+  let mut plain = true;
+  for c in b { if c == 38 || c == 60 || c == 62 || c == 34 || c == 39 { plain = false; break; } }
+  if plain { return s; }
+  let mut out = "".to_bytes();
+  for c in b { out = esc_push(out, c); }
+  out.to_str()
+}
+
+fn esc_push(out: Bytes, c: Int) -> Bytes {
+  let mut o = out;
+  if c == 38 { o.extend(AMP.to_bytes()); }
+  else if c == 60 { o.extend(LT.to_bytes()); }
+  else if c == 62 { o.extend(GT.to_bytes()); }
+  else if c == 34 { o.extend(QUOT.to_bytes()); }
+  else if c == 39 { o.extend(APOS.to_bytes()); }
+  else { o.push(c); }
+  o
+}
+
+const AMP: Str = "&amp;";
+const LT: Str = "&lt;";
+const GT: Str = "&gt;";
+const QUOT: Str = "&quot;";
+const APOS: Str = "&#39;";
+
+// ---------------------------------------------------------------- characters
+
+fn is_ws(c: Int) -> Bool { c == 32 || c == 9 }
+
+fn is_punct(c: Int) -> Bool {
+  (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+}
+
+fn is_alnum(c: Int) -> Bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+fn is_hex(c: Int) -> Bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) }
+
+fn bytes_of(c: Int, n: Int) -> Bytes {
+  let mut out = "".to_bytes();
+  for _ in 0..n { out.push(c); }
+  out
+}
+
+// The text with backslash escapes of ASCII punctuation removed.
+fn unescape(s: Str) -> Str {
+  let b = s.to_bytes();
+  if !s.contains("\\") { return s; }
+  let mut out = "".to_bytes();
+  let mut i = 0;
+  while i < b.len() {
+    if b[i] == 92 && i + 1 < b.len() && is_punct(b[i + 1]) { i += 1; }
+    out.push(b[i]);
+    i += 1;
+  }
+  out.to_str()
+}
+
+fn trim_ws(s: Str) -> Str {
+  let b = s.to_bytes();
+  let mut a = 0;
+  let mut e = b.len();
+  while a < e && is_ws(b[a]) { a += 1; }
+  while e > a && is_ws(b[e - 1]) { e -= 1; }
+  s.slice(a, e)
+}
+
+// ---------------------------------------------------------------- lines
+
+// A line's text after its containers' markers, the column where it starts (tab stops are
+// every 4 columns from the start of the source line) and whether it is a lazy continuation.
+struct L { s: Str, b: Bytes, col: Int, lazy: Bool }
+
+// Lines end at LF, CRLF or a lone CR; NUL becomes U+FFFD, as the spec says.
+fn split_lines(src: Str) -> List<L> {
+  let mut s = src;
+  if s.contains("\0") {
+    let mut r = "".to_bytes();
+    r.push(239); r.push(191); r.push(189);
+    s = s.replace("\0", r.to_str());
+  }
+  if s.contains("\r") { s = s.replace("\r\n", "\n").replace("\r", "\n"); }
+  let mut out: List<L> = [];
+  for line in s.split("\n") { out.push(L { s: line, b: line.to_bytes(), col: 0, lazy: false }); }
+  if out[out.len() - 1].s == "" { let _ = out.pop(); }   // after the last line end
+  out
+}
+
+fn is_blank(l: L) -> Bool {
+  for c in l.b { if !is_ws(c) { return false; } }
+  true
+}
+
+// Columns of leading whitespace.
+fn ws_cols(l: L) -> Int {
+  let mut c = l.col;
+  for b in l.b {
+    if b == 32 { c += 1; } else if b == 9 { c += 4 - c % 4; } else { break; }
+  }
+  c - l.col
+}
+
+// Bytes of leading whitespace.
+fn ws_len(b: Bytes) -> Int {
+  let mut i = 0;
+  while i < b.len() && is_ws(b[i]) { i += 1; }
+  i
+}
+
+// `l` without up to `n` columns of leading whitespace; a tab only partly removed leaves spaces.
+fn strip_cols(l: L, n: Int) -> L {
+  let b = l.b;
+  let mut c = l.col;
+  let mut i = 0;
+  while i < b.len() && c - l.col < n {
+    if b[i] == 32 {
+      c += 1;
+    } else if b[i] == 9 {
+      let w = 4 - c % 4;
+      if c - l.col + w > n {
+        let left = c - l.col + w - n;
+        let mut s = bytes_of(32, left);
+        s.extend(b.slice(i + 1, b.len()));
+        return L { s: s.to_str(), b: s, col: l.col + n, lazy: l.lazy };
+      }
+      c += w;
+    } else {
+      break;
+    }
+    i += 1;
+  }
+  L { s: l.s.slice(i, l.s.len()), b: b.slice(i, b.len()), col: c, lazy: l.lazy }
+}
+
+fn strip_all(l: L) -> L { strip_cols(l, 1000000) }
+
+// `l` from byte `k` on, with the column it starts at.
+fn advance(l: L, k: Int) -> L {
+  let b = l.b;
+  let mut c = l.col;
+  for i in 0..k {
+    let x = b[i];
+    if x == 9 { c += 4 - c % 4; } else if x < 128 || x >= 192 { c += 1; }
+  }
+  L { s: l.s.slice(k, l.s.len()), b: b.slice(k, b.len()), col: c, lazy: l.lazy }
+}
+
+// ---------------------------------------------------------------- block starts
+
+fn is_hr(l: L) -> Bool {
+  if ws_cols(l) >= 4 { return false; }
+  let b = l.b;
+  let mut ch = 0;
+  let mut n = 0;
+  for c in b {
+    if is_ws(c) { continue; }
+    if c != 42 && c != 45 && c != 95 { return false; }
+    if ch == 0 { ch = c; }
+    if c != ch { return false; }
+    n += 1;
+  }
+  n >= 3
+}
+
+struct Atx { level: Int, text: Str }
+
+fn atx(l: L) -> Option<Atx> {
+  if ws_cols(l) >= 4 { return None; }
+  let b = l.b;
+  let i0 = ws_len(l.b);
+  let mut k = 0;
+  while i0 + k < b.len() && b[i0 + k] == 35 { k += 1; }
+  if k < 1 || k > 6 { return None; }
+  if i0 + k < b.len() && !is_ws(b[i0 + k]) { return None; }
+  let t = trim_ws(l.s.slice(i0 + k, b.len()));
+  let tb = t.to_bytes();
+  let mut e = tb.len();
+  while e > 0 && tb[e - 1] == 35 { e -= 1; }
+  let text = if e == 0 { "" } else if is_ws(tb[e - 1]) { trim_ws(t.slice(0, e)) } else { t };
+  Some(Atx { level: k, text: text })
+}
+
+struct Fence { ch: Int, len: Int, indent: Int, info: Str }
+
+fn fence_open(l: L) -> Option<Fence> {
+  let ind = ws_cols(l);
+  if ind >= 4 { return None; }
+  let b = l.b;
+  let i0 = ws_len(l.b);
+  if i0 >= b.len() || (b[i0] != 96 && b[i0] != 126) { return None; }
+  let ch = b[i0];
+  let mut k = 0;
+  while i0 + k < b.len() && b[i0 + k] == ch { k += 1; }
+  if k < 3 { return None; }
+  let info = trim_ws(l.s.slice(i0 + k, b.len()));
+  if ch == 96 && info.contains("`") { return None; }
+  Some(Fence { ch: ch, len: k, indent: ind, info: info })
+}
+
+fn fence_close(l: L, f: Fence) -> Bool {
+  if ws_cols(l) >= 4 { return false; }
+  let b = l.b;
+  let i0 = ws_len(l.b);
+  let mut k = 0;
+  while i0 + k < b.len() && b[i0 + k] == f.ch { k += 1; }
+  if k < f.len { return false; }
+  for i in i0 + k..b.len() { if !is_ws(b[i]) { return false; } }
+  true
+}
+
+fn quote_start(l: L) -> Bool {
+  if ws_cols(l) >= 4 { return false; }
+  let i0 = ws_len(l.b);
+  i0 < l.s.len() && l.b[i0] == 62
+}
+
+// After `>` and one optional space (a tab gives up one column).
+fn strip_quote(l: L) -> L {
+  let rest = advance(l, ws_len(l.b) + 1);
+  let b = rest.b;
+  if b.len() > 0 && is_ws(b[0]) { return strip_cols(rest, 1); }
+  rest
+}
+
+// `w`: the item's content column relative to the line; `content`: the first line's content.
+struct Marker { ordered: Bool, ch: Int, start: Int, w: Int, empty: Bool, content: L }
+
+fn marker(l: L) -> Option<Marker> {
+  if ws_cols(l) >= 4 { return None; }
+  let b = l.b;
+  let i0 = ws_len(l.b);
+  if i0 >= b.len() { return None; }
+  let mut e = i0;
+  let mut ordered = false;
+  let mut start = 0;
+  let mut ch = b[i0];
+  if ch == 45 || ch == 43 || ch == 42 {
+    e = i0 + 1;
+  } else {
+    while e < b.len() && e - i0 < 10 && b[e] >= 48 && b[e] <= 57 { start = start * 10 + b[e] - 48; e += 1; }
+    if e == i0 || e - i0 > 9 || e >= b.len() || (b[e] != 46 && b[e] != 41) { return None; }
+    ordered = true;
+    ch = b[e];
+    e += 1;
+  }
+  if e < b.len() && !is_ws(b[e]) { return None; }
+  let after = advance(l, e);
+  let base = after.col - l.col;
+  if is_blank(after) {
+    return Some(Marker { ordered: ordered, ch: ch, start: start, w: base + 1, empty: true, content: L { s: "", b: "".to_bytes(), col: after.col + 1, lazy: false } });
+  }
+  let n = ws_cols(after);
+  if n >= 5 {
+    return Some(Marker { ordered: ordered, ch: ch, start: start, w: base + 1, empty: false, content: strip_cols(after, 1) });
+  }
+  Some(Marker { ordered: ordered, ch: ch, start: start, w: base + n, empty: false, content: strip_cols(after, n) })
+}
+
+// A list item that may interrupt a paragraph: not empty, and an ordered one starts at 1.
+fn interrupting_marker(l: L) -> Bool {
+  match marker(l) {
+    Some(m) => !m.empty && (!m.ordered || m.start == 1),
+    None => false,
+  }
+}
+
+fn setext(l: L) -> Int {
+  let c = lead(l);
+  if (c != 61 && c != 45) || ws_cols(l) >= 4 { return 0; }
+  let t = trim_ws(l.s);
+  let b = t.to_bytes();
+  for x in b { if x != c { return 0; } }
+  if c == 61 { 1 } else { 2 }
+}
+
+// The first byte after the leading whitespace, or -1.
+fn lead(l: L) -> Int {
+  let b = l.b;
+  for c in b { if !is_ws(c) { return c; } }
+  -1
+}
+
+// Whether a block may start with byte `c`: `#` `*` `-` `_` `+` `>` a backtick, `~` or a digit.
+fn may_start(c: Int) -> Bool {
+  c == 35 || c == 42 || c == 45 || c == 95 || c == 43 || c == 62 || c == 96 || c == 126 || (c >= 48 && c <= 57)
+}
+
+// A line that ends a paragraph in the same container.
+fn interrupts(l: L) -> Bool {
+  if !may_start(lead(l)) { return false; }
+  atx(l).is_some() || is_hr(l) || fence_open(l).is_some() || quote_start(l) || interrupting_marker(l)
+}
+
+// A line that starts a block outside a container's paragraph, so it cannot be lazy.
+fn starts_block(l: L) -> Bool {
+  if !may_start(lead(l)) { return false; }
+  atx(l).is_some() || is_hr(l) || fence_open(l).is_some() || quote_start(l) || marker(l).is_some()
+}
+
+// ---------------------------------------------------------------- blocks
+
+enum Block {
+  Para(Str),
+  Heading(Int, Str),
+  Rule,
+  Code(Str, Str),                                   // info word, text
+  Quote(List<Block>),
+  Items(Bool, Int, Bool, List<List<Block>>),        // ordered, start, tight, items
+}
+
+// `gap`: a blank line between two of the blocks; `open`: the last line is in a paragraph.
+struct Parsed { blocks: List<Block>, gap: Bool, open: Bool }
+
+const MAX_DEPTH: Int = 32;
+
+// Deciding whether a line may be lazy re-reads the container's lines when the last one
+// read might have closed its paragraph. After this many re-reads a container takes no more
+// lazy lines, and a re-read itself (`reread` false) takes none that would need another, so
+// the work stays linear in the document (at most about MAX_DEPTH * MAX_REREADS passes).
+const MAX_REREADS: Int = 4;
+
+// Whether a paragraph open before `x` is still open after it.
+fn continues(x: L) -> Bool { !is_blank(x) && !starts_block(x) && setext(x) == 0 }
+
+fn join(ls: List<Str>) -> Str {
+  let mut out = "".to_bytes();
+  for s in ls { out.extend(s.to_bytes()); out.push(10); }
+  out.to_str()
+}
+
+fn same_list(a: Marker, b: Marker) -> Bool { a.ordered == b.ordered && a.ch == b.ch }
+
+fn parse(lines: List<L>, depth: Int, reread: Bool) -> Parsed {
+  let n = lines.len();
+  let mut out: List<Block> = [];
+  let mut gap = false;
+  let mut blank = false;
+  let mut open = false;
+  let mut i = 0;
+  while i < n {
+    let l = lines[i];
+    if is_blank(l) { blank = true; open = false; i += 1; continue; }
+    if blank && out.len() > 0 { gap = true; }
+    blank = false;
+    open = false;
+    if ws_cols(l) >= 4 && !l.lazy {
+      let mut body: List<Str> = [];
+      let mut end = i;
+      let mut j = i;
+      while j < n {
+        let m = lines[j];
+        if is_blank(m) { body.push(strip_cols(m, 4).s); }
+        else if ws_cols(m) >= 4 { body.push(strip_cols(m, 4).s); end = j + 1; }
+        else { break; }
+        j += 1;
+      }
+      out.push(Block::Code("", join(body.slice(0, end - i))));
+      i = end;
+      continue;
+    }
+    // Most lines are text: only these first bytes can start another block.
+    if may_start(lead(l)) {
+    if let Some(f) = fence_open(l) {
+      let mut body: List<Str> = [];
+      let mut j = i + 1;
+      let mut closed = false;
+      while j < n && !closed {
+        if fence_close(lines[j], f) { closed = true; } else { body.push(strip_cols(lines[j], f.indent).s); }
+        j += 1;
+      }
+      let word = unescape(f.info).split(" ")[0].split("\t")[0];
+      out.push(Block::Code(word, join(body)));
+      i = j;
+      continue;
+    }
+    if let Some(h) = atx(l) { out.push(Block::Heading(h.level, h.text)); i += 1; continue; }
+    if is_hr(l) { out.push(Block::Rule); i += 1; continue; }
+    if depth < MAX_DEPTH && quote_start(l) {
+      let mut g: List<L> = [];
+      let mut j = i;
+      // `para`: the last line read is in a paragraph (so a lazy line may follow), when `known`.
+      let mut para = false;
+      let mut known = true;
+      let mut rereads = 0;
+      while j < n {
+        let m = lines[j];
+        if quote_start(m) {
+          let x = strip_quote(m);
+          g.push(x);
+          j += 1;
+          if !(known && para && continues(x)) { known = false; }
+          continue;
+        }
+        if is_blank(m) || is_blank(g[g.len() - 1]) || starts_block(m) { break; }
+        if !known {
+          if !reread || rereads == MAX_REREADS { break; }
+          rereads += 1;
+          para = parse(g, depth + 1, false).open;
+          known = true;
+        }
+        if !para { break; }
+        g.push(L { lazy: true, ..m });
+        j += 1;
+      }
+      let p = parse(g, depth + 1, reread);
+      out.push(Block::Quote(p.blocks));
+      open = p.open;
+      i = j;
+      continue;
+    }
+    if depth < MAX_DEPTH {
+      if let Some(first) = marker(l) {
+        let mut items: List<List<Block>> = [];
+        let mut loose = false;
+        let mut j = i;
+        let mut trailing = false;
+        loop {
+          let Some(mk) = marker(lines[j]) else { break; };
+          let mut g: List<L> = [mk.content];
+          j += 1;
+          if !(mk.empty && j < n && is_blank(lines[j])) {
+            let mut para = false;
+            let mut known = false;
+            let mut rereads = 0;
+            while j < n {
+              let m = lines[j];
+              if is_blank(m) { g.push(L { s: "", b: "".to_bytes(), col: 0, lazy: false }); j += 1; continue; }
+              if ws_cols(m) >= mk.w {
+                let x = strip_cols(m, mk.w);
+                g.push(x);
+                j += 1;
+                if !(known && para && continues(x)) { known = false; }
+                continue;
+              }
+              if is_blank(g[g.len() - 1]) || starts_block(m) { break; }
+              if !known {
+                if !reread || rereads == MAX_REREADS { break; }
+                rereads += 1;
+                para = parse(g, depth + 1, false).open;
+                known = true;
+              }
+              if !para { break; }
+              g.push(L { lazy: true, ..m });
+              j += 1;
+            }
+          }
+          let mut k = g.len();
+          while k > 1 && is_blank(g[k - 1]) { k -= 1; }
+          trailing = k < g.len();
+          let p = parse(g.slice(0, k), depth + 1, reread);
+          items.push(p.blocks);
+          if p.gap { loose = true; }
+          // Blank lines an empty item left unread: the list may still go on after them.
+          let mut after = j;
+          while after < n && is_blank(lines[after]) { after += 1; }
+          if after > j { trailing = true; }
+          open = p.open && !trailing;
+          if after >= n || is_hr(lines[after]) { break; }
+          let Some(next) = marker(lines[after]) else { break; };
+          if !same_list(next, first) { break; }
+          j = after;
+          if trailing { loose = true; }
+        }
+        out.push(Block::Items(first.ordered, first.start, !loose, items));
+        blank = trailing;
+        i = j;
+        continue;
+      }
+    }
+    }
+    // A paragraph, or a setext heading when an underline ends it.
+    let mut ps: List<Str> = [strip_all(l).s];
+    let mut j = i + 1;
+    let mut level = 0;
+    while j < n {
+      let m = lines[j];
+      if is_blank(m) { break; }
+      if !m.lazy {
+        let s = setext(m);
+        if s > 0 { level = s; j += 1; break; }
+      }
+      if interrupts(m) { break; }
+      ps.push(strip_all(m).s);
+      j += 1;
+    }
+    let text = trim_ws(ps.join("\n"));
+    if level > 0 { out.push(Block::Heading(level, text)); } else { out.push(Block::Para(text)); open = true; }
+    i = j;
+  }
+  Parsed { blocks: out, gap: gap, open: open }
+}
+
+// ---------------------------------------------------------------- inlines
+
+// kind 0: text, already HTML; 1: a `*` or `_` run; 2: a `[` that may open a link.
+// A run renders as `pre` (closing tags), `count` characters `ch`, then `post` (opening tags).
+struct Node { kind: Int, text: Str, ch: Int, count: Int, orig: Int, can_open: Bool, can_close: Bool, active: Bool, pre: Str, post: Str }
+
+fn text_node(t: Str) -> Node {
+  Node { kind: 0, text: t, ch: 0, count: 0, orig: 0, can_open: false, can_close: false, active: false, pre: "", post: "" }
+}
+
+// The class of the character ending before byte `i`, or starting at `i` when `after`:
+// 0 whitespace (and the line's ends), 1 punctuation, 2 anything else.
+fn class_at(b: Bytes, i: Int, after: Bool) -> Int {
+  let mut s = i;
+  if after {
+    if i >= b.len() { return 0; }
+  } else {
+    if i <= 0 { return 0; }
+    s = i - 1;
+    while s > 0 && b[s] >= 128 && b[s] < 192 { s -= 1; }
+  }
+  let c = b[s];
+  if c < 128 {
+    if c == 32 || c == 9 || c == 10 || c == 13 || c == 12 || c == 11 { return 0; }
+    return if is_punct(c) { 1 } else { 2 };
+  }
+  class_of(code_point(b, s))
+}
+
+// The code point of the UTF-8 sequence starting at `s` (valid: the input is a `Str`).
+fn code_point(b: Bytes, s: Int) -> Int {
+  let c = b[s];
+  let n = if c >= 240 { 4 } else if c >= 224 { 3 } else { 2 };
+  let mut cp = c.bit_and(if n == 2 { 31 } else if n == 3 { 15 } else { 7 });
+  for k in 1..n { cp = cp * 64 + b[s + k].bit_and(63); }
+  cp
+}
+
+// Non-ASCII whitespace and punctuation, approximately the spec's Unicode classes: NBSP and
+// the space separators as whitespace; Latin-1 and General Punctuation, currency signs and
+// the CJK symbols block as punctuation; anything else is a letter.
+fn class_of(cp: Int) -> Int {
+  if cp == 160 || cp == 5760 || (cp >= 8192 && cp <= 8202) || cp == 8239 || cp == 8287 || cp == 12288 { return 0; }
+  if (cp >= 161 && cp <= 191 && cp != 170 && cp != 178 && cp != 179 && cp != 181 && cp != 185 && cp != 186 && cp != 188 && cp != 189 && cp != 190) || cp == 215 || cp == 247 { return 1; }
+  if (cp >= 8208 && cp <= 8231) || (cp >= 8240 && cp <= 8286) || (cp >= 8352 && cp <= 8399) || (cp >= 12289 && cp <= 12351) { return 1; }
+  2
+}
+
+// The spec's "process emphasis" over the runs from node `bottom` on.
+fn emphasis(nodes: List<Node>, bottom: Int) -> List<Node> {
+  let mut ns = nodes;
+  let mut any = false;
+  for k in bottom..ns.len() { if ns[k].kind == 1 { any = true; break; } }
+  if !any { return ns; }
+  let mut floor: List<Int> = [];
+  for _ in 0..12 { floor.push(bottom - 1); }
+  let mut cur = bottom;
+  while cur < ns.len() {
+    let c = ns[cur];
+    if c.kind != 1 || !c.active || !c.can_close { cur += 1; continue; }
+    let key = (if c.ch == 95 { 6 } else { 0 }) + (if c.can_open { 3 } else { 0 }) + c.orig % 3;
+    let mut o = cur - 1;
+    let mut found = -1;
+    while o > floor[key] && o >= bottom {
+      let x = ns[o];
+      if x.kind == 1 && x.active && x.ch == c.ch && x.can_open {
+        let odd = (x.can_close || c.can_open) && (x.orig + c.orig) % 3 == 0 && !(x.orig % 3 == 0 && c.orig % 3 == 0);
+        if !odd { found = o; break; }
+      }
+      o -= 1;
+    }
+    if found < 0 {
+      floor[key] = cur - 1;
+      if !c.can_open { ns[cur] = Node { active: false, ..c }; }
+      cur += 1;
+      continue;
+    }
+    let x = ns[found];
+    let k = if x.count >= 2 && c.count >= 2 { 2 } else { 1 };
+    let open_tag = if k == 2 { "<strong>" } else { "<em>" };
+    let close_tag = if k == 2 { "</strong>" } else { "</em>" };
+    ns[found] = Node { count: x.count - k, post: open_tag + x.post, active: x.count > k, ..x };
+    ns[cur] = Node { count: c.count - k, pre: c.pre + close_tag, active: c.count > k, ..c };
+    for m in found + 1..cur {
+      if ns[m].kind == 1 { ns[m] = Node { active: false, ..ns[m] }; }
+    }
+    if c.count <= k { cur += 1; }
+  }
+  ns
+}
+
+struct Tail { dest: Str, title: Option<Str>, end: Int }
+
+// Whitespace with at most one line end, from `i`.
+fn skip_space(b: Bytes, i: Int) -> Int {
+  let mut j = i;
+  let mut nl = false;
+  while j < b.len() && (is_ws(b[j]) || (b[j] == 10 && !nl)) {
+    if b[j] == 10 { nl = true; }
+    j += 1;
+  }
+  j
+}
+
+// `(dest "title")` right after a link's `]` at `p`.
+fn link_tail(b: Bytes, p: Int) -> Option<Tail> {
+  if p >= b.len() || b[p] != 40 { return None; }
+  let mut q = skip_space(b, p + 1);
+  if q >= b.len() { return None; }
+  let mut dest = "".to_bytes();
+  if b[q] == 60 {
+    q += 1;
+    loop {
+      if q >= b.len() || b[q] == 10 || b[q] == 60 { return None; }
+      if b[q] == 62 { q += 1; break; }
+      if b[q] == 92 && q + 1 < b.len() && is_punct(b[q + 1]) { dest.push(92); q += 1; }
+      dest.push(b[q]);
+      q += 1;
+    }
+  } else {
+    let mut depth = 0;
+    while q < b.len() {
+      let c = b[q];
+      if c <= 32 || c == 127 { break; }
+      if c == 92 && q + 1 < b.len() && is_punct(b[q + 1]) { dest.push(92); dest.push(b[q + 1]); q += 2; continue; }
+      if c == 40 { depth += 1; if depth > 32 { return None; } }
+      if c == 41 { if depth == 0 { break; } depth -= 1; }
+      dest.push(c);
+      q += 1;
+    }
+    if depth != 0 { return None; }
+  }
+  let w = skip_space(b, q);
+  if w >= b.len() { return None; }
+  let mut title: Option<Str> = None;
+  let mut e = w;
+  if w > q && (b[w] == 34 || b[w] == 39 || b[w] == 40) {
+    let close = if b[w] == 40 { 41 } else { b[w] };
+    let mut t = "".to_bytes();
+    let mut r = w + 1;
+    loop {
+      if r >= b.len() { return None; }
+      let c = b[r];
+      if c == close { r += 1; break; }
+      if b[w] == 40 && c == 40 { return None; }
+      if c == 92 && r + 1 < b.len() && is_punct(b[r + 1]) { t.push(92); r += 1; }
+      t.push(b[r]);
+      r += 1;
+    }
+    title = Some(unescape(t.to_str()));
+    e = skip_space(b, r);
+  }
+  if e >= b.len() || b[e] != 41 { return None; }
+  Some(Tail { dest: unescape(dest.to_str()), title: title, end: e + 1 })
+}
+
+// Whether a destination may be linked: no scheme, or http, https, mailto.
+fn safe_dest(d: Str) -> Bool {
+  let b = d.to_bytes();
+  let mut i = 0;
+  while i < b.len() {
+    let c = b[i];
+    if c == 58 { break; }
+    let ok = if i == 0 { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) } else { is_alnum(c) || c == 43 || c == 46 || c == 45 };
+    if !ok { return true; }
+    i += 1;
+  }
+  if i == b.len() || i == 0 { return true; }
+  let scheme = d.slice(0, i).to_lowercase();
+  scheme == "http" || scheme == "https" || scheme == "mailto"
+}
+
+// Percent-encodes what the reference renderer does, then escapes for an attribute.
+fn href(d: Str) -> Str {
+  let b = d.to_bytes();
+  let mut out = "".to_bytes();
+  let keep = ";/?:@&=+$,-_.!~*'()#".to_bytes();
+  let digits = "0123456789ABCDEF".to_bytes();
+  let mut i = 0;
+  while i < b.len() {
+    let c = b[i];
+    let mut kept = is_alnum(c);
+    if !kept { for k in keep { if k == c { kept = true; break; } } }
+    if c == 37 && i + 2 < b.len() && is_hex(b[i + 1]) && is_hex(b[i + 2]) { kept = true; }
+    if kept { out = esc_push(out, c); } else { out.push(37); out.push(digits[c / 16]); out.push(digits[c % 16]); }
+    i += 1;
+  }
+  out.to_str()
+}
+
+struct Auto { html: Str, end: Int }
+
+// An autolink `<scheme:..>` or `<a@b.c>` at `i`.
+fn autolink(s: Str, b: Bytes, i: Int) -> Option<Auto> {
+  let mut j = i + 1;
+  while j < b.len() && (is_alnum(b[j]) || b[j] == 43 || b[j] == 46 || b[j] == 45) { j += 1; }
+  let slen = j - i - 1;
+  let first_alpha = slen > 0 && ((b[i + 1] >= 65 && b[i + 1] <= 90) || (b[i + 1] >= 97 && b[i + 1] <= 122));
+  if first_alpha && slen >= 2 && slen <= 32 && j < b.len() && b[j] == 58 {
+    let mut e = j + 1;
+    while e < b.len() && b[e] > 32 && b[e] != 60 && b[e] != 62 && b[e] != 127 { e += 1; }
+    if e < b.len() && b[e] == 62 {
+      let uri = s.slice(i + 1, e);
+      if !safe_dest(uri) { return Some(Auto { html: escape(s.slice(i, e + 1)), end: e + 1 }); }
+      return Some(Auto { html: "<a href=\"" + href(uri) + "\">" + escape(uri) + "</a>", end: e + 1 });
+    }
+  }
+  // An email address.
+  let local = ".!#$%&'*+/=?^_`{|}~-".to_bytes();
+  let mut k = i + 1;
+  while k < b.len() && (is_alnum(b[k]) || local_has(local, b[k])) { k += 1; }
+  if k == i + 1 || k >= b.len() || b[k] != 64 { return None; }
+  let mut e = k + 1;
+  let mut label = 0;
+  loop {
+    let st = e;
+    while e < b.len() && (is_alnum(b[e]) || b[e] == 45) { e += 1; }
+    let n = e - st;
+    if n == 0 || n > 63 || b[st] == 45 || b[e - 1] == 45 { return None; }
+    label += 1;
+    if e < b.len() && b[e] == 46 { e += 1; continue; }
+    break;
+  }
+  if label < 1 || e >= b.len() || b[e] != 62 { return None; }
+  let addr = s.slice(i + 1, e);
+  Some(Auto { html: "<a href=\"mailto:" + href(addr) + "\">" + escape(addr) + "</a>", end: e + 1 })
+}
+
+fn local_has(set: Bytes, c: Int) -> Bool {
+  for x in set { if x == c { return true; } }
+  false
+}
+
+// `buf` without its trailing spaces; how many there were.
+struct Cut { buf: Bytes, n: Int }
+
+fn cut_spaces(buf: Bytes) -> Cut {
+  let mut k = buf.len();
+  while k > 0 && buf[k - 1] == 32 { k -= 1; }
+  Cut { buf: buf.slice(0, k), n: buf.len() - k }
+}
+
+fn flush(nodes: List<Node>, buf: Bytes) -> List<Node> {
+  let mut ns = nodes;
+  if buf.len() > 0 { ns.push(text_node(buf.to_str())); }
+  ns
+}
+
+fn inline(s: Str) -> Str {
+  let b = s.to_bytes();
+  let n = b.len();
+  let mut nodes: List<Node> = [];
+  let mut buf = "".to_bytes();
+  let mut brackets: List<Int> = [];
+  let mut i = 0;
+  while i < n {
+    // A run of bytes that are never markup nor escaped, copied at once.
+    let start = i;
+    while i < n && (b[i] >= 97 || b[i] == 32 || (b[i] >= 63 && b[i] <= 90) || (b[i] >= 43 && b[i] <= 59) || b[i] == 33 || b[i] == 35 || b[i] == 36 || b[i] == 37 || b[i] == 40 || b[i] == 41 || b[i] == 61 || b[i] == 94) {
+      i += 1;
+    }
+    if i > start { buf.extend(b.slice(start, i)); }
+    if i >= n { break; }
+    let c = b[i];
+    if c == 92 {
+      if i + 1 < n && is_punct(b[i + 1]) { buf = esc_push(buf, b[i + 1]); i += 2; continue; }
+      if i + 1 < n && b[i + 1] == 10 {
+        buf.extend("<br />\n".to_bytes());
+        i += 2;
+        while i < n && is_ws(b[i]) { i += 1; }
+        continue;
+      }
+      buf.push(92);
+      i += 1;
+      continue;
+    }
+    if c == 96 {
+      let mut r = 0;
+      while i + r < n && b[i + r] == 96 { r += 1; }
+      // A closing run of exactly r backticks.
+      let mut j = i + r;
+      let mut close = -1;
+      while j < n {
+        if b[j] == 96 {
+          let mut k = 0;
+          while j + k < n && b[j + k] == 96 { k += 1; }
+          if k == r { close = j; break; }
+          j += k;
+        } else {
+          j += 1;
+        }
+      }
+      if close < 0 { buf.extend(bytes_of(96, r)); i += r; continue; }
+      let mut code = s.slice(i + r, close).replace("\n", " ");
+      let cb = code.to_bytes();
+      if cb.len() >= 2 && cb[0] == 32 && cb[cb.len() - 1] == 32 && code.trim() != "" {
+        code = code.slice(1, code.len() - 1);
+      }
+      buf.extend(("<code>" + escape(code) + "</code>").to_bytes());
+      i = close + r;
+      continue;
+    }
+    if c == 42 || c == 95 {
+      nodes = flush(nodes, buf);
+      buf = "".to_bytes();
+      let mut r = 0;
+      while i + r < n && b[i + r] == c { r += 1; }
+      let before = class_at(b, i, false);
+      let after = class_at(b, i + r, true);
+      let left = after != 0 && (after != 1 || before != 2);
+      let right = before != 0 && (before != 1 || after != 2);
+      let can_open = if c == 42 { left } else { left && (!right || before == 1) };
+      let can_close = if c == 42 { right } else { right && (!left || after == 1) };
+      nodes.push(Node { kind: 1, text: "", ch: c, count: r, orig: r, can_open: can_open, can_close: can_close, active: true, pre: "", post: "" });
+      i += r;
+      continue;
+    }
+    if c == 91 {
+      nodes = flush(nodes, buf);
+      buf = "".to_bytes();
+      brackets.push(nodes.len());
+      nodes.push(Node { kind: 2, text: "[", ch: 0, count: 0, orig: 0, can_open: false, can_close: false, active: true, pre: "", post: "" });
+      i += 1;
+      continue;
+    }
+    if c == 93 && brackets.len() > 0 {
+      let bi = brackets[brackets.len() - 1];
+      let _ = brackets.pop();
+      if nodes[bi].active {
+        if let Some(t) = link_tail(b, i + 1) {
+          nodes = flush(nodes, buf);
+          buf = "".to_bytes();
+          nodes = emphasis(nodes, bi + 1);
+          if safe_dest(t.dest) {
+            let title = match t.title { Some(x) => " title=\"" + escape(x) + "\"", None => "" };
+            nodes[bi] = text_node("<a href=\"" + href(t.dest) + "\"" + title + ">");
+            nodes.push(text_node("</a>"));
+          } else {
+            nodes[bi] = text_node("");
+          }
+          // No link inside a link: the brackets still open before this one cannot link.
+          // Dropping them renders the same: a later `]` with no opener is text too.
+          for k in brackets { nodes[k] = Node { active: false, ..nodes[k] }; }
+          brackets = [];
+          i = t.end;
+          continue;
+        }
+      }
+      buf.push(93);
+      i += 1;
+      continue;
+    }
+    if c == 60 {
+      if let Some(a) = autolink(s, b, i) { buf.extend(a.html.to_bytes()); i = a.end; continue; }
+      buf.extend(LT.to_bytes());
+      i += 1;
+      continue;
+    }
+    if c == 10 {
+      let mut spaces = 0;
+      if buf.len() > 0 && buf[buf.len() - 1] == 32 {
+        let cut = cut_spaces(buf);
+        buf = cut.buf;
+        spaces = cut.n;
+      }
+      if spaces >= 2 { buf.extend("<br />\n".to_bytes()); } else { buf.push(10); }
+      i += 1;
+      while i < n && is_ws(b[i]) { i += 1; }
+      continue;
+    }
+    buf = esc_push(buf, c);
+    i += 1;
+  }
+  nodes = flush(nodes, buf);
+  nodes = emphasis(nodes, 0);
+  let mut out = "".to_bytes();
+  for x in nodes {
+    if x.kind == 1 {
+      out.extend(x.pre.to_bytes());
+      out.extend(bytes_of(x.ch, x.count));
+      out.extend(x.post.to_bytes());
+    } else {
+      out.extend(x.text.to_bytes());
+    }
+  }
+  out.to_str()
+}
+
+// ---------------------------------------------------------------- rendering
+
+fn cr(out: Bytes) -> Bytes {
+  let mut o = out;
+  if o.len() > 0 && o[o.len() - 1] != 10 { o.push(10); }
+  o
+}
+
+fn render(out: Bytes, b: Block, tight: Bool) -> Bytes {
+  let mut o = out;
+  match b {
+    Block::Para(t) => {
+      if tight { o.extend(inline(t).to_bytes()); return o; }
+      o = cr(o);
+      o.extend(("<p>" + inline(t) + "</p>").to_bytes());
+      o = cr(o);
+    }
+    Block::Heading(n, t) => {
+      o = cr(o);
+      o.extend(("<h" + n.to_str() + ">" + inline(t) + "</h" + n.to_str() + ">").to_bytes());
+      o = cr(o);
+    }
+    Block::Rule => { o = cr(o); o.extend("<hr />".to_bytes()); o = cr(o); }
+    Block::Code(info, text) => {
+      o = cr(o);
+      let class = if info == "" { "" } else { " class=\"language-" + escape(info) + "\"" };
+      o.extend(("<pre><code" + class + ">" + escape(text) + "</code></pre>").to_bytes());
+      o = cr(o);
+    }
+    Block::Quote(bs) => {
+      o = cr(o);
+      o.extend("<blockquote>".to_bytes());
+      o = cr(o);
+      for x in bs { o = render(o, x, false); }
+      o = cr(o);
+      o.extend("</blockquote>".to_bytes());
+      o = cr(o);
+    }
+    Block::Items(ordered, start, tight2, items) => {
+      o = cr(o);
+      let tag = if ordered { "ol" } else { "ul" };
+      if ordered && start != 1 { o.extend(("<ol start=\"" + start.to_str() + "\">").to_bytes()); }
+      else { o.extend(("<" + tag + ">").to_bytes()); }
+      o = cr(o);
+      for item in items {
+        o.extend("<li>".to_bytes());
+        for x in item { o = render(o, x, tight2); }
+        o.extend("</li>".to_bytes());
+        o = cr(o);
+      }
+      o = cr(o);
+      o.extend(("</" + tag + ">").to_bytes());
+      o = cr(o);
+    }
+  }
+  o
+}
+
+// Markdown to HTML. Any text is accepted; what is not Markdown is shown as escaped text.
+pub fn to_html(src: Str) -> Str {
+  let p = parse(split_lines(src), 0, true);
+  let mut out = "".to_bytes();
+  for b in p.blocks { out = render(out, b, false); }
+  out.to_str()
+}

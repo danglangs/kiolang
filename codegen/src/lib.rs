@@ -26,6 +26,17 @@ use wasmparser::{Parser, Payload};
 const RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/runtime.wasm"));
 const PAGE: u32 = 1 << 16;
 
+/// The runtime a program is appended to: runtime.wasm, or with the `test-hooks` feature the
+/// file `KIO_TEST_RUNTIME` names (host/tests/startup_layout.rs: runtimes with more static data,
+/// P13).
+fn runtime_wasm() -> std::borrow::Cow<'static, [u8]> {
+    #[cfg(feature = "test-hooks")]
+    if let Some(p) = std::env::var_os("KIO_TEST_RUNTIME") {
+        return std::fs::read(p).expect("reading KIO_TEST_RUNTIME").into();
+    }
+    RUNTIME.into()
+}
+
 /// A compiled program: the component, and what each `trap` site reports.
 pub struct Wasm {
     pub component: Vec<u8>,
@@ -101,7 +112,8 @@ fn compile_with(m: &Module, prof: Option<Vec<String>>) -> Result<Wasm> {
 /// `compile_with`, its inline counts checked (`Some(true)`), inline (`Some(false)`) or as the
 /// runtime asks (`None`: checked on a test-heap runtime, C8c2c).
 fn compile_counting(m: &Module, mut prof: Option<Vec<String>>, checked: Option<bool>) -> Result<Wasm> {
-    let mut rt = Runtime::scan(RUNTIME)?;
+    let wasm = runtime_wasm();
+    let mut rt = Runtime::scan(&wasm)?;
     rt.checked = checked.unwrap_or(rt.checked);
     let sh = Shapes::new(m);
     let data_addr = rt.pages * PAGE;
@@ -154,7 +166,7 @@ fn compile_counting(m: &Module, mut prof: Option<Vec<String>>, checked: Option<b
     };
     let memory = (rt.pages + app.extra_pages()) as usize * PAGE as usize;
     let mut module = wasm_encoder::Module::new();
-    app.parse_core_module(&mut module, Parser::new(0), RUNTIME)
+    app.parse_core_module(&mut module, Parser::new(0), &wasm)
         .map_err(|e| anyhow!("re-encoding the runtime: {e}"))?;
     let core = module.finish();
     let component = wit_component::ComponentEncoder::default()

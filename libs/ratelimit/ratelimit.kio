@@ -1,0 +1,160 @@
+// ratelimit: token bucket and fixed window limits, state per key in a passed `Kv`,
+// time from a passed `Clock`. `step` is the pure core; `allow` reads and swaps.
+
+pub enum Kind { TokenBucket, FixedWindow }
+
+// Token bucket: holds `burst` tokens, `rate` come back every `per_ms`, continuously.
+// Fixed window: `burst` (= `rate`) calls per window of `per_ms` ms of Unix time.
+// State for `key` lives at the Kv key `prefix + key`.
+pub struct Limit { kind: Kind, burst: Int, rate: Int, per_ms: Int, prefix: Str }
+
+// `retry_after_ms`: 0 when `ok`, else the exact wait until the call would be allowed.
+// `remaining`: calls still allowed now, after this one (0 when refused).
+pub struct Decision { ok: Bool, retry_after_ms: Int, remaining: Int }
+
+// `state`: what to store, `None` when nothing changes.
+pub struct Step { d: Decision, state: Option<Bytes> }
+
+pub enum RlErr { Kv(KvErr), Invalid(Str), Busy }
+
+pub const PREFIX: Str = "ratelimit:";
+const MAX_COUNT: Int = 1000000;
+const MAX_PER_MS: Int = 31536000000;
+const TRIES: Int = 8;
+
+pub fn token_bucket(burst: Int, rate: Int, per_ms: Int) -> Limit {
+  Limit { kind: Kind::TokenBucket, burst: burst, rate: rate, per_ms: per_ms, prefix: PREFIX }
+}
+
+pub fn fixed_window(limit: Int, window_ms: Int) -> Limit {
+  Limit { kind: Kind::FixedWindow, burst: limit, rate: limit, per_ms: window_ms, prefix: PREFIX }
+}
+
+pub fn with_prefix(l: Limit, prefix: Str) -> Limit { Limit { prefix: prefix, ..l } }
+
+pub fn check(l: Limit) -> Option<Str> {
+  if l.burst < 1 || l.burst > MAX_COUNT { return Some("burst must be 1 to 1000000, not " + l.burst.to_str()); }
+  if l.rate < 1 || l.rate > MAX_COUNT { return Some("rate must be 1 to 1000000, not " + l.rate.to_str()); }
+  if l.per_ms < 1 || l.per_ms > MAX_PER_MS { return Some("per_ms must be 1 to 31536000000 (365 days), not " + l.per_ms.to_str()); }
+  if l.prefix == "" { return Some("the prefix must not be empty: it keeps limits apart in the Kv"); }
+  None
+}
+
+pub fn err_to_str(e: RlErr) -> Str {
+  match e {
+    RlErr::Kv(k) => "rate limit store: " + k.to_str(),
+    RlErr::Invalid(m) => "rate limit: " + m,
+    RlErr::Busy => "rate limit: the key changed under " + TRIES.to_str() + " tries in a row; try again",
+  }
+}
+
+// Whole seconds to wait, rounded up: a `retry-after` header's value.
+pub fn retry_after_secs(d: Decision) -> Int { (d.retry_after_ms + 999) / 1000 }
+
+fn int_of(b: Option<Bytes>) -> Option<Int> {
+  let Some(v) = b else { return None; };
+  let Some(s) = v.try_to_str() else { return None; };
+  s.parse_int()
+}
+
+struct Window { index: Int, count: Int }
+
+fn window_of(b: Option<Bytes>) -> Option<Window> {
+  let Some(v) = b else { return None; };
+  let Some(s) = v.try_to_str() else { return None; };
+  let parts = s.split(":");
+  if parts.len() != 2 { return None; }
+  let Some(w) = parts[0].parse_int() else { return None; };
+  let Some(c) = parts[1].parse_int() else { return None; };
+  if c < 0 { return None; }
+  Some(Window { index: w, count: c })
+}
+
+fn floor_div(a: Int, b: Int) -> Int {
+  let q = a / b;
+  if a % b != 0 && a < 0 { q - 1 } else { q }
+}
+
+fn refused(wait: Int) -> Step { Step { d: Decision { ok: false, retry_after_ms: wait, remaining: 0 }, state: None } }
+
+pub fn step(l: Limit, state: Option<Bytes>, now_ms: Int) -> Result<Step, RlErr> {
+  if let Some(why) = check(l) { return Err(RlErr::Invalid(why)); }
+  if now_ms < 0 { return Err(RlErr::Invalid("the clock is before 1970: " + now_ms.to_str())); }
+  match l.kind {
+    Kind::TokenBucket => {
+      // Units of ms*rate: one call costs per_ms, the bucket holds burst*per_ms.
+      let cap = l.burst * l.per_ms;
+      let now = now_ms.checked_mul(l.rate).unwrap_or(-1);
+      if now < 0 || now.checked_add(cap + l.per_ms).is_none() {
+        return Err(RlErr::Invalid("the clock times the rate overflows: " + now_ms.to_str()));
+      }
+      // A stored value too large to add to is unreadable state, as is text that is no Int.
+      let tat = int_of(state).unwrap_or(now).max(now);
+      let t = tat.checked_add(l.per_ms).unwrap_or(now + l.per_ms);
+      if t - now <= cap {
+        let d = Decision { ok: true, retry_after_ms: 0, remaining: (cap - (t - now)) / l.per_ms };
+        return Ok(Step { d: d, state: Some(t.to_str().to_bytes()) });
+      }
+      Ok(refused((t - now - cap + l.rate - 1) / l.rate))
+    }
+    Kind::FixedWindow => {
+      let w = floor_div(now_ms, l.per_ms);
+      let mut count = 0;
+      if let Some(old) = window_of(state) { if old.index == w { count = old.count; } }
+      if count < l.burst {
+        let d = Decision { ok: true, retry_after_ms: 0, remaining: l.burst - count - 1 };
+        return Ok(Step { d: d, state: Some((w.to_str() + ":" + (count + 1).to_str()).to_bytes()) });
+      }
+      let Some(end) = (w * l.per_ms).checked_add(l.per_ms) else {
+        return Err(RlErr::Invalid("the clock is past the last window: " + now_ms.to_str()));
+      };
+      Ok(refused(end - now_ms))
+    }
+  }
+}
+
+pub fn allow(kv: Kv, clock: Clock, l: Limit, key: Str) -> Result<Decision, RlErr> {
+  let now = clock.now_ms();
+  let k = l.prefix + key;
+  for _ in 0..TRIES {
+    let old = kv.get(k).map_err(|e| RlErr::Kv(e))?;
+    let s = step(l, old, now)?;
+    let Some(new) = s.state else { return Ok(s.d); };
+    if kv.swap(k, old, Some(new)).map_err(|e| RlErr::Kv(e))? { return Ok(s.d); }
+  }
+  Err(RlErr::Busy)
+}
+
+// Whether a stored state is the same as none at `now_ms`: a full bucket, an old window.
+fn idle(l: Limit, state: Bytes, now_ms: Int) -> Bool {
+  match l.kind {
+    Kind::TokenBucket => match int_of(Some(state)) {
+      Some(tat) => tat <= now_ms * l.rate,
+      None => true,
+    },
+    Kind::FixedWindow => match window_of(Some(state)) {
+      Some(w) => w.index != floor_div(now_ms, l.per_ms),
+      None => true,
+    },
+  }
+}
+
+// Deletes the idle entries under `l.prefix`; returns how many. An entry changed meanwhile
+// is kept (its `swap` fails).
+pub fn sweep(kv: Kv, clock: Clock, l: Limit) -> Result<Int, RlErr> {
+  if let Some(why) = check(l) { return Err(RlErr::Invalid(why)); }
+  let now = clock.now_ms();
+  if now < 0 || now.checked_mul(l.rate).is_none() { return Err(RlErr::Invalid("the clock is out of range: " + now.to_str())); }
+  let mut after: Option<Str> = None;
+  let mut gone = 0;
+  loop {
+    let page = kv.scan(l.prefix, after, 1000).map_err(|e| RlErr::Kv(e))?;
+    for e in page {
+      if idle(l, e.value, now) {
+        if kv.swap(e.key, Some(e.value), None).map_err(|e| RlErr::Kv(e))? { gone += 1; }
+      }
+      after = Some(e.key);
+    }
+    if page.len() < 1000 { return Ok(gone); }
+  }
+}

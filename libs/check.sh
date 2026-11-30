@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks every library in libs/ (see libs/README.md): its tests, each example's check and
-# tests, and its own authority report against the committed authority.txt.
+# tests, its own authority report against the committed authority.txt, and its written mutants.
 # Usage: KIO=path/to/kio libs/check.sh [name..]
 set -u
 KIO=${KIO:-kio}
@@ -16,6 +16,69 @@ stale() {
   [ -n "$c" ] && git cat-file -e "$c^{commit}" 2>/dev/null &&
     ! git diff --quiet "$c" HEAD -- ../lang ../host ../runtime ../codegen ../caps.wit 2>/dev/null
 }
+# The written mutants of library $1 (libs/$1/mutants, kio review's --mutations format): each is
+# applied to a copy of the library, which must still check, and must fail tests.kio ($2: its
+# grants flag). The `-` text must occur once in the named function (`$1::f`); a function runs from
+# its `fn` line to the next line starting with `}` (one line when that line ends with `}`).
+mutants() {
+  n=$1
+  [ -d "$tmp/libs" ] || cp -R . "$tmp/libs"
+  rm -rf "$tmp/m" && mkdir "$tmp/m"
+  # One file per entry and part: N.line, N.func, N.desc, N.from, N.to.
+  if ! awk -v d="$tmp/m" -v at="libs/$n/mutants" '
+    function put(what, text) { printf "%s", text > (d "/" k "." what); close(d "/" k "." what) }
+    function bad(w) { print at ":" NR ": expected " w " (header `lib::f: what it breaks`, `- text`, `+ text`; `---` between)" > "/dev/stderr"; err = 1; exit 1 }
+    { sub(/[ \t\r]+$/, "") }
+    $0 == "" || /^#/ || (part == 0 && $0 == "---") { next }
+    part == 0 {
+      i = index($0, ": ")
+      if (i < 2 || substr($0, 1, i - 1) ~ /[ \t]/ || substr($0, i + 2) ~ /^[ \t]*$/) bad("`function: what it breaks`")
+      k++; put("line", NR); put("func", substr($0, 1, i - 1)); put("desc", substr($0, i + 2)); part = 1; next
+    }
+    part == 1 { if (substr($0, 1, 2) != "- " || length($0) < 3) bad("a `- ` line with the text"); put("from", substr($0, 3)); part = 2; next }
+    part == 2 {
+      if ($0 == "+") t = ""; else if (substr($0, 1, 2) == "+ ") t = substr($0, 3); else bad("a `+ ` line")
+      put("to", t); part = 0; next
+    }
+    END { if (!err && part != 0) { NR++; bad(part == 1 ? "a `- ` line" : "a `+ ` line") } }
+  ' "$n/mutants"; then no "$n: mutants: does not parse"; return; fi
+  total=0 killed=0
+  while [ -f "$tmp/m/$((total + 1)).line" ]; do
+    total=$((total + 1))
+    e="$tmp/m/$total"
+    where="libs/$n/mutants:$(cat "$e.line")"
+    func=$(cat "$e.func")
+    case "$func" in "$n::"*[!A-Za-z0-9_]* | "$n::") no "$where: $func is not a function name"; continue ;; "$n::"*) ;;
+      *) no "$where: $func is not a function of $n (write it \`$n::name\`)"; continue ;; esac
+    # Apply the edit; print the line of the library it falls on, or why it does not apply.
+    line=$(LIB=$n FN=${func#"$n::"} FROM=$(cat "$e.from") TO=$(cat "$e.to") OUT="$tmp/mutated.kio" awk '
+      BEGIN { lib = ENVIRON["LIB"]; fn = ENVIRON["FN"]; from = ENVIRON["FROM"]; to = ENVIRON["TO"]; out = ENVIRON["OUT"] }
+      { l[NR] = $0 }
+      !in_fn && !done_fn && $0 ~ ("^(pub )?fn " fn "[(<]") { in_fn = 1; start = NR; if ($0 ~ /}$/) { in_fn = 0; done_fn = 1; stop = NR } ; next }
+      in_fn && /^}/ { in_fn = 0; done_fn = 1; stop = NR }
+      END {
+        if (!start) { print lib ".kio has no function " fn; exit 1 }
+        if (!stop) stop = NR
+        for (i = start; i <= stop; i++) { s = l[i]; while ((j = index(s, from)) > 0) { c++; hit = i; s = substr(s, j + length(from)) } }
+        if (c != 1) { print "the `-` text occurs " c " times in " lib "::" fn " (lengthen it until it occurs once)"; exit 1 }
+        j = index(l[hit], from); l[hit] = substr(l[hit], 1, j - 1) to substr(l[hit], j + length(from))
+        for (i = 1; i <= NR; i++) print l[i] > out
+        print hit
+      }' "$n/$n.kio")
+    if [ $? -ne 0 ]; then no "$where: $line"; continue; fi
+    edit="$n.kio:$line: $func: \`$(cat "$e.from")\` -> \`$(cat "$e.to")\`"
+    cp "$tmp/mutated.kio" "$tmp/libs/$n/$n.kio"
+    if ! (cd "$tmp/libs/$n" && "$KIO" check "$n.kio") > /dev/null 2> "$tmp/err"; then
+      no "$where: $edit: the mutant does not check:"; sed 's/^/  /' "$tmp/err" | head -5
+    elif (cd "$tmp/libs/$n" && "$KIO" test tests.kio $2) > /dev/null 2>&1; then
+      no "$where: survived: $edit: \"$(cat "$e.desc")\"; add a test that fails on it"
+    else
+      killed=$((killed + 1))
+    fi
+    cp "$n/$n.kio" "$tmp/libs/$n/$n.kio"
+  done
+  echo "$n: mutants: $killed of $total killed"
+}
 rebuild() { echo "$KIO ($("$KIO" --version)) predates this checkout's compiler: rebuild it (cargo build --release -p kio) and run again"; }
 
 if [ $# -gt 0 ]; then libs="$*"; else libs=$(ls -d */ 2>/dev/null | tr -d /); fi
@@ -27,7 +90,12 @@ for name in $libs; do
   [ -f "$name/README.md" ] || no "$name: no README.md"
   # Run from the library's directory: paths in tests.grants are relative to it.
   g=; [ -f "$name/tests.grants" ] && g="--grants tests.grants"
-  (cd "$name" && "$KIO" test tests.kio $g) || no "$name: kio test tests.kio $g"
+  tested=1
+  (cd "$name" && "$KIO" test tests.kio $g) || { no "$name: kio test tests.kio $g"; tested=; }
+  # Every test must pass before a failing one can count as a kill.
+  if [ -f "$name/mutants" ]; then
+    if [ -n "$tested" ]; then mutants "$name" "$g"; else echo "$name: mutants not run: the tests fail"; fi
+  fi
   examples=$(ls "$name"/examples/*.kio 2>/dev/null)
   [ -n "$examples" ] || { no "$name: no examples/*.kio"; continue; }
   for ex in $examples; do

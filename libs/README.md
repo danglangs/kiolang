@@ -17,6 +17,9 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [encoding](encoding) | hex, base64url padded or not, RFC 3986 segment/query encoding, UTF-8 checks, constant-time compares, errors with offsets | none |
 | [cron](cron) | 5-field cron expressions, macros, `next`/`prev` fire times in UTC; tested against datetime | none |
 | [jobqueue](jobqueue) | a durable job queue in one table: enqueue by key, leased claims, retry with backoff, dead, requeue; schema steps for sqlmigrate | the `Db` passed in: `exec`, `exec_rows`, `query` (never `transaction`) |
+| [uuid](uuid) | RFC 9562 v4 and v7 (ordered within a millisecond by `next_v7`), parse, format, compare, nil and max | the `Rng` (and for v7 the `Clock`) passed in |
+| [ratelimit](ratelimit) | token bucket and fixed window per key for `--listen`, exact `retry_after_ms`, atomic per key through `swap` | the `Kv` (`get swap`; `sweep`: `scan swap`) and `Clock` passed in |
+| [markdown](markdown) | CommonMark subset to HTML (479 spec examples exact), raw HTML shown as text, only http/https/mailto linked | none |
 
 ## Layout
 
@@ -25,6 +28,7 @@ libs/<name>/
   <name>.kio        the library: one flat module, its API `pub`
   tests.kio         `mod <name>;` and #[test]s, run by `kio test tests.kio`
   tests.grants      optional: grants for tests.kio (a read-only `Db`, a fake `Http`), paths relative to libs/<name>/
+  mutants           optional: written mutants of <name>.kio that tests.kio must kill (Mutants, below)
   README.md         the API, its authority, its rules and cost
   authority.txt     `kio check <name>.kio`: each `pub fn`'s line, committed
   examples/
@@ -57,6 +61,7 @@ and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test
 1. `kio test tests.kio` (with `--grants tests.grants` when there is one), from `libs/<name>/`: every test passes.
 2. For each `examples/*.kio`: `kio check` (which also checks the `kio.deps` pin against the library) and `kio test` (with `examples/test.grants` when there is one). A file without `main` that a sibling declares (`mod shared;`) is checked and tested through that sibling.
 3. `kio check <name>.kio` (each `pub fn`'s report line, spaces squeezed) equals `authority.txt`, so a change to what a library may touch fails CI until `authority.txt` is updated in the same change.
+4. When there is a `mutants` file and step 1 passed: each mutant, applied to a copy of `libs/`, still checks (`kio check <name>.kio`) and fails `kio test tests.kio` (Mutants, below).
 
 ```
 KIO=target/release/kio libs/check.sh          # every library
@@ -70,6 +75,18 @@ for f in libs/*/examples/*.kio; do (cd "$(dirname "$f")" && kio deps pin "$(base
 ```
 
 If `authority.txt` differs, check.sh prints the command that regenerates it; the diff is the authority change a reviewer approves. When `$KIO` was built from a commit whose compiler (`lang`, `host`, `runtime`, `codegen`, `caps.wit`) differs from the checkout's (`kio --version`'s commit), it says to rebuild kio instead.
+
+## Mutants
+
+A `mutants` file names wrong behaviours the tests must catch, in `kio review --mutations` format ([guide](../docs/guide.md), Written mutants): per entry `<name>::function: what it breaks`, a `- ` line (text that occurs once in that function) and a `+ ` line (`+` alone deletes); `#` lines and `---` between entries are skipped.
+
+```
+jobqueue::done: a done update ignores the lease, so a stale worker completes a job it lost
+- WHERE id = ? AND lease = ? AND state = 'claimed'
++ WHERE id = ? AND (lease = ? OR 1) AND state = 'claimed'
+```
+
+check.sh applies each to a copy of the library and runs `tests.kio`; a test must fail. It fails on a survivor, naming the entry's line and the edit's: ``FAIL libs/jobqueue/mutants:56: survived: jobqueue.kio:191: jobqueue::list: `WHERE rowid > ?` -> `WHERE rowid >= ?`: "paging repeats .."; add a test that fails on it``. Also an entry whose text is missing or occurs twice in the function, a function the library lacks, and a mutant that does not check. A function runs from its `fn` line to the next line starting with `}` (one line when its `fn` line ends with `}`). The author writes both the tests and this file, so read it with the tests. `kio review` does not mutate a dependency ([FRICTION.md](FRICTION.md) 102): a program using the library gets this evidence through the pin.
 
 ## Writing one
 

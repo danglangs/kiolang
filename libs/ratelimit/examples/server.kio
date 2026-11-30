@@ -1,0 +1,58 @@
+// A `--listen` handler limited per API key: 5 requests at once, then 1 a second.
+// Callers without a key share one stricter bucket. Over the limit: 429 with retry-after.
+// The key is not checked here; a real server verifies it first (a `Secret`, a `Kv` of keys),
+// or a caller gets a fresh bucket by sending a new key each time.
+//   kio run server.kio --listen 127.0.0.1:8080 --kv hits=:memory: --clock clock
+mod ratelimit;
+
+struct Reply { status: Int, names: List<Str>, values: List<Str>, body: Str }
+
+fn limit_for(key: Option<Str>) -> ratelimit::Limit {
+  match key {
+    Some(_) => ratelimit::token_bucket(5, 1, 1000),
+    None => ratelimit::with_prefix(ratelimit::token_bucket(2, 1, 10000), "anon:"),
+  }
+}
+
+fn handle(hits: Kv, clock: Clock, key: Option<Str>) -> Reply {
+  let l = limit_for(key);
+  match ratelimit::allow(hits, clock, l, key.unwrap_or("-")) {
+    Ok(d) => {
+      if d.ok {
+        Reply { status: 200, names: ["x-ratelimit-remaining"], values: [d.remaining.to_str()], body: "ok\n" }
+      } else {
+        let secs = ratelimit::retry_after_secs(d).to_str();
+        Reply { status: 429, names: ["retry-after"], values: [secs], body: "too many requests; retry in " + secs + " s\n" }
+      }
+    }
+    // A full or failing store refuses rather than letting traffic through unlimited.
+    Err(e) => Reply { status: 503, names: [], values: [], body: ratelimit::err_to_str(e) + "\n" },
+  }
+}
+
+fn main(req: Incoming, res: Outgoing, hits: Kv, clock: Clock) -> Result<(), WebErr> {
+  let r = handle(hits, clock, req.header("x-api-key"));
+  res.send(r.status, r.names, r.values, r.body.to_bytes())
+}
+
+#[test]
+fn a_key_gets_its_burst_then_429(hits: Kv, clock: Clock) {
+  let mut statuses: List<Int> = [];
+  for _ in 0..6 { statuses.push(handle(hits, clock, Some("k1")).status); }
+  assert_eq(statuses, [200, 200, 200, 200, 200, 429]);
+  let r = handle(hits, clock, Some("k1"));
+  assert_eq(r.values, ["1"]);
+  assert_eq(r.body, "too many requests; retry in 1 s\n");
+  assert_eq(handle(hits, clock, Some("k2")).values, ["4"]);
+  clock.sleep_ms(1000);
+  assert_eq(handle(hits, clock, Some("k1")).status, 200);
+}
+
+#[test]
+fn callers_without_a_key_share_a_bucket(hits: Kv, clock: Clock) {
+  assert_eq(handle(hits, clock, None).status, 200);
+  assert_eq(handle(hits, clock, None).status, 200);
+  let r = handle(hits, clock, None);
+  assert_eq(r.status, 429);
+  assert_eq(r.values, ["10"]);
+}

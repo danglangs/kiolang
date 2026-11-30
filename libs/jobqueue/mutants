@@ -1,0 +1,66 @@
+# Written mutants of jobqueue.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail. A `?` stays bound
+# (`OR 1` drops a condition), so the mutant fails on behaviour, not on SQL.
+jobqueue::try_claim: the lease follows attempts, so after a requeue an old claim matches a new one
+- lease = lease + 1
++ lease = attempts + 1
+---
+jobqueue::done: a done update ignores the lease, so a stale worker completes a job it lost
+- WHERE id = ? AND lease = ? AND state = 'claimed'
++ WHERE id = ? AND (lease = ? OR 1) AND state = 'claimed'
+---
+jobqueue::fail: off by one on the limit, so a job gets one attempt too many
+- job.attempts >= q.max_attempts
++ job.attempts > q.max_attempts
+---
+jobqueue::try_claim: a claim ignores whether the job is due or its lease expired, so two workers hold one job
+- OR (state = 'claimed' AND lease_until <= ?)) RETURNING
++ OR (state = 'claimed' AND lease_until <= ?) OR 1) RETURNING
+---
+jobqueue::requeue: any job is requeued, not only a dead one, so a done job runs again
+- WHERE id = ? AND state = 'dead'
++ WHERE id = ?
+---
+jobqueue::requeue_dead: a requeue resets the lease, so a worker that lost the job still matches it
+- SET state = 'pending', attempts = 0, next_ms = ?
++ SET state = 'pending', attempts = 0, lease = 0, next_ms = ?
+---
+jobqueue::requeue_dead: every job is requeued, not only the dead ones
+- WHERE state = 'dead'", [SqlValue::Int(now)])
++ WHERE state = 'dead' OR 1", [SqlValue::Int(now)])
+---
+jobqueue::enqueue: an enqueue by an existing key replaces the job, so a retried request resets it
+- INSERT OR IGNORE
++ INSERT OR REPLACE
+---
+jobqueue::backoff: no cap, so the wait keeps doubling past max_backoff_ms
+- return q.max_backoff_ms;
++ return d * 2;
+---
+jobqueue::claim: a lease expired at the limit is reaped one attempt late, so the job is stranded
+- AND attempts >= ?
++ AND attempts > ?
+---
+jobqueue::try_claim: a reclaim from an expired lease records nothing, so `lease expired` is never the last error
+- THEN '" + LOST + "' ELSE
++ THEN last_error ELSE
+---
+jobqueue::fail: the failure's reason is not recorded as last_error
+- last_error = ? WHERE
++ last_error = '' || substr(?, 1, 0) WHERE
+---
+jobqueue::claim: jobs are claimed in arrival order, not due order
+- ORDER BY next_ms, rowid
++ ORDER BY rowid
+---
+jobqueue::list: paging repeats the last job of the previous page
+- WHERE rowid > ?
++ WHERE rowid >= ?
+---
+jobqueue::counts: the dead count is always zero
+- Some(State::Dead) => c.dead = n,
++ Some(State::Dead) => c.dead = 0,
+---
+jobqueue::row: any stored state is read as pending
+- Some(state) = parse_state(s)
++ Some(state) = parse_state("pending")

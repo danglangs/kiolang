@@ -1,0 +1,175 @@
+# CommonMark 0.31.2 spec examples not in spec.json: example, section, why.
+# spec.json holds every other example, its expected HTML with ' written &#39;.
+21	Backslash escapes	raw HTML is escaped
+23	Backslash escapes	reference links are not supported
+25	Entity and numeric character references	entity references are not decoded
+26	Entity and numeric character references	entity references are not decoded
+27	Entity and numeric character references	entity references are not decoded
+31	Entity and numeric character references	entity references are not decoded
+32	Entity and numeric character references	entity references are not decoded
+33	Entity and numeric character references	entity references are not decoded
+34	Entity and numeric character references	entity references are not decoded
+37	Entity and numeric character references	entity references are not decoded
+38	Entity and numeric character references	entity references are not decoded
+39	Entity and numeric character references	entity references are not decoded
+40	Entity and numeric character references	entity references are not decoded
+41	Entity and numeric character references	entity references are not decoded
+148	HTML blocks	raw HTML is escaped
+149	HTML blocks	raw HTML is escaped
+150	HTML blocks	raw HTML is escaped
+151	HTML blocks	raw HTML is escaped
+152	HTML blocks	raw HTML is escaped
+153	HTML blocks	raw HTML is escaped
+154	HTML blocks	raw HTML is escaped
+155	HTML blocks	raw HTML is escaped
+156	HTML blocks	raw HTML is escaped
+157	HTML blocks	raw HTML is escaped
+158	HTML blocks	raw HTML is escaped
+159	HTML blocks	raw HTML is escaped
+160	HTML blocks	raw HTML is escaped
+161	HTML blocks	raw HTML is escaped
+162	HTML blocks	raw HTML is escaped
+163	HTML blocks	raw HTML is escaped
+164	HTML blocks	raw HTML is escaped
+165	HTML blocks	raw HTML is escaped
+166	HTML blocks	raw HTML is escaped
+167	HTML blocks	raw HTML is escaped
+168	HTML blocks	raw HTML is escaped
+169	HTML blocks	raw HTML is escaped
+170	HTML blocks	raw HTML is escaped
+171	HTML blocks	raw HTML is escaped
+172	HTML blocks	raw HTML is escaped
+173	HTML blocks	raw HTML is escaped
+174	HTML blocks	raw HTML is escaped
+175	HTML blocks	raw HTML is escaped
+176	HTML blocks	raw HTML is escaped
+177	HTML blocks	raw HTML is escaped
+178	HTML blocks	raw HTML is escaped
+179	HTML blocks	raw HTML is escaped
+180	HTML blocks	raw HTML is escaped
+181	HTML blocks	raw HTML is escaped
+182	HTML blocks	raw HTML is escaped
+183	HTML blocks	raw HTML is escaped
+184	HTML blocks	raw HTML is escaped
+185	HTML blocks	raw HTML is escaped
+186	HTML blocks	raw HTML is escaped
+187	HTML blocks	raw HTML is escaped
+188	HTML blocks	raw HTML is escaped
+189	HTML blocks	raw HTML is escaped
+190	HTML blocks	raw HTML is escaped
+191	HTML blocks	raw HTML is escaped
+192	Link reference definitions	reference links are not supported
+193	Link reference definitions	reference links are not supported
+194	Link reference definitions	reference links are not supported
+195	Link reference definitions	reference links are not supported
+196	Link reference definitions	reference links are not supported
+198	Link reference definitions	reference links are not supported
+200	Link reference definitions	reference links are not supported
+201	Link reference definitions	reference links are not supported
+202	Link reference definitions	reference links are not supported
+203	Link reference definitions	reference links are not supported
+204	Link reference definitions	reference links are not supported
+205	Link reference definitions	reference links are not supported
+206	Link reference definitions	reference links are not supported
+207	Link reference definitions	reference links are not supported
+208	Link reference definitions	reference links are not supported
+210	Link reference definitions	reference links are not supported
+214	Link reference definitions	reference links are not supported
+215	Link reference definitions	reference links are not supported
+216	Link reference definitions	reference links are not supported
+217	Link reference definitions	reference links are not supported
+218	Link reference definitions	reference links are not supported
+308	Lists	raw HTML is escaped
+309	Lists	raw HTML is escaped
+317	Lists	reference links are not supported
+344	Code spans	raw HTML is escaped
+475	Emphasis and strong emphasis	raw HTML is escaped
+476	Emphasis and strong emphasis	raw HTML is escaped
+477	Emphasis and strong emphasis	raw HTML is escaped
+491	Links	raw HTML is escaped
+494	Links	raw HTML is escaped
+503	Links	entity references are not decoded
+506	Links	entity references are not decoded
+517	Links	images are not supported
+520	Links	images are not supported
+524	Links	raw HTML is escaped
+527	Links	reference links are not supported
+528	Links	reference links are not supported
+529	Links	reference links are not supported
+530	Links	reference links are not supported
+531	Links	reference links are not supported
+532	Links	reference links are not supported
+533	Links	reference links are not supported
+534	Links	reference links are not supported
+535	Links	reference links are not supported
+536	Links	reference links are not supported
+537	Links	reference links are not supported
+538	Links	reference links are not supported
+539	Links	reference links are not supported
+540	Links	reference links are not supported
+541	Links	reference links are not supported
+542	Links	reference links are not supported
+543	Links	reference links are not supported
+544	Links	reference links are not supported
+545	Links	reference links are not supported
+549	Links	reference links are not supported
+550	Links	reference links are not supported
+553	Links	reference links are not supported
+554	Links	reference links are not supported
+555	Links	reference links are not supported
+556	Links	reference links are not supported
+557	Links	reference links are not supported
+558	Links	reference links are not supported
+559	Links	reference links are not supported
+560	Links	reference links are not supported
+561	Links	reference links are not supported
+562	Links	reference links are not supported
+563	Links	reference links are not supported
+564	Links	reference links are not supported
+565	Links	reference links are not supported
+566	Links	reference links are not supported
+567	Links	reference links are not supported
+568	Links	reference links are not supported
+569	Links	reference links are not supported
+570	Links	reference links are not supported
+571	Links	reference links are not supported
+572	Images	images are not supported
+573	Images	images are not supported
+574	Images	images are not supported
+575	Images	images are not supported
+576	Images	images are not supported
+577	Images	images are not supported
+578	Images	images are not supported
+579	Images	images are not supported
+580	Images	images are not supported
+581	Images	images are not supported
+582	Images	images are not supported
+583	Images	images are not supported
+584	Images	images are not supported
+585	Images	images are not supported
+586	Images	images are not supported
+587	Images	images are not supported
+588	Images	images are not supported
+589	Images	images are not supported
+591	Images	images are not supported
+592	Images	images are not supported
+593	Images	images are not supported
+596	Autolinks	only http, https and mailto are linked
+598	Autolinks	only http, https and mailto are linked
+599	Autolinks	only http, https and mailto are linked
+601	Autolinks	only http, https and mailto are linked
+613	Raw HTML	raw HTML is escaped
+614	Raw HTML	raw HTML is escaped
+615	Raw HTML	raw HTML is escaped
+616	Raw HTML	raw HTML is escaped
+617	Raw HTML	raw HTML is escaped
+623	Raw HTML	raw HTML is escaped
+625	Raw HTML	raw HTML is escaped
+626	Raw HTML	raw HTML is escaped
+627	Raw HTML	raw HTML is escaped
+628	Raw HTML	raw HTML is escaped
+629	Raw HTML	raw HTML is escaped
+630	Raw HTML	raw HTML is escaped
+631	Raw HTML	raw HTML is escaped
+642	Hard line breaks	raw HTML is escaped
+643	Hard line breaks	raw HTML is escaped

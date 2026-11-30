@@ -79,6 +79,8 @@ pub struct Heap<A> {
     freed: Cell<usize>,
     /// Bytes the lists kept at the last hand-back.
     kept: Cell<usize>,
+    /// Whether `start` has run.
+    started: Cell<bool>,
     inner: A,
 }
 
@@ -101,6 +103,7 @@ impl<A> Heap<A> {
             top: [const { Cell::new(0) }; ALL],
             freed: Cell::new(0),
             kept: Cell::new(0),
+            started: Cell::new(false),
             inner,
         }
     }
@@ -169,6 +172,10 @@ impl<A: GlobalAlloc> Heap<A> {
     unsafe fn inner_alloc(&self, f: impl Fn() -> *mut u8) -> *mut u8 {
         // SAFETY: the lists hold only blocks carved from chunks of `inner`.
         unsafe {
+            #[cfg(target_arch = "wasm32")]
+            if !self.started.get() {
+                self.start();
+            }
             if self.freed.get() > HELD.max(self.kept.get()) {
                 self.flush();
             }
@@ -178,6 +185,33 @@ impl<A: GlobalAlloc> Heap<A> {
             }
             f()
         }
+    }
+
+    /// Before `inner`'s first allocation (P13): a block at the start of dlmalloc's heap, sized
+    /// so the heap after it starts at the same offset in a `CHUNK` wherever the runtime's static
+    /// data ends. Without it the first chunk's alignment gap, which dlmalloc frees into its bins
+    /// and later allocations split, changed size with the data, and startup's fuel with it
+    /// (+208 for 32 bytes of data). The block, 512 bytes to 8.7 KB, is never freed.
+    #[cfg(target_arch = "wasm32")]
+    #[cold]
+    #[inline(never)]
+    unsafe fn start(&self) {
+        extern "C" {
+            // wasm-ld's end of static data: the free heap dlmalloc takes first.
+            static __heap_base: u8;
+        }
+        self.started.set(true);
+        // dlmalloc's first block is at `__heap_base` (16-aligned), its payload 8 bytes in; a
+        // block for a request of n bytes spans n + 4 rounded up to 8 (wasm32). So the block
+        // after this one has its payload `CHUNK`-aligned. If dlmalloc places blocks otherwise,
+        // the offset is still fixed by `__heap_base` alone, which is all fuel needs. At least 512
+        // bytes: every size takes dlmalloc's large-request path, the same instructions.
+        let base = (&raw const __heap_base).addr();
+        let gap = (CHUNK - (base + 8) % CHUNK) % CHUNK;
+        let size = if gap < 512 { gap + CHUNK } else { gap };
+        // SAFETY: `size - 4` (508 to 8,699) with alignment 8 is a valid layout; dlmalloc pads it
+        // to `size`, a multiple of 8. The block is never used.
+        unsafe { self.inner.alloc(Layout::from_size_align_unchecked(size - 4, STEP)) };
     }
 
     /// `inner`'s allocation of a layout no class holds. Out of line and taking `l` by value:

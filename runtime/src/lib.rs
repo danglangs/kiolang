@@ -80,3 +80,25 @@ static ALLOC: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
 fn panic(_: &core::panic::PanicInfo) -> ! {
     entry::rt_trap(entry::INTERNAL, 0, 0)
 }
+
+/// `KIO_RT_PAD` bytes of static data, set when the runtime is built (0 unless set): a test
+/// builds runtimes whose heap starts later to check that startup's fuel does not move with it
+/// (host/tests/startup_layout.rs, P13).
+#[cfg(target_arch = "wasm32")]
+#[used]
+static PAD: [u8; pad_len()] = [1; pad_len()];
+
+#[cfg(target_arch = "wasm32")]
+const fn pad_len() -> usize {
+    let s = match option_env!("KIO_RT_PAD") {
+        Some(s) => s.as_bytes(),
+        None => b"0",
+    };
+    let (mut n, mut i) = (0, 0);
+    while i < s.len() {
+        assert!(s[i].is_ascii_digit(), "KIO_RT_PAD is a number of bytes");
+        n = n * 10 + (s[i] - b'0') as usize;
+        i += 1;
+    }
+    n
+}

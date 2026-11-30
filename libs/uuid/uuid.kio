@@ -1,0 +1,173 @@
+// uuid: RFC 9562 UUIDs. v4 from a passed `Rng`, v7 from a passed `Clock` and `Rng`;
+// parse, format, compare, nil and max. Everything else is pure.
+
+// 16 bytes, big-endian as RFC 9562 section 4. Build one with the functions below.
+pub struct Uuid { bytes: Bytes }
+
+// A parse error: the byte offset in the input and what was expected there.
+pub struct UuidErr { at: Int, msg: Str }
+
+// Section 4.1: the high bits of byte 8.
+pub enum Variant { Ncs, Rfc, Microsoft, Future }
+
+// 2^48: the first millisecond a v7 timestamp cannot hold.
+pub const MAX_MS: Int = 281474976710656;
+
+pub fn err_text(e: UuidErr) -> Str { e.msg + " (at byte " + e.at.to_str() + ")" }
+
+fn filled(b: Int) -> Uuid {
+  let mut out = "".to_bytes();
+  for _ in 0..16 { out.push(b); }
+  Uuid { bytes: out }
+}
+
+pub fn nil() -> Uuid { filled(0) }
+pub fn max() -> Uuid { filled(255) }
+
+pub fn from_bytes(b: Bytes) -> Option<Uuid> {
+  if b.len() != 16 { return None; }
+  Some(Uuid { bytes: b })
+}
+
+// `b` with byte 6's high nibble set to `version` and byte 8's top two bits to `10`.
+fn stamp(b: Bytes, version: Int) -> Uuid {
+  let mut out = b.slice(0, 6);
+  out.push(b[6].bit_and(15) + version * 16);
+  out.push(b[7]);
+  out.push(b[8].bit_and(63) + 128);
+  out.extend(b.slice(9, 16));
+  Uuid { bytes: out }
+}
+
+// The 48-bit timestamp big-endian, then the 10 random bytes.
+fn ms_bytes(ms: Int, random: Bytes) -> Bytes {
+  let mut b = "".to_bytes();
+  for k in 0..6 { b.push(ms.shr(40 - 8 * k).bit_and(255)); }
+  b.extend(random);
+  b
+}
+
+fn clamp_ms(ms: Int) -> Int { ms.max(0).min(MAX_MS - 1) }
+
+pub fn v4_from(random: Bytes) -> Option<Uuid> {
+  if random.len() != 16 { return None; }
+  Some(stamp(random, 4))
+}
+
+pub fn v7_from(ms: Int, random: Bytes) -> Option<Uuid> {
+  if ms < 0 || ms >= MAX_MS || random.len() != 10 { return None; }
+  Some(stamp(ms_bytes(ms, random), 7))
+}
+
+pub fn v4(rng: Rng) -> Uuid { stamp(rng.bytes(16), 4) }
+
+pub fn v7(clock: Clock, rng: Rng) -> Uuid {
+  stamp(ms_bytes(clamp_ms(clock.now_ms()), rng.bytes(10)), 7)
+}
+
+// Section 6.2 method 2: past `prev`'s millisecond (or after a non-v7), a fresh v7 at `ms`;
+// otherwise `prev`'s millisecond with its 74 random bits plus 1, and on their overflow the
+// next millisecond with `random`. `None` when the timestamp needed leaves 0..2^48.
+pub fn next_v7_at(prev: Uuid, ms: Int, random: Bytes) -> Option<Uuid> {
+  let Some(t) = unix_ms(prev) else { return v7_from(ms, random); };
+  if ms > t { return v7_from(ms, random); }
+  if random.len() != 10 { return None; }
+  // Random bits by byte: 15..9 all 8, byte 8 the low 6 (variant above), 7 all 8, 6 the low 4.
+  let b = prev.bytes;
+  let mut digits: List<Int> = [];
+  let mut carry = 1;
+  let mut k = 15;
+  while k >= 6 {
+    let base = if k == 8 { 64 } else if k == 6 { 16 } else { 256 };
+    let low = b[k].bit_and(base - 1) + carry;
+    carry = low / base;
+    digits.push(b[k] - b[k].bit_and(base - 1) + low % base);
+    k -= 1;
+  }
+  if carry == 1 { return v7_from(t + 1, random); }
+  let mut out = b.slice(0, 6);
+  digits.reverse();
+  for d in digits { out.push(d); }
+  Some(Uuid { bytes: out })
+}
+
+pub fn next_v7(prev: Uuid, clock: Clock, rng: Rng) -> Uuid {
+  let ms = clamp_ms(clock.now_ms());
+  let random = rng.bytes(10);
+  match next_v7_at(prev, ms, random) {
+    Some(u) => u,
+    None => stamp(ms_bytes(ms, random), 7),
+  }
+}
+
+pub fn version(u: Uuid) -> Int { u.bytes[6].shr(4) }
+
+pub fn variant(u: Uuid) -> Variant {
+  let b = u.bytes[8];
+  if b < 128 { Variant::Ncs } else if b < 192 { Variant::Rfc } else if b < 224 { Variant::Microsoft } else { Variant::Future }
+}
+
+pub fn unix_ms(u: Uuid) -> Option<Int> {
+  if version(u) != 7 { return None; }
+  let mut ms = 0;
+  for k in 0..6 { ms = ms * 256 + u.bytes[k]; }
+  Some(ms)
+}
+
+pub fn to_str(u: Uuid) -> Str {
+  let h = u.bytes.to_hex();
+  h.slice(0, 8) + "-" + h.slice(8, 12) + "-" + h.slice(12, 16) + "-" + h.slice(16, 20) + "-" + h.slice(20, 32)
+}
+
+pub fn urn(u: Uuid) -> Str { "urn:uuid:" + to_str(u) }
+
+fn is_hex(c: Int) -> Bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) }
+
+fn bad(at: Int, msg: Str) -> Result<Uuid, UuidErr> { Err(UuidErr { at: at, msg: msg }) }
+
+const SHAPE: Str = "expected 8-4-4-4-12 hex digits, as 01234567-89ab-cdef-0123-456789abcdef";
+
+// The 36-character form in either case, optionally after `urn:uuid:` (any case).
+pub fn parse(s: Str) -> Result<Uuid, UuidErr> {
+  let b = s.to_bytes();
+  let mut start = 0;
+  if b.len() >= 9 && (b[0] == 117 || b[0] == 85) && b.slice(0, 9).try_to_str().unwrap_or("").to_lowercase() == "urn:uuid:" { start = 9; }
+  let n = b.len() - start;
+  if n > 0 && b[start] == 123 { return bad(start, "braces are not part of a UUID: drop `{` and `}`"); }
+  let mut hex = "".to_bytes();
+  let mut i = start;
+  while i < b.len() && i - start < 36 {
+    let c = b[i];
+    let k = i - start;
+    if k == 8 || k == 13 || k == 18 || k == 23 {
+      if c != 45 {
+        if n == 32 && is_hex(c) { return bad(i, "32 hex digits without hyphens: write them 8-4-4-4-12"); }
+        return bad(i, "expected `-`: " + SHAPE);
+      }
+    } else if is_hex(c) {
+      hex.push(c);
+    } else if c == 45 {
+      return bad(i, "misplaced `-`: " + SHAPE);
+    } else {
+      return bad(i, "expected a hex digit");
+    }
+    i += 1;
+  }
+  if n < 36 { return bad(b.len(), "too short: " + SHAPE); }
+  if n > 36 { return bad(start + 36, "unexpected text after the UUID"); }
+  match hex.to_str().from_hex() {
+    Some(bytes) => Ok(Uuid { bytes: bytes }),
+    None => bad(start, SHAPE),
+  }
+}
+
+// -1, 0 or 1 by unsigned bytes: the order of `to_str`, and of v7s by time.
+pub fn compare(a: Uuid, b: Uuid) -> Int {
+  for k in 0..16 {
+    if a.bytes[k] < b.bytes[k] { return -1; }
+    if a.bytes[k] > b.bytes[k] { return 1; }
+  }
+  0
+}
+
+pub fn less(a: Uuid, b: Uuid) -> Bool { compare(a, b) < 0 }

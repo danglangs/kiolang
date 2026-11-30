@@ -1,0 +1,32 @@
+// Issues ids for a batch of records: v7, so they sort by creation even within one
+// millisecond, and a v4 as the batch's unguessable token.
+//   kio run ids.kio --clock clock --rng rng
+mod uuid;
+
+struct Batch { token: Str, ids: List<Str> }
+
+fn issue(n: Int, clock: Clock, rng: Rng) -> Batch {
+  let mut last = uuid::v7(clock, rng);
+  let mut ids = [uuid::to_str(last)];
+  for _ in 1..n {
+    last = uuid::next_v7(last, clock, rng);
+    ids.push(uuid::to_str(last));
+  }
+  Batch { token: uuid::to_str(uuid::v4(rng)), ids: ids }
+}
+
+fn main(clock: Clock, rng: Rng) -> Str {
+  let b = issue(3, clock, rng);
+  "token " + b.token + "\n" + b.ids.join("\n")
+}
+
+#[test]
+fn ids_sort_by_creation(clock: Clock, rng: Rng) {
+  let b = issue(50, clock, rng);
+  let mut sorted = b.ids;
+  sorted.sort();
+  assert_eq(sorted, b.ids);
+  let first = uuid::parse(b.ids[0]).unwrap();
+  assert_eq(uuid::unix_ms(first), Some(clock.now_ms()));
+  assert_eq(uuid::version(uuid::parse(b.token).unwrap()), 4);
+}

@@ -1,0 +1,9 @@
+allow : kv get swap, clock now_ms
+check : none
+err_to_str : none
+fixed_window : none
+retry_after_secs : none
+step : none
+sweep : kv scan swap, clock now_ms
+token_bucket : none
+with_prefix : none

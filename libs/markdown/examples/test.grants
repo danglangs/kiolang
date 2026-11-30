@@ -1,0 +1,2 @@
+# kio test site.kio --grants test.grants, from this directory
+--dir input=data:ro

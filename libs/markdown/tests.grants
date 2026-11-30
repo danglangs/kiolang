@@ -1,0 +1,2 @@
+# kio test tests.kio --grants tests.grants, from libs/markdown/
+--dir spec=testdata:ro

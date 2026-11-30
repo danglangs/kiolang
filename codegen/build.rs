@@ -40,6 +40,9 @@ fn main() {
             "CARGO_ENCODED_RUSTFLAGS",
             "-Clink-arg=--initial-heap=131072\u{1f}-Clink-arg=--growable-table",
         );
+    // Test-only padding (runtime/src/lib.rs `PAD`, host/tests/startup_layout.rs): never in the
+    // embedded runtime, whatever the build environment holds.
+    cargo.env_remove("KIO_RT_PAD");
     if env::var_os("KIO_TEST_HEAP").is_some_and(|v| !v.is_empty() && v != "0") {
         cargo.args(["--features", "test-heap"]);
     }
