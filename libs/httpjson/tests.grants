@@ -1,0 +1,5 @@
+# kio test tests.kio --grants tests.grants, run from this directory (libs/check.sh does).
+# `api` answers from api.http; each request it sends is recorded into the test's `sent: Dir`.
+--http api=fake:api.http
+--http-methods api=POST,PUT,PATCH,DELETE
+--http-record api=sent

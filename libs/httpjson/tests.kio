@@ -1,0 +1,320 @@
+// kio test tests.kio --grants tests.grants: `api` answers from api.http, `sent` holds what it sent.
+mod httpjson;
+
+fn c() -> httpjson::Client { httpjson::client() }
+
+fn sent_text(sent: Dir, n: Int) -> Str {
+  match sent.read("api-" + n.to_str()) {
+    Ok(b) => b.try_to_str().unwrap_or("<binary>"),
+    Err(e) => "<" + e.to_str() + ">",
+  }
+}
+
+fn err(r: Result<httpjson::Reply, httpjson::Error>) -> Str {
+  match r { Ok(_) => "ok", Err(e) => httpjson::err_to_str(e) }
+}
+
+fn names(p: httpjson::Pages) -> List<Str> {
+  let mut out: List<Str> = [];
+  for r in p.replies {
+    for item in r.json.as_list().unwrap_or([]) { out.push(item.get_str("name").unwrap_or("?")); }
+  }
+  out
+}
+
+fn data(p: httpjson::Pages) -> List<Int> {
+  let mut out: List<Int> = [];
+  for r in p.replies {
+    for x in r.json.get_list("data").unwrap_or([]) { out.push(x.as_int().unwrap_or(-1)); }
+  }
+  out
+}
+
+// ---- verbs: what is sent and what comes back
+
+#[test]
+fn get_sends_accept_and_parses(api: Http, sent: Dir) {
+  let r = httpjson::get(api, c(), "/items/1").unwrap();
+  assert_eq(r.status, 200);
+  assert_eq(r.json.get_str("name"), Some("ada"));
+  assert_eq(httpjson::header(r.headers, "Content-Type"), Some("application/json"));
+  assert_eq(sent_text(sent, 1), "GET /items/1\naccept: application/json\n\n");
+}
+
+#[test]
+fn post_sends_json_with_content_type(api: Http, sent: Dir) {
+  let body = Json::obj().with("name", Json::Str("bob"));
+  let r = httpjson::post(api, c(), "/items", body).unwrap();
+  assert_eq(r.status, 201);
+  assert_eq(r.json.get_int("id"), Some(2));
+  assert_eq(httpjson::header(r.headers, "location"), Some("/items/2"));
+  assert_eq(sent_text(sent, 1), "POST /items\naccept: application/json\ncontent-type: application/json\n\n{\"name\":\"bob\"}");
+}
+
+#[test]
+fn put_patch_delete(api: Http, sent: Dir) {
+  let put = httpjson::put(api, c(), "/items/1", Json::obj().with("name", Json::Str("ada lovelace"))).unwrap();
+  assert_eq(put.json.get_str("name"), Some("ada lovelace"));
+  let patch = httpjson::patch(api, c(), "/items/1", Json::obj().with("name", Json::Str("ada l."))).unwrap();
+  assert_eq(patch.json.get_str("name"), Some("ada l."));
+  let del = httpjson::delete(api, c(), "/items/1").unwrap();
+  assert_eq(del.status, 204);
+  assert_eq(del.json, Json::Null);
+  assert(sent_text(sent, 1).starts_with("PUT /items/1\n"), "put");
+  assert(sent_text(sent, 2).starts_with("PATCH /items/1\n"), "patch");
+  assert_eq(sent_text(sent, 3), "DELETE /items/1\naccept: application/json\n\n");
+}
+
+#[test]
+fn bearer_and_headers_are_sent(api: Http, sent: Dir) {
+  let cl = httpjson::with_header(httpjson::with_bearer(c(), "tok123"), "x-request-id: r1");
+  let _ = httpjson::get(api, cl, "/items/1");
+  assert_eq(sent_text(sent, 1), "GET /items/1\naccept: application/json\nx-request-id: r1\nauthorization: Bearer tok123\n\n");
+}
+
+#[test]
+fn empty_bodies_are_null(api: Http) {
+  assert_eq(httpjson::get(api, c(), "/empty").map(|r| r.json), Ok(Json::Null));
+  assert_eq(httpjson::get(api, c(), "/blank").map(|r| r.json), Ok(Json::Null));
+}
+
+// ---- errors
+
+#[test]
+fn a_4xx_is_status_with_its_body(api: Http) {
+  let Err(e) = httpjson::get(api, c(), "/missing") else { assert(false, "expected an error"); return; };
+  assert_eq(httpjson::err_to_str(e), "status 404: {\"error\":\"no such item\"}");
+  assert_eq(httpjson::err_json(e).and_then(|j| j.get_str("error")), Some("no such item"));
+  assert(!httpjson::retryable(e), "404 is final");
+  let httpjson::Error::Status(f) = e else { assert(false, "Status"); return; };
+  assert_eq(httpjson::header(f.headers, "content-type"), Some("application/json"));
+}
+
+#[test]
+fn a_5xx_is_status_and_retryable(api: Http) {
+  let Err(e) = httpjson::get(api, c(), "/broken") else { assert(false, "expected an error"); return; };
+  assert_eq(httpjson::err_to_str(e), "status 500: upstream down");
+  assert_eq(httpjson::err_json(e), None);
+  assert(httpjson::retryable(e), "500 may pass");
+}
+
+#[test]
+fn a_redirect_is_not_followed_by_send(api: Http) {
+  // The fake never follows (a real GET within the host is followed): a 3xx left over is Status.
+  assert_eq(err(httpjson::get(api, c(), "/moved")), "status 301");
+}
+
+#[test]
+fn a_2xx_that_is_not_json_is_decode(api: Http) {
+  assert_eq(err(httpjson::get(api, c(), "/notjson")), "status 200: body is not JSON: expected a value at byte 0");
+}
+
+#[test]
+fn no_answer_is_http_and_retryable(api: Http) {
+  let r = httpjson::get(api, c(), "/slow");
+  assert_eq(err(r), "timed out");
+  assert(httpjson::retryable(r.err().unwrap()), "timeout");
+  let d = httpjson::get(api, c(), "/down");
+  assert_eq(err(d), "unreachable");
+  assert(httpjson::retryable(d.err().unwrap()), "unreachable");
+}
+
+#[test]
+fn host_refusals_are_http_and_final(api: Http, sent: Dir) -> Result<(), IoErr> {
+  let no_entry = httpjson::get(api, c(), "/nowhere");
+  assert_eq(err(no_entry), "denied");
+  assert(!httpjson::retryable(no_entry.err().unwrap()), "denied is final");
+  assert_eq(err(httpjson::get(api, httpjson::with_timeout(c(), -1), "/items/1")), "invalid request");
+  assert_eq(err(httpjson::get(api, httpjson::with_header(c(), "host: x"), "/items/1")), "invalid request");
+  assert_eq(err(httpjson::get(api, c(), "https://other.example/items/1")), "denied");
+  assert_eq(sent.list("")?, ["api-1"]);    // only /nowhere reached the fake
+  Ok(())
+}
+
+#[test]
+fn retryable_is_retrys_set() {
+  let st = |n: Int| httpjson::Error::Status(httpjson::Failure { status: n, headers: [], body: "" });
+  let yes = [408, 429, 500, 502, 503, 504].filter(|n| httpjson::retryable(st(n)));
+  assert_eq(yes.len(), 6);
+  assert_eq([400, 401, 403, 404, 409, 422, 501, 505, 302].filter(|n| httpjson::retryable(st(n))), []);
+  assert(!httpjson::retryable(httpjson::Error::Http(HttpErr::Denied)), "denied");
+  assert(!httpjson::retryable(httpjson::Error::Http(HttpErr::Invalid)), "invalid");
+  assert(!httpjson::retryable(httpjson::Error::Decode(200, "x")), "decode");
+}
+
+#[test]
+fn long_bodies_are_cut_on_a_character_boundary() {
+  let body = "x".pad_start(199, "x") + "é tail";      // byte 200 is inside é
+  let e = httpjson::Error::Status(httpjson::Failure { status: 502, headers: [], body: body });
+  assert_eq(httpjson::err_to_str(e), "status 502: " + "x".pad_start(199, "x") + "...");
+  assert_eq(httpjson::err_to_str(httpjson::Error::Loop("/a")), "pagination repeats /a");
+}
+
+// ---- paths
+
+#[test]
+fn segment_keeps_input_in_one_segment(api: Http) {
+  assert_eq(httpjson::segment("a/b"), "a%2Fb");
+  assert_eq(httpjson::segment(".."), "%2E%2E");
+  assert_eq(httpjson::segment("."), "%2E");
+  assert_eq(httpjson::segment("a b?c#d"), "a%20b%3Fc%23d");
+  assert_eq(httpjson::segment("..."), "...");
+  assert_eq(httpjson::get(api, c(), "/items/" + httpjson::segment("a/b")).map(|r| r.json.get_str("id")), Ok(Some("a/b")));
+  assert_eq(err(httpjson::get(api, c(), "/items/" + httpjson::segment(".."))), "status 404");
+}
+
+#[test]
+fn param_appends_to_the_query() {
+  assert_eq(httpjson::param("/a", "q", "x y"), "/a?q=x%20y");
+  assert_eq(httpjson::param("/a?x=1", "q", "&"), "/a?x=1&q=%26");
+  assert_eq(httpjson::param("/a?", "q", "1"), "/a?q=1");
+  assert_eq(httpjson::param(httpjson::param("/a", "k", "1"), "k", "2"), "/a?k=1&k=2");
+}
+
+#[test]
+fn header_is_first_any_case() {
+  assert_eq(httpjson::header(["x-a: 1", "X-A: 2"], "X-a"), Some("1"));
+  assert_eq(httpjson::header(["x-a:  spaced "], "x-a"), Some("spaced"));
+  assert_eq(httpjson::header(["bad", "x-b: 1"], "x-a"), None);
+}
+
+// ---- pagination
+
+#[test]
+fn link_finds_a_rel() {
+  let hs = ["link: <https://h/x?page=2>; rel=\"next\", <https://h/x?page=9>; rel=\"last\""];
+  assert_eq(httpjson::link(hs, "next"), Some("https://h/x?page=2"));
+  assert_eq(httpjson::link(hs, "LAST"), Some("https://h/x?page=9"));
+  assert_eq(httpjson::link(hs, "prev"), None);
+  // several rels in one, a token rel, a comma inside a quoted param, a second link header
+  assert_eq(httpjson::link(["link: </a>; rel=\"prev first\""], "first"), Some("/a"));
+  assert_eq(httpjson::link(["Link: </a>; title=\"a, b\"; rel=next"], "next"), Some("/a"));
+  assert_eq(httpjson::link(["link: </a>; rel=prev", "link: </b>; rel=next"], "next"), Some("/b"));
+  assert_eq(httpjson::link(["link: </a,b>; rel=next"], "next"), Some("/a,b"));
+  assert_eq(httpjson::link(["link: garbage", "x-link: </a>; rel=next"], "next"), None);
+}
+
+#[test]
+fn to_path_keeps_the_granted_host() {
+  let o = "https://api.example.com";
+  assert_eq(httpjson::to_path("/repos?page=2", o), Some("/repos?page=2"));
+  assert_eq(httpjson::to_path("https://api.example.com/repos?page=2", o), Some("/repos?page=2"));
+  assert_eq(httpjson::to_path("https://api.example.com?page=2", o), Some("/?page=2"));
+  assert_eq(httpjson::to_path("https://api.example.com", o), Some("/"));
+  assert_eq(httpjson::to_path("https://api.example.com.evil/x", o), None);
+  assert_eq(httpjson::to_path("https://other.example/x", o), None);
+  assert_eq(httpjson::to_path("//other.example/x", o), None);
+  assert_eq(httpjson::to_path("repos?page=2", o), None);
+  assert_eq(httpjson::to_path("https://api.example.com/x", ""), None);
+}
+
+#[test]
+fn follow_links_reads_every_page(api: Http) {
+  let p = httpjson::follow_links(api, c(), "/repos", "https://api.example.com", 10).unwrap();
+  assert_eq(names(p), ["a", "b", "c", "d"]);
+  assert_eq(p.next, None);
+}
+
+#[test]
+fn follow_links_stops_at_max_pages_with_the_next(api: Http, sent: Dir) -> Result<(), IoErr> {
+  let p = httpjson::follow_links(api, c(), "/repos", "https://api.example.com", 2).unwrap();
+  assert_eq(names(p), ["a", "b", "c"]);
+  assert_eq(p.next, Some("/repos?page=3"));
+  assert_eq(sent.list("")?.len(), 2);
+  assert_eq(httpjson::follow_links(api, c(), "/repos", "https://api.example.com", 0).map(|p| p.next), Ok(Some("/repos")));
+  Ok(())
+}
+
+#[test]
+fn follow_links_refuses_a_loop(api: Http) {
+  assert_eq(httpjson::follow_links(api, c(), "/cycle", "", 10).map(|p| p.replies.len()), Err(httpjson::Error::Loop("/cycle")));
+}
+
+#[test]
+fn follow_links_stops_at_another_origin(api: Http) {
+  let p = httpjson::follow_links(api, c(), "/foreign", "https://api.example.com", 10).unwrap();
+  assert_eq(p.replies.len(), 1);
+  assert_eq(p.next, None);
+}
+
+#[test]
+fn follow_links_passes_an_error_on(api: Http) {
+  let r = httpjson::follow_links(api, c(), "/missing", "", 10);
+  assert_eq(r.err().map(httpjson::err_to_str), Some("status 404: {\"error\":\"no such item\"}"));
+}
+
+#[test]
+fn cursor_reads_a_field_path() {
+  let j = "{\"meta\":{\"next\":\"abc\",\"n\":5,\"none\":null,\"empty\":\"\"}}".parse_json().unwrap();
+  assert_eq(httpjson::cursor(j, ["meta", "next"]), Some("abc"));
+  assert_eq(httpjson::cursor(j, ["meta", "n"]), Some("5"));
+  assert_eq(httpjson::cursor(j, ["meta", "none"]), None);
+  assert_eq(httpjson::cursor(j, ["meta", "empty"]), None);
+  assert_eq(httpjson::cursor(j, ["meta", "missing"]), None);
+  assert_eq(httpjson::cursor(j, ["meta"]), None);
+}
+
+#[test]
+fn follow_cursor_reads_every_page(api: Http, sent: Dir) {
+  let p = httpjson::follow_cursor(api, c(), "/events?limit=2", "cursor", ["meta", "next"], 10).unwrap();
+  assert_eq(data(p), [1, 2, 3, 4, 5]);
+  assert_eq(p.next, None);
+  assert(sent_text(sent, 3).starts_with("GET /events?limit=2&cursor=c%203\n"), "encoded cursor");
+}
+
+#[test]
+fn follow_cursor_stops_at_max_pages(api: Http) {
+  let p = httpjson::follow_cursor(api, c(), "/events?limit=2", "cursor", ["meta", "next"], 1).unwrap();
+  assert_eq(data(p), [1, 2]);
+  assert_eq(p.next, Some("/events?limit=2&cursor=c2"));
+}
+
+#[test]
+fn follow_cursor_refuses_a_repeated_cursor(api: Http) {
+  assert_eq(httpjson::follow_cursor(api, c(), "/ticks", "after", ["after"], 10).map(|p| p.replies.len()), Err(httpjson::Error::Loop("/ticks?after=7")));
+}
+
+// ---- properties
+
+#[test]
+fn segment_is_one_segment_and_decodes_back(s: Str) {
+  let e = httpjson::segment(s);
+  assert(!e.contains("/") && !e.contains("?") && !e.contains("#"), "no separator");
+  assert(e != "." && e != "..", "never climbs");
+  assert_eq(e.url_decode(), Some(s));
+}
+
+#[test]
+fn param_adds_exactly_one_pair(path: Str, name: Str, value: Str) {
+  assume(!path.contains("?") && !path.contains("#"));
+  let p = httpjson::param(path, name, value);
+  let q = p.slice(path.len() + 1, p.len());
+  let parts = q.split("&");
+  assert_eq(parts.len(), 1);
+  let kv = parts[0].split("=");
+  assert_eq(kv.len(), 2);
+  assert_eq(kv[0].url_decode(), Some(name));
+  assert_eq(kv[1].url_decode(), Some(value));
+}
+
+#[test]
+fn link_finds_what_was_written(target: Str, rel: Str) {
+  assume(!target.contains(">") && !target.contains("<") && target.trim() == target);
+  assume(rel != "" && !rel.contains(" ") && !rel.contains("\"") && !rel.contains(",") && !rel.contains(";") && rel.trim() == rel);
+  let h = "link: </first>; rel=\"other\", <" + target + ">; rel=\"" + rel + "\"";
+  let want = if rel.to_lowercase() == "other" { "/first" } else { target };
+  assert_eq(httpjson::link([h], rel), Some(want));
+}
+
+#[test]
+fn to_path_never_leaves_the_host(rest: Str, absolute: Bool) {
+  let o = "https://api.example.com";
+  let uri = if absolute { o + rest } else { rest };
+  match httpjson::to_path(uri, o) {
+    Some(p) => {
+      assert(p.starts_with("/") && !p.starts_with("//"), "a path on the host");
+      assert(p == uri || o + p == uri || o + p.slice(1, p.len()) == uri, "the uri less its origin");
+    }
+    None => assert(!(rest.starts_with("/") && !rest.starts_with("//")), "a plain path is kept"),
+  }
+}

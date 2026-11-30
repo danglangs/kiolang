@@ -1,0 +1,257 @@
+// httpjson: a JSON API client over the Http the caller passes. Each verb sends a literal method,
+// so a program's report names it (`api send GET`). Retries are the caller's loop (libs/retry),
+// with `retryable` as its predicate.
+
+pub struct Client {
+  headers: List<Str>,  // sent with every request, "name: value"
+  bearer: Str,         // "": none; else `authorization: Bearer <bearer>`
+  timeout_ms: Int,     // 0: the host's 10 s
+}
+
+// A 2xx answer: its body as JSON (Null when empty).
+pub struct Reply { status: Int, headers: List<Str>, json: Json }
+
+// A non-2xx answer; `body` is "" when it is not UTF-8.
+pub struct Failure { status: Int, headers: List<Str>, body: Str }
+
+pub enum Error {
+  Http(HttpErr),     // no answer, or the host refused the request
+  Status(Failure),   // any status outside 200-299
+  Decode(Int, Str),  // a 2xx whose body is not JSON: the status, why
+  Loop(Str),         // pagination named a page it already fetched
+}
+
+// Pages fetched in order; `next` is the page not fetched when `max_pages` ran out.
+pub struct Pages { replies: List<Reply>, next: Option<Str> }
+
+pub fn client() -> Client {
+  Client { headers: ["accept: application/json"], bearer: "", timeout_ms: 0 }
+}
+
+pub fn with_header(c: Client, h: Str) -> Client {
+  let mut hs = c.headers;
+  hs.push(h);
+  Client { headers: hs, ..c }
+}
+
+pub fn with_bearer(c: Client, token: Str) -> Client { Client { bearer: token, ..c } }
+
+pub fn with_timeout(c: Client, ms: Int) -> Client { Client { timeout_ms: ms, ..c } }
+
+fn headers(c: Client, body: Bool) -> List<Str> {
+  let mut hs = c.headers;
+  if body { hs.push("content-type: application/json"); }
+  if c.bearer != "" { hs.push("authorization: Bearer " + c.bearer); }
+  hs
+}
+
+fn none() -> Bytes { "".to_bytes() }
+
+pub fn get(api: Http, c: Client, path: Str) -> Result<Reply, Error> {
+  decode(api.send("GET", path, headers(c, false), none(), c.timeout_ms))
+}
+
+pub fn delete(api: Http, c: Client, path: Str) -> Result<Reply, Error> {
+  decode(api.send("DELETE", path, headers(c, false), none(), c.timeout_ms))
+}
+
+pub fn post(api: Http, c: Client, path: Str, body: Json) -> Result<Reply, Error> {
+  decode(api.send("POST", path, headers(c, true), body.to_json().to_bytes(), c.timeout_ms))
+}
+
+pub fn put(api: Http, c: Client, path: Str, body: Json) -> Result<Reply, Error> {
+  decode(api.send("PUT", path, headers(c, true), body.to_json().to_bytes(), c.timeout_ms))
+}
+
+pub fn patch(api: Http, c: Client, path: Str, body: Json) -> Result<Reply, Error> {
+  decode(api.send("PATCH", path, headers(c, true), body.to_json().to_bytes(), c.timeout_ms))
+}
+
+// What `send` returned, as a Reply or an Error.
+pub fn decode(r: Result<HttpResponse, HttpErr>) -> Result<Reply, Error> {
+  let res = match r { Ok(res) => res, Err(e) => return Err(Error::Http(e)) };
+  if res.status < 200 || res.status > 299 {
+    return Err(Error::Status(Failure { status: res.status, headers: res.headers, body: res.body.try_to_str().unwrap_or("") }));
+  }
+  let Some(text) = res.body.try_to_str() else { return Err(Error::Decode(res.status, "body is not UTF-8")); };
+  if text.trim() == "" { return Ok(Reply { status: res.status, headers: res.headers, json: Json::Null }); }
+  match text.parse_json() {
+    Ok(j) => Ok(Reply { status: res.status, headers: res.headers, json: j }),
+    Err(why) => Err(Error::Decode(res.status, "body is not JSON: " + why)),
+  }
+}
+
+// ---- errors
+
+// Worth retrying: no answer, or 408, 429, 500, 502, 503, 504 (libs/retry's set).
+pub fn retryable(e: Error) -> Bool {
+  match e {
+    Error::Http(HttpErr::Unreachable | HttpErr::Timeout) => true,
+    Error::Status(f) => f.status == 408 || f.status == 429 || f.status == 500 || f.status == 502 || f.status == 503 || f.status == 504,
+    _ => false,
+  }
+}
+
+pub fn err_to_str(e: Error) -> Str {
+  match e {
+    Error::Http(h) => h.to_str(),
+    Error::Status(f) => if f.body.trim() == "" { "status " + f.status.to_str() } else { "status " + f.status.to_str() + ": " + clip(f.body.trim(), 200) },
+    Error::Decode(s, why) => "status " + s.to_str() + ": " + why,
+    Error::Loop(p) => "pagination repeats " + p,
+  }
+}
+
+// A Status's body as JSON (an API's error object), else None.
+pub fn err_json(e: Error) -> Option<Json> {
+  match e {
+    Error::Status(f) => f.body.parse_json().ok(),
+    _ => None,
+  }
+}
+
+// At most `n` bytes of `s`, cut back to a character boundary, "..." added when cut.
+fn clip(s: Str, n: Int) -> Str {
+  if s.len() <= n { return s; }
+  let b = s.to_bytes();
+  let mut cut = n;
+  while cut > 0 && b[cut] >= 128 && b[cut] < 192 { cut -= 1; }
+  s.slice(0, cut) + "..."
+}
+
+// ---- paths and headers
+
+// One path segment, url-encoded; "." and ".." encoded too, so input never climbs a level.
+pub fn segment(s: Str) -> Str {
+  if s == "." { return "%2E"; }
+  if s == ".." { return "%2E%2E"; }
+  s.url_encode()
+}
+
+// `path` with `name=value` appended to its query, both url-encoded.
+pub fn param(path: Str, name: Str, value: Str) -> Str {
+  let sep = if !path.contains("?") { "?" } else if path.ends_with("?") || path.ends_with("&") { "" } else { "&" };
+  path + sep + name.url_encode() + "=" + value.url_encode()
+}
+
+// The first value of header `name` (any case), trimmed.
+pub fn header(headers: List<Str>, name: Str) -> Option<Str> {
+  let want = name.to_lowercase();
+  for h in headers {
+    let Some(i) = h.find(":") else { continue; };
+    if h.slice(0, i).to_lowercase() == want { return Some(h.slice(i + 1, h.len()).trim()); }
+  }
+  None
+}
+
+// ---- pagination
+
+// The target of the first `link` header entry (RFC 8288) whose rel list holds `rel`, any case.
+pub fn link(headers: List<Str>, rel: Str) -> Option<Str> {
+  let want = rel.to_lowercase();
+  for h in headers {
+    let Some(i) = h.find(":") else { continue; };
+    if h.slice(0, i).to_lowercase() != "link" { continue; }
+    for l in parse_links(h.slice(i + 1, h.len())) {
+      if l.rels.contains(want) { return Some(l.target); }
+    }
+  }
+  None
+}
+
+struct Link { target: Str, rels: List<Str> }
+
+// `<t1>; rel="next"; title="a, b", <t2>; rel=last`: entries split at commas outside <> and quotes.
+fn parse_links(v: Str) -> List<Link> {
+  let b = v.to_bytes();
+  let mut out: List<Link> = [];
+  let mut i = 0;
+  while i < b.len() {
+    while i < b.len() && b[i] != 60 { i += 1; }          // '<'
+    if i >= b.len() { break; }
+    let start = i + 1;
+    while i < b.len() && b[i] != 62 { i += 1; }          // '>'
+    if i >= b.len() { break; }
+    let target = v.slice(start, i);
+    i += 1;
+    // params up to the next ',' outside quotes
+    let pstart = i;
+    let mut quoted = false;
+    while i < b.len() && (quoted || b[i] != 44) {        // ','
+      if b[i] == 34 { quoted = !quoted; }                // '"'
+      i += 1;
+    }
+    out.push(Link { target: target.trim(), rels: rels(v.slice(pstart, i)) });
+    i += 1;
+  }
+  out
+}
+
+// The space-separated values of `rel` in `; rel="a b"; x=y`, lowercased.
+fn rels(params: Str) -> List<Str> {
+  for p in params.split(";") {
+    let Some(eq) = p.find("=") else { continue; };
+    if p.slice(0, eq).trim().to_lowercase() != "rel" { continue; }
+    let mut val = p.slice(eq + 1, p.len()).trim();
+    if val.starts_with("\"") && val.ends_with("\"") && val.len() >= 2 { val = val.slice(1, val.len() - 1); }
+    return val.to_lowercase().split(" ").filter(|r| r != "");
+  }
+  []
+}
+
+// A link target as a path on the granted host: "/x" as is; `origin` + "/x" or + "?q" without
+// the origin; anything else (another origin, "//host/..", a relative "x") None.
+pub fn to_path(uri: Str, origin: Str) -> Option<Str> {
+  if uri.starts_with("/") { return if uri.starts_with("//") { None } else { Some(uri) }; }
+  if origin == "" { return None; }
+  let Some(rest) = uri.strip_prefix(origin) else { return None; };
+  if rest == "" { return Some("/"); }
+  if rest.starts_with("/") && !rest.starts_with("//") { return Some(rest); }
+  if rest.starts_with("?") { return Some("/" + rest); }
+  None
+}
+
+// The cursor at field path `at` of `j`: a non-empty Str, or a Num as text; else None.
+pub fn cursor(j: Json, at: List<Str>) -> Option<Str> {
+  let mut cur = j;
+  for k in at {
+    let Some(next) = cur.get(k) else { return None; };
+    cur = next;
+  }
+  match cur {
+    Json::Str(s) => if s == "" { None } else { Some(s) },
+    Json::Num(n) => Some(n.to_str()),
+    _ => None,
+  }
+}
+
+// GET `path`, then each `link` rel="next" (as `to_path` with `origin`), at most `max_pages` pages.
+pub fn follow_links(api: Http, c: Client, path: Str, origin: Str, max_pages: Int) -> Result<Pages, Error> {
+  let mut out: List<Reply> = [];
+  let mut seen: List<Str> = [];
+  let mut next = Some(path);
+  while out.len() < max_pages {
+    let Some(p) = next else { break; };
+    if seen.contains(p) { return Err(Error::Loop(p)); }
+    seen.push(p);
+    let r = get(api, c, p)?;
+    next = link(r.headers, "next").and_then(|u| to_path(u, origin));
+    out.push(r);
+  }
+  Ok(Pages { replies: out, next: next })
+}
+
+// GET `path`, then `param(path, name, cursor)` for each cursor at `at`, at most `max_pages` pages.
+pub fn follow_cursor(api: Http, c: Client, path: Str, name: Str, at: List<Str>, max_pages: Int) -> Result<Pages, Error> {
+  let mut out: List<Reply> = [];
+  let mut seen: List<Str> = [];
+  let mut next = Some(path);
+  while out.len() < max_pages {
+    let Some(p) = next else { break; };
+    if seen.contains(p) { return Err(Error::Loop(p)); }
+    seen.push(p);
+    let r = get(api, c, p)?;
+    next = cursor(r.json, at).map(|cur| param(path, name, cur));
+    out.push(r);
+  }
+  Ok(Pages { replies: out, next: next })
+}

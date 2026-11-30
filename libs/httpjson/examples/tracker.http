@@ -1,0 +1,32 @@
+# issues.kio's tests: kio's first page fails once then answers with a next link; gone is 404;
+# down is always 503.
+GET /projects/kio/issues?state=open
+503
+---
+GET /projects/kio/issues?state=open
+200
+content-type: application/json
+link: <https://tracker.example/projects/kio/issues?state=open&page=2>; rel="next"
+
+[{"id":1,"labels":["bug"]},{"id":2,"labels":["bug","docs"]}]
+---
+GET /projects/kio/issues?state=open&page=2
+200
+content-type: application/json
+
+[{"id":3,"labels":[]}]
+---
+POST /projects/kio/reports
+201
+content-type: application/json
+
+{"id":"r-1"}
+---
+GET /projects/gone/issues?state=open
+404
+content-type: application/json
+
+{"error":"no such project"}
+---
+GET /projects/down/issues?state=open
+503

@@ -1,0 +1,5 @@
+# kio test issues.kio --grants test.grants, run from this directory
+# (clock fixed at 2026-01-01, rng seed:1 by default).
+--http api=fake:tracker.http
+--http-methods api=POST
+--http-record api=sent

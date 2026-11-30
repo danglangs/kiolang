@@ -1,0 +1,130 @@
+# tests.kio's fake API (tests.grants: --http api=fake:api.http).
+GET /items/1
+200
+content-type: application/json
+
+{"id":1,"name":"ada"}
+---
+GET /items/%2E%2E
+404
+---
+GET /items/a%2Fb
+200
+
+{"id":"a/b"}
+---
+GET /empty
+204
+---
+GET /blank
+200
+
+
+---
+POST /items
+201
+location: /items/2
+
+{"id":2,"name":"bob"}
+---
+PUT /items/1
+200
+
+{"id":1,"name":"ada lovelace"}
+---
+PATCH /items/1
+200
+
+{"id":1,"name":"ada l."}
+---
+DELETE /items/1
+204
+---
+GET /missing
+404
+content-type: application/json
+
+{"error":"no such item"}
+---
+GET /broken
+500
+content-type: text/plain
+
+upstream down
+---
+GET /moved
+301
+location: /items/1
+---
+GET /notjson
+200
+content-type: text/html
+
+<html>hi</html>
+---
+GET /slow
+timeout
+---
+GET /down
+unreachable
+---
+GET /repos
+200
+link: <https://api.example.com/repos?page=2>; rel="next", <https://api.example.com/repos?page=3>; rel="last"
+
+[{"name":"a"},{"name":"b"}]
+---
+GET /repos?page=2
+200
+link: </repos?page=3>; rel=next
+
+[{"name":"c"}]
+---
+GET /repos?page=3
+200
+link: </repos?page=1>; rel="first prev"
+
+[{"name":"d"}]
+---
+GET /cycle
+200
+link: </cycle?p=2>; rel="next"
+
+[]
+---
+GET /cycle?p=2
+200
+link: </cycle>; rel="next"
+
+[]
+---
+GET /foreign
+200
+link: <https://other.example/x?page=2>; rel="next"
+
+[1]
+---
+GET /events?limit=2
+200
+
+{"data":[1,2],"meta":{"next":"c2"}}
+---
+GET /events?limit=2&cursor=c2
+200
+
+{"data":[3,4],"meta":{"next":"c 3"}}
+---
+GET /events?limit=2&cursor=c%203
+200
+
+{"data":[5],"meta":{"next":null}}
+---
+GET /ticks
+200
+
+{"after":7}
+---
+GET /ticks?after=7
+200
+
+{"after":7}

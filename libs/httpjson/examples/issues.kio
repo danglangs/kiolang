@@ -1,0 +1,100 @@
+// Counts a project's open issues by label, every page, and posts the counts back.
+// GETs are retried with libs/retry (a 503 or no answer); the POST is not (it is not idempotent).
+//   TRACKER_AUTH="Bearer $KEY" kio run issues.kio --http api=tracker.example --http-methods api=POST \
+//     --http-header api=Authorization:env:TRACKER_AUTH --clock clock --rng rng --value project=kio
+// kio.deps pins ../httpjson.kio and ../../retry/retry.kio.
+mod httpjson;
+mod retry;
+
+const ORIGIN: Str = "https://tracker.example";
+const MAX_PAGES: Int = 50;
+
+// One GET in retry's loop; each try's timeout is cut to what is left of the deadline.
+fn get_retrying(api: Http, c: httpjson::Client, path: Str, clock: Clock, rng: Rng) -> Result<httpjson::Reply, httpjson::Error> {
+  let p = retry::policy();
+  let mut st = retry::start(clock);
+  loop {
+    let err = match httpjson::get(api, httpjson::with_timeout(c, retry::timeout_ms(p, st, 2000, clock)), path) {
+      Ok(r) => return Ok(r),
+      Err(e) => e,
+    };
+    match retry::failed(p, st, err, httpjson::retryable, clock, rng) {
+      retry::Next::Retry(next) => st = next,
+      retry::Next::Stop(_, _) => return Err(err),
+    }
+  }
+}
+
+// Every page, following `link: <..>; rel="next"`, each page retried on its own.
+fn open_issues(api: Http, c: httpjson::Client, project: Str, clock: Clock, rng: Rng) -> Result<List<Json>, Str> {
+  let mut out: List<Json> = [];
+  let mut next = Some("/projects/" + httpjson::segment(project) + "/issues?state=open");
+  let mut pages = 0;
+  while pages < MAX_PAGES {
+    let Some(path) = next else { return Ok(out); };
+    let r = get_retrying(api, c, path, clock, rng).map_err(|e| path + ": " + httpjson::err_to_str(e))?;
+    for issue in r.json.as_list().unwrap_or([]) { out.push(issue); }
+    next = httpjson::link(r.headers, "next").and_then(|u| httpjson::to_path(u, ORIGIN));
+    pages += 1;
+  }
+  Err("more than " + MAX_PAGES.to_str() + " pages")
+}
+
+fn by_label(issues: List<Json>) -> Map<Str, Int> {
+  let mut counts: Map<Str, Int> = Map::new();
+  for i in issues {
+    for l in i.get_list("labels").unwrap_or([]) {
+      let name = l.as_str().unwrap_or("?");
+      counts.insert(name, counts.get(name).unwrap_or(0) + 1);
+    }
+  }
+  counts
+}
+
+fn report(api: Http, project: Str, clock: Clock, rng: Rng) -> Result<Str, Str> {
+  let c = httpjson::client();
+  let issues = open_issues(api, c, project, clock, rng)?;
+  let counts = by_label(issues);
+  let mut labels = Json::obj();
+  for k in counts.keys() { labels = labels.with(k, Json::Num(counts.get(k).unwrap_or(0))); }
+  let body = Json::obj().with("open", Json::Num(issues.len())).with("labels", labels);
+  let path = "/projects/" + httpjson::segment(project) + "/reports";
+  let r = httpjson::post(api, c, path, body).map_err(|e| path + ": " + httpjson::err_to_str(e))?;
+  Ok(issues.len().to_str() + " open, report " + r.json.get_str("id").unwrap_or("?"))
+}
+
+fn main(api: Http, clock: Clock, rng: Rng, project: Value) -> Result<Str, Str> {
+  report(api, project.get(), clock, rng)
+}
+
+// kio test issues.kio --grants test.grants: tracker.http answers, `sent` holds each request.
+#[test]
+fn counts_every_page_and_posts(api: Http, clock: Clock, rng: Rng, sent: Dir) -> Result<(), IoErr> {
+  let t0 = clock.now_ms();
+  assert_eq(report(api, "kio", clock, rng), Ok("3 open, report r-1"));
+  assert_eq(clock.now_ms() - t0, 69);     // page 1 answered 503 once: one wait (full jitter, seed 1)
+  assert_eq(sent.list("")?, ["api-1", "api-2", "api-3", "api-4"]);
+  let post = sent.read("api-4")?.to_str();
+  assert(post.starts_with("POST /projects/kio/reports\n"), "posts the report");
+  assert(post.ends_with("\n\n{\"labels\":{\"bug\":2,\"docs\":1},\"open\":3}"), "the counts");
+  Ok(())
+}
+
+#[test]
+fn a_missing_project_is_not_retried(api: Http, clock: Clock, rng: Rng, sent: Dir) -> Result<(), IoErr> {
+  assert_eq(report(api, "gone", clock, rng), Err("/projects/gone/issues?state=open: status 404: {\"error\":\"no such project\"}"));
+  assert_eq(sent.list("")?.len(), 1);
+  Ok(())
+}
+
+#[test]
+fn a_down_tracker_gives_up_after_five_tries(api: Http, clock: Clock, rng: Rng, sent: Dir) -> Result<(), IoErr> {
+  assert_eq(report(api, "down", clock, rng), Err("/projects/down/issues?state=open: status 503"));
+  assert_eq(sent.list("")?.len(), 5);
+  Ok(())
+}
+
+#[test]
+fn a_project_name_stays_one_segment(api: Http, clock: Clock, rng: Rng) {
+  assert_eq(report(api, "../admin", clock, rng), Err("/projects/..%2Fadmin/issues?state=open: denied"));
+}
