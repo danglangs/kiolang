@@ -8,7 +8,9 @@
 //! handler interrupts a statement once the run's deadline passes, and host versions of `instr`,
 //! `replace`, `like` and `glob` (which scan inside one virtual-machine step) check it as they
 //! scan; a process-wide hard heap limit bounds SQLite's memory, where its temp store lives, and
-//! `max_page_count` the database's size.
+//! `max_page_count` the database's size. No SQL reads the clock or randomness (H49): the
+//! date and time functions refuse "now" and the time zone, `random()` and `CURRENT_TIME` are
+//! refused, the connection's VFS has no clock, and SQLite's PRNG starts from a fixed seed.
 use crate::kio::caps::db::{Db as Handle, DbErr, HostDb, SqlValue};
 use crate::State;
 use rusqlite::config::DbConfig;
@@ -16,10 +18,11 @@ use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::limits::Limit;
 use rusqlite::types::ValueRef;
 use rusqlite::{ffi, Connection, ErrorCode, OpenFlags};
+use std::collections::HashMap;
 use std::ffi::{c_int, c_void, CStr};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, Once, TryLockError};
 use std::time::{Duration, Instant};
 use wasmtime::component::Resource;
@@ -65,6 +68,17 @@ const READ_PRAGMAS: [&str; 3] = ["foreign_keys", "data_version", "page_size"];
 /// gives out (and, if ever enabled, takes) a raw pointer.
 const DENIED_FUNCTIONS: [&str; 2] = ["load_extension", "fts3_tokenizer"];
 
+/// Functions refused whatever their arguments because they read randomness or the clock (H49):
+/// by the authorizer as the program's SQL is prepared and, for SQL it never sees (a schema
+/// written before), by `register_pure`'s replacements as they run. The first two are randomness.
+const IMPURE_FUNCTIONS: [&str; 5] = [
+    "random",
+    "randomblob",
+    "current_time",
+    "current_date",
+    "current_timestamp",
+];
+
 /// One granted database. `host` is set while the connection runs the host's own statements
 /// (`BEGIN`, `COMMIT`, `ROLLBACK`), which the authorizer refuses to the program.
 pub struct Db {
@@ -77,6 +91,8 @@ pub struct Db {
     id: Option<(u64, u64)>,
     /// The current call's deadline, for the host string functions.
     deadline: Deadline,
+    /// The next statement's PRNG seed (H49): a stream per statement, the same on every run.
+    seeds: AtomicU32,
 }
 
 /// The path of a `--db` spec and whether it ends in `:ro`.
@@ -124,14 +140,63 @@ pub fn open_all(specs: &[(String, String)], mb: u64) -> std::result::Result<Vec<
     Ok(out)
 }
 
-/// Once per process: cap SQLite's heap. SQLite keeps memory statistics (the bundled build does
-/// not turn them off), which the limit needs.
-fn heap_limit() {
+/// Once per process, before the first connection opens: cap SQLite's heap (SQLite keeps memory
+/// statistics, which the limit needs; the bundled build does not turn them off), fix the PRNG's
+/// seed (FTS5 draws from it as a connection opens) and register `VFS`.
+fn setup() {
     static ONCE: Once = Once::new();
-    // SAFETY: a plain C call with no pointers.
-    ONCE.call_once(|| unsafe {
-        rusqlite::ffi::sqlite3_hard_heap_limit64(HEAP_MAX);
+    ONCE.call_once(|| {
+        // SAFETY: a plain C call with no pointers.
+        unsafe { rusqlite::ffi::sqlite3_hard_heap_limit64(HEAP_MAX) };
+        reseed(1);
+        register_vfs();
     });
+}
+
+/// The VFS every connection opens on: the default one with a clock that always fails, so a
+/// date function SQLite reaches without `register_pure`'s check (one a later SQLite adds, or a
+/// built-in it prefers while it runs its own SQL, as in `VACUUM`) gives NULL, never the time.
+const VFS: &CStr = c"kio-no-clock";
+
+fn register_vfs() {
+    unsafe extern "C" fn no_time(_: *mut ffi::sqlite3_vfs, out: *mut f64) -> c_int {
+        // SAFETY: SQLite passes a valid out pointer.
+        unsafe { *out = 0.0 };
+        ffi::SQLITE_ERROR
+    }
+    unsafe extern "C" fn no_time64(_: *mut ffi::sqlite3_vfs, out: *mut ffi::sqlite3_int64) -> c_int {
+        // SAFETY: as `no_time`.
+        unsafe { *out = 0 };
+        ffi::SQLITE_ERROR
+    }
+    // SAFETY: the default VFS lives for the process; the copy shares its methods and app data
+    // (which take the VFS they are called through and read only fields copied unchanged), and is
+    // leaked, so it outlives every connection.
+    unsafe {
+        let base = ffi::sqlite3_vfs_find(std::ptr::null());
+        assert!(!base.is_null(), "SQLite has no default VFS");
+        let mut vfs = *base;
+        vfs.zName = VFS.as_ptr();
+        vfs.xCurrentTime = Some(no_time);
+        vfs.xCurrentTimeInt64 = Some(no_time64);
+        let rc = ffi::sqlite3_vfs_register(Box::into_raw(Box::new(vfs)), 0);
+        assert_eq!(rc, ffi::SQLITE_OK, "registering the no-clock VFS");
+    }
+}
+
+/// Seed SQLite's PRNG with `seed` (not 0, which means the OS's randomness) and restart it: at
+/// startup, and before every program statement with the grant's next seed, so the rowid SQLite
+/// picks past the largest and the names it gives colliding columns are the same on every run,
+/// and never drawn from the OS.
+fn reseed(seed: u32) {
+    // SAFETY: `SQLITE_TESTCTRL_PRNG_SEED` takes an int and a connection, which may be null.
+    unsafe {
+        ffi::sqlite3_test_control(
+            ffi::SQLITE_TESTCTRL_PRNG_SEED,
+            seed as c_int,
+            std::ptr::null_mut::<ffi::sqlite3>(),
+        );
+    }
 }
 
 /// `path`'s directory, named with a hint when it is missing (unless `ro`: a read-only grant then
@@ -159,8 +224,9 @@ pub(crate) fn check_parent(path: &Path, ro: bool, what: &str) -> std::result::Re
 impl Db {
     /// A database lost when the process exits, of at most `mb` MB.
     pub fn memory(mb: u64) -> std::result::Result<Self, String> {
+        setup();
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_in_memory_with_flags(flags).map_err(|e| e.to_string())?;
+        let conn = Connection::open_in_memory_with_flags_and_vfs(flags, VFS).map_err(|e| e.to_string())?;
         Db::fence(conn, ":memory:".into(), false, None, mb)
     }
 
@@ -194,7 +260,9 @@ impl Db {
                 "{shown} has `.` or `..` past the directories that exist\n  hint: name the database by a plain path"
             )
         })?;
-        let conn = Connection::open_with_flags(&real, flags).map_err(|e| format!("{shown}: {}", message(&e)))?;
+        setup();
+        let conn =
+            Connection::open_with_flags_and_vfs(&real, flags, VFS).map_err(|e| format!("{shown}: {}", message(&e)))?;
         let id = std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
         Db::fence(conn, shown.to_string(), ro, id, mb).map_err(|e| format!("{shown}: {e}"))
     }
@@ -207,7 +275,6 @@ impl Db {
         id: Option<(u64, u64)>,
         mb: u64,
     ) -> std::result::Result<Self, String> {
-        heap_limit();
         let mut conn = conn;
         let set = |conn: &Connection| -> rusqlite::Result<()> {
             for (c, on) in [
@@ -250,6 +317,7 @@ impl Db {
         set(&conn).map_err(|e| message(&e))?;
         let deadline = Arc::new(Mutex::new(Instant::now()));
         register_scans(&conn, &deadline).map_err(|e| message(&e))?;
+        register_pure(&conn).map_err(|e| message(&e))?;
         let host = Arc::new(AtomicBool::new(false));
         let flag = host.clone();
         conn.authorizer(Some(move |ctx: AuthContext| {
@@ -263,6 +331,7 @@ impl Db {
             host,
             id,
             deadline,
+            seeds: AtomicU32::new(1),
         })
     }
 
@@ -316,16 +385,21 @@ impl Db {
         conn.busy_timeout(left.min(BUSY_TIMEOUT))?;
         // The host's own statements, which the authorizer allows while `host` is set: reset on a
         // panic too, or every later statement would run unfenced.
-        let trusted = |sql: &str| {
-            struct Reset<'a>(&'a AtomicBool);
-            impl Drop for Reset<'_> {
-                fn drop(&mut self) {
-                    self.0.store(false, Relaxed);
-                }
+        struct Reset<'a>(&'a AtomicBool);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Relaxed);
             }
+        }
+        let trusted = |sql: &str| {
             self.host.store(true, Relaxed);
             let _reset = Reset(&self.host);
             conn.execute_batch(sql)
+        };
+        // Each statement on its own PRNG stream (H49).
+        let statement = |sql: &str, p: &[SqlValue], rows: Rows| {
+            reseed(self.seeds.fetch_add(1, Relaxed).max(1));
+            statement(&conn, sql, p, rows)
         };
         // Only a panic inside an earlier `transaction` leaves one open: end it, or every later
         // write would land in it and `BEGIN` would fail.
@@ -335,8 +409,8 @@ impl Db {
         // `exec_rows` runs inside a transaction too: a result cap stops it partway through its
         // rows, and in autocommit mode the write so far would stay.
         let rows = match mode {
-            Mode::Query => return statement(&conn, &sqls[0], &params[0], Rows::ReadOnly),
-            Mode::Exec => return statement(&conn, &sqls[0], &params[0], Rows::Refused(EXEC_ROWS)),
+            Mode::Query => return statement(&sqls[0], &params[0], Rows::ReadOnly),
+            Mode::Exec => return statement(&sqls[0], &params[0], Rows::Refused(EXEC_ROWS)),
             Mode::ExecRows => Rows::Wanted,
             Mode::Transaction => Rows::Refused("the statement returns rows: run it with `transaction_rows`"),
             Mode::TransactionRows => {
@@ -358,7 +432,7 @@ impl Db {
             let mut out = Out::default();
             for (i, (sql, p)) in sqls.iter().zip(params).enumerate() {
                 let last = i + 1 == sqls.len() && mode != Mode::Transaction;
-                let o = statement(&conn, sql, p, if last { Rows::Wanted } else { rows })?;
+                let o = statement(sql, p, if last { Rows::Wanted } else { rows })?;
                 out.changes += o.changes;
                 if last {
                     (out.rows, out.bytes) = (o.rows, o.bytes);
@@ -449,7 +523,10 @@ fn authorize(ctx: &AuthContext, host: bool, read_only: bool) -> Authorization {
             let named = |list: &[&str]| list.iter().any(|p| p.eq_ignore_ascii_case(pragma_name));
             named(&SCHEMA_PRAGMAS) || (named(&READ_PRAGMAS) && pragma_value.is_none())
         }
-        Function { function_name } => !DENIED_FUNCTIONS.iter().any(|f| f.eq_ignore_ascii_case(function_name)),
+        Function { function_name } => !DENIED_FUNCTIONS
+            .iter()
+            .chain(&IMPURE_FUNCTIONS)
+            .any(|f| f.eq_ignore_ascii_case(function_name)),
         Read { .. } | Select | Recursive => true,
         // Everything else writes the database or its schema.
         _ => !read_only,
@@ -567,6 +644,13 @@ fn classify(e: Fail) -> std::result::Result<(DbErr, Option<&'static str>), Inter
         _ => None,
     };
     let too_large = |limit| Ok((DbErr::TooLarge, Some(limit)));
+    // The authorizer's refusal of a clock or randomness function teaches as its replacement does.
+    let refused = message(&e);
+    let refused = refused.strip_prefix("not authorized to use function: ").unwrap_or("");
+    let refused = refused.split(' ').next().unwrap_or("");
+    if let Some(i) = IMPURE_FUNCTIONS.iter().position(|f| f.eq_ignore_ascii_case(refused)) {
+        return Ok((DbErr::Invalid(impure(i)), None));
+    }
     Ok((
         match code {
             Some(ErrorCode::OperationInterrupted) => return Err(Interrupted),
@@ -1340,4 +1424,268 @@ fn compare(
         return Ok(Match::No);
     }
     Ok(if at(s, si) == 0 { Match::Yes } else { Match::No })
+}
+
+/// `IMPURE_FUNCTIONS[i]`'s refusal, naming the grant to use instead.
+fn impure(i: usize) -> String {
+    let f = IMPURE_FUNCTIONS[i];
+    match i {
+        0 | 1 => format!(
+            "`{f}()` reads randomness, which SQL may not: draw it from an `Rng` grant (`--rng`) and pass it as a `?` parameter"
+        ),
+        _ => clock(&format!("`{}`", f.to_ascii_uppercase())),
+    }
+}
+
+/// The refusal of `what`, a call that would read the clock.
+fn clock(what: &str) -> String {
+    format!(
+        "{what} reads the clock, which SQL may not: read the time from a `Clock` grant (`--clock`) and pass it as a `?` parameter"
+    )
+}
+
+/// SQLite's date and time functions: the name, the argument count (-1: any) and the positions
+/// of the time values; the arguments after the last are modifiers.
+const DATES: [(&CStr, c_int, &[usize]); 7] = [
+    (c"date", -1, &[0]),
+    (c"time", -1, &[0]),
+    (c"datetime", -1, &[0]),
+    (c"julianday", -1, &[0]),
+    (c"unixepoch", -1, &[0]),
+    (c"strftime", -1, &[1]),
+    (c"timediff", 2, &[0, 1]),
+];
+
+/// Replace, on `conn`, `IMPURE_FUNCTIONS` with refusals, and the date and time functions with
+/// ones that refuse a call reading the clock (a time value of `now`, `subsec` or `subsecond`, in
+/// any case, or none at all) or the host's time zone (a `localtime` or `utc` modifier) and give
+/// every other call to SQLite's own, on a private connection without the replacements. The
+/// arguments are read as SQLite reads them: a number is never a word; anything else is text up
+/// to its first NUL byte. Public for the test that compares them with the built-ins.
+pub fn register_pure(conn: &Connection) -> rusqlite::Result<()> {
+    setup();
+    for (i, name) in IMPURE_FUNCTIONS.iter().enumerate() {
+        let name = std::ffi::CString::new(*name).expect("no NUL in a function name");
+        let flags = ffi::SQLITE_UTF8 | ffi::SQLITE_INNOCUOUS;
+        create(
+            conn,
+            &name,
+            -1,
+            flags,
+            std::ptr::without_provenance_mut(i),
+            refuse_call,
+            None,
+        )?;
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let builtins = Connection::open_in_memory_with_flags_and_vfs(flags, VFS)?;
+    // The fenced connection's limits on a call, so `strftime` builds no value past them here.
+    builtins.set_limit(Limit::SQLITE_LIMIT_LENGTH, BYTES_MAX as i32)?;
+    builtins.set_limit(Limit::SQLITE_LIMIT_FUNCTION_ARG, 32)?;
+    let builtins = Arc::new(Mutex::new(Builtins {
+        conn: builtins,
+        stmts: HashMap::new(),
+    }));
+    for (index, (name, args, _)) in DATES.into_iter().enumerate() {
+        let date = Box::into_raw(Box::new(Date {
+            index,
+            builtins: builtins.clone(),
+        }));
+        create(conn, name, args, SCAN_FLAGS, date.cast(), date_call, Some(drop_date))?;
+    }
+    Ok(())
+}
+
+type Call = unsafe extern "C" fn(*mut ffi::sqlite3_context, c_int, *mut *mut ffi::sqlite3_value);
+
+/// `sqlite3_create_function_v2`: SQLite owns `data` from here, and frees it with `drop` when
+/// the function is replaced, the connection closes, or this call fails.
+fn create(
+    conn: &Connection,
+    name: &CStr,
+    args: c_int,
+    flags: c_int,
+    data: *mut c_void,
+    call: Call,
+    drop: Option<unsafe extern "C" fn(*mut c_void)>,
+) -> rusqlite::Result<()> {
+    // SAFETY: `conn` is open and `name` NUL-terminated.
+    let rc = unsafe {
+        ffi::sqlite3_create_function_v2(
+            conn.handle(),
+            name.as_ptr(),
+            args,
+            flags,
+            data,
+            Some(call),
+            None,
+            None,
+            drop,
+        )
+    };
+    match rc {
+        ffi::SQLITE_OK => Ok(()),
+        rc => Err(rusqlite::Error::SqliteFailure(ffi::Error::new(rc), None)),
+    }
+}
+
+/// A replaced date function's user data: its row in `DATES` and the connection that runs
+/// SQLite's own.
+struct Date {
+    index: usize,
+    builtins: Arc<Mutex<Builtins>>,
+}
+
+/// A connection without the replacements, and a statement per date function and argument count
+/// that calls SQLite's own (`SELECT date(?, ?)`).
+struct Builtins {
+    conn: Connection,
+    stmts: HashMap<(usize, usize), *mut ffi::sqlite3_stmt>,
+}
+
+// SAFETY: the statements belong to `conn` and move with it; SQLite (built threadsafe) lets a
+// connection and its statements be used from any thread, one at a time, which the `Mutex`
+// around `Builtins` (and the `Db`'s around the connection calling it) ensures.
+unsafe impl Send for Builtins {}
+
+impl Drop for Builtins {
+    fn drop(&mut self) {
+        for &stmt in self.stmts.values() {
+            // SAFETY: each statement was prepared on `conn`, still open, and is finalized once.
+            unsafe { ffi::sqlite3_finalize(stmt) };
+        }
+    }
+}
+
+impl Builtins {
+    /// Call `DATES[index]` with `args` and give its result, or its error, to `ctx`.
+    unsafe fn call(&mut self, ctx: *mut ffi::sqlite3_context, index: usize, args: &[*mut ffi::sqlite3_value]) {
+        // SAFETY: `conn` is open; `ctx` and `args` are a live call's; the statement is reset
+        // before returning, after its result is copied.
+        unsafe {
+            let db = self.conn.handle();
+            let fail = |rc: c_int| {
+                ffi::sqlite3_result_error(ctx, ffi::sqlite3_errmsg(db), -1);
+                ffi::sqlite3_result_error_code(ctx, rc);
+            };
+            let stmt = match self.stmts.get(&(index, args.len())) {
+                Some(&stmt) => stmt,
+                None => {
+                    let name = DATES[index].0.to_str().expect("an ASCII name");
+                    let sql = format!("SELECT {name}({})", vec!["?"; args.len()].join(","));
+                    let sql = std::ffi::CString::new(sql).expect("no NUL in the SQL");
+                    let mut stmt = std::ptr::null_mut();
+                    let rc = ffi::sqlite3_prepare_v3(
+                        db,
+                        sql.as_ptr(),
+                        -1,
+                        ffi::SQLITE_PREPARE_PERSISTENT,
+                        &mut stmt,
+                        std::ptr::null_mut(),
+                    );
+                    if rc != ffi::SQLITE_OK || stmt.is_null() {
+                        return fail(rc);
+                    }
+                    self.stmts.insert((index, args.len()), stmt);
+                    stmt
+                }
+            };
+            let mut rc = ffi::SQLITE_OK;
+            for (i, &v) in args.iter().enumerate() {
+                if rc == ffi::SQLITE_OK {
+                    rc = ffi::sqlite3_bind_value(stmt, i as c_int + 1, v);
+                }
+            }
+            if rc == ffi::SQLITE_OK {
+                rc = ffi::sqlite3_step(stmt);
+            }
+            match rc {
+                ffi::SQLITE_ROW => ffi::sqlite3_result_value(ctx, ffi::sqlite3_column_value(stmt, 0)),
+                rc => fail(rc),
+            }
+            ffi::sqlite3_reset(stmt);
+            ffi::sqlite3_clear_bindings(stmt);
+        }
+    }
+}
+
+unsafe extern "C" fn drop_date(p: *mut c_void) {
+    // SAFETY: `p` is the `Box<Date>` `register_pure` gave SQLite, freed once.
+    drop(unsafe { Box::from_raw(p.cast::<Date>()) });
+}
+
+/// `msg` as `ctx`'s error.
+unsafe fn error(ctx: *mut ffi::sqlite3_context, msg: &str) {
+    // SAFETY: `ctx` is a live call's; SQLite copies `msg`.
+    unsafe { ffi::sqlite3_result_error(ctx, msg.as_ptr().cast(), msg.len() as c_int) };
+}
+
+/// The entry point of every refused function: its user data is its index in `IMPURE_FUNCTIONS`.
+unsafe extern "C" fn refuse_call(ctx: *mut ffi::sqlite3_context, _: c_int, _: *mut *mut ffi::sqlite3_value) {
+    // SAFETY: `ctx` is a live call's.
+    unsafe { error(ctx, &impure(ffi::sqlite3_user_data(ctx).addr())) };
+}
+
+/// The entry point of every replaced date function.
+unsafe extern "C" fn date_call(ctx: *mut ffi::sqlite3_context, argc: c_int, argv: *mut *mut ffi::sqlite3_value) {
+    let call = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: SQLite passes the user data `register_pure` set and `argc` live arguments
+        // (`argv` may be null when there are none).
+        unsafe {
+            let date = &*ffi::sqlite3_user_data(ctx).cast::<Date>();
+            let args = match argc {
+                0 => &[][..],
+                n => std::slice::from_raw_parts(argv, n as usize),
+            };
+            match impure_date(DATES[date.index], args) {
+                Some(why) => error(ctx, &why),
+                None => date
+                    .builtins
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .call(ctx, date.index, args),
+            }
+        }
+    }));
+    if call.is_err() {
+        // SAFETY: `ctx` is this call's.
+        unsafe { ffi::sqlite3_result_error(ctx, c"host date function failed".as_ptr(), -1) };
+    }
+}
+
+/// Why a call of a date function with `args` would read the clock or the host's time zone.
+unsafe fn impure_date((name, _, times): (&CStr, c_int, &[usize]), args: &[*mut ffi::sqlite3_value]) -> Option<String> {
+    let name = name.to_str().expect("an ASCII name");
+    for &i in times {
+        let Some(&v) = args.get(i) else {
+            return Some(clock(&format!("`{name}` without a time value")));
+        };
+        // SAFETY: `v` is a live argument.
+        if let Some(w) = unsafe { word(v, &["now", "subsec", "subsecond"]) } {
+            return Some(clock(&format!("`{name}('{w}')`")));
+        }
+    }
+    for &v in &args[times[times.len() - 1] + 1..] {
+        // SAFETY: as above.
+        if let Some(w) = unsafe { word(v, &["localtime", "utc"]) } {
+            return Some(format!(
+                "`{name}(.., '{w}')` reads the host's time zone, which SQL may not: shift by a fixed offset instead (a modifier such as '+05:30', passed as a `?` parameter)"
+            ));
+        }
+    }
+    None
+}
+
+/// The one of `words` that `v` is, as SQLite's date functions compare it: not a number, and as
+/// text up to its first NUL byte, ASCII case folded.
+unsafe fn word(v: *mut ffi::sqlite3_value, words: &[&'static str]) -> Option<&'static str> {
+    // SAFETY: `v` is a live argument.
+    let t = unsafe { ffi::sqlite3_value_type(v) };
+    if t == ffi::SQLITE_INTEGER || t == ffi::SQLITE_FLOAT {
+        return None;
+    }
+    // SAFETY: as above.
+    let s = unsafe { text(v) }?;
+    let s = s.split(|&b| b == 0).next().unwrap_or(&[]);
+    words.iter().copied().find(|w| w.as_bytes().eq_ignore_ascii_case(s))
 }

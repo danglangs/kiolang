@@ -2539,7 +2539,7 @@ fn threads_give_the_page_one_thread_gives() {
 /// `--db-mb 200` only one run may hold a `Db` at a time, and every test passes as alone.
 #[test]
 fn runs_with_a_db_fit_sqlites_heap() {
-    let fill = "fn fill(db: Db) -> Result<Int, DbErr> { db.exec(\"CREATE TABLE t (b BLOB)\", [])?; let mut i = 0; while i < 120 { db.exec(\"INSERT INTO t VALUES (randomblob(1000000))\", [])?; i += 1; } Ok(i) }\n\nfn main() -> Int { 1 }\n";
+    let fill = "fn fill(db: Db) -> Result<Int, DbErr> { db.exec(\"CREATE TABLE t (b BLOB)\", [])?; let mut i = 0; while i < 120 { db.exec(\"INSERT INTO t VALUES (zeroblob(1000000))\", [])?; i += 1; } Ok(i) }\n\nfn main() -> Int { 1 }\n";
     let tests: String = (1..=4)
         .map(|i| format!("\n#[test]\nfn fill{i}(db: Db) {{ assert_eq(fill(db), Ok(120)); }}\n"))
         .collect();

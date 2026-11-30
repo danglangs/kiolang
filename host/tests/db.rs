@@ -1366,6 +1366,358 @@ fn string_functions_match_sqlite_builtins() {
     assert_eq!(show(&host, scan, &[]), "error interrupted");
 }
 
+/// H49: no SQL reads the clock or randomness, whatever its spelling or wherever it sits (a
+/// SELECT, a parameter, a DEFAULT, a CHECK, a trigger, a view, a generated column); each refusal
+/// is `invalid`, names the call and the grant to use instead. Both ways.
+#[test]
+fn sql_cannot_read_the_clock_or_randomness() {
+    let main = r#"fn main(db: Db) -> Str {
+      let refused = [
+        ask(db, "SELECT random()"), ask(db, "SELECT RANDOM()"), ask(db, "SELECT abs(Random()) % 6"), ask(db, "SELECT randomblob(16)"),
+        ask(db, "SELECT 1 ORDER BY random()"), ask(db, "SELECT CURRENT_TIMESTAMP"), ask(db, "SELECT current_date"), ask(db, "SELECT Current_Time"),
+        ask(db, "SELECT date('now')"), ask(db, "SELECT date('NOW')"), ask(db, "SELECT time('Now', '+1 hour')"), ask(db, "SELECT datetime()"),
+        ask(db, "SELECT julianday('now')"), ask(db, "SELECT unixepoch()"), ask(db, "SELECT unixepoch('now', 'subsec')"),
+        ask(db, "SELECT strftime('%s', 'now')"), ask(db, "SELECT strftime('%s')"), ask(db, "SELECT timediff('2026-01-01', 'now')"),
+        ask(db, "SELECT timediff('now', '2026-01-01')"), ask(db, "SELECT datetime('subsec')"), ask(db, "SELECT datetime('SUBSECOND')"),
+        ask(db, "SELECT date('now' || char(0) || 'later')"), ask(db, "SELECT date(x'6e6f77')"), ask(db, "SELECT date(n) FROM (SELECT 'now' AS n)"),
+        db.query("SELECT date(?)", [SqlValue::Text("now")]), db.query("SELECT strftime('%s', ?)", [SqlValue::Blob("NOW".to_bytes())]),
+        ask(db, "SELECT date('2026-01-01', 'localtime')"), ask(db, "SELECT datetime('2026-01-01', '+1 day', 'UTC')"),
+      ];
+      let placed = [
+        show(db.exec("CREATE TABLE d (id INTEGER PRIMARY KEY, t TEXT DEFAULT CURRENT_TIMESTAMP)", [])),
+        show(db.exec("CREATE TABLE r (id INTEGER PRIMARY KEY, t BLOB DEFAULT (randomblob(8)))", [])),
+        show(db.exec("CREATE TABLE c (t TEXT CHECK (t < date('now')))", [])), show(db.exec("INSERT INTO c VALUES ('a')", [])),
+        show(db.exec("CREATE TABLE g (a INT, b TEXT AS (datetime('now')))", [])), show(db.exec("INSERT INTO g (a) VALUES (1)", [])),
+        show(db.exec("CREATE VIEW v AS SELECT datetime('now') AS n", [])), rows(db.query("SELECT * FROM v", [])),
+        show(db.exec("CREATE VIEW w AS SELECT CURRENT_TIMESTAMP AS n", [])), rows(db.query("SELECT * FROM w", [])),
+        show(db.exec("CREATE TABLE h (a TEXT)", [])),
+        show(db.exec("CREATE TRIGGER tr AFTER INSERT ON g BEGIN INSERT INTO h VALUES (datetime('now')); END", [])),
+        show(db.exec("CREATE TRIGGER ts AFTER INSERT ON h BEGIN SELECT random(); END", [])),
+        show(db.exec("INSERT INTO h VALUES ('x')", [])),
+        show(db.exec("CREATE TABLE e (a INT)", [])), show(db.exec("CREATE TABLE l (a TEXT)", [])),
+        show(db.exec("CREATE TRIGGER te AFTER INSERT ON e BEGIN INSERT INTO l VALUES (date('NOW')); END", [])),
+        show(db.exec("INSERT INTO e VALUES (1)", [])), rows(db.query("SELECT (SELECT count(*) FROM h) + (SELECT count(*) FROM l)", [])),
+      ];
+      refused.map(rows).join("\n") + "\n--\n" + placed.join("\n")
+    }"#;
+    let out = both(main);
+    let rng = |f: &str| {
+        format!("invalid: `{f}()` reads randomness, which SQL may not: draw it from an `Rng` grant (`--rng`) and pass it as a `?` parameter")
+    };
+    let clock = |what: &str| {
+        format!("invalid: {what} reads the clock, which SQL may not: read the time from a `Clock` grant (`--clock`) and pass it as a `?` parameter")
+    };
+    let zone = |f: &str, m: &str| {
+        format!("invalid: `{f}(.., '{m}')` reads the host's time zone, which SQL may not: shift by a fixed offset instead (a modifier such as '+05:30', passed as a `?` parameter)")
+    };
+    let want = [
+        rng("random"),
+        rng("random"),
+        rng("random"),
+        rng("randomblob"),
+        rng("random"),
+        clock("`CURRENT_TIMESTAMP`"),
+        clock("`CURRENT_DATE`"),
+        clock("`CURRENT_TIME`"),
+        clock("`date('now')`"),
+        clock("`date('now')`"),
+        clock("`time('now')`"),
+        clock("`datetime` without a time value"),
+        clock("`julianday('now')`"),
+        clock("`unixepoch` without a time value"),
+        clock("`unixepoch('now')`"),
+        clock("`strftime('now')`"),
+        clock("`strftime` without a time value"),
+        clock("`timediff('now')`"),
+        clock("`timediff('now')`"),
+        clock("`datetime('subsec')`"),
+        clock("`datetime('subsecond')`"),
+        clock("`date('now')`"),
+        clock("`date('now')`"),
+        clock("`date('now')`"),
+        clock("`date('now')`"),
+        clock("`strftime('now')`"),
+        zone("date", "localtime"),
+        zone("datetime", "utc"),
+        "--".into(),
+        clock("`CURRENT_TIMESTAMP`"),
+        rng("randomblob"),
+        "0".into(),
+        clock("`date('now')`"),
+        "0".into(),
+        clock("`datetime('now')`"),
+        "0".into(),
+        clock("`datetime('now')`"),
+        "0".into(),
+        clock("`CURRENT_TIMESTAMP`"),
+        "0".into(),
+        "0".into(),
+        "0".into(),
+        rng("random"),
+        "0".into(),
+        "0".into(),
+        "0".into(),
+        clock("`date('now')`"),
+        "0".into(),
+    ];
+    assert_eq!(out, want.join("\n"));
+}
+
+/// H49: date and time arithmetic on given values is SQLite's own, in the program's SQL and in a
+/// schema's DEFAULT, CHECK, view and generated column.
+#[test]
+fn date_arithmetic_on_given_values_still_works() {
+    let main = r#"fn main(db: Db) -> Str {
+      let a = rows(db.query("SELECT date('2026-01-01', '+1 day'), time('12:00', '-90 minutes'), datetime(86400, 'unixepoch'),
+        julianday('2000-01-01'), unixepoch('1970-01-02'), strftime('%Y-%j %H:%M:%f', '2026-03-04 05:06:07.5'),
+        timediff('2026-03-01', '2026-01-01'), date('2026-02-31'), date('garbage'), date(NULL), date('2026-01-31', 'start of month', '+05:30'),
+        unixepoch('2026-01-01 00:00:00.250', 'subsec'), date(?, ?)", [SqlValue::Text("2026-12-31"), SqlValue::Text("+1 day")]));
+      let b = show(db.exec("CREATE TABLE t (d TEXT DEFAULT (date('2026-01-01', '+2 days')) CHECK (d >= date('2000-01-01')),
+        y TEXT AS (strftime('%Y', d)))", []));
+      let c = show(db.exec("CREATE VIEW v AS SELECT datetime(d, '+1 hour') AS h FROM t", []));
+      let e = show(db.exec("INSERT INTO t DEFAULT VALUES", [])) + " " + show(db.exec("INSERT INTO t (d) VALUES ('1999-01-01')", []));
+      a + " | " + b + " " + c + " " + e + " | " + rows(db.query("SELECT d, y, (SELECT h FROM v) FROM t", []))
+    }"#;
+    assert_eq!(
+        both(main),
+        "'2026-01-02','10:30:00','1970-01-02 00:00:00',2451544.5,86400,'2026-063 05:06:07.500',\
+         '+0000-02-00 00:00:00.000','2026-03-03',null,null,'2026-01-01',1767225600.25,'2027-01-01' \
+         | 0 0 1 constraint: CHECK constraint failed: d >= date('2000-01-01') | '2026-01-03','2026','2026-01-03 01:00:00'"
+    );
+}
+
+/// H49: a database written before, by other software, whose schema reads the clock or
+/// randomness (which no authorizer saw): its DEFAULT, CHECK, trigger and view are refused as
+/// they run.
+#[test]
+fn a_schema_written_elsewhere_cannot_read_the_clock() {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("old.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch(
+        "CREATE TABLE a (id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP);
+         CREATE TABLE b (id INTEGER PRIMARY KEY, n BLOB DEFAULT (randomblob(8)));
+         CREATE TABLE c (t TEXT CHECK (t < datetime('now')));
+         CREATE TABLE d (x INT); CREATE TABLE log (at TEXT);
+         CREATE TRIGGER dt AFTER INSERT ON d BEGIN INSERT INTO log VALUES (strftime('%s', 'now')); END;
+         CREATE VIEW v AS SELECT julianday('now') AS j; CREATE VIEW w AS SELECT random() AS r;",
+    )
+    .unwrap();
+    drop(c);
+    let main = write(
+        t.path(),
+        "m.kio",
+        &format!(
+            r#"{SHOW}
+    fn main(db: Db) -> Str {{
+      [show(db.exec("INSERT INTO a (id) VALUES (1)", [])), show(db.exec("INSERT INTO b (id) VALUES (1)", [])),
+        show(db.exec("INSERT INTO c VALUES ('x')", [])), show(db.exec("INSERT INTO d VALUES (1)", [])),
+        rows(db.query("SELECT j FROM v", [])), rows(db.query("SELECT r FROM w", [])),
+        rows(db.query("SELECT (SELECT count(*) FROM a) + (SELECT count(*) FROM b) + (SELECT count(*) FROM log)", []))].join("\n")
+    }}"#
+        ),
+    );
+    let (code, out, err) = kio(&["run", &main, "--db", &format!("db={}", path.display())]);
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 7, "{out}");
+    for (line, what) in lines.iter().zip([
+        "`CURRENT_TIMESTAMP`",
+        "`randomblob()`",
+        "`datetime('now')`",
+        "`strftime('now')`",
+        "`julianday('now')`",
+        "`random()`",
+    ]) {
+        assert!(line.starts_with(&format!("invalid: {what} reads ")), "{line}");
+    }
+    assert_eq!(lines[6], "0");
+}
+
+/// H49: SQLite's PRNG, which picks a rowid past the largest and names colliding columns, starts
+/// each statement from the grant's next fixed seed: the same values in every process, never the
+/// OS's, and a fresh stream per statement, so 150 rows past the largest rowid all find one
+/// (one stream for every statement found the same taken rowids and gave up after 100).
+#[test]
+fn sqlite_internal_randomness_is_the_same_on_every_run() {
+    let t = tempfile::tempdir().unwrap();
+    let main = write(
+        t.path(),
+        "m.kio",
+        &format!(
+            r#"{SHOW}
+    fn main(db: Db) -> Str {{
+      let _t = db.exec("CREATE TABLE r (id INTEGER PRIMARY KEY, n INT)", []);
+      let _m = db.exec("INSERT INTO r VALUES (9223372036854775807, 0)", []);
+      let _a = db.exec("INSERT INTO r (n) VALUES (1)", []);
+      let _b = db.exec("INSERT INTO r (n) VALUES (2)", []);
+      let mut i = 0;
+      let mut more = 0;
+      while i < 150 {{ if db.exec("INSERT INTO r (n) VALUES (3)", []).is_ok() {{ more += 1; }} i += 1; }}
+      let _c = db.exec("CREATE TABLE cc AS SELECT 1 a, 1 a, 1 a, 1 a, 1 a, 1 a", []);
+      rows(db.query("SELECT id FROM r WHERE n > 0 AND n < 3 ORDER BY n", [])) + " " + more.to_str() + " " + rows(db.query("SELECT group_concat(name) FROM pragma_table_info('cc')", []))
+    }}"#
+        ),
+    );
+    let runs: Vec<String> = (0..2)
+        .map(|_| {
+            let (code, out, err) = kio(&["run", &main, "--db", "db=:memory:"]);
+            assert_eq!(code, 0, "{err}");
+            out
+        })
+        .collect();
+    assert_eq!(runs[0], runs[1]);
+    // The fixed seed's values: two rowids SQLite drew, and a drawn column-name suffix.
+    assert_eq!(
+        runs[0],
+        "2569678613100115202;1562425133818005813 150 'a,a:1,a:2,a:3,a:4,a:3745450547'\n"
+    );
+}
+
+/// H49: the replaced date and time functions agree with SQLite's built-ins on every call that
+/// reads neither the clock nor the time zone: the same result, type and bytes, or the same error.
+#[test]
+fn date_functions_match_sqlite_builtins() {
+    use rusqlite::types::{Value, ValueRef};
+    use rusqlite::Connection;
+    let times: Vec<Value> = [
+        "2026-01-01",
+        "2026-02-31",
+        "2024-02-29 23:59:59.999",
+        "2026-01-01T10:00:00Z",
+        "2026-01-01 10:00+05:30",
+        "2026-01-01 10:00:00.123-08:00",
+        "12:34",
+        "12:34:56.7",
+        "0000-01-01",
+        "9999-12-31 23:59:59",
+        "-0001-01-01",
+        "",
+        "garbage",
+        "nowx",
+        " now",
+        "now ",
+        "2451545",
+        "1e3",
+        "2026-13-01",
+        "2026-01-01 25:00",
+    ]
+    .iter()
+    .map(|s| Value::Text(s.to_string()))
+    .chain([
+        Value::Null,
+        Value::Integer(0),
+        Value::Integer(2451545),
+        Value::Integer(-1),
+        Value::Integer(1_767_225_600),
+        Value::Integer(i64::MAX),
+        Value::Real(2451545.5),
+        Value::Real(1e10),
+        Value::Real(-0.25),
+        Value::Blob(b"2026-01-01".to_vec()),
+        Value::Blob(vec![0xff, 0x00]),
+    ])
+    .collect();
+    let modifiers: Vec<Value> = [
+        "+1 day",
+        "-3 months",
+        "+1.5 years",
+        "+10 hours",
+        "-90 minutes",
+        "+30.5 seconds",
+        "start of month",
+        "start of year",
+        "start of day",
+        "weekday 0",
+        "weekday 6",
+        "unixepoch",
+        "auto",
+        "julianday",
+        "subsec",
+        "ceiling",
+        "floor",
+        "+05:30",
+        "-0001-02-03 04:05:06",
+        "+1 fortnight",
+        "",
+        "weekday 7",
+    ]
+    .iter()
+    .map(|s| Value::Text(s.to_string()))
+    .chain([Value::Null, Value::Integer(3)])
+    .collect();
+    let formats = [
+        "%Y-%m-%d %H:%M:%f",
+        "%j %s %w %W %u %G %V %g %U",
+        "%J %e %k %l %p %P %R %T %D %F",
+        "%%",
+        "%q",
+        "",
+    ];
+    let open = |pure: bool| {
+        let c = Connection::open_in_memory().unwrap();
+        if pure {
+            kio_host::db::register_pure(&c).unwrap();
+        }
+        c
+    };
+    let (sqlite, host) = (open(false), open(true));
+    let show = |c: &Connection, sql: &str, args: &[Value]| -> String {
+        let mut stmt = c.prepare(sql).unwrap();
+        let r = stmt.query_row(rusqlite::params_from_iter(args), |row| {
+            Ok(match row.get_ref(0)? {
+                ValueRef::Null => "null".to_string(),
+                ValueRef::Integer(n) => format!("int {n}"),
+                ValueRef::Real(x) => format!("real {x:?}"),
+                ValueRef::Text(b) => format!("text {b:?}"),
+                ValueRef::Blob(b) => format!("blob {b:?}"),
+            })
+        });
+        r.unwrap_or_else(|e| format!("error {e}"))
+    };
+    let mut cases: Vec<(String, Vec<Value>)> = Vec::new();
+    for f in ["date", "time", "datetime", "julianday", "unixepoch"] {
+        for t in &times {
+            cases.push((format!("SELECT {f}(?1)"), vec![t.clone()]));
+            for m in &modifiers {
+                cases.push((format!("SELECT {f}(?1, ?2)"), vec![t.clone(), m.clone()]));
+                cases.push((format!("SELECT {f}(?1, '+1 day', ?2)"), vec![t.clone(), m.clone()]));
+            }
+        }
+    }
+    for t in &times {
+        for fmt in formats {
+            cases.push((
+                "SELECT strftime(?1, ?2)".into(),
+                vec![Value::Text(fmt.into()), t.clone()],
+            ));
+            cases.push((
+                "SELECT strftime(?1, ?2, 'start of month')".into(),
+                vec![Value::Text(fmt.into()), t.clone()],
+            ));
+        }
+        for u in &times {
+            cases.push(("SELECT timediff(?1, ?2)".into(), vec![t.clone(), u.clone()]));
+        }
+    }
+    let mut values = 0;
+    for (sql, args) in &cases {
+        let (want, got) = (show(&sqlite, sql, args), show(&host, sql, args));
+        assert_eq!(got, want, "{sql} {args:?}");
+        values += (want != "null") as usize;
+    }
+    assert!(
+        cases.len() > 3_000 && values > 1_500,
+        "{} cases, {values} values",
+        cases.len()
+    );
+    // SQLite's own runs under the fenced connection's 8 MB value limit: `%J` (2 bytes to 9) on
+    // a 4 MB format is refused there, not built (18 MB) and refused after.
+    let sql = "SELECT length(strftime(replace(hex(zeroblob(2000000)), '00', '%J'), '2026-01-01'))";
+    assert_eq!(show(&sqlite, sql, &[]), "int 18000000");
+    assert_eq!(show(&host, sql, &[]), "error string or blob too big");
+}
+
 struct Server(Child, u16);
 
 impl Drop for Server {
