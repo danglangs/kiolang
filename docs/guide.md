@@ -729,6 +729,8 @@ $ grep denied /tmp/leak.jsonl
 
 Each run writes a `start` line (program hash, dependencies, grants, limits, and what fuel is counted under: `"fuel_model":1,"wasmtime":"50.0.1","engine":"<16 hex digits>"`), its calls, and an `end` line (outcome, calls, I/O, peak memory, fuel used). Under `--listen` it is one log for the server: the header once, then each request's calls and trailer, every line starting with `"req":N` (and `"conn":N` for a WebSocket event); the trailer counts calls made after the response was sent (`"after_send":N`).
 
+Every line is one JSON object on one line. In its strings, beyond `"` and `\` as `\"` and `\\`, the characters `Log` escapes are written as `\uXXXX`: every control character (C0 U+0000-001F, DEL U+007F, C1 U+0080-009F), the line and paragraph separators (U+2028, U+2029) and the bidirectional controls (U+202A-202E, U+2066-2069). A JSON parser reads the same value; a terminal or editor showing the raw line runs no escape sequence and reorders no text. Every other character, `é` or an emoji, is written as it is.
+
 ## JSON output
 
 `--json` (anywhere after `run` or `check`) makes stdout one line, one JSON object, in every outcome; kio prints nothing else (stderr carries only `--log name=-` lines). Exit codes are unchanged. Not with `--listen` or `mcp`, and not in a grants file.

@@ -182,6 +182,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | P12 | fixed cost of short built-in calls: `replace` with nothing to replace 607 -> 167 fuel a call, `contains` 227 -> 123, `find` 275 -> 175, `Map.get` 513 -> 374, a `List<Option<Int>>` literal freed 944 -> 696; bench map -10%, hashmap -13%; per-call table in guide.md Fast forms |
 | H52 | `Log` escaping specified in guide.md (set, reversibility, Python `unescape`; tested over every code point); opt-in `--log name=path:json` writes one JSON value per line (valid JSON as is, other text as a JSON string, `{"req":N,"line":..}` under `--listen`), no existing log byte changed; options in [proposals/log-json.md](proposals/log-json.md) (FRICTION 88) |
 | P7c | a method passed to a helper's `Str` parameter shows each caller's literal on that caller's line (`get : api send GET` through `req(api, "GET")`, any depth, request builders one level); `*` for any other argument or a rebound name; libs/httpjson shares one `send` with the same authority.txt; corpus unchanged |
+| H54 | audit log strings escape what `Log` escapes (DEL, C1, U+2028-202E, U+2066-2069 now `\uXXXX`, as C0 was), one shared predicate; every value parses unchanged, tested over all 1,112,064 scalar values |
 
 ## Next
 

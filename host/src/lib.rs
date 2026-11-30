@@ -1445,14 +1445,15 @@ fn write_line(out: &SharedLog, line: &str) -> io::Result<()> {
     out.flush()
 }
 
-/// A JSON string literal.
+/// A JSON string literal, each character `escape_line` escapes as `\uXXXX` (all are in the BMP):
+/// the value is unchanged, and the line holds no terminal escape or bidi control (H54).
 fn json(s: &str) -> String {
     let mut o = String::from('"');
     for c in s.chars() {
         match c {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
-            c if c < ' ' => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c if hidden(c) => o.push_str(&format!("\\u{:04x}", c as u32)),
             c => o.push(c),
         }
     }
@@ -3645,6 +3646,26 @@ impl Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every code point in an audit string parses back to itself, and none `escape_line`
+    /// escapes (C0, DEL, C1, U+2028-202E, U+2066-2069) is written raw (H54).
+    #[test]
+    fn audit_strings_hold_no_control_or_bidi_character_raw() {
+        let named = [
+            0x00, 0x1b, 0x1f, 0x7f, 0x80, 0x9b, 0x9f, 0x2028, 0x2029, 0x202a, 0x202e, 0x2066, 0x2069,
+        ];
+        for n in named {
+            assert!(hidden(char::from_u32(n).unwrap()), "U+{n:04X}");
+        }
+        for c in (0..=0x10ffff).filter_map(char::from_u32) {
+            let s = format!("a{c}b");
+            let line = json(&s);
+            assert_eq!(serde_json::from_str::<String>(&line).unwrap(), s, "U+{:04X}", c as u32);
+            assert_eq!(line.contains(c), !hidden(c), "U+{:04X}: {line}", c as u32);
+            assert!(!line.chars().any(hidden), "U+{:04X}: {line}", c as u32);
+        }
+        assert_eq!(json("\u{7f}\u{9b}\u{202e}\u{2066}"), "\"\\u007f\\u009b\\u202e\\u2066\"");
+    }
 
     /// A run with `BATCH_MAX` workers alive waits for one of them to end before it starts
     /// another, and stops as a timeout if none ends before its deadline.
