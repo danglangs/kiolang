@@ -1,0 +1,18 @@
+# fetch's tests: /status fails twice, then answers; /gone is 404; /down never answers.
+GET /status
+503
+---
+GET /status
+unreachable
+---
+GET /status
+200
+content-type: text/plain
+
+up
+---
+GET /gone
+404
+---
+GET /down
+timeout

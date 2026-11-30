@@ -1,0 +1,135 @@
+// retry: exponential backoff with jitter, a try limit and a deadline,
+// over the Clock and Rng the caller passes. The caller makes each try
+// (a closure cannot hold a capability), then asks `failed` what to do next.
+
+pub const MAX_WAIT_MS: Int = 86400000;   // no wait is longer than a day
+
+pub enum Jitter { None, Full, Equal }
+
+pub struct Policy {
+  attempts: Int,     // most tries in all, the first included
+  base_ms: Int,      // the wait before the second try
+  factor: Int,       // each wait is the previous one times this
+  max_ms: Int,       // no single wait is longer
+  jitter: Jitter,    // None: the wait; Full: 0..=wait; Equal: wait/2..=wait
+  deadline_ms: Int,  // every try starts within this of `start`; 0: no deadline
+}
+
+// The try that just failed, counted from 1, and what was spent so far.
+pub struct State { tries: Int, started_ms: Int, waited_ms: Int, last_wait_ms: Int }
+
+pub enum Reason { Fatal, Exhausted, Deadline }
+
+pub enum Next { Retry(State), Stop(Reason, State) }
+
+// 5 tries, 100 ms doubling to at most 10 s, full jitter, 30 s deadline.
+pub fn policy() -> Policy {
+  Policy { attempts: 5, base_ms: 100, factor: 2, max_ms: 10000, jitter: Jitter::Full, deadline_ms: 30000 }
+}
+
+// None when `p` is usable, else what is wrong with it.
+pub fn check(p: Policy) -> Option<Str> {
+  if p.attempts < 1 { return Some("attempts must be at least 1"); }
+  if p.base_ms < 0 { return Some("base_ms must not be negative"); }
+  if p.factor < 1 { return Some("factor must be at least 1"); }
+  if p.max_ms < 0 { return Some("max_ms must not be negative"); }
+  if p.deadline_ms < 0 { return Some("deadline_ms must not be negative"); }
+  None
+}
+
+// Call before the first try.
+pub fn start(clock: Clock) -> State {
+  State { tries: 1, started_ms: clock.now_ms(), waited_ms: 0, last_wait_ms: 0 }
+}
+
+// The wait before retry `n` (1 is the second try), before jitter:
+// base_ms * factor^(n-1), at most max_ms and MAX_WAIT_MS.
+pub fn backoff(p: Policy, n: Int) -> Int {
+  let cap = p.max_ms.min(MAX_WAIT_MS).max(0);
+  let mut w = p.base_ms.max(0).min(cap);
+  let mut i = 1;
+  while i < n && w < cap {
+    w = match w.checked_mul(p.factor.max(1)) { Some(x) => x.min(cap), None => cap };
+    i += 1;
+  }
+  w
+}
+
+// `backoff` with the policy's jitter drawn from `rng`.
+pub fn delay(p: Policy, n: Int, rng: Rng) -> Int {
+  let b = backoff(p, n);
+  match p.jitter {
+    Jitter::None => b,
+    Jitter::Full => rng.int(0, b + 1),
+    Jitter::Equal => b / 2 + rng.int(0, b - b / 2 + 1),
+  }
+}
+
+// The waits a run that fails every try would make, ignoring the deadline.
+pub fn schedule(p: Policy, rng: Rng) -> List<Int> {
+  let mut out: List<Int> = [];
+  for n in 1..p.attempts { out.push(delay(p, n, rng)); }
+  out
+}
+
+// Sleeps `ms`, in steps Clock.sleep_ms accepts (at most 60 s each).
+pub fn sleep(clock: Clock, ms: Int) {
+  let mut left = ms;
+  while left > 0 {
+    let step = left.min(60000);
+    clock.sleep_ms(step);
+    left -= step;
+  }
+}
+
+// Time left before the deadline (may be 0 or less), None without one.
+pub fn remaining_ms(p: Policy, st: State, clock: Clock) -> Option<Int> {
+  if p.deadline_ms == 0 { return None; }
+  Some(st.started_ms + p.deadline_ms - clock.now_ms())
+}
+
+// A timeout for the next try: `per_try_ms` (0: Http's 10 s), cut to the
+// time left before the deadline, at least 1.
+pub fn timeout_ms(p: Policy, st: State, per_try_ms: Int, clock: Clock) -> Int {
+  let per = if per_try_ms <= 0 { 10000 } else { per_try_ms };
+  match remaining_ms(p, st, clock) {
+    Some(left) => per.min(left).max(1),
+    None => per,
+  }
+}
+
+// After try `st.tries` failed with `err`: stop (not retryable, out of tries,
+// or the next try would start at or past the deadline), or sleep the backoff
+// on `clock` and return the state for the next try.
+pub fn failed<E>(p: Policy, st: State, err: E, retryable: fn(E) -> Bool, clock: Clock, rng: Rng) -> Next {
+  if !retryable(err) { return Next::Stop(Reason::Fatal, st); }
+  if st.tries >= p.attempts { return Next::Stop(Reason::Exhausted, st); }
+  let d = delay(p, st.tries, rng);
+  if p.deadline_ms > 0 && clock.now_ms() + d >= st.started_ms + p.deadline_ms {
+    return Next::Stop(Reason::Deadline, st);
+  }
+  sleep(clock, d);
+  Next::Retry(State { tries: st.tries + 1, waited_ms: st.waited_ms + d, last_wait_ms: d, ..st })
+}
+
+// Worth retrying: no answer (Unreachable, Timeout) or a status `retryable_status` accepts.
+pub fn retryable_http(e: HttpErr) -> Bool {
+  match e {
+    HttpErr::Unreachable | HttpErr::Timeout => true,
+    HttpErr::Status(s) => retryable_status(s),
+    _ => false,
+  }
+}
+
+// 408, 429, 500, 502, 503, 504.
+pub fn retryable_status(s: Int) -> Bool {
+  s == 408 || s == 429 || s == 500 || s == 502 || s == 503 || s == 504
+}
+
+pub fn reason_str(r: Reason) -> Str {
+  match r {
+    Reason::Fatal => "not retryable",
+    Reason::Exhausted => "out of tries",
+    Reason::Deadline => "deadline",
+  }
+}

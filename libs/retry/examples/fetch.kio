@@ -1,0 +1,50 @@
+// GET a path, retrying failures that may pass (no answer, 408, 429, 5xx)
+// with retry's default policy. kio.deps pins ../retry.kio.
+mod retry;
+
+pub fn fetch(api: Http, path: Str, clock: Clock, rng: Rng) -> Result<Str, Str> {
+  let p = retry::policy();
+  let mut st = retry::start(clock);
+  loop {
+    // each try's timeout is cut to what is left before the deadline
+    let err = match api.send("GET", path, [], "".to_bytes(), retry::timeout_ms(p, st, 2000, clock)) {
+      Ok(r) => if r.status >= 200 && r.status < 300 {
+        return Ok(r.body.try_to_str().unwrap_or(""));
+      } else {
+        HttpErr::Status(r.status)
+      },
+      Err(e) => e,
+    };
+    match retry::failed(p, st, err, retry::retryable_http, clock, rng) {
+      retry::Next::Retry(next) => st = next,
+      retry::Next::Stop(why, last) => {
+        return Err(path + ": " + err.to_str() + " after " + last.tries.to_str() + " tries, "
+          + last.waited_ms.to_str() + " ms waiting (" + retry::reason_str(why) + ")");
+      }
+    }
+  }
+}
+
+fn main(api: Http, clock: Clock, rng: Rng) -> Result<Str, Str> {
+  fetch(api, "/status", clock, rng)
+}
+
+// kio test fetch.kio --grants test.grants (clock fixed at 2026-01-01, rng seed:1)
+#[test]
+fn retries_until_up(api: Http, clock: Clock, rng: Rng) {
+  let t0 = clock.now_ms();
+  assert_eq(fetch(api, "/status", clock, rng), Ok("up"));
+  assert_eq(clock.now_ms() - t0, 189);    // waits 69 and 120 (full jitter, seed 1)
+}
+
+#[test]
+fn stops_at_once_on_404(api: Http, clock: Clock, rng: Rng) {
+  let t0 = clock.now_ms();
+  assert_eq(fetch(api, "/gone", clock, rng), Err("/gone: status 404 after 1 tries, 0 ms waiting (not retryable)"));
+  assert_eq(clock.now_ms(), t0);
+}
+
+#[test]
+fn gives_up_after_five_tries(api: Http, clock: Clock, rng: Rng) {
+  assert_eq(fetch(api, "/down", clock, rng), Err("/down: timed out after 5 tries, 1255 ms waiting (out of tries)"));
+}

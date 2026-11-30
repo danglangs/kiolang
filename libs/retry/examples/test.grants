@@ -1,0 +1,3 @@
+# kio test fetch.kio --grants test.grants, run from this directory:
+# the fake's path is relative to the working directory.
+--http api=fake:status.http

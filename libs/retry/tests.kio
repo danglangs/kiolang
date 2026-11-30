@@ -1,0 +1,208 @@
+// kio test libs/retry/tests.kio
+// Every test gets kio test's defaults: clock fixed at 2026-01-01T00:00:00Z
+// (sleep_ms moves it without waiting) and rng seed:1, so each schedule is exact.
+mod retry;
+
+const T0: Int = 1767225600000;   // 2026-01-01T00:00:00Z
+
+fn pol(attempts: Int, jitter: retry::Jitter, deadline_ms: Int) -> retry::Policy {
+  retry::Policy { attempts: attempts, base_ms: 100, factor: 2, max_ms: 1000, jitter: jitter, deadline_ms: deadline_ms }
+}
+
+fn always(e: Str) -> Bool { e != "" }
+fn never(e: Str) -> Bool { e == "" }
+
+struct Run { starts: List<Int>, ok: Bool, why: Str, tries: Int, waited_ms: Int }
+
+// Drives `failed` as a caller would; try n (from 1) succeeds when n == ok_at
+// (0: never). `starts` is the clock at each try, relative to T0.
+fn run(p: retry::Policy, ok_at: Int, err: Str, retryable: fn(Str) -> Bool, clock: Clock, rng: Rng) -> Run {
+  let mut st = retry::start(clock);
+  let mut starts: List<Int> = [];
+  loop {
+    starts.push(clock.now_ms() - T0);
+    if st.tries == ok_at {
+      return Run { starts: starts, ok: true, why: "", tries: st.tries, waited_ms: st.waited_ms };
+    }
+    match retry::failed(p, st, err, retryable, clock, rng) {
+      retry::Next::Retry(next) => st = next,
+      retry::Next::Stop(r, last) => {
+        return Run { starts: starts, ok: false, why: retry::reason_str(r), tries: last.tries, waited_ms: last.waited_ms };
+      }
+    }
+  }
+}
+
+#[test]
+fn backoff_doubles_to_the_cap() {
+  let p = pol(8, retry::Jitter::None, 0);
+  let mut ws: List<Int> = [];
+  for n in 0..8 { ws.push(retry::backoff(p, n)); }
+  assert_eq(ws, [100, 100, 200, 400, 800, 1000, 1000, 1000]);
+}
+
+#[test]
+fn backoff_never_overflows() {
+  let big = retry::Policy { attempts: 100, base_ms: 1, factor: 1000, max_ms: 9223372036854775807, jitter: retry::Jitter::None, deadline_ms: 0 };
+  assert_eq(retry::backoff(big, 2), 1000);
+  assert_eq(retry::backoff(big, 7), retry::MAX_WAIT_MS);
+  assert_eq(retry::backoff(big, 1000000), retry::MAX_WAIT_MS);
+  let flat = retry::Policy { factor: 1, ..big };
+  assert_eq(retry::backoff(flat, 50), 1);
+}
+
+#[test]
+fn schedule_without_jitter(rng: Rng) {
+  assert_eq(retry::schedule(pol(6, retry::Jitter::None, 0), rng), [100, 200, 400, 800, 1000]);
+  assert_eq(rng.int(0, 101), 69);          // no jitter draws nothing
+}
+
+#[test]
+fn schedule_full_jitter_seed_1(rng: Rng) {
+  // each wait uniform in 0..=backoff: 0..=100, 0..=200, 0..=400, 0..=800, 0..=1000
+  assert_eq(retry::schedule(pol(6, retry::Jitter::Full, 0), rng), [69, 120, 322, 744, 809]);
+}
+
+#[test]
+fn schedule_equal_jitter_seed_1(rng: Rng) {
+  // each wait uniform in backoff/2..=backoff
+  assert_eq(retry::schedule(pol(6, retry::Jitter::Equal, 0), rng), [55, 166, 241, 555, 507]);
+}
+
+#[test]
+fn succeeds_on_the_fourth_try(clock: Clock, rng: Rng) {
+  let r = run(pol(5, retry::Jitter::Full, 0), 4, "503", always, clock, rng);
+  // waits 69, 120, 322 (seed 1): tries start at +0, +69, +189, +511 ms
+  assert_eq(r.starts, [0, 69, 189, 511]);
+  assert(r.ok, "fourth try succeeds");
+  assert_eq(r.tries, 4);
+  assert_eq(r.waited_ms, 511);
+}
+
+#[test]
+fn stops_out_of_tries(clock: Clock, rng: Rng) {
+  let r = run(pol(6, retry::Jitter::None, 0), 0, "503", always, clock, rng);
+  assert_eq(r.starts, [0, 100, 300, 700, 1500, 2500]);
+  assert_eq(r.why, "out of tries");
+  assert_eq(r.tries, 6);
+  assert_eq(r.waited_ms, 2500);
+  assert_eq(clock.now_ms(), T0 + 2500);   // no sleep after the last try
+}
+
+#[test]
+fn stops_before_the_deadline(clock: Clock, rng: Rng) {
+  // waits 100, 200, 400; the next (800) would start the fifth try at 1500 >= 1000
+  let r = run(pol(10, retry::Jitter::None, 1000), 0, "503", always, clock, rng);
+  assert_eq(r.starts, [0, 100, 300, 700]);
+  assert_eq(r.why, "deadline");
+  assert_eq(r.tries, 4);
+  assert_eq(clock.now_ms(), T0 + 700);    // it did not sleep the 800
+}
+
+#[test]
+fn deadline_is_exclusive(clock: Clock, rng: Rng) {
+  // waits 100, 200, 400 end at 700; deadline 701 allows no 800 wait, 1500 allows it
+  let a = run(pol(5, retry::Jitter::None, 1500), 0, "x", always, clock, rng);
+  assert_eq(a.why, "deadline");
+  assert_eq(a.starts, [0, 100, 300, 700]);
+  let b = run(pol(5, retry::Jitter::None, 1501), 0, "x", always, clock, rng);
+  assert_eq(b.why, "out of tries");
+  assert_eq(b.starts, [0, 100, 300, 700, 1500].map(|s| s + 700));
+}
+
+#[test]
+fn stops_at_once_when_not_retryable(clock: Clock, rng: Rng) {
+  let r = run(pol(5, retry::Jitter::Full, 0), 0, "400", never, clock, rng);
+  assert_eq(r.starts, [0]);
+  assert_eq(r.why, "not retryable");
+  assert_eq(clock.now_ms(), T0);
+  assert_eq(rng.int(0, 101), 69);          // no value was drawn: the stream is untouched
+}
+
+#[test]
+fn http_errors_that_retry() {
+  assert(retry::retryable_http(HttpErr::Unreachable), "unreachable");
+  assert(retry::retryable_http(HttpErr::Timeout), "timeout");
+  assert(retry::retryable_http(HttpErr::Status(503)), "503");
+  assert(retry::retryable_http(HttpErr::Status(429)), "429");
+  assert(retry::retryable_http(HttpErr::Status(408)), "408");
+  assert(!retry::retryable_http(HttpErr::Status(404)), "404");
+  assert(!retry::retryable_http(HttpErr::Status(501)), "501");
+  assert(!retry::retryable_http(HttpErr::Denied), "denied never helps");
+  assert(!retry::retryable_http(HttpErr::Invalid), "invalid");
+  assert(!retry::retryable_http(HttpErr::TooLarge), "too large");
+}
+
+#[test]
+fn sleep_past_one_minute(clock: Clock) {
+  retry::sleep(clock, 150000);
+  assert_eq(clock.now_ms(), T0 + 150000);
+  retry::sleep(clock, 0);
+  retry::sleep(clock, -5);
+  assert_eq(clock.now_ms(), T0 + 150000);
+}
+
+#[test]
+fn timeout_is_cut_to_the_deadline(clock: Clock) {
+  let p = pol(5, retry::Jitter::None, 3000);
+  let st = retry::start(clock);
+  assert_eq(retry::timeout_ms(p, st, 2000, clock), 2000);
+  assert_eq(retry::timeout_ms(p, st, 0, clock), 3000);
+  clock.sleep_ms(2500);
+  assert_eq(retry::timeout_ms(p, st, 2000, clock), 500);
+  assert_eq(retry::remaining_ms(p, st, clock), Some(500));
+  clock.sleep_ms(1000);
+  assert_eq(retry::timeout_ms(p, st, 2000, clock), 1);
+  assert_eq(retry::timeout_ms(pol(5, retry::Jitter::None, 0), st, 0, clock), 10000);
+  assert_eq(retry::remaining_ms(pol(5, retry::Jitter::None, 0), st, clock), None);
+}
+
+#[test]
+fn check_names_the_bad_field() {
+  assert_eq(retry::check(retry::policy()), None);
+  let p = retry::policy();
+  assert_eq(retry::check(retry::Policy { attempts: 0, ..p }), Some("attempts must be at least 1"));
+  assert_eq(retry::check(retry::Policy { factor: 0, ..p }), Some("factor must be at least 1"));
+  assert_eq(retry::check(retry::Policy { base_ms: -1, ..p }), Some("base_ms must not be negative"));
+  assert_eq(retry::check(retry::Policy { max_ms: -1, ..p }), Some("max_ms must not be negative"));
+  assert_eq(retry::check(retry::Policy { deadline_ms: -1, ..p }), Some("deadline_ms must not be negative"));
+}
+
+// Properties: for any sane policy and retry number, a jittered wait stays in
+// its range, and a run that always fails never starts a try past the deadline.
+// Generated Ints span all of i64, so `assume` on a range discards nearly every
+// case; `within` maps any Int into lo..=hi instead.
+fn within(x: Int, lo: Int, hi: Int) -> Int {
+  let m = x % (hi - lo + 1);
+  lo + (if m < 0 { -m } else { m })
+}
+
+#[test]
+fn jitter_stays_in_range(base_: Int, factor_: Int, max_: Int, n_: Int, skip: Int, rng: Rng) {
+  let base = within(base_, 0, 100000);
+  let factor = within(factor_, 1, 10);
+  let max = within(max_, 0, 1000000);
+  let n = within(n_, 1, 64);
+  // every case's rng is seed:1 from its first value: skip some to vary the draws
+  for _ in 0..within(skip, 0, 64) { rng.int(0, 2); }
+  let p = retry::Policy { attempts: 100, base_ms: base, factor: factor, max_ms: max, jitter: retry::Jitter::None, deadline_ms: 0 };
+  let b = retry::backoff(p, n);
+  assert(b >= 0 && b <= max, "backoff within max");
+  assert_eq(retry::delay(p, n, rng), b);
+  let full = retry::delay(retry::Policy { jitter: retry::Jitter::Full, ..p }, n, rng);
+  assert(full >= 0 && full <= b, "full jitter in 0..=b");
+  let equal = retry::delay(retry::Policy { jitter: retry::Jitter::Equal, ..p }, n, rng);
+  assert(equal >= b / 2 && equal <= b, "equal jitter in b/2..=b");
+}
+
+#[test]
+fn never_starts_a_try_past_the_deadline(attempts_: Int, base_: Int, deadline_: Int, clock: Clock, rng: Rng) {
+  let attempts = within(attempts_, 1, 20);
+  let base = within(base_, 0, 5000);
+  let deadline = within(deadline_, 1, 60000);
+  let p = retry::Policy { attempts: attempts, base_ms: base, factor: 2, max_ms: 20000, jitter: retry::Jitter::Full, deadline_ms: deadline };
+  let r = run(p, 0, "x", always, clock, rng);
+  assert(r.starts.all(|s| s < deadline), "every try starts before the deadline");
+  assert(r.tries <= attempts, "never more tries than allowed");
+  assert_eq(r.starts.len(), r.tries);
+}
