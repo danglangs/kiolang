@@ -1,5 +1,8 @@
 {
-  "kio": "kio 0.1.10 (0c7ff40 + C29)",
+  "kio": "kio 0.1.13 (e675a29)",
+  "fuel_model": 1,
+  "wasmtime": "50.0.1",
+  "engine": "c8730b254c66fadf",
   "rows": {
     "startup": {
       "value": "0",
@@ -63,7 +66,7 @@
     },
     "csv": {
       "value": "657846262417",
-      "fuel": 182352718,
+      "fuel": 182352723,
       "peak_memory": 8388608
     },
     "logscan": {

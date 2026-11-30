@@ -94,9 +94,16 @@ fn an_ok_run_has_its_value_report_audit_and_use() {
     assert_eq!((&used["calls"], &used["io"]), (&json!(1), &json!(5)));
     assert!(used["fuel"].as_u64().unwrap() > 0 && used["peak_memory"].as_u64().unwrap() > 0);
     assert!(used["ms"].is_f64());
-    assert!(std::fs::read_to_string(t.path().join("a.log"))
-        .unwrap()
-        .contains(r#""outcome":"ok""#));
+    let log = std::fs::read_to_string(t.path().join("a.log")).unwrap();
+    assert!(log.contains(r#""outcome":"ok""#));
+    // H40: what fuel is counted under, in `used` and the same in the audit header.
+    assert_eq!(used["fuel_model"], json!(1));
+    assert_eq!(used["wasmtime"], json!(kio_host::WASMTIME_VERSION));
+    assert_eq!(used["engine"], json!(kio_host::engine_hash()));
+    let header: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    for k in ["fuel_model", "wasmtime", "engine"] {
+        assert_eq!(header[k], used[k], "{k}: {log}");
+    }
 }
 
 #[test]

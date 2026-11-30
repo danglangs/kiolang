@@ -109,6 +109,12 @@ fn primer_log_has_header_two_calls_and_trailer() {
     let hash = lines[0].split(r#""program_hash":""#).nth(1).unwrap();
     assert_eq!(hash.find('"'), Some(64));
     assert!(lines[0].starts_with(r#"{"event":"start","program_hash":""#));
+    let identity = format!(
+        r#","fuel_model":1,"wasmtime":"{}","engine":"{}"}}"#,
+        kio_host::WASMTIME_VERSION,
+        kio_host::engine_hash()
+    );
+    assert!(lines[0].ends_with(&identity), "{}", lines[0]);
     assert!(lines[0].contains(
         r#""grants":[{"name":"input","kind":"Dir","target":"/in"},{"name":"out","kind":"Dir","target":"/out"}]"#
     ));

@@ -2245,6 +2245,13 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     let mut shown: Vec<(String, Option<String>)> = Vec::new();
     let (version, commit) = (env!("CARGO_PKG_VERSION"), env!("KIO_COMMIT"));
     page.identity.push(format!("kio {version} ({commit})"));
+    let (fuel_model, wasmtime, engine) = (
+        kio_host::FUEL_MODEL,
+        kio_host::WASMTIME_VERSION,
+        kio_host::engine_hash(),
+    );
+    page.identity
+        .push(format!("fuel model {fuel_model}, wasmtime {wasmtime}, engine {engine}"));
     let mut sides = json!({});
     let mut deps = json!({});
     let mut kio_deps = json!({});
@@ -2379,7 +2386,7 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     page.identity.push(format!("test seed {}", inputs.seed));
     page.changed = changed(&shown);
     json!({
-        "kio": version, "commit": commit, "old": sides["old"], "new": sides["new"], "deps": deps,
+        "kio": version, "commit": commit, "fuel_model": fuel_model, "wasmtime": wasmtime, "engine": engine, "old": sides["old"], "new": sides["new"], "deps": deps,
         "kio_deps": kio_deps, "unseen": unseen, "unseen_complete": unseen_complete,
         "grants": grants, "test_grants": test_grants, "test_fakes": test_fakes, "entry_test_grants": entry_test_grants, "old_test_fakes": old_test_fakes, "entry_grants": entry_grants, "old_grants": old_grants, "old_entry_grants": old_entry_grants, "requirements": requirements, "mutations": mutations, "seed": inputs.seed,
         "changed": page.changed,

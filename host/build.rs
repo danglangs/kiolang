@@ -1,4 +1,5 @@
 //! KIO_COMMIT: the short commit `kio --version` names, or "unknown" outside a git checkout.
+//! KIO_WASMTIME: the Wasmtime version in the workspace's Cargo.lock, or "unknown" (H40).
 //! runtime.cache: the runtime's functions compiled to native code with the engine settings of
 //! src/config.rs, as Cranelift's incremental cache (C18). The binary embeds it
 //! (src/runtime_cache.rs), so a run compiles only the program's own functions.
@@ -26,7 +27,19 @@ fn main() {
     for p in ["../.git/HEAD", "../.git/refs/heads", "../.git/packed-refs"] {
         println!("cargo:rerun-if-changed={p}");
     }
+    println!("cargo:rustc-env=KIO_WASMTIME={}", wasmtime_version());
+    println!("cargo:rerun-if-changed=../Cargo.lock");
     seed_runtime_cache();
+}
+
+/// The version on the line after `name = "wasmtime"` in ../Cargo.lock.
+fn wasmtime_version() -> String {
+    let lock = fs::read_to_string("../Cargo.lock").unwrap_or_default();
+    let mut lines = lock.lines().skip_while(|l| *l != r#"name = "wasmtime""#).skip(1);
+    let version = lines
+        .next()
+        .and_then(|l| l.strip_prefix(r#"version = ""#)?.strip_suffix('"'));
+    version.unwrap_or("unknown").to_string()
 }
 
 /// Records what Cranelift compiles.

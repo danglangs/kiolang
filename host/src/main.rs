@@ -93,7 +93,8 @@ fn cli() -> i32 {
     let o = JSON.with(|j| j.borrow_mut().take()).unwrap_or_default();
     let used = o.used.map(|u| {
         let ms = (u.ms * 10.0).round() / 10.0;
-        json!({"fuel": u.fuel, "calls": u.calls, "io": u.io, "peak_memory": u.peak_memory, "ms": ms})
+        json!({"fuel": u.fuel, "calls": u.calls, "io": u.io, "peak_memory": u.peak_memory, "ms": ms,
+            "fuel_model": kio_host::FUEL_MODEL, "wasmtime": kio_host::WASMTIME_VERSION, "engine": kio_host::engine_hash()})
     });
     let line = json!({
         "ok": o.errors.is_empty(),

@@ -140,9 +140,18 @@ fn a_change_on_one_page() {
     let identity = Sides::section(&out, "Identity");
     assert!(identity[0].starts_with("  kio "), "{out}");
     let hash = |text: &str| lang::digest::to_hex(&lang::digest::sha256(text.as_bytes()));
-    assert_eq!(identity[1], format!("  old {} sha256:{}", s.old, hash(OLD)));
-    assert_eq!(identity[2], format!("  new {} sha256:{}", s.new, hash(NEW)));
-    assert_eq!(identity[3], "  test seed 1");
+    // H40: what fuel is counted under, so a fuel line is compared only within one model.
+    let engine = kio_host::engine_hash();
+    assert!(
+        engine.len() == 16 && engine.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{engine}"
+    );
+    let w = kio_host::WASMTIME_VERSION;
+    assert!(w.starts_with("50."), "{w}");
+    assert_eq!(identity[1], format!("  fuel model 1, wasmtime {w}, engine {engine}"));
+    assert_eq!(identity[2], format!("  old {} sha256:{}", s.old, hash(OLD)));
+    assert_eq!(identity[3], format!("  new {} sha256:{}", s.new, hash(NEW)));
+    assert_eq!(identity[4], "  test seed 1");
     for word in ["approved", "safe", "proved"] {
         assert!(!out.contains(word), "{word}: {out}");
     }
@@ -331,6 +340,9 @@ fn json_fields() {
     assert_eq!(v["not_checked"]["methods"][0]["methods"], serde_json::json!(["write"]));
     assert_eq!(v["identity"]["seed"], 1);
     assert_eq!(v["identity"]["new"][0]["path"], s.new.as_str());
+    assert_eq!(v["identity"]["fuel_model"], 1);
+    assert_eq!(v["identity"]["wasmtime"], kio_host::WASMTIME_VERSION);
+    assert_eq!(v["identity"]["engine"], kio_host::engine_hash());
 }
 
 #[test]

@@ -4,11 +4,12 @@
 Runs every benchmark once under `kio run --json` and compares fuel and peak memory with
 bench/baseline.json. Fuel is counted exactly, so it does not depend on the machine's load.
 
-  bench/gate.py [--update] [--kio PATH] [--message TEXT]
+  bench/gate.py [--update] [--kio PATH] [--message TEXT] [--baseline PATH]
 
 --message is the commit message (CI passes the push's head commit, or a pull request's title and
-body); `perf-ok: fib, tree` or `perf-ok: all` in it waives growth on those rows. Needs
-bench/data (bench/gen_data.py). Exit 0 when every row passes, 1 otherwise.
+body); `perf-ok: fib, tree` or `perf-ok: all` in it waives growth on those rows. A baseline of
+another fuel model (`used.fuel_model`, H40) is refused before any row runs. Needs bench/data
+(bench/gen_data.py). Exit 0 when every row passes, 1 otherwise.
 """
 import argparse
 import json
@@ -27,6 +28,8 @@ DATA = os.path.join(BENCH, "data")
 BASELINE = os.path.join(BENCH, "baseline.json")
 LIMITS = ["--fuel", str(10**15), "--timeout", "3600", "--memory", "4096"]
 TOLERANCE = 0.02
+# What fuel is counted under (`kio run --json`'s `used`), recorded in the baseline.
+IDENTITY = ("fuel_model", "wasmtime", "engine")
 
 # (row, program in bench/kio, needs data/); the empty program is the startup row. The last
 # rows are gated only, with no Rust or Python version to time against (P9).
@@ -47,7 +50,8 @@ def measure(kio, build, prog, data):
     if not out["ok"]:
         sys.exit(f"{prog}: {out['errors']}")
     u = out["used"]
-    return {"value": out["value"], "fuel": u["fuel"], "peak_memory": u["peak_memory"], "ms": u["ms"]}
+    m = {"value": out["value"], "fuel": u["fuel"], "peak_memory": u["peak_memory"], "ms": u["ms"]}
+    return m | {k: u.get(k) for k in IDENTITY}
 
 
 def waived(message):
@@ -72,7 +76,18 @@ def main():
     ap.add_argument("--update", action="store_true", help="rewrite bench/baseline.json")
     ap.add_argument("--kio", default=os.path.join(ROOT, "target/release/kio"))
     ap.add_argument("--message", default="", help="the commit message, for perf-ok:")
+    ap.add_argument("--baseline", default=BASELINE)
     a = ap.parse_args()
+    if not a.update:
+        with open(a.baseline) as f:
+            base = json.load(f)
+        have = base.get("fuel_model")
+        model = measure(a.kio, os.path.join(BENCH, "kio"), "empty", False)["fuel_model"]
+        if have != model:
+            has = "no fuel model" if have is None else f"fuel model {have}"
+            sys.exit(f"{a.baseline} has {has}, this kio counts model {model}: fuel is not comparable\n"
+                     "  hint: regenerate it with `python3 bench/gen_data.py && python3 bench/gate.py --update` "
+                     "and commit it")
     if not os.path.exists(os.path.join(DATA, "words.txt")):
         sys.exit("bench/data missing: run bench/gen_data.py")
     progs = {f[:-4] for f in os.listdir(os.path.join(BENCH, "kio")) if f.endswith(".kio")}
@@ -93,18 +108,22 @@ def main():
 
     if a.update:
         rows = {r: {k: v[k] for k in ("value", "fuel", "peak_memory")} for r, v in new.items()}
-        with open(BASELINE, "w") as f:
-            json.dump({"kio": version, "rows": rows}, f, indent=2)
+        ident = {k: new["startup"][k] for k in IDENTITY}
+        with open(a.baseline, "w") as f:
+            json.dump({"kio": version} | ident | {"rows": rows}, f, indent=2)
             f.write("\n")
-        print(f"wrote {os.path.relpath(BASELINE, ROOT)} ({version})")
+        print(f"wrote {os.path.relpath(a.baseline, ROOT)} ({version})")
         return 0
 
-    with open(BASELINE) as f:
-        base = json.load(f)
     old = base["rows"]
     ok_rows = waived(a.message)
     failures, notes = [], []
-    print(f"baseline: {base['kio']}; this run: {version}")
+    run = new["startup"]
+    print(f"baseline: {base['kio']} (fuel model {have}, wasmtime {base.get('wasmtime')}, engine "
+          f"{base.get('engine')}); this run: {version} (wasmtime {run['wasmtime']}, engine {run['engine']})")
+    if base.get("wasmtime") != run["wasmtime"]:
+        notes.append(f"Wasmtime {base.get('wasmtime')} -> {run['wasmtime']}: its cost table may move fuel; "
+                     "once reviewed, run bench/gate.py --update")
     print(f"{'row':<13} {'fuel old -> new (%)':<44} {'peak old -> new (%)':<38} ms")
     for row in list(new) + [r for r in old if r not in new]:
         o, n = old.get(row), new.get(row)

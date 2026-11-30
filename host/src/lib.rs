@@ -105,6 +105,25 @@ pub struct Used {
     pub ms: f64,
 }
 
+/// What fuel counts (docs/proposals/fuel-model.md): Wasmtime's `consume_fuel`, about one an
+/// instruction and one a byte of a bulk operation. A change to what fuel counts takes the next
+/// number, so fuel is compared only within one model (H40).
+pub const FUEL_MODEL: u32 = 1;
+
+/// The Wasmtime version this binary links (host/build.rs, from Cargo.lock).
+pub const WASMTIME_VERSION: &str = env!("KIO_WASMTIME");
+
+/// `config::fingerprint` of the engine configuration every run uses, in hex: it covers the
+/// target, CPU features, compiler flags, fuel and epoch settings and the Wasmtime version, not
+/// `--stack` or the limits.
+pub fn engine_hash() -> &'static str {
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HASH.get_or_init(|| {
+        let engine = Engine::new(&config::compile_config()).expect("the run engine's configuration");
+        format!("{:016x}", config::fingerprint(&engine))
+    })
+}
+
 /// The kind `kio run --json` gives a `Stopped` message: the limit it names, or `denied` for a
 /// call the host stopped (`state_limit`'s read-only write or call not in the report).
 pub fn stop_kind(msg: &str) -> &'static str {
@@ -3480,8 +3499,8 @@ fn start_audit(
     Ok(())
 }
 
-/// The audit header: the program's hash, its dependencies, each `(name, kind, target)` grant
-/// and the limits.
+/// The audit header: the program's hash, its dependencies, each `(name, kind, target)` grant,
+/// the limits, and what fuel is counted under (H40).
 fn audit_header(
     files: &[(String, String)],
     deps: &[Dep],
@@ -3506,7 +3525,7 @@ fn audit_header(
         })
         .collect();
     format!(
-        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{}}}}}"#,
+        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}"}}"#,
         program_hash(files),
         dep_json.join(","),
         grant_json.join(","),
@@ -3515,7 +3534,9 @@ fn audit_header(
         l.stack,
         l.memory,
         l.calls,
-        l.io
+        l.io,
+        json(WASMTIME_VERSION),
+        engine_hash()
     )
 }
 

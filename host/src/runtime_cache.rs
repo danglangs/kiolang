@@ -247,6 +247,29 @@ mod tests {
         assert!(!served, "an engine with other settings compiles from source");
     }
 
+    /// H40: `engine_hash` names the engine a run uses, whatever its stack, and changes with the
+    /// fuel setting.
+    #[test]
+    fn engine_hash_is_the_run_engine() {
+        for (stack, parallel, keep) in [(crate::config::MAX_STACK, true, true), (64 << 10, false, false)] {
+            let mut config = crate::config::compile_config();
+            crate::set_stack(&mut config, stack);
+            config.parallel_compilation(parallel);
+            let (run, _) = engine(config, keep).unwrap();
+            assert_eq!(
+                crate::engine_hash(),
+                format!("{:016x}", crate::config::fingerprint(&run))
+            );
+        }
+        let mut other = crate::config::compile_config();
+        other.consume_fuel(false);
+        let other = Engine::new(&other).unwrap();
+        assert_ne!(
+            crate::engine_hash(),
+            format!("{:016x}", crate::config::fingerprint(&other))
+        );
+    }
+
     /// The seed answers first and never changes; the memory layer, when there is one, keeps what
     /// the seed lacks; without one, nothing is kept.
     #[test]

@@ -2,6 +2,12 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
+## Unreleased
+
+None breaking.
+
+- What fuel is counted under (H40): `kio run --json`'s `used` and the audit log's `start` line gain `fuel_model` (1), `wasmtime` and `engine`; `kio review`'s Identity gains a `fuel model 1, wasmtime .., engine ..` line after `kio ..` (`identity.fuel_model`, `wasmtime`, `engine` in `--json`). Fuel is unchanged. Scripts that match the audit header or Identity lines by position or exactly: `grep -rnE 'event":"start|kio review' --include='*.sh' --include='*.py' .`. A bench/gate.py baseline without `fuel_model` is refused: `python3 bench/gate.py --update`.
+
 ## 0.1.13
 
 None breaking.

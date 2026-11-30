@@ -57,12 +57,13 @@ CI's `perf` job runs `bench/gate.py` on every push and pull request: each `bench
 | peak memory (`used.peak_memory`) | grows over 2% |
 | the printed number | differs at all (never waived) |
 | the row set | a row is missing from the baseline or from the run |
+| the fuel model (`used.fuel_model`, H40) | differs from the baseline's, or the baseline has none: refused before any row runs, with the update command as the hint |
 
-Time (`ms`) is printed, not gated: runners are noisy. A row shrinking over 2% prints a note.
+Time (`ms`) is printed, not gated: runners are noisy. A row shrinking over 2% prints a note, and so does a baseline from another Wasmtime version (its cost table may move fuel; the engine hash is printed, not compared, since it differs per target and fuel does not).
 
-- Update: `python3 bench/gen_data.py && python3 bench/gate.py --update`, then commit `bench/baseline.json` (it records the `kio --version` it came from).
+- Update: `python3 bench/gen_data.py && python3 bench/gate.py --update`, then commit `bench/baseline.json` (it records the `kio --version` it came from, its `fuel_model`, `wasmtime` and `engine`).
 - Waive: name the rows in the commit message (a push's head commit; a pull request's title or body): `perf-ok: fib, tree` or `perf-ok: all`. Then update the baseline, or the next push fails again.
-- Locally: `python3 bench/gate.py [--kio PATH] [--message TEXT]`; about 1.5 s on an Apple Silicon Mac after the release build.
+- Locally: `python3 bench/gate.py [--kio PATH] [--message TEXT] [--baseline PATH]`; about 1.5 s on an Apple Silicon Mac after the release build.
 
 ## Interpreter guest (until C5)
 
