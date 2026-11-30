@@ -176,6 +176,7 @@ Compiled-only kio covers the whole language and every capability; speed work res
 | H49 | `Db` SQL cannot read the clock or randomness: `random()`, `randomblob()`, `CURRENT_TIME`/`DATE`/`TIMESTAMP` and a date function reading "now" or the time zone are `Invalid`, naming `--rng`/`--clock` and a `?` parameter, in the program's SQL and in a schema's DEFAULT, CHECK, trigger or view; date arithmetic on given values unchanged (3,000+ calls agree with SQLite's built-ins); the VFS has no clock; SQLite's PRNG takes a per-grant counter as each statement's seed (150 rows past the largest rowid all insert; one fixed seed failed at 101) |
 | LIB20 | `log` (JSON lines or logfmt, levels, redaction incl. nested `Json`, request ids; 19 tests, exact lines) from the public docs; authority only the passed `Log` (and `Incoming`/`Rng` for `request_id`); 5 frictions (85-89) |
 | LIB21 | `encoding` (hex, base64url padded or not, RFC 3986 segment/query encoding and query strings, UTF-8 checks as Rust's `Utf8Error`, constant-time compares; errors with byte offsets; 18 tests), authority none; 4 frictions (90-93) |
+| LIB22 | `cron` (5 fields, macros, Vixie day rule, `next`/`prev` in UTC, `L`/`W`/`#`/`?` refused with hints; 18 tests), authority none; a library cannot use libs/datetime and stay checkable alone, so cron repeats its calendar and tests against it (FRICTION 94, high, maintainer) |
 
 ## Next
 

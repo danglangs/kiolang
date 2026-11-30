@@ -15,6 +15,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [httpjson](httpjson) | JSON API client: verbs, bearer, status errors with the body, `Link`/cursor pagination, `retryable` for retry | the `Http` passed in, one method per function |
 | [log](log) | structured lines (JSON or logfmt), levels, redaction, request ids | the `Log` passed to `write`; `request_id`: the request's headers and an `Rng` |
 | [encoding](encoding) | hex, base64url padded or not, RFC 3986 segment/query encoding, UTF-8 checks, constant-time compares, errors with offsets | none |
+| [cron](cron) | 5-field cron expressions, macros, `next`/`prev` fire times in UTC; tested against datetime | none |
 
 ## Layout
 
@@ -46,7 +47,7 @@ $ kio deps pin app.kio
 csv  none -> sha256:7692de2bead6..
 ```
 
-and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again. Modules are flat: a library that uses another needs that one declared (`mod`) in your root and listed too ([guide](../docs/guide.md#dependencies)).
+and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again. Modules are flat: a library that uses another needs that one declared (`mod`) in your root and listed too ([guide](../docs/guide.md#dependencies)). Such a library cannot be checked on its own (`kio check lib.kio`: "unknown module"), so step 3 below fails for it; until that changes ([FRICTION.md](FRICTION.md) 94), a library here uses another only in its tests, through a `kio.deps` beside tests.kio ([cron](cron/README.md#depending-on-libsdatetime)).
 
 ## What is checked
 

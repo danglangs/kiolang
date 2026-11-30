@@ -1,0 +1,34 @@
+// When a schedule last fired and fires next, in UTC.
+//   kio run schedule.kio --clock now=fixed:2026-11-27T17:50:00Z --value schedule='*/15 9-17 * * MON-FRI'
+//   kio test schedule.kio
+// cron and datetime both come through kio.deps; modules are flat, so this root declares both.
+mod datetime;
+mod cron;
+
+fn when(ms: Int) -> Str {
+  datetime::format_secs(ms) + " " + datetime::weekday_name(datetime::weekday_of(ms))
+}
+
+fn report(t: Int, schedule: Str, n: Int) -> Result<Str, Str> {
+  let c = cron::parse(schedule).map_err(|e| "schedule: " + cron::err_text(e))?;
+  let mut lines = ["now      " + when(t)];
+  if let Some(p) = cron::prev(c, t) { lines.push("last     " + when(p)); }
+  for x in cron::upcoming(c, t, n) { lines.push("next     " + when(x)); }
+  Ok(lines.join("\n"))
+}
+
+fn main(now: Clock, schedule: Value) -> Result<Str, Str> { report(now.now_ms(), schedule.get(), 3) }
+
+// kio test fixes a Clock at 2026-01-01T00:00:00Z, a Thursday.
+#[test]
+fn next_runs_from_the_clock(now: Clock) {
+  assert_eq(report(now.now_ms(), "0 9 * * MON-FRI", 2).unwrap(),
+            "now      2026-01-01T00:00:00Z Thursday\nlast     2025-12-31T09:00:00Z Wednesday\nnext     2026-01-01T09:00:00Z Thursday\nnext     2026-01-02T09:00:00Z Friday");
+  assert(report(now.now_ms() + 9 * datetime::HOUR, "0 9 * * MON-FRI", 1).unwrap().ends_with("next     2026-01-02T09:00:00Z Friday"), "strictly after 09:00");
+}
+
+#[test]
+fn a_bad_schedule_says_where() {
+  assert_eq(report(0, "0 0 L * *", 1),
+            Err("schedule: `L` (last day) is not supported in the day field (at byte 4); not standard cron: run on the candidate days and check the date in code (`28-31`, then: is tomorrow the 1st?)"));
+}

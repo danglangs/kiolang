@@ -1,0 +1,434 @@
+// cron: 5-field cron expressions, and their next and previous fire times in UTC. Pure.
+
+// Allowed values, ascending. `weekdays` 0-6, Sunday 0. `any_day`/`any_weekday`: that field
+// started with `*`, which decides the day rule (`day_matches`).
+pub struct Cron {
+  minutes: List<Int>, hours: List<Int>, days: List<Int>, months: List<Int>, weekdays: List<Int>,
+  any_day: Bool, any_weekday: Bool,
+}
+
+// `at`: byte offset in the expression.
+pub struct CronErr { at: Int, msg: Str, hint: Str }
+
+pub fn err_text(e: CronErr) -> Str {
+  e.msg + " (at byte " + e.at.to_str() + ")" + (if e.hint == "" { "" } else { "; " + e.hint })
+}
+
+fn fail<T>(at: Int, msg: Str, hint: Str) -> Result<T, CronErr> { Err(CronErr { at: at, msg: msg, hint: hint }) }
+
+const MINUTE: Int = 60000;
+const DAY: Int = 86400000;
+
+// ---- calendar ----
+// libs/datetime has these (`div_floor`, `mod_floor`, `days_in_month`, `to_days`, `from_days`), but a
+// library cannot declare `mod datetime;` and still be checked on its own (libs/FRICTION.md 94),
+// so the few lines are repeated here; tests.kio checks them against libs/datetime.
+
+fn div_floor(a: Int, b: Int) -> Int {
+  let q = a / b;
+  if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
+}
+
+fn mod_floor(a: Int, b: Int) -> Int {
+  let r = a % b;
+  if r != 0 && (r < 0) != (b < 0) { r + b } else { r }
+}
+
+fn is_leap(year: Int) -> Bool { (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 }
+
+fn days_in_month(year: Int, month: Int) -> Int {
+  match month {
+    4 | 6 | 9 | 11 => 30,
+    2 => if is_leap(year) { 29 } else { 28 },
+    _ => 31,
+  }
+}
+
+struct Ymd { year: Int, month: Int, day: Int }
+
+// H. Hinnant's days_from_civil and civil_from_days: days since 1970-01-01.
+fn to_days(year: Int, month: Int, day: Int) -> Int {
+  let y = if month <= 2 { year - 1 } else { year };
+  let era = div_floor(y, 400);
+  let yoe = y - era * 400;
+  let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+  era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+fn from_days(days: Int) -> Ymd {
+  let z = days + 719468;
+  let era = div_floor(z, 146097);
+  let doe = z - era * 146097;
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  let mp = (5 * doy + 2) / 153;
+  let month = if mp < 10 { mp + 3 } else { mp - 9 };
+  Ymd { year: yoe + era * 400 + (if month <= 2 { 1 } else { 0 }), month: month, day: doy - (153 * mp + 2) / 5 + 1 }
+}
+
+// Sunday 0; 1970-01-01 was a Thursday.
+fn weekday_of_days(days: Int) -> Int { mod_floor(days + 4, 7) }
+
+// ---- parsing ----
+
+struct Spec { name: Str, lo: Int, hi: Int, names: List<Str> }
+
+fn month_names() -> List<Str> { ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"] }
+fn weekday_names() -> List<Str> { ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"] }
+
+fn specs() -> List<Spec> {
+  [Spec { name: "minute", lo: 0, hi: 59, names: [] },
+   Spec { name: "hour", lo: 0, hi: 23, names: [] },
+   Spec { name: "day", lo: 1, hi: 31, names: [] },
+   Spec { name: "month", lo: 1, hi: 12, names: month_names() },
+   Spec { name: "weekday", lo: 0, hi: 7, names: weekday_names() }]
+}
+
+fn range_text(f: Spec) -> Str {
+  if f.name == "weekday" { "0-7 or SUN-SAT; 0 and 7 are Sunday" }
+  else if f.name == "month" { "1-12 or JAN-DEC" }
+  else { f.lo.to_str() + "-" + f.hi.to_str() }
+}
+
+fn is_digit(c: Int) -> Bool { c >= 48 && c <= 57 }
+fn is_alpha(c: Int) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+fn is_space(c: Int) -> Bool { c == 32 || c == 9 || c == 10 || c == 13 }
+
+const NOT_PORTABLE: Str = "not standard cron: run on the candidate days and check the date in code";
+
+// The character at `i`, refused with its own hint, if it is one of the non-portable extensions.
+fn refused(b: Bytes, i: Int, f: Spec) -> Option<CronErr> {
+  let c = b[i];
+  if c == 76 || c == 108 {
+    return Some(CronErr { at: i, msg: "`L` (last day) is not supported in the " + f.name + " field",
+                          hint: NOT_PORTABLE + " (`28-31`, then: is tomorrow the 1st?)" });
+  }
+  if c == 87 || c == 119 {
+    return Some(CronErr { at: i, msg: "`W` (nearest weekday) is not supported", hint: NOT_PORTABLE });
+  }
+  if c == 35 {
+    return Some(CronErr { at: i, msg: "`#` (nth weekday of the month) is not supported",
+                          hint: NOT_PORTABLE + " (`MON#2`: days `8-14`, weekday checked in code, since `8-14 * MON` means either)" });
+  }
+  if c == 63 {
+    return Some(CronErr { at: i, msg: "`?` is Quartz syntax, not cron", hint: "write `*`" });
+  }
+  None
+}
+
+struct Val { v: Int, end: Int, named: Bool }
+
+fn value(s: Str, b: Bytes, i: Int, end: Int, f: Spec) -> Result<Val, CronErr> {
+  if i >= end { return fail(i, "expected a number in the " + f.name + " field", "the " + f.name + " field takes " + range_text(f)); }
+  if let Some(e) = refused(b, i, f) { if !(is_alpha(b[i]) && i + 1 < end && is_alpha(b[i + 1])) { return Err(e); } }
+  if is_digit(b[i]) {
+    let mut j = i;
+    while j < end && is_digit(b[j]) { j += 1; }
+    if j < end {
+      if let Some(e) = refused(b, j, f) { return Err(e); }
+    }
+    let v = if j - i > 4 { 99999 } else { s.slice(i, j).parse_int().unwrap_or(99999) };
+    if v < f.lo || v > f.hi {
+      return fail(i, "`" + s.slice(i, j) + "` is out of range for the " + f.name + " field", "it takes " + range_text(f));
+    }
+    return Ok(Val { v: v, end: j, named: false });
+  }
+  if is_alpha(b[i]) {
+    let mut j = i;
+    while j < end && is_alpha(b[j]) { j += 1; }
+    let word = s.slice(i, j).to_uppercase();
+    if word == "LW" { if let Some(e) = refused(b, i, f) { return Err(e); } }
+    if f.names.len() == 0 {
+      return fail(i, "names are only for the month and weekday fields", "the " + f.name + " field takes " + range_text(f));
+    }
+    for k in 0..f.names.len() {
+      if f.names[k] == word {
+        if j < end { if let Some(e) = refused(b, j, f) { return Err(e); } }
+        return Ok(Val { v: if f.name == "month" { k + 1 } else { k }, end: j, named: true });
+      }
+    }
+    return fail(i, "unknown " + f.name + " name `" + s.slice(i, j) + "`", "one of " + f.names.join(" "));
+  }
+  fail(i, "expected a number in the " + f.name + " field", "the " + f.name + " field takes " + range_text(f))
+}
+
+fn name_or_num(f: Spec, v: Int, named: Bool) -> Str {
+  if !named { v.to_str() } else if f.name == "month" { f.names[v - 1] } else { f.names[v % 7] }
+}
+
+// One list item, `start..end` in `s`: `*`, `N`, `A-B`, each with an optional `/S`.
+fn item(s: Str, b: Bytes, start: Int, end: Int, f: Spec) -> Result<List<Int>, CronErr> {
+  if start == end { return fail(start, "an empty item in the " + f.name + " field's list", "remove the extra `,`"); }
+  let mut i = start;
+  let mut lo = f.lo;
+  let mut hi = f.hi;
+  let mut single = false;
+  if b[i] == 42 {
+    i += 1;
+  } else {
+    let a = value(s, b, i, end, f)?;
+    lo = a.v;
+    hi = a.v;
+    single = true;
+    i = a.end;
+    if i < end && b[i] == 45 {
+      let z = value(s, b, i + 1, end, f)?;
+      if z.v < a.v {
+        // Weekdays split at Saturday (6): 7 is Sunday again.
+        let top = if f.name == "weekday" { 6 } else { f.hi };
+        let left = if a.v == top { s.slice(start, i) } else { s.slice(start, i) + "-" + name_or_num(f, top, a.named) };
+        let right = if z.v == f.lo { s.slice(i + 1, z.end) } else { name_or_num(f, f.lo, z.named) + "-" + s.slice(i + 1, z.end) };
+        return fail(start, "the range `" + s.slice(start, z.end) + "` runs backwards", "split it: `" + left + "," + right + "`");
+      }
+      hi = z.v;
+      single = false;
+      i = z.end;
+    }
+  }
+  let mut step = 1;
+  if i < end && b[i] == 47 {
+    let mut j = i + 1;
+    while j < end && is_digit(b[j]) { j += 1; }
+    if j == i + 1 { return fail(i + 1, "a step is a number after `/`", "for example `*/15`"); }
+    step = if j - i > 5 { 99999 } else { s.slice(i + 1, j).parse_int().unwrap_or(99999) };
+    if step == 0 { return fail(i + 1, "a step of 0", "a step is at least 1"); }
+    if step > f.hi - f.lo {
+      return fail(i + 1, "the step `" + s.slice(i + 1, j) + "` is larger than the " + f.name + " field's range (" + range_text(f) + ")",
+                  "it can fire only once: write the single value instead");
+    }
+    // `A/S` runs from A to the field's maximum.
+    if single { hi = f.hi; }
+    i = j;
+  }
+  if i < end {
+    if let Some(e) = refused(b, i, f) { return Err(e); }
+    return fail(i, "unexpected `" + s.slice(i, i + 1) + "` in the " + f.name + " field", "an item is `*`, `N` or `A-B`, then an optional `/S`");
+  }
+  let mut out: List<Int> = [];
+  let mut v = lo;
+  while v <= hi { out.push(v); v += step; }
+  Ok(out)
+}
+
+fn field(s: Str, b: Bytes, start: Int, end: Int, f: Spec) -> Result<List<Int>, CronErr> {
+  let mut on: List<Bool> = [];
+  for k in 0..f.hi + 1 { on.push(false); }
+  let mut i = start;
+  while i <= end {
+    let mut j = i;
+    while j < end && b[j] != 44 { j += 1; }
+    for v in item(s, b, i, j, f)? { on[if f.name == "weekday" && v == 7 { 0 } else { v }] = true; }
+    i = j + 1;
+  }
+  let mut out: List<Int> = [];
+  for k in 0..on.len() { if on[k] { out.push(k); } }
+  Ok(out)
+}
+
+fn macro_expr(name: Str) -> Option<Str> {
+  match name.to_lowercase() {
+    "@yearly" | "@annually" => Some("0 0 1 1 *"),
+    "@monthly" => Some("0 0 1 * *"),
+    "@weekly" => Some("0 0 * * 0"),
+    "@daily" | "@midnight" => Some("0 0 * * *"),
+    "@hourly" => Some("0 * * * *"),
+    _ => None,
+  }
+}
+
+struct Token { start: Int, end: Int }
+
+pub fn parse(s: Str) -> Result<Cron, CronErr> {
+  let b = s.to_bytes();
+  let mut toks: List<Token> = [];
+  let mut i = 0;
+  while i < b.len() {
+    if is_space(b[i]) { i += 1; continue; }
+    let st = i;
+    while i < b.len() && !is_space(b[i]) { i += 1; }
+    toks.push(Token { start: st, end: i });
+  }
+  if toks.len() > 0 && b[toks[0].start] == 64 {
+    let t = toks[0];
+    let name = s.slice(t.start, t.end);
+    if name.to_lowercase() == "@reboot" {
+      return fail(t.start, "`@reboot` runs when a daemon starts, not at a time", "start the program from a service manager instead");
+    }
+    let Some(expr) = macro_expr(name) else {
+      return fail(t.start, "unknown macro `" + name + "`", "one of @yearly @annually @monthly @weekly @daily @midnight @hourly");
+    };
+    if toks.len() > 1 { return fail(toks[1].start, "text after `" + name + "`", "a macro stands alone"); }
+    return parse(expr);
+  }
+  if toks.len() < 5 {
+    return fail(b.len(), "expected 5 fields (minute hour day month weekday), found " + toks.len().to_str(),
+                "for example `*/15 9-17 * * MON-FRI`");
+  }
+  if toks.len() > 5 {
+    return fail(toks[5].start, toks.len().to_str() + " fields: there is no seconds or years field",
+                "write minute hour day month weekday");
+  }
+  let fs = specs();
+  let mut sets: List<List<Int>> = [];
+  for k in 0..5 { sets.push(field(s, b, toks[k].start, toks[k].end, fs[k])?); }
+  let c = Cron {
+    minutes: sets[0], hours: sets[1], days: sets[2], months: sets[3], weekdays: sets[4],
+    any_day: b[toks[2].start] == 42, any_weekday: b[toks[4].start] == 42,
+  };
+  // When a day must match both fields, a day the months never have never fires.
+  if c.any_day || c.any_weekday {
+    let mut most = 0;
+    for m in c.months { most = most.max(if m == 2 { 29 } else { days_in_month(2001, m) }); }
+    if c.days[0] > most {
+      return fail(toks[2].start, "never fires: the months in the month field have at most " + most.to_str() + " days",
+                  "use days up to " + most.to_str() + ", or other months");
+    }
+  }
+  Ok(c)
+}
+
+// ---- matching ----
+
+// Vixie cron and POSIX: when either day field starts with `*`, a day must match both; else either.
+fn day_ok(c: Cron, days: Int, d: Ymd) -> Bool {
+  let dom = c.days.contains(d.day);
+  let dow = c.weekdays.contains(weekday_of_days(days));
+  if c.any_day || c.any_weekday { dom && dow } else { dom || dow }
+}
+
+pub fn matches(c: Cron, ms: Int) -> Bool {
+  let days = div_floor(ms, DAY);
+  let m = mod_floor(ms, DAY) / MINUTE;
+  let d = from_days(days);
+  c.months.contains(d.month) && day_ok(c, days, d) && c.hours.contains(m / 60) && c.minutes.contains(m % 60)
+}
+
+// The first allowed minute of the day at or after minute `m`, or -1.
+fn first_minute(c: Cron, m: Int) -> Int {
+  for h in c.hours {
+    if h < m / 60 { continue; }
+    for mi in c.minutes {
+      if h > m / 60 || mi >= m % 60 { return h * 60 + mi; }
+    }
+  }
+  -1
+}
+
+// The last allowed minute of the day at or before minute `m`, or -1.
+fn last_minute(c: Cron, m: Int) -> Int {
+  let mut best = -1;
+  for h in c.hours {
+    if h > m / 60 { break; }
+    for mi in c.minutes {
+      if h < m / 60 || mi <= m % 60 { best = h * 60 + mi; }
+    }
+  }
+  best
+}
+
+fn instant(days: Int, minute: Int) -> Option<Int> {
+  // Before 1970 go through (days + 1) so the smallest Int's day does not overflow on the way.
+  if days < 0 { (days + 1).checked_mul(DAY)?.checked_add(minute * MINUTE - DAY) }
+  else { days.checked_mul(DAY)?.checked_add(minute * MINUTE) }
+}
+
+// Every pattern repeats within 400 years (146,097 days); `parse` refuses one that never fires.
+const HORIZON: Int = 146100;
+
+// The first minute start after `ms` that matches, or None past the Int range.
+pub fn next(c: Cron, ms: Int) -> Option<Int> {
+  let start = (ms - mod_floor(ms, MINUTE)).checked_add(MINUTE)?;
+  let first = div_floor(start, DAY);
+  let mut days = first;
+  let mut m = mod_floor(start, DAY) / MINUTE;
+  let and_rule = c.any_day || c.any_weekday;
+  while days - first <= HORIZON {
+    let d = from_days(days);
+    if !c.months.contains(d.month) {
+      // The first day of the next allowed month.
+      let mut y = d.year;
+      let mut mo = d.month;
+      loop {
+        mo += 1;
+        if mo > 12 { mo = 1; y += 1; }
+        if c.months.contains(mo) { break; }
+      }
+      days = to_days(y, mo, 1);
+      m = 0;
+      continue;
+    }
+    if !day_ok(c, days, d) {
+      let mut step = 1;
+      if and_rule && !c.days.contains(d.day) {
+        // Straight to the next allowed day of the month, or past its end.
+        step = days_in_month(d.year, d.month) - d.day + 1;
+        for v in c.days { if v > d.day { step = (v - d.day).min(step); break; } }
+      }
+      days += step;
+      m = 0;
+      continue;
+    }
+    let t = first_minute(c, m);
+    if t >= 0 { return instant(days, t); }
+    days += 1;
+    m = 0;
+  }
+  None
+}
+
+// The last minute start before `ms` that matches, or None past the Int range.
+pub fn prev(c: Cron, ms: Int) -> Option<Int> {
+  let r = mod_floor(ms, MINUTE);
+  let start = ms.checked_sub(if r == 0 { MINUTE } else { r })?;
+  let first = div_floor(start, DAY);
+  let mut days = first;
+  let mut m = mod_floor(start, DAY) / MINUTE;
+  let and_rule = c.any_day || c.any_weekday;
+  while first - days <= HORIZON {
+    let d = from_days(days);
+    if !c.months.contains(d.month) {
+      // The last day of the previous allowed month.
+      let mut y = d.year;
+      let mut mo = d.month;
+      loop {
+        mo -= 1;
+        if mo < 1 { mo = 12; y -= 1; }
+        if c.months.contains(mo) { break; }
+      }
+      days = to_days(y, mo, days_in_month(y, mo));
+      m = 1439;
+      continue;
+    }
+    if !day_ok(c, days, d) {
+      let mut step = 1;
+      if and_rule && !c.days.contains(d.day) {
+        step = d.day;
+        let mut k = c.days.len() - 1;
+        while k >= 0 {
+          if c.days[k] < d.day { step = d.day - c.days[k]; break; }
+          k -= 1;
+        }
+      }
+      days -= step;
+      m = 1439;
+      continue;
+    }
+    let t = last_minute(c, m);
+    if t >= 0 { return instant(days, t); }
+    days -= 1;
+    m = 1439;
+  }
+  None
+}
+
+// Up to `n` fire times after `ms`, ascending.
+pub fn upcoming(c: Cron, ms: Int, n: Int) -> List<Int> {
+  let mut out: List<Int> = [];
+  let mut t = ms;
+  while out.len() < n {
+    let Some(x) = next(c, t) else { break; };
+    out.push(x);
+    t = x;
+  }
+  out
+}

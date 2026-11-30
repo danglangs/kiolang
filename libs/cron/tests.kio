@@ -1,0 +1,303 @@
+// kio test tests.kio (libs/datetime comes through kio.deps beside this file)
+mod datetime;
+mod cron;
+
+fn int_min() -> Int { -9223372036854775807 - 1 }
+const INT_MAX: Int = 9223372036854775807;
+const MINUTE: Int = 60000;
+
+fn c(s: Str) -> cron::Cron {
+  match cron::parse(s) {
+    Ok(x) => x,
+    Err(e) => { assert(false, s + ": " + cron::err_text(e)); cron::Cron { minutes: [], hours: [], days: [], months: [], weekdays: [], any_day: false, any_weekday: false } }
+  }
+}
+
+fn t(s: Str) -> Int {
+  match datetime::parse(s) {
+    Ok(ms) => ms,
+    Err(e) => { assert(false, s + ": " + datetime::err_text(e)); 0 }
+  }
+}
+
+fn fmt(o: Option<Int>) -> Str { match o { Some(ms) => datetime::format_secs(ms), None => "none" } }
+
+fn next(e: Str, at: Str) -> Str { fmt(cron::next(c(e), t(at))) }
+fn prev(e: Str, at: Str) -> Str { fmt(cron::prev(c(e), t(at))) }
+
+fn err(s: Str) -> Str {
+  match cron::parse(s) { Ok(_) => "parsed", Err(e) => cron::err_text(e) }
+}
+
+fn err_at(s: Str) -> Int {
+  match cron::parse(s) { Ok(_) => -1, Err(e) => e.at }
+}
+
+// ---- parsing ----
+
+#[test]
+fn fields_lists_ranges_steps_names() {
+  let x = c("5,10-12,*/20 0 1 jan,Mar-may *");
+  assert_eq(x.minutes, [0, 5, 10, 11, 12, 20, 40]);
+  assert_eq(x.hours, [0]);
+  assert_eq(x.days, [1]);
+  assert_eq(x.months, [1, 3, 4, 5]);
+  assert_eq(x.weekdays, [0, 1, 2, 3, 4, 5, 6]);
+  assert(!x.any_day && x.any_weekday, "star flags");
+  assert_eq(c("10/20 * * * *").minutes, [10, 30, 50]);
+  assert_eq(c("1-10/3 * * * *").minutes, [1, 4, 7, 10]);
+  assert_eq(c("* * * * MON-FRI/2").weekdays, [1, 3, 5]);
+  assert_eq(c("* * * * 5/1").weekdays, [0, 5, 6]);
+  assert_eq(c("* */6 * * *").hours, [0, 6, 12, 18]);
+  assert_eq(c("* * */10 * *").days, [1, 11, 21, 31]);
+  assert_eq(c("  0\t0  * * *  \n"), c("0 0 * * *"));
+  assert(c("0 0 */1 * *").any_day, "a field starting with * counts as *");
+}
+
+#[test]
+fn sunday_is_0_and_7() {
+  assert_eq(c("0 0 * * 7"), c("0 0 * * 0"));
+  assert_eq(c("0 0 * * sun"), c("0 0 * * 0"));
+  assert_eq(c("0 0 * * 0-7").weekdays, [0, 1, 2, 3, 4, 5, 6]);
+  assert_eq(err("0 0 * * FRI-SUN"), "the range `FRI-SUN` runs backwards (at byte 8); split it: `FRI-SAT,SUN`");
+  assert_eq(c("0 0 * * 5-7").weekdays, [0, 5, 6]);
+}
+
+#[test]
+fn macros() {
+  assert_eq(c("@yearly"), c("0 0 1 1 *"));
+  assert_eq(c("@annually"), c("0 0 1 1 *"));
+  assert_eq(c("@monthly"), c("0 0 1 * *"));
+  assert_eq(c("@weekly"), c("0 0 * * 0"));
+  assert_eq(c("@daily"), c("0 0 * * *"));
+  assert_eq(c("@midnight"), c("0 0 * * *"));
+  assert_eq(c("@hourly"), c("0 * * * *"));
+  assert_eq(c(" @DAILY "), c("0 0 * * *"));
+}
+
+#[test]
+fn refused_extensions_with_hints() {
+  assert_eq(err("0 0 L * *"), "`L` (last day) is not supported in the day field (at byte 4); not standard cron: run on the candidate days and check the date in code (`28-31`, then: is tomorrow the 1st?)");
+  assert_eq(err_at("0 0 15W * *"), 6);
+  assert_eq(err("0 0 15W * *"), "`W` (nearest weekday) is not supported (at byte 6); not standard cron: run on the candidate days and check the date in code");
+  assert_eq(err_at("0 0 LW * *"), 4);
+  assert_eq(err_at("0 0 * * 5L"), 9);
+  assert_eq(err_at("0 0 * * FRIL"), 8);
+  assert_eq(err_at("0 0 * * MON#2"), 11);
+  assert(err("0 0 * * MON#2").contains("`#` (nth weekday of the month)"), err("0 0 * * MON#2"));
+  assert_eq(err("0 0 ? * *"), "`?` is Quartz syntax, not cron (at byte 4); write `*`");
+  assert_eq(err("@reboot"), "`@reboot` runs when a daemon starts, not at a time (at byte 0); start the program from a service manager instead");
+  assert_eq(err("@every 5m"), "unknown macro `@every` (at byte 0); one of @yearly @annually @monthly @weekly @daily @midnight @hourly");
+  assert_eq(err_at("@daily x"), 7);
+}
+
+#[test]
+fn errors_with_offsets() {
+  assert_eq(err("0 0 0 * * *"), "6 fields: there is no seconds or years field (at byte 10); write minute hour day month weekday");
+  assert_eq(err("* * * *"), "expected 5 fields (minute hour day month weekday), found 4 (at byte 7); for example `*/15 9-17 * * MON-FRI`");
+  assert_eq(err_at(""), 0);
+  assert_eq(err("60 * * * *"), "`60` is out of range for the minute field (at byte 0); it takes 0-59");
+  assert_eq(err("* 24 * * *"), "`24` is out of range for the hour field (at byte 2); it takes 0-23");
+  assert_eq(err_at("* * 0 * *"), 4);
+  assert_eq(err_at("* * 32 * *"), 4);
+  assert_eq(err_at("* * * 13 *"), 6);
+  assert_eq(err("* * * * 8"), "`8` is out of range for the weekday field (at byte 8); it takes 0-7 or SUN-SAT; 0 and 7 are Sunday");
+  assert_eq(err_at("99999999999999999999 * * * *"), 0);
+  assert_eq(err("* * * * FRI-MON"), "the range `FRI-MON` runs backwards (at byte 8); split it: `FRI-SAT,SUN-MON`");
+  assert_eq(err("50-10 * * * *"), "the range `50-10` runs backwards (at byte 0); split it: `50-59,0-10`");
+  assert_eq(err("*/0 * * * *"), "a step of 0 (at byte 2); a step is at least 1");
+  assert_eq(err("*/60 * * * *"), "the step `60` is larger than the minute field's range (0-59) (at byte 2); it can fire only once: write the single value instead");
+  assert_eq(err_at("*/ * * * *"), 2);
+  assert_eq(err("* * * JAN-FOO *"), "unknown month name `FOO` (at byte 10); one of JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC");
+  assert_eq(err("MON * * * *"), "names are only for the month and weekday fields (at byte 0); the minute field takes 0-59");
+  assert_eq(err("1,,2 * * * *"), "an empty item in the minute field's list (at byte 2); remove the extra `,`");
+  assert_eq(err_at("1, * * * *"), 2);
+  assert_eq(err_at("1-2-3 * * * *"), 3);
+  assert_eq(err_at("1-* * * * *"), 2);
+  assert_eq(err_at("*x * * * *"), 1);
+}
+
+#[test]
+fn never_fires_refused() {
+  assert_eq(err("0 0 30 2 *"), "never fires: the months in the month field have at most 29 days (at byte 4); use days up to 29, or other months");
+  assert_eq(err_at("0 0 31 4,6,9,11 *"), 4);
+  assert_eq(err_at("0 0 30,31 FEB */2"), 4);
+  // Either field may match when neither starts with `*`: Mondays in February.
+  assert_eq(next("0 0 30 2 MON", "2026-01-01"), "2026-02-02T00:00:00Z");
+  assert_eq(next("0 0 29 2 *", "2026-01-01"), "2028-02-29T00:00:00Z");
+}
+
+// ---- next and prev ----
+
+#[test]
+fn business_hours() {
+  let e = "*/15 9-17 * * MON-FRI";
+  assert_eq(next(e, "2026-11-27T17:50:00Z"), "2026-11-30T09:00:00Z");   // Friday evening to Monday
+  assert_eq(prev(e, "2026-11-30T09:00:00Z"), "2026-11-27T17:45:00Z");
+  assert_eq(next(e, "2026-11-30T09:00:00Z"), "2026-11-30T09:15:00Z");   // strictly after
+  assert_eq(next(e, "2026-11-30T09:14:59.999Z"), "2026-11-30T09:15:00Z");
+  assert_eq(prev(e, "2026-11-30T09:15:00.001Z"), "2026-11-30T09:15:00Z");
+}
+
+#[test]
+fn macro_times() {
+  assert_eq(next("@daily", "2026-02-28T12:00:00Z"), "2026-03-01T00:00:00Z");
+  assert_eq(next("@monthly", "2024-01-31T00:00:00Z"), "2024-02-01T00:00:00Z");
+  assert_eq(next("@yearly", "2026-06-01T00:00:00Z"), "2027-01-01T00:00:00Z");
+  assert_eq(next("@weekly", "2026-11-29T00:00:00Z"), "2026-12-06T00:00:00Z");   // a Sunday
+  assert_eq(prev("@weekly", "2026-11-29T00:00:00Z"), "2026-11-22T00:00:00Z");
+  assert_eq(next("@hourly", "2026-11-29T10:59:59.999Z"), "2026-11-29T11:00:00Z");
+  assert_eq(prev("@yearly", "2026-01-01T00:00:00Z"), "2025-01-01T00:00:00Z");
+}
+
+#[test]
+fn month_ends() {
+  assert_eq(next("0 0 31 * *", "2026-01-31T00:00:00Z"), "2026-03-31T00:00:00Z");
+  assert_eq(next("0 0 31 * *", "2026-03-31T00:00:00Z"), "2026-05-31T00:00:00Z");
+  assert_eq(prev("0 0 31 * *", "2026-03-31T00:00:00Z"), "2026-01-31T00:00:00Z");
+  assert_eq(next("0 0 30 * *", "2026-01-30T00:00:00Z"), "2026-03-30T00:00:00Z");
+  assert_eq(next("59 23 28-31 * *", "2026-02-28T23:59:00Z"), "2026-03-28T23:59:00Z");
+  assert_eq(prev("0 12 * * *", "2026-03-01T00:00:00Z"), "2026-02-28T12:00:00Z");
+  assert_eq(prev("0 12 * * *", "2024-03-01T00:00:00Z"), "2024-02-29T12:00:00Z");
+  assert_eq(next("0 0 1 */3 *", "2026-11-15T00:00:00Z"), "2027-01-01T00:00:00Z");
+  // The day search jumps to the next allowed day: the very next one, or past the month's end.
+  assert_eq(next("0 0 28-31 * *", "2026-11-27T10:00:00Z"), "2026-11-28T00:00:00Z");
+  assert_eq(next("0 0 1-7 * *", "2026-11-08T10:00:00Z"), "2026-12-01T00:00:00Z");
+  assert_eq(prev("0 0 1-7 * *", "2026-11-08T10:00:00Z"), "2026-11-07T00:00:00Z");
+  assert_eq(prev("0 0 28-31 * *", "2026-12-27T10:00:00Z"), "2026-11-30T00:00:00Z");
+}
+
+#[test]
+fn leap_years() {
+  assert_eq(next("0 0 29 2 *", "2024-03-01T00:00:00Z"), "2028-02-29T00:00:00Z");
+  assert_eq(next("0 0 29 2 *", "2096-03-01T00:00:00Z"), "2104-02-29T00:00:00Z");   // 2100 is no leap year
+  assert_eq(prev("0 0 29 2 *", "2104-02-29T00:00:00Z"), "2096-02-29T00:00:00Z");
+  assert_eq(next("0 0 29 2 *", "1999-01-01T00:00:00Z"), "2000-02-29T00:00:00Z");   // 2000 is
+  // February 29th on a Monday, both fields required since the weekday starts with `*`:
+  assert_eq(next("0 0 29 2 */7", "2001-01-01T00:00:00Z"), "2004-02-29T00:00:00Z");   // Sunday
+  assert_eq(next("0 0 29 2 MON", "2001-01-01T00:00:00Z"), "2001-02-05T00:00:00Z");   // either: a Monday
+}
+
+#[test]
+fn day_rule_both_ways() {
+  // Neither field starts with `*`: either matches (Fridays, and the 13th).
+  assert_eq(cron::upcoming(c("0 0 13 * FRI"), t("2026-11-01T00:00:00Z"), 4).map(|x| datetime::format_date(datetime::date_of(x))),
+            ["2026-11-06", "2026-11-13", "2026-11-20", "2026-11-27"]);
+  // `1-31` is not `*`: every day, since any day of the month matches.
+  assert_eq(next("0 0 1-31 * FRI", "2026-11-28T00:00:00Z"), "2026-11-29T00:00:00Z");
+  // `*/1` starts with `*`: both, so Fridays only.
+  assert_eq(next("0 0 */1 * FRI", "2026-11-28T00:00:00Z"), "2026-12-04T00:00:00Z");
+  assert_eq(next("0 0 13 * *", "2026-11-14T00:00:00Z"), "2026-12-13T00:00:00Z");
+  assert_eq(next("0 0 * * 0", "2026-11-28T00:00:00Z"), "2026-11-29T00:00:00Z");
+}
+
+#[test]
+fn matches_ignores_seconds() {
+  let x = c("30 9 * * *");
+  assert(cron::matches(x, t("2026-11-29T09:30:59.999Z")), "within the minute");
+  assert(!cron::matches(x, t("2026-11-29T09:31:00Z")), "the next minute");
+  assert(cron::matches(c("0 0 * * *"), 0), "the epoch");
+  assert(cron::matches(c("59 23 31 12 *"), -1), "just before the epoch");
+}
+
+#[test]
+fn int_bounds() {
+  let x = c("* * * * *");
+  assert_eq(cron::next(x, INT_MAX), None);
+  assert_eq(cron::prev(x, int_min()), None);
+  // The largest Int is 55.807 s into the last whole minute.
+  assert_eq(cron::next(x, INT_MAX - MINUTE), Some(INT_MAX - 55807));
+  assert_eq(cron::next(x, INT_MAX - 55807), None);
+  assert_eq(cron::prev(x, int_min() + 1), None);
+  // The smallest Int is 04.192 s into a minute; the first whole minute is 55,808 ms later.
+  assert_eq(cron::prev(x, int_min() + 55809), Some(int_min() + 55808));
+  assert_eq(cron::next(c("@yearly"), INT_MAX - 200 * 86400000), None);
+  assert_eq(cron::upcoming(x, INT_MAX - 3 * MINUTE, 10).len(), 3);
+}
+
+#[test]
+fn upcoming_lists() {
+  assert_eq(cron::upcoming(c("0 */8 * * *"), t("2026-11-29T05:00:00Z"), 3).map(|x| datetime::format_secs(x)),
+            ["2026-11-29T08:00:00Z", "2026-11-29T16:00:00Z", "2026-11-30T00:00:00Z"]);
+  assert_eq(cron::upcoming(c("@daily"), 0, 0), []);
+}
+
+// ---- properties ----
+
+fn pick(pool: List<Str>, x: Int) -> Str { pool[datetime::mod_floor(x, pool.len())] }
+
+fn expr(a: Int, b: Int, d: Int, m: Int, w: Int) -> Str {
+  pick(["*", "0", "*/15", "5,35", "0-10/5", "59", "30", "*/7"], a) + " " +
+  pick(["*", "0", "9-17", "*/6", "23", "12", "1,13"], b) + " " +
+  pick(["*", "1", "15", "29", "30", "31", "1-7", "*/10", "13", "28-31"], d) + " " +
+  pick(["*", "2", "1,7", "FEB-APR", "*/3", "12", "4,6,9,11", "*/5"], m) + " " +
+  pick(["*", "0", "MON-FRI", "6,0", "5", "*/2", "7", "*/3"], w)
+}
+
+// An instant in 1900..2300.
+fn instant(x: Int) -> Int { t("1900-01-01") + datetime::mod_floor(x, t("2300-01-01") - t("1900-01-01")) }
+
+fn parsed(e: Str) -> Option<cron::Cron> { cron::parse(e).ok() }
+
+#[test]
+fn next_is_the_first_later_match(a: Int, b: Int, d: Int, m: Int, w: Int, x: Int) {
+  let e = expr(a, b, d, m, w);
+  let Some(cr) = parsed(e) else { return; };
+  let now = instant(x);
+  let Some(n) = cron::next(cr, now) else { assert(false, e + " has no next"); return; };
+  assert(n > now && datetime::mod_floor(n, MINUTE) == 0, e);
+  assert(cron::matches(cr, n), e + " next does not match");
+  // No match strictly between now and n.
+  let Some(p) = cron::prev(cr, n) else { assert(false, e + " has no prev"); return; };
+  assert(p <= now, e + " skipped " + datetime::format(p));
+  // ..and by scanning minute by minute, up to a day.
+  let mut s = now - datetime::mod_floor(now, MINUTE) + MINUTE;
+  let mut k = 0;
+  while s < n && k < 1440 {
+    assert(!cron::matches(cr, s), e + " skipped " + datetime::format(s));
+    s += MINUTE;
+    k += 1;
+  }
+}
+
+#[test]
+fn prev_is_the_last_earlier_match(a: Int, b: Int, d: Int, m: Int, w: Int, x: Int) {
+  let e = expr(a, b, d, m, w);
+  let Some(cr) = parsed(e) else { return; };
+  let now = instant(x);
+  let Some(p) = cron::prev(cr, now) else { assert(false, e + " has no prev"); return; };
+  assert(p < now && datetime::mod_floor(p, MINUTE) == 0, e);
+  assert(cron::matches(cr, p), e + " prev does not match");
+  let Some(n) = cron::next(cr, p) else { assert(false, e + " has no next"); return; };
+  assert(n >= now, e + " skipped " + datetime::format(n));
+}
+
+// The reference: libs/datetime's calendar and the rule as the README states it.
+fn reference(cr: cron::Cron, ms: Int) -> Bool {
+  let f = datetime::from_unix_ms(ms);
+  let dom = cr.days.contains(f.day);
+  let dow = cr.weekdays.contains(datetime::weekday_of(ms) % 7);
+  let day = if cr.any_day || cr.any_weekday { dom && dow } else { dom || dow };
+  cr.minutes.contains(f.minute) && cr.hours.contains(f.hour) && cr.months.contains(f.month) && day
+}
+
+#[test]
+fn matches_agrees_with_datetime(a: Int, b: Int, d: Int, m: Int, w: Int, x: Int) {
+  let e = expr(a, b, d, m, w);
+  let Some(cr) = parsed(e) else { return; };
+  // Any Int (from_unix_ms is total), and an instant in range, which matches more often.
+  assert_eq(cron::matches(cr, x), reference(cr, x));
+  let y = instant(x);
+  assert_eq(cron::matches(cr, y), reference(cr, y));
+  let n = cron::next(cr, y).unwrap_or(y);
+  assert_eq(cron::matches(cr, n), reference(cr, n));
+}
+
+#[test]
+fn upcoming_ascends(a: Int, b: Int, d: Int, m: Int, w: Int, x: Int) {
+  let e = expr(a, b, d, m, w);
+  let Some(cr) = parsed(e) else { return; };
+  let xs = cron::upcoming(cr, instant(x), 5);
+  assert_eq(xs.len(), 5);
+  for i in 1..xs.len() { assert(xs[i - 1] < xs[i], e); }
+}
