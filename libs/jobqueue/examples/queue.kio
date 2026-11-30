@@ -1,0 +1,15 @@
+// The example's queue and its schema, shared by migrate.kio (which applies it) and work.kio.
+
+pub fn q() -> jobqueue::Queue {
+    jobqueue::Queue { lease_ms: 60000, max_attempts: 3, ..jobqueue::queue("emails") }
+}
+
+// jobqueue's steps under this program's versions and names; a program with tables of its own
+// lists those too, all in one append-only list.
+pub fn migrations() -> List<sqlmigrate::Migration> {
+    let s = jobqueue::migrations(q());
+    [
+        sqlmigrate::Migration { version: 1, name: "emails", sql: s[0] },
+        sqlmigrate::Migration { version: 2, name: "emails_last_error", sql: s[1] },
+    ]
+}

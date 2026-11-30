@@ -1,0 +1,504 @@
+// kio test tests.kio (libs/sqlmigrate comes through kio.deps beside this file).
+// Every `db: Db` is kio test's default, a fresh `:memory:` database.
+mod sqlmigrate;
+mod jobqueue;
+
+const LEASE: Int = 1000;
+
+fn q(limit: Int) -> jobqueue::Queue {
+    jobqueue::Queue { lease_ms: LEASE, max_attempts: limit, ..jobqueue::queue("jobs") }
+}
+
+fn steps(qq: jobqueue::Queue) -> List<sqlmigrate::Migration> {
+    let s = jobqueue::migrations(qq);
+    [sqlmigrate::Migration { version: 1, name: qq.table, sql: s[0] }, sqlmigrate::Migration { version: 2, name: qq.table + "_last_error", sql: s[1] }]
+}
+
+// Every test's database is migrated, as an operator's migrate step leaves it.
+fn fresh(db: Db) {
+    assert_eq(sqlmigrate::migrate(db, steps(q(1))), Ok([1, 2]));
+}
+
+fn line(r: jobqueue::Row) -> Str {
+    r.id + "|" + jobqueue::state_str(r.state) + "|" + r.attempts.to_str() + "|" + r.lease.to_str() + "|" + r.lease_until.to_str() + "|" + r.next_ms.to_str()
+}
+
+fn lines_of(db: Db, qq: jobqueue::Queue) -> List<Str> {
+    match jobqueue::list(db, qq, None, 0, 10000) {
+        Ok(rs) => rs.map(|r| line(r)),
+        Err(e) => ["error: " + jobqueue::err_str(e)],
+    }
+}
+
+fn lines(db: Db) -> List<Str> { lines_of(db, q(1)) }
+
+fn job_line(db: Db, id: Str) -> Str {
+    match jobqueue::get(db, q(1), id) {
+        Ok(Some(r)) => line(r),
+        Ok(None) => "missing",
+        Err(e) => "error: " + jobqueue::err_str(e),
+    }
+}
+
+fn last_error(db: Db, id: Str) -> Str {
+    match jobqueue::get(db, q(1), id) { Ok(Some(r)) => r.last_error, _ => "?" }
+}
+
+fn add(db: Db, id: Str, now: Int) {
+    assert_eq(jobqueue::enqueue(db, q(1), id, "{\"id\":\"" + id + "\"}", now), Ok(true));
+}
+
+fn none() -> jobqueue::Job { jobqueue::Job { id: "", body: "", attempts: 0, lease: 0 } }
+
+fn claimed(db: Db, now: Int, limit: Int) -> jobqueue::Job {
+    let Ok(Some(j)) = jobqueue::claim(db, q(limit), now) else { assert(false, "nothing to claim"); return none(); };
+    j
+}
+
+fn ok(r: Result<Bool, jobqueue::QErr>) -> Bool { match r { Ok(b) => b, Err(_) => false } }
+
+// ---- schema
+
+// For table `jobs` the steps are flow's F1.3 table and F1.4 change byte for byte, so a database flow
+// migrated stays current (sqlmigrate hashes the statements).
+#[test]
+fn steps_are_flows_schema_for_jobs() {
+    let s = jobqueue::migrations(q(1));
+    assert_eq(s.len(), 2);
+    assert_eq(s[0], ["CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, body TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, received_ms INTEGER NOT NULL, lease INTEGER NOT NULL DEFAULT 0, lease_until INTEGER NOT NULL DEFAULT 0, next_ms INTEGER NOT NULL DEFAULT 0)"]);
+    assert_eq(s[1], ["ALTER TABLE jobs ADD COLUMN last_error TEXT NOT NULL DEFAULT ''",
+        "UPDATE jobs SET last_error = 'not recorded (before schema 2)' WHERE state IN ('retry', 'dead')",
+        "CREATE INDEX jobs_state ON jobs (state, next_ms)"]);
+    let flow = [sqlmigrate::Migration { version: 1, name: "jobs", sql: s[0] }, sqlmigrate::Migration { version: 2, name: "last_error", sql: s[1] }];
+    assert_eq(flow.map(|m| sqlmigrate::hash(m)), ["bb540001cb5406730fc660f01232f71dfb9f40e6ef60ed2613f3e6fe05916aa9", "95aa0b19531c2b3035af19152c0abf78d631be60f8a491afeac8756fd66ecabc"]);
+}
+
+#[test]
+fn every_step_applies_once(db: Db) {
+    fresh(db);
+    assert_eq(sqlmigrate::migrate(db, steps(q(1))), Ok([]));
+    let cols = db.query("SELECT name FROM pragma_table_info('jobs')", []).unwrap_or([]).map(|r| r[0].as_str().unwrap_or(""));
+    assert_eq(cols, ["id", "body", "state", "attempts", "received_ms", "lease", "lease_until", "next_ms", "last_error"]);
+    assert_eq(lines(db), []);
+}
+
+// Before the steps run, every function says so through `Db`; nothing panics.
+#[test]
+fn an_unmigrated_database_is_an_error(db: Db) {
+    assert(jobqueue::enqueue(db, q(1), "a", "x", 0).is_err(), "enqueue");
+    assert(jobqueue::claim(db, q(1), 0).is_err(), "claim");
+    assert(jobqueue::counts(db, q(1)).is_err(), "counts");
+}
+
+// ---- config
+
+#[test]
+fn check_names_what_is_wrong() {
+    assert_eq(jobqueue::check(jobqueue::queue("jobs")), None);
+    assert_eq(jobqueue::check(jobqueue::queue("_q2")), None);
+    assert_eq(jobqueue::check(jobqueue::queue("")), Some("table name must be 1 to 64 bytes"));
+    assert_eq(jobqueue::check(jobqueue::queue("a".pad_start(65, "a"))), Some("table name must be 1 to 64 bytes"));
+    for bad in ["2q", "jobs; DROP TABLE x", "jobs\"", "jöbs", "a-b"] {
+        assert_eq(jobqueue::check(jobqueue::queue(bad)), Some("table name `" + bad + "` must be letters, digits and `_`, not starting with a digit"));
+    }
+    let d = jobqueue::queue("jobs");
+    assert_eq(jobqueue::check(jobqueue::Queue { lease_ms: 0, ..d }), Some("lease_ms must be at least 1"));
+    assert_eq(jobqueue::check(jobqueue::Queue { max_attempts: 0, ..d }), Some("max_attempts must be at least 1"));
+    assert_eq(jobqueue::check(jobqueue::Queue { backoff_ms: -1, ..d }), Some("backoff must satisfy 0 <= backoff_ms <= max_backoff_ms"));
+    assert_eq(jobqueue::check(jobqueue::Queue { max_backoff_ms: 999, ..d }), Some("backoff must satisfy 0 <= backoff_ms <= max_backoff_ms"));
+}
+
+// An invalid queue reaches no SQL: every function refuses it with check's text.
+#[test]
+fn an_invalid_queue_is_refused_before_any_sql(db: Db) {
+    fresh(db);
+    let bad = jobqueue::queue("jobs WHERE 1");
+    let why = jobqueue::QErr::Invalid("table name `jobs WHERE 1` must be letters, digits and `_`, not starting with a digit");
+    assert_eq(jobqueue::enqueue(db, bad, "a", "x", 0), Err(why));
+    assert_eq(jobqueue::claim(db, bad, 0), Err(why));
+    assert_eq(jobqueue::try_claim(db, bad, "a", 0, 0), Err(why));
+    assert_eq(jobqueue::done(db, bad, none()), Err(why));
+    assert_eq(jobqueue::fail(db, bad, none(), "x", 0), Err(why));
+    assert_eq(jobqueue::requeue(db, bad, "a", 0), Err(why));
+    assert_eq(jobqueue::requeue_dead(db, bad, 0), Err(why));
+    assert_eq(jobqueue::get(db, bad, "a"), Err(why));
+    assert_eq(jobqueue::list(db, bad, None, 0, 10), Err(why));
+    assert_eq(jobqueue::counts(db, bad), Err(why));
+    assert_eq(jobqueue::list(db, q(1), None, 0, 0), Err(jobqueue::QErr::Invalid("limit must be from 1 to 10000")));
+    assert_eq(jobqueue::list(db, q(1), None, 0, 10001), Err(jobqueue::QErr::Invalid("limit must be from 1 to 10000")));
+}
+
+#[test]
+fn backoff_doubles_to_its_cap() {
+    let d = jobqueue::queue("jobs");
+    assert_eq([1, 2, 3, 4].map(|n| jobqueue::backoff(d, n)), [1000, 2000, 4000, 8000]);
+    assert_eq(jobqueue::backoff(d, 0), 1000);
+    assert_eq(jobqueue::backoff(d, 13), 3600000);
+    assert_eq(jobqueue::backoff(d, 9223372036854775807), 3600000);
+    let odd = jobqueue::Queue { backoff_ms: 2, max_backoff_ms: 5, ..d };
+    assert_eq([1, 2, 3].map(|n| jobqueue::backoff(odd, n)), [2, 4, 5]);
+    assert_eq(jobqueue::backoff(jobqueue::Queue { backoff_ms: 0, ..d }, 40), 0);
+}
+
+fn clamp(n: Int, m: Int) -> Int { ((n % m) + m) % m }
+
+// For any valid backoff and attempt count: within [backoff_ms, max_backoff_ms], never decreasing,
+// and exactly doubled while under the cap. (A run that overflowed would fail the property.)
+#[test]
+fn backoff_is_bounded_and_monotone(base: Int, cap: Int, n: Int) {
+    let b = clamp(base, 100000);
+    let c = b + clamp(cap, 1000000000000);
+    let qq = jobqueue::Queue { backoff_ms: b, max_backoff_ms: c, ..jobqueue::queue("jobs") };
+    let a = clamp(n, 200) + 1;
+    let x = jobqueue::backoff(qq, a);
+    let y = jobqueue::backoff(qq, a + 1);
+    assert(x >= b && x <= c, "out of bounds");
+    assert(y >= x, "decreased");
+    if y < c { assert_eq(y, x * 2); }
+}
+
+#[test]
+fn states_round_trip() {
+    assert_eq(jobqueue::states().map(|s| jobqueue::state_str(s)), ["pending", "claimed", "retry", "done", "dead"]);
+    for s in jobqueue::states() { assert_eq(jobqueue::parse_state(jobqueue::state_str(s)), Some(s)); }
+    assert_eq(jobqueue::parse_state("Pending"), None);
+}
+
+// ---- enqueue, claim, done, fail (F1.1-F1.2)
+
+#[test]
+fn enqueue_by_key_is_idempotent(db: Db) {
+    fresh(db);
+    assert_eq(jobqueue::enqueue(db, q(1), "e1", "first", 5), Ok(true));
+    assert_eq(jobqueue::enqueue(db, q(1), "e1", "second", 6), Ok(false));
+    let Ok(Some(r)) = jobqueue::get(db, q(1), "e1") else { assert(false, "e1"); return; };
+    assert_eq([r.body, jobqueue::state_str(r.state), r.received_ms.to_str(), r.next_ms.to_str()], ["first", "pending", "5", "5"]);
+    assert_eq(jobqueue::get(db, q(1), "nope"), Ok(None));
+}
+
+#[test]
+fn pending_claim_done(db: Db) {
+    fresh(db);
+    add(db, "a", 10);
+    assert_eq(job_line(db, "a"), "a|pending|0|0|0|10");
+    let j = claimed(db, 20, 3);
+    assert_eq(j, jobqueue::Job { id: "a", body: "{\"id\":\"a\"}", attempts: 1, lease: 1 });
+    assert_eq(job_line(db, "a"), "a|claimed|1|1|1020|10");
+    assert_eq(jobqueue::claim(db, q(3), 21), Ok(None));
+    assert(ok(jobqueue::done(db, q(3), j)), "done applies");
+    assert_eq(job_line(db, "a"), "a|done|1|1|1020|10");
+    assert_eq(jobqueue::done(db, q(3), j), Ok(false));
+    assert_eq(jobqueue::claim(db, q(3), 99999), Ok(None));
+}
+
+#[test]
+fn failure_retries_with_doubling_backoff_then_dies(db: Db) {
+    fresh(db);
+    add(db, "a", 0);
+    let j1 = claimed(db, 0, 3);
+    assert(ok(jobqueue::fail(db, q(3), j1, "HTTP 500", 100)), "fail 1");
+    assert_eq(job_line(db, "a"), "a|retry|1|1|1000|1100");
+    assert_eq(jobqueue::claim(db, q(3), 1099), Ok(None));
+    let j2 = claimed(db, 1100, 3);
+    assert_eq(j2.attempts, 2);
+    assert(ok(jobqueue::fail(db, q(3), j2, "HTTP 500", 1200)), "fail 2");
+    assert_eq(job_line(db, "a"), "a|retry|2|2|2100|3200");
+    let j3 = claimed(db, 3200, 3);
+    assert(ok(jobqueue::fail(db, q(3), j3, "timed out", 3300)), "fail 3");
+    assert_eq(job_line(db, "a"), "a|dead|3|3|4200|7300");
+    assert_eq(last_error(db, "a"), "timed out");
+    assert_eq(jobqueue::claim(db, q(3), 999999), Ok(None));
+}
+
+#[test]
+fn expired_lease_is_reclaimed_and_the_old_worker_changes_nothing(db: Db) {
+    fresh(db);
+    add(db, "a", 0);
+    let old = claimed(db, 0, 3);
+    assert_eq(jobqueue::claim(db, q(3), 999), Ok(None));
+    let now = claimed(db, 1000, 3);
+    assert_eq([now.attempts, now.lease], [2, 2]);
+    let before = lines(db);
+    assert_eq(jobqueue::done(db, q(3), old), Ok(false));
+    assert_eq(jobqueue::fail(db, q(3), old, "HTTP 500", 1001), Ok(false));
+    assert_eq(lines(db), before);
+    assert(ok(jobqueue::done(db, q(3), now)), "current done");
+}
+
+#[test]
+fn expired_lease_at_the_limit_is_dead_not_stranded(db: Db) {
+    fresh(db);
+    add(db, "a", 0);
+    let _j = claimed(db, 0, 1);
+    assert_eq(jobqueue::claim(db, q(1), 1000), Ok(None));
+    assert_eq(job_line(db, "a"), "a|dead|1|1|1000|0");
+    assert_eq(last_error(db, "a"), "lease expired");
+}
+
+#[test]
+fn a_claim_needs_the_job_still_due_and_unchanged(db: Db) {
+    fresh(db);
+    add(db, "a", 0);
+    let _held = claimed(db, 0, 3);
+    let before = lines(db);
+    assert_eq(jobqueue::try_claim(db, q(3), "a", 0, 500), Ok(None));
+    assert_eq(jobqueue::try_claim(db, q(3), "a", 1, 500), Ok(None));
+    assert_eq(jobqueue::try_claim(db, q(1), "a", 1, 1000), Ok(None));
+    assert_eq(jobqueue::try_claim(db, q(3), "nope", 0, 1000), Ok(None));
+    assert_eq(lines(db), before);
+    assert(jobqueue::try_claim(db, q(3), "a", 1, 1000).unwrap_or(None).is_some(), "expired and seen");
+}
+
+// Due jobs go out by next_ms, then arrival.
+#[test]
+fn claims_are_in_due_order(db: Db) {
+    fresh(db);
+    add(db, "late", 50);
+    add(db, "early", 10);
+    add(db, "also_early", 10);
+    let order = [claimed(db, 100, 3).id, claimed(db, 100, 3).id, claimed(db, 100, 3).id];
+    assert_eq(order, ["early", "also_early", "late"]);
+}
+
+// F1.3's regression: a worker whose lease expired at the limit (the job reaped dead), then requeued
+// and claimed again: the old lease never matches the new claim's.
+#[test]
+fn a_worker_that_lost_a_requeued_job_changes_nothing(db: Db) {
+    fresh(db);
+    add(db, "a", 0);
+    let old = claimed(db, 0, 1);
+    assert_eq(jobqueue::claim(db, q(1), LEASE), Ok(None));
+    assert_eq(job_line(db, "a"), "a|dead|1|1|1000|0");
+    assert_eq(jobqueue::requeue(db, q(1), "a", 2000), Ok(true));
+    assert_eq(job_line(db, "a"), "a|pending|0|1|1000|2000");
+    let now = claimed(db, 2000, 1);
+    assert_eq([now.attempts, now.lease], [1, 2]);
+    let before = lines(db);
+    assert_eq(jobqueue::done(db, q(1), old), Ok(false));
+    assert_eq(lines(db), before);
+    assert(ok(jobqueue::done(db, q(1), now)), "current done");
+}
+
+// A failure records why; an expired lease records that when reclaimed or reaped; success keeps
+// the last reason.
+#[test]
+fn each_failure_is_recorded_as_last_error(db: Db) {
+    fresh(db);
+    add(db, "a", 0);
+    assert_eq(last_error(db, "a"), "");
+    let j1 = claimed(db, 0, 3);
+    assert(ok(jobqueue::fail(db, q(3), j1, "HTTP 503", 0)), "fail 1");
+    assert_eq(last_error(db, "a"), "HTTP 503");
+    let _lost = claimed(db, 1000, 3);
+    let j3 = claimed(db, 2000, 3);
+    assert_eq(last_error(db, "a"), "lease expired");
+    assert(ok(jobqueue::done(db, q(3), j3)), "done");
+    assert_eq(last_error(db, "a"), "lease expired");
+}
+
+// ---- requeue, counts, list (F1.3-F1.4)
+
+#[test]
+fn only_dead_jobs_are_requeued(db: Db) {
+    fresh(db);
+    for id in ["a", "b", "c", "d", "e"] { add(db, id, 0); }
+    let ja = claimed(db, 0, 1);
+    assert(ok(jobqueue::fail(db, q(1), ja, "HTTP 500", 0)), "a dead");
+    let jb = claimed(db, 0, 1);
+    assert(ok(jobqueue::fail(db, q(1), jb, "timed out", 0)), "b dead");
+    let jc = claimed(db, 0, 1);
+    assert(ok(jobqueue::done(db, q(1), jc)), "c done");
+    let _jd = claimed(db, 0, 1);
+    assert_eq(jobqueue::counts(db, q(1)), Ok(jobqueue::Counts { pending: 1, claimed: 1, retry: 0, done: 1, dead: 2 }));
+    let before = [job_line(db, "c"), job_line(db, "d"), job_line(db, "e")];
+    assert_eq([jobqueue::requeue(db, q(1), "c", 9), jobqueue::requeue(db, q(1), "d", 9), jobqueue::requeue(db, q(1), "e", 9), jobqueue::requeue(db, q(1), "nope", 9)],
+        [Ok(false), Ok(false), Ok(false), Ok(false)]);
+    assert_eq(jobqueue::requeue(db, q(1), "a", 40), Ok(true));
+    assert_eq(jobqueue::requeue(db, q(1), "a", 41), Ok(false));
+    assert_eq(jobqueue::requeue_dead(db, q(1), 50), Ok(1));
+    assert_eq([job_line(db, "a"), job_line(db, "b")], ["a|pending|0|1|1000|40", "b|pending|0|1|1000|50"]);
+    assert_eq([job_line(db, "c"), job_line(db, "d"), job_line(db, "e")], before);
+    assert_eq(last_error(db, "b"), "timed out");
+    assert_eq(jobqueue::requeue_dead(db, q(1), 60), Ok(0));
+    assert_eq(jobqueue::counts(db, q(1)), Ok(jobqueue::Counts { pending: 3, claimed: 1, retry: 0, done: 1, dead: 0 }));
+}
+
+fn ids(r: Result<List<jobqueue::Row>, jobqueue::QErr>) -> Str {
+    match r {
+        Ok(rs) => rs.map(|x| x.seq.to_str() + ":" + x.id).join(" "),
+        Err(e) => "error: " + jobqueue::err_str(e),
+    }
+}
+
+#[test]
+fn list_filters_by_state_and_pages_by_seq(db: Db) {
+    fresh(db);
+    assert_eq(ids(jobqueue::list(db, q(3), None, 0, 100)), "");
+    for id in ["a", "b", "c", "d"] { add(db, id, 0); }
+    let j = claimed(db, 0, 3);
+    assert(ok(jobqueue::done(db, q(3), j)), "a done");
+    assert_eq(ids(jobqueue::list(db, q(3), None, 0, 100)), "1:a 2:b 3:c 4:d");
+    assert_eq(ids(jobqueue::list(db, q(3), Some(jobqueue::State::Pending), 0, 100)), "2:b 3:c 4:d");
+    assert_eq(ids(jobqueue::list(db, q(3), Some(jobqueue::State::Done), 0, 100)), "1:a");
+    assert_eq(ids(jobqueue::list(db, q(3), Some(jobqueue::State::Dead), 0, 100)), "");
+    assert_eq(ids(jobqueue::list(db, q(3), None, 0, 2)), "1:a 2:b");
+    assert_eq(ids(jobqueue::list(db, q(3), None, 2, 2)), "3:c 4:d");
+    assert_eq(ids(jobqueue::list(db, q(3), Some(jobqueue::State::Pending), 2, 1)), "3:c");
+}
+
+// A row someone wrote by hand with a state the queue does not have is reported, not guessed.
+#[test]
+fn an_unknown_state_is_an_error(db: Db) {
+    fresh(db);
+    add(db, "a", 0);
+    assert_eq(db.exec("UPDATE jobs SET state = 'paused'", []), Ok(1));
+    assert_eq(jobqueue::get(db, q(1), "a"), Err(jobqueue::QErr::Invalid("job `a` has unknown state `paused`")));
+    assert_eq(jobqueue::counts(db, q(1)), Err(jobqueue::QErr::Invalid("unknown state `paused`")));
+}
+
+// Two queues in one database are two tables: nothing done to one is seen in the other.
+#[test]
+fn two_queues_in_one_database_are_independent(db: Db) {
+    let a = jobqueue::Queue { lease_ms: LEASE, max_attempts: 1, ..jobqueue::queue("mail") };
+    let b = jobqueue::Queue { lease_ms: LEASE, max_attempts: 1, ..jobqueue::queue("hooks") };
+    let mut all = steps(a);
+    for m in steps(b) { all.push(sqlmigrate::Migration { version: m.version + 2, ..m }); }
+    assert_eq(sqlmigrate::migrate(db, all), Ok([1, 2, 3, 4]));
+    assert_eq(jobqueue::enqueue(db, a, "x", "for mail", 0), Ok(true));
+    assert_eq(jobqueue::enqueue(db, b, "x", "for hooks", 0), Ok(true));
+    let Ok(Some(ja)) = jobqueue::claim(db, a, 0) else { assert(false, "mail"); return; };
+    assert_eq(ja.body, "for mail");
+    assert(ok(jobqueue::fail(db, a, ja, "bounced", 0)), "mail dead");
+    assert_eq(lines_of(db, a), ["x|dead|1|1|1000|1000"]);
+    assert_eq(lines_of(db, b), ["x|pending|0|0|0|0"]);
+    assert_eq(jobqueue::requeue_dead(db, b, 5), Ok(0));
+    assert_eq(jobqueue::counts(db, b), Ok(jobqueue::Counts { pending: 1, claimed: 0, retry: 0, done: 0, dead: 0 }));
+}
+
+// ---- F1.2's properties against a reference model
+
+enum Crash { Never, BeforeFinish }
+enum Op { Enqueue(Int), Claim, Poach(Int, Int), Work(Int, Bool, Crash), Advance(Int), Requeue(Int) }
+
+// The reference: one record per job, in arrival order, and the claims workers hold.
+struct M { id: Str, state: Str, attempts: Int, lease: Int, until: Int, next: Int }
+struct World { ms: List<M>, held: List<jobqueue::Job>, worked: List<Str>, now: Int }
+
+fn mline(m: M) -> Str {
+    m.id + "|" + m.state + "|" + m.attempts.to_str() + "|" + m.lease.to_str() + "|" + m.until.to_str() + "|" + m.next.to_str()
+}
+
+fn find(ms: List<M>, id: Str) -> Int {
+    for i in 0..ms.len() { if ms[i].id == id { return i; } }
+    -1
+}
+
+fn due(m: M, now: Int, limit: Int) -> Bool {
+    m.attempts < limit && (((m.state == "pending" || m.state == "retry") && m.next <= now) || (m.state == "claimed" && m.until <= now))
+}
+
+fn take(m: M, now: Int) -> M {
+    M { state: "claimed", attempts: m.attempts + 1, lease: m.lease + 1, until: now + LEASE, ..m }
+}
+
+fn step(db: Db, w: World, op: Op, limit: Int) -> World {
+    let qq = q(limit);
+    let mut ms = w.ms;
+    let mut held = w.held;
+    let mut worked = w.worked;
+    let mut now = w.now;
+    match op {
+        Op::Enqueue(n) => {
+            let id = "j" + clamp(n, 3).to_str();
+            assert_eq(jobqueue::enqueue(db, qq, id, "{}", now), Ok(find(ms, id) < 0));
+            if find(ms, id) < 0 { ms.push(M { id: id, state: "pending", attempts: 0, lease: 0, until: 0, next: now }); }
+        }
+        Op::Advance(n) => { now = now + clamp(n, 3000); }
+        Op::Requeue(n) => {
+            let id = "j" + clamp(n, 3).to_str();
+            let i = find(ms, id);
+            let dead = i >= 0 && ms[i].state == "dead";
+            assert_eq(jobqueue::requeue(db, qq, id, now), Ok(dead));
+            if dead { ms[i] = M { state: "pending", attempts: 0, next: now, ..ms[i] }; }
+        }
+        Op::Claim => {
+            let got = jobqueue::claim(db, qq, now);
+            ms = ms.map(|m| if m.state == "claimed" && m.until <= now && m.attempts >= limit { M { state: "dead", ..m } } else { m });
+            match got {
+                Ok(Some(job)) => {
+                    let i = find(ms, job.id);
+                    assert(i >= 0 && due(ms[i], now, limit), "claimed a job that is not due");
+                    ms[i] = take(ms[i], now);
+                    assert_eq([job.attempts, job.lease], [ms[i].attempts, ms[i].lease]);
+                    held.push(job);
+                }
+                Ok(None) => { for m in ms { assert(!due(m, now, limit), "a due job was not claimed"); } }
+                Err(e) => assert(false, jobqueue::err_str(e)),
+            }
+        }
+        Op::Poach(n, seen) => {
+            let id = "j" + clamp(n, 3).to_str();
+            let i = find(ms, id);
+            let got = jobqueue::try_claim(db, qq, id, clamp(seen, 6), now).unwrap_or(None);
+            let yes = i >= 0 && ms[i].attempts == clamp(seen, 6) && due(ms[i], now, limit);
+            assert_eq(got.is_some(), yes);
+            if yes { ms[i] = take(ms[i], now); held.push(got.unwrap_or(none())); }
+        }
+        Op::Work(n, success, crash) => {
+            if held.len() > 0 {
+                let job = held[clamp(n, held.len())];
+                if crash == Crash::Never {
+                    let i = find(ms, job.id);
+                    let mine = ms[i].state == "claimed" && ms[i].lease == job.lease;
+                    let r = if success { jobqueue::done(db, qq, job) } else { jobqueue::fail(db, qq, job, "HTTP 500", now) };
+                    assert_eq(r, Ok(mine));
+                    if mine {
+                        let to = if job.attempts >= limit { "dead" } else { "retry" };
+                        ms[i] = if success { M { state: "done", ..ms[i] } } else { M { state: to, next: now + jobqueue::backoff(qq, job.attempts), ..ms[i] } };
+                        if success { worked.push(job.id); }
+                    }
+                }
+            }
+        }
+    }
+    let after = World { ms: ms, held: held, worked: worked, now: now };
+    assert_eq(lines_of(db, qq), after.ms.map(|m| mline(m)));
+    for m in after.ms {
+        assert(m.attempts <= limit, "attempts past the limit");
+        assert(m.state != "done" || after.worked.contains(m.id), "done without a successful attempt");
+    }
+    after
+}
+
+// The Db equals the model after every operation, whatever the faults: a worker that crashes before
+// recording its result, a clock that passes leases, a stale worker finishing late, a claim of a taken
+// job. Afterwards, with the clock past every lease and backoff, claiming and succeeding until nothing
+// is due leaves only done and dead jobs: none is stranded.
+#[test]
+fn db_equals_model_and_nothing_is_stranded(db: Db, ops: List<Op>, lim: Int) {
+    fresh(db);
+    let limit = clamp(lim, 4) + 1;
+    let mut w = World { ms: [], held: [], worked: [], now: 0 };
+    for op in ops { w = step(db, w, op, limit); }
+    w = World { now: w.now + 100000, ..w };
+    for _i in 0..20 {
+        w = step(db, w, Op::Claim, limit);
+        w = step(db, w, Op::Work(w.held.len() - 1, true, Crash::Never), limit);
+    }
+    for m in w.ms { assert(m.state == "done" || m.state == "dead", "stranded: " + mline(m)); }
+}
+
+// A completion under an old lease changes nothing, whatever it says.
+#[test]
+fn stale_completion_changes_nothing(db: Db, success: Bool, gap: Int, late: Int) {
+    fresh(db);
+    add(db, "a", 0);
+    let old = claimed(db, 0, 5);
+    let at = LEASE + clamp(gap, 5000);
+    let now = claimed(db, at, 5);
+    let before = lines(db);
+    let r = if success { jobqueue::done(db, q(5), old) } else { jobqueue::fail(db, q(5), old, "HTTP 500", at + clamp(late, 5000)) };
+    assert_eq(r, Ok(false));
+    assert_eq(lines(db), before);
+    assert(ok(jobqueue::done(db, q(5), now)), "current finish");
+}

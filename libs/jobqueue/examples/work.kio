@@ -1,0 +1,80 @@
+// An outgoing-email queue, one command per run (migrate.kio first):
+//   kio run work.kio --db db=/tmp/emails.db --clock now --value "cmd=add welcome-42 to ada"
+//   kio run work.kio --db db=/tmp/emails.db --clock now --value cmd=work      send what is due
+//   kio run work.kio --db db=/tmp/emails.db --clock now --value cmd=counts
+//   kio run work.kio --db db=/tmp/emails.db --clock now --value "cmd=requeue welcome-42"
+// "Sending" is a stand-in: a message containing "bounce" fails. A real worker passes an `Http` or
+// `Log` and calls it where `send` is.
+mod sqlmigrate;
+mod jobqueue;
+mod queue;
+
+fn main(db: Db, now: Clock, cmd: Value) -> Result<Str, Str> {
+    run(db, now.now_ms(), cmd.get()).map_err(jobqueue::err_str)
+}
+
+fn send(body: Str) -> Option<Str> {
+    if body.contains("bounce") { Some("bounced") } else { None }
+}
+
+fn run(db: Db, now: Int, cmd: Str) -> Result<Str, jobqueue::QErr> {
+    let q = queue::q();
+    let c = cmd.trim();
+    if let Some(rest) = c.strip_prefix("add ") {
+        let parts = rest.split(" ");
+        let id = parts[0];
+        let body = rest.slice(id.len(), rest.len()).trim();
+        let added = jobqueue::enqueue(db, q, id, body, now)?;
+        return Ok(if added { "queued " + id } else { id + " was already queued" });
+    }
+    if c == "work" {
+        let mut sent = 0;
+        let mut failed = 0;
+        loop {
+            let Some(job) = jobqueue::claim(db, q, now)? else { break; };
+            match send(job.body) {
+                None => { if jobqueue::done(db, q, job)? { sent += 1; } }
+                Some(why) => { if jobqueue::fail(db, q, job, why, now)? { failed += 1; } }
+            }
+        }
+        return Ok("sent " + sent.to_str() + ", failed " + failed.to_str());
+    }
+    if c == "counts" {
+        let n = jobqueue::counts(db, q)?;
+        return Ok("pending " + n.pending.to_str() + ", claimed " + n.claimed.to_str() + ", retry " + n.retry.to_str()
+            + ", done " + n.done.to_str() + ", dead " + n.dead.to_str());
+    }
+    if let Some(id) = c.strip_prefix("requeue ") {
+        return Ok(if jobqueue::requeue(db, q, id.trim(), now)? { "requeued " + id.trim() } else { id.trim() + " is not dead" });
+    }
+    Err(jobqueue::QErr::Invalid("commands: add ID TEXT, work, counts, requeue ID"))
+}
+
+fn migrated(db: Db) {
+    assert_eq(sqlmigrate::migrate(db, queue::migrations()), Ok([1, 2]));
+}
+
+#[test]
+fn queue_send_retry_and_requeue(db: Db) {
+    migrated(db);
+    assert_eq(run(db, 0, "add w1 welcome, ada"), Ok("queued w1"));
+    assert_eq(run(db, 0, "add w1 welcome again"), Ok("w1 was already queued"));
+    assert_eq(run(db, 0, "add b1 this will bounce"), Ok("queued b1"));
+    assert_eq(run(db, 0, "work"), Ok("sent 1, failed 1"));
+    assert_eq(run(db, 0, "work"), Ok("sent 0, failed 0"));
+    // The bounced one is retried after 1 s, then 2 s, and is dead after its third attempt.
+    assert_eq(run(db, 1000, "work"), Ok("sent 0, failed 1"));
+    assert_eq(run(db, 3000, "work"), Ok("sent 0, failed 1"));
+    assert_eq(run(db, 99999, "counts"), Ok("pending 0, claimed 0, retry 0, done 1, dead 1"));
+    assert_eq(run(db, 99999, "requeue w1"), Ok("w1 is not dead"));
+    assert_eq(run(db, 99999, "requeue b1"), Ok("requeued b1"));
+    assert_eq(run(db, 99999, "counts"), Ok("pending 1, claimed 0, retry 0, done 1, dead 0"));
+    let Ok(Some(r)) = jobqueue::get(db, queue::q(), "b1") else { assert(false, "b1"); return; };
+    assert_eq([r.body, r.last_error], ["this will bounce", "bounced"]);
+}
+
+#[test]
+fn before_migrating_every_command_fails(db: Db) {
+    assert(run(db, 0, "counts").is_err(), "no table");
+    assert_eq(run(db, 0, "frob"), Err(jobqueue::QErr::Invalid("commands: add ID TEXT, work, counts, requeue ID")));
+}

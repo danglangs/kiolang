@@ -1,0 +1,18 @@
+// Creates or updates the queue's table; run before work.kio. The only program holding `transaction`.
+// kio run migrate.kio --db db=/tmp/emails.db
+mod sqlmigrate;
+mod jobqueue;
+mod queue;
+
+fn main(db: Db) -> Result<Str, Str> {
+    let done = sqlmigrate::migrate(db, queue::migrations()).map_err(sqlmigrate::err_to_str)?;
+    if done.len() == 0 { return Ok("up to date"); }
+    Ok("applied " + done.map(|v| v.to_str()).join(", "))
+}
+
+#[test]
+fn migrates_once(db: Db) {
+    assert_eq(main(db), Ok("applied 1, 2"));
+    assert_eq(main(db), Ok("up to date"));
+    assert_eq(sqlmigrate::is_current(db, queue::migrations()), Ok(true));
+}

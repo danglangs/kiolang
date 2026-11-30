@@ -16,6 +16,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [log](log) | structured lines (JSON or logfmt), levels, redaction, request ids | the `Log` passed to `write`; `request_id`: the request's headers and an `Rng` |
 | [encoding](encoding) | hex, base64url padded or not, RFC 3986 segment/query encoding, UTF-8 checks, constant-time compares, errors with offsets | none |
 | [cron](cron) | 5-field cron expressions, macros, `next`/`prev` fire times in UTC; tested against datetime | none |
+| [jobqueue](jobqueue) | a durable job queue in one table: enqueue by key, leased claims, retry with backoff, dead, requeue; schema steps for sqlmigrate | the `Db` passed in: `exec`, `exec_rows`, `query` (never `transaction`) |
 
 ## Layout
 

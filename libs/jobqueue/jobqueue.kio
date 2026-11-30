@@ -1,0 +1,215 @@
+// A durable job queue in one SQLite table of the `Db` passed in: enqueue by an idempotency key,
+// claim with a lease that only grows, done, retry with backoff, dead at a limit, requeue.
+// From kio-web examples/flow (F1.2-F1.4). README.md has the rules and the delivery contract.
+
+pub struct Queue { table: Str, lease_ms: Int, max_attempts: Int, backoff_ms: Int, max_backoff_ms: Int }
+
+pub enum State { Pending, Claimed, Retry, Done, Dead }
+
+// A claim: the job's id and body, the attempt it is, and the lease every later change names.
+pub struct Job { id: Str, body: Str, attempts: Int, lease: Int }
+
+// One job as stored; `seq` is its rowid (arrival order, the `after` of `list`).
+pub struct Row { seq: Int, id: Str, body: Str, state: State, attempts: Int, lease: Int, lease_until: Int, next_ms: Int, received_ms: Int, last_error: Str }
+
+pub struct Counts { pending: Int, claimed: Int, retry: Int, done: Int, dead: Int }
+
+pub enum QErr { Invalid(Str), Db(DbErr) }
+
+const LOST: Str = "lease expired";
+const CANDIDATES: Int = 5;
+
+// A queue in `table` with the defaults: 30 s lease, 5 attempts, 1 s backoff doubling to at most 1 h.
+pub fn queue(table: Str) -> Queue {
+    Queue { table: table, lease_ms: 30000, max_attempts: 5, backoff_ms: 1000, max_backoff_ms: 3600000 }
+}
+
+// What is wrong with `q`, or None.
+pub fn check(q: Queue) -> Option<Str> {
+    let t = q.table.to_bytes();
+    if t.len() == 0 || t.len() > 64 { return Some("table name must be 1 to 64 bytes"); }
+    for i in 0..t.len() {
+        let b = t[i];
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95;
+        if !letter && !(i > 0 && b >= 48 && b <= 57) {
+            return Some("table name `" + q.table + "` must be letters, digits and `_`, not starting with a digit");
+        }
+    }
+    if q.lease_ms < 1 { return Some("lease_ms must be at least 1"); }
+    if q.max_attempts < 1 { return Some("max_attempts must be at least 1"); }
+    if q.backoff_ms < 0 || q.max_backoff_ms < q.backoff_ms { return Some("backoff must satisfy 0 <= backoff_ms <= max_backoff_ms"); }
+    None
+}
+
+pub fn states() -> List<State> { [State::Pending, State::Claimed, State::Retry, State::Done, State::Dead] }
+
+pub fn state_str(s: State) -> Str {
+    match s {
+        State::Pending => "pending",
+        State::Claimed => "claimed",
+        State::Retry => "retry",
+        State::Done => "done",
+        State::Dead => "dead",
+    }
+}
+
+pub fn parse_state(s: Str) -> Option<State> {
+    for st in states() { if state_str(st) == s { return Some(st); } }
+    None
+}
+
+pub fn err_str(e: QErr) -> Str {
+    match e {
+        QErr::Invalid(why) => why,
+        QErr::Db(d) => d.to_str(),
+    }
+}
+
+// The schema, one list of statements per step, for libs/sqlmigrate: give each step a version and a
+// name of your own, in this order. Append only: a later version of this library adds steps, never
+// edits one. Step 2 is flow's F1.4 change (a column, a backfill, an index).
+pub fn migrations(q: Queue) -> List<List<Str>> {
+    let t = q.table;
+    [
+        ["CREATE TABLE IF NOT EXISTS " + t + " (id TEXT PRIMARY KEY, body TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, received_ms INTEGER NOT NULL, lease INTEGER NOT NULL DEFAULT 0, lease_until INTEGER NOT NULL DEFAULT 0, next_ms INTEGER NOT NULL DEFAULT 0)"],
+        [
+            "ALTER TABLE " + t + " ADD COLUMN last_error TEXT NOT NULL DEFAULT ''",
+            "UPDATE " + t + " SET last_error = 'not recorded (before schema 2)' WHERE state IN ('retry', 'dead')",
+            "CREATE INDEX " + t + "_state ON " + t + " (state, next_ms)",
+        ],
+    ]
+}
+
+fn valid(q: Queue) -> Result<Str, QErr> {
+    match check(q) {
+        Some(why) => Err(QErr::Invalid(why)),
+        None => Ok(q.table),
+    }
+}
+
+fn db_err(e: DbErr) -> QErr { QErr::Db(e) }
+
+// The wait before attempt `attempts + 1`: backoff_ms doubled per earlier attempt, at most max_backoff_ms.
+pub fn backoff(q: Queue, attempts: Int) -> Int {
+    let mut d = q.backoff_ms;
+    for _i in 1..attempts {
+        if d > q.max_backoff_ms - d { return q.max_backoff_ms; }
+        d = d * 2;
+    }
+    d.min(q.max_backoff_ms)
+}
+
+// Adds a job due now: Ok(true) when new, Ok(false) when `id` exists (nothing changes). The insert is
+// one autocommitted statement, so the job is durable when this returns.
+pub fn enqueue(db: Db, q: Queue, id: Str, body: Str, now: Int) -> Result<Bool, QErr> {
+    let t = valid(q)?;
+    let n = db.exec("INSERT OR IGNORE INTO " + t + " (id, body, state, attempts, received_ms, next_ms) VALUES (?, ?, 'pending', 0, ?, ?)",
+        [SqlValue::Text(id), SqlValue::Text(body), SqlValue::Int(now), SqlValue::Int(now)]).map_err(db_err)?;
+    Ok(n == 1)
+}
+
+// Takes job `id` if it is still due and still at `seen` attempts: one conditional UPDATE, so of two
+// workers one gets the job and the other None. The lease only grows (a requeue resets attempts, never
+// the lease), so an old claim never matches a new one.
+pub fn try_claim(db: Db, q: Queue, id: Str, seen: Int, now: Int) -> Result<Option<Job>, QErr> {
+    let t = valid(q)?;
+    let rs = db.exec_rows("UPDATE " + t + " SET last_error = CASE WHEN state = 'claimed' THEN '" + LOST + "' ELSE last_error END, state = 'claimed', attempts = attempts + 1, lease = lease + 1, lease_until = ? WHERE id = ? AND attempts = ? AND attempts < ? AND ((state IN ('pending', 'retry') AND next_ms <= ?) OR (state = 'claimed' AND lease_until <= ?)) RETURNING body, lease",
+        [SqlValue::Int(now + q.lease_ms), SqlValue::Text(id), SqlValue::Int(seen), SqlValue::Int(q.max_attempts), SqlValue::Int(now), SqlValue::Int(now)]).map_err(db_err)?;
+    if rs.len() != 1 { return Ok(None); }
+    Ok(Some(Job { id: id, body: rs[0][0].as_str().unwrap_or(""), attempts: seen + 1, lease: rs[0][1].as_int().unwrap_or(0) }))
+}
+
+// The next due job, claimed, or None. A claimed job whose lease expired at the limit is dead first.
+pub fn claim(db: Db, q: Queue, now: Int) -> Result<Option<Job>, QErr> {
+    let t = valid(q)?;
+    db.exec("UPDATE " + t + " SET state = 'dead', last_error = '" + LOST + "' WHERE state = 'claimed' AND lease_until <= ? AND attempts >= ?",
+        [SqlValue::Int(now), SqlValue::Int(q.max_attempts)]).map_err(db_err)?;
+    let rs = db.query("SELECT id, attempts FROM " + t + " WHERE attempts < ? AND ((state IN ('pending', 'retry') AND next_ms <= ?) OR (state = 'claimed' AND lease_until <= ?)) ORDER BY next_ms, rowid LIMIT ?",
+        [SqlValue::Int(q.max_attempts), SqlValue::Int(now), SqlValue::Int(now), SqlValue::Int(CANDIDATES)]).map_err(db_err)?;
+    for r in rs {
+        let got = try_claim(db, q, r[0].as_str().unwrap_or(""), r[1].as_int().unwrap_or(0), now)?;
+        if got.is_some() { return Ok(got); }
+    }
+    Ok(None)
+}
+
+// The attempt succeeded. False (nothing changed) when the lease is no longer the job's.
+pub fn done(db: Db, q: Queue, job: Job) -> Result<Bool, QErr> {
+    let t = valid(q)?;
+    let n = db.exec("UPDATE " + t + " SET state = 'done' WHERE id = ? AND lease = ? AND state = 'claimed'",
+        [SqlValue::Text(job.id), SqlValue::Int(job.lease)]).map_err(db_err)?;
+    Ok(n == 1)
+}
+
+// The attempt failed with `why`: retry after `backoff`, or dead at max_attempts. False (nothing
+// changed) when the lease is no longer the job's.
+pub fn fail(db: Db, q: Queue, job: Job, why: Str, now: Int) -> Result<Bool, QErr> {
+    let t = valid(q)?;
+    let state = if job.attempts >= q.max_attempts { "dead" } else { "retry" };
+    let n = db.exec("UPDATE " + t + " SET state = ?, next_ms = ?, last_error = ? WHERE id = ? AND lease = ? AND state = 'claimed'",
+        [SqlValue::Text(state), SqlValue::Int(now + backoff(q, job.attempts)), SqlValue::Text(why), SqlValue::Text(job.id), SqlValue::Int(job.lease)]).map_err(db_err)?;
+    Ok(n == 1)
+}
+
+// A dead job back to pending, due now, attempts 0, its lease kept: Ok(false) when `id` is missing or
+// not dead (nothing changes).
+pub fn requeue(db: Db, q: Queue, id: Str, now: Int) -> Result<Bool, QErr> {
+    let t = valid(q)?;
+    let n = db.exec("UPDATE " + t + " SET state = 'pending', attempts = 0, next_ms = ? WHERE id = ? AND state = 'dead'",
+        [SqlValue::Int(now), SqlValue::Text(id)]).map_err(db_err)?;
+    Ok(n == 1)
+}
+
+// Every dead job, as `requeue`, in one statement: how many.
+pub fn requeue_dead(db: Db, q: Queue, now: Int) -> Result<Int, QErr> {
+    let t = valid(q)?;
+    db.exec("UPDATE " + t + " SET state = 'pending', attempts = 0, next_ms = ? WHERE state = 'dead'", [SqlValue::Int(now)]).map_err(db_err)
+}
+
+fn row(r: List<SqlValue>) -> Result<Row, QErr> {
+    let s = r[3].as_str().unwrap_or("");
+    let Some(state) = parse_state(s) else { return Err(QErr::Invalid("job `" + r[1].as_str().unwrap_or("") + "` has unknown state `" + s + "`")); };
+    Ok(Row { seq: r[0].as_int().unwrap_or(0), id: r[1].as_str().unwrap_or(""), body: r[2].as_str().unwrap_or(""), state: state,
+        attempts: r[4].as_int().unwrap_or(0), lease: r[5].as_int().unwrap_or(0), lease_until: r[6].as_int().unwrap_or(0),
+        next_ms: r[7].as_int().unwrap_or(0), received_ms: r[8].as_int().unwrap_or(0), last_error: r[9].as_str().unwrap_or("") })
+}
+
+const COLUMNS: Str = "rowid, id, body, state, attempts, lease, lease_until, next_ms, received_ms, last_error";
+
+pub fn get(db: Db, q: Queue, id: Str) -> Result<Option<Row>, QErr> {
+    let t = valid(q)?;
+    let rs = db.query("SELECT " + COLUMNS + " FROM " + t + " WHERE id = ?", [SqlValue::Text(id)]).map_err(db_err)?;
+    if rs.len() == 0 { return Ok(None); }
+    Ok(Some(row(rs[0])?))
+}
+
+// Jobs after rowid `after` in arrival order, in `state` or any, at most `limit` (1 to 10,000).
+pub fn list(db: Db, q: Queue, state: Option<State>, after: Int, limit: Int) -> Result<List<Row>, QErr> {
+    let t = valid(q)?;
+    if limit < 1 || limit > 10000 { return Err(QErr::Invalid("limit must be from 1 to 10000")); }
+    let s = match state { Some(st) => state_str(st), None => "" };
+    let rs = db.query("SELECT " + COLUMNS + " FROM " + t + " WHERE rowid > ? AND (? = '' OR state = ?) ORDER BY rowid LIMIT ?",
+        [SqlValue::Int(after), SqlValue::Text(s), SqlValue::Text(s), SqlValue::Int(limit)]).map_err(db_err)?;
+    let mut out: List<Row> = [];
+    for r in rs { out.push(row(r)?); }
+    Ok(out)
+}
+
+// How many jobs are in each state.
+pub fn counts(db: Db, q: Queue) -> Result<Counts, QErr> {
+    let t = valid(q)?;
+    let rs = db.query("SELECT state, count(*) FROM " + t + " GROUP BY state", []).map_err(db_err)?;
+    let mut c = Counts { pending: 0, claimed: 0, retry: 0, done: 0, dead: 0 };
+    for r in rs {
+        let n = r[1].as_int().unwrap_or(0);
+        match parse_state(r[0].as_str().unwrap_or("")) {
+            Some(State::Pending) => c.pending = n,
+            Some(State::Claimed) => c.claimed = n,
+            Some(State::Retry) => c.retry = n,
+            Some(State::Done) => c.done = n,
+            Some(State::Dead) => c.dead = n,
+            None => return Err(QErr::Invalid("unknown state `" + r[0].as_str().unwrap_or("") + "`")),
+        }
+    }
+    Ok(c)
+}
