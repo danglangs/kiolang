@@ -1,0 +1,172 @@
+// sqlmigrate: ordered SQL migrations over the Db the caller passes, recorded in a
+// `schema_migrations` table with a hash of each, so an edited, removed or out-of-order
+// migration is refused before anything is written. `status` and `plan` only read.
+
+// One schema change: its statements run in one transaction with its row in schema_migrations.
+pub struct Migration { version: Int, name: Str, sql: List<Str> }
+
+// A migration's row in schema_migrations.
+pub struct Applied { version: Int, name: Str, hash: Str }
+
+pub enum State {
+  Applied,      // in the table with the same hash
+  Pending,      // not applied, above every applied version
+  Edited,       // applied, but its name or SQL changed since
+  Unknown,      // in the table, not in the list
+  OutOfOrder,   // not applied, below an applied version
+}
+
+pub struct Row { version: Int, name: Str, state: State }
+
+pub enum MigErr {
+  Invalid(Int, Str),     // the list itself: index (from 0) and what is wrong
+  Edited(Int, Str),      // version, name
+  Unknown(Int, Str),     // version, name (from the table)
+  OutOfOrder(Int, Int),  // the pending version, the highest applied one
+  Db(Int, DbErr),        // the migration's version (0: reading the table) and the error
+}
+
+const CREATE: Str = "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, hash TEXT NOT NULL)";
+
+// None when the list is usable: versions positive and increasing, each with a name and statements.
+pub fn check(ms: List<Migration>) -> Option<MigErr> {
+  let mut last = 0;
+  for i in 0..ms.len() {
+    let m = ms[i];
+    let v = m.version.to_str();
+    if m.version <= 0 { return Some(MigErr::Invalid(i, "version " + v + " is not positive")); }
+    if m.version <= last {
+      return Some(MigErr::Invalid(i, "version " + v + " follows " + last.to_str() + "; versions must increase down the list"));
+    }
+    if m.name.trim() == "" { return Some(MigErr::Invalid(i, "version " + v + " has no name")); }
+    if m.sql.len() == 0 { return Some(MigErr::Invalid(i, "version " + v + " has no statements")); }
+    for k in 0..m.sql.len() {
+      if m.sql[k].trim() == "" {
+        return Some(MigErr::Invalid(i, "version " + v + ": statement " + (k + 1).to_str() + " is empty"));
+      }
+    }
+    last = m.version;
+  }
+  None
+}
+
+// sha256 (hex) of the version, the name and each statement, each with its length,
+// so any changed byte, and any statement split or joined, changes it.
+pub fn hash(m: Migration) -> Str {
+  let mut s = "sqlmigrate/1\n" + m.version.to_str() + "\n" + m.name.len().to_str() + "\n" + m.name + "\n";
+  for q in m.sql { s += q.len().to_str() + "\n" + q + "\n"; }
+  s.sha256().to_hex()
+}
+
+// The rows of schema_migrations by version; none when the table does not exist. Reads only.
+pub fn applied(db: Db) -> Result<List<Applied>, DbErr> {
+  let t = db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'", [])?;
+  if t.len() == 0 { return Ok([]); }
+  let rows = db.query("SELECT version, name, hash FROM schema_migrations ORDER BY version", [])?;
+  Ok(rows.map(|r| Applied { version: r[0].as_int().unwrap_or(0), name: r[1].as_str().unwrap_or(""), hash: r[2].as_str().unwrap_or("") }))
+}
+
+// Every migration in the list and every row in the table, by version, with its state. Reads only.
+pub fn status(db: Db, ms: List<Migration>) -> Result<List<Row>, MigErr> {
+  if let Some(e) = check(ms) { return Err(e); }
+  let done = applied(db).map_err(|e| MigErr::Db(0, e))?;
+  let mut by_version: Map<Int, Applied> = Map::new();
+  let mut top = 0;
+  for a in done {
+    by_version.insert(a.version, a);
+    top = top.max(a.version);
+  }
+  let mut listed: Map<Int, Bool> = Map::new();
+  let mut rows: List<Row> = [];
+  for m in ms {
+    listed.insert(m.version, true);
+    let state = match by_version.get(m.version) {
+      Some(a) => if a.hash == hash(m) { State::Applied } else { State::Edited },
+      None => if m.version < top { State::OutOfOrder } else { State::Pending },
+    };
+    rows.push(Row { version: m.version, name: m.name, state: state });
+  }
+  for a in done {
+    if listed.get(a.version).is_none() { rows.push(Row { version: a.version, name: a.name, state: State::Unknown }); }
+  }
+  rows.sort_by_key(|r| r.version);
+  Ok(rows)
+}
+
+// The dry run: the migrations `migrate` would apply, in order, or the first problem. Reads only.
+pub fn plan(db: Db, ms: List<Migration>) -> Result<List<Migration>, MigErr> {
+  let rows = status(db, ms)?;
+  let mut top = 0;
+  for r in rows {
+    match r.state { State::Pending | State::OutOfOrder => {}, _ => top = top.max(r.version) }
+  }
+  for r in rows {
+    match r.state {
+      State::Edited => return Err(MigErr::Edited(r.version, r.name)),
+      State::Unknown => return Err(MigErr::Unknown(r.version, r.name)),
+      State::OutOfOrder => return Err(MigErr::OutOfOrder(r.version, top)),
+      _ => {}
+    }
+  }
+  let mut out: List<Migration> = [];
+  for m in ms {
+    if rows.any(|r| r.version == m.version && r.state == State::Pending) { out.push(m); }
+  }
+  Ok(out)
+}
+
+// Applies what `plan` lists, each migration in its own transaction (the table created if
+// missing, its row inserted, then its statements), and returns the versions applied.
+// On `Err(Db(v, _))` migration v changed nothing and every one before it is applied.
+pub fn migrate(db: Db, ms: List<Migration>) -> Result<List<Int>, MigErr> {
+  let mut done: List<Int> = [];
+  for m in plan(db, ms)? {
+    let mut sqls = [CREATE, "INSERT INTO schema_migrations (version, name, hash) VALUES (?, ?, ?)"];
+    let mut params: List<List<SqlValue>> = [[], [SqlValue::Int(m.version), SqlValue::Text(m.name), SqlValue::Text(hash(m))]];
+    for q in m.sql {
+      sqls.push(q);
+      params.push([]);
+    }
+    db.transaction(sqls, params).map_err(|e| MigErr::Db(m.version, e))?;
+    done.push(m.version);
+  }
+  Ok(done)
+}
+
+pub fn state_str(s: State) -> Str {
+  match s {
+    State::Applied => "applied",
+    State::Pending => "pending",
+    State::Edited => "edited after it was applied",
+    State::Unknown => "applied, not in the list",
+    State::OutOfOrder => "pending below an applied version",
+  }
+}
+
+// One line per row: `VERSION NAME: STATE`.
+pub fn status_str(rows: List<Row>) -> Str {
+  if rows.len() == 0 { return "no migrations"; }
+  rows.map(|r| r.version.to_str() + " " + r.name + ": " + state_str(r.state)).join("\n")
+}
+
+// One line per migration `plan` returned.
+pub fn plan_str(ms: List<Migration>) -> Str {
+  if ms.len() == 0 { return "nothing to apply"; }
+  ms.map(|m| "would apply " + m.version.to_str() + " " + m.name + " (" + m.sql.len().to_str() + " statements)").join("\n")
+}
+
+pub fn err_to_str(e: MigErr) -> Str {
+  match e {
+    MigErr::Invalid(i, why) => "migration " + (i + 1).to_str() + " in the list: " + why,
+    MigErr::Edited(v, n) => "migration " + v.to_str() + " " + n + " changed after it was applied; restore it and put the change in a new migration",
+    MigErr::Unknown(v, n) => "migration " + v.to_str() + " " + n + " is applied to this database but not in the list; migrations are never removed (is this program older than the database?)",
+    MigErr::OutOfOrder(v, top) => "migration " + v.to_str() + " is not applied but " + top.to_str() + " is; give it a version above " + top.to_str(),
+    MigErr::Db(0, d) => "reading schema_migrations: " + d.to_str(),
+    MigErr::Db(v, DbErr::Constraint(m)) => if m.contains("schema_migrations.version") {
+      "migration " + v.to_str() + " was applied by another process meanwhile; run again"
+    } else {
+      "migration " + v.to_str() + " rolled back: constraint: " + m
+    },
+    MigErr::Db(v, d) => "migration " + v.to_str() + " rolled back: " + d.to_str(),
+  }
+}

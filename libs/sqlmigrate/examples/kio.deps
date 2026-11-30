@@ -1,0 +1,4 @@
+# sqlmigrate from this repository, and the example schema; re-pin after either changes:
+# kio deps pin migrate.kio
+sqlmigrate  ../sqlmigrate.kio  sha256:28275ea5fc345a4d54862f0ddd3a1a1039199cd418547ccaa042a2b12fdf583a
+migrations  schema/migrations.kio  sha256:d471294de67ddf70746853c660698916bfe6632225ec6b38001edc6f4e26cef8

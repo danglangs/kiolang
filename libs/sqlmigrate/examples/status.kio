@@ -1,0 +1,29 @@
+// Each migration's state and what migrate.kio would apply. Only reads, so it runs read-only:
+// kio run status.kio --db db=/tmp/notes.db:ro
+mod sqlmigrate;
+mod migrations;
+
+fn main(db: Db) -> Str {
+  let ms = migrations::all();
+  let rows = match sqlmigrate::status(db, ms) {
+    Ok(rows) => sqlmigrate::status_str(rows),
+    Err(e) => return "error: " + sqlmigrate::err_to_str(e),
+  };
+  let plan = match sqlmigrate::plan(db, ms) {
+    Ok(p) => sqlmigrate::plan_str(p),
+    Err(e) => "refused: " + sqlmigrate::err_to_str(e),
+  };
+  rows + "\n" + plan
+}
+
+#[test]
+fn fresh_database(db: Db) {
+  assert_eq(main(db), "1 notes: pending\n2 note_titles: pending\n3 tags: pending\nwould apply 1 notes (1 statements)\nwould apply 2 note_titles (2 statements)\nwould apply 3 tags (1 statements)");
+}
+
+#[test]
+fn after_two(db: Db) {
+  let first = migrations::all().slice(0, 2);
+  assert_eq(sqlmigrate::migrate(db, first).map_err(sqlmigrate::err_to_str), Ok([1, 2]));
+  assert_eq(main(db), "1 notes: applied\n2 note_titles: applied\n3 tags: pending\nwould apply 3 tags (1 statements)");
+}

@@ -1,0 +1,207 @@
+// kio test libs/sqlmigrate/tests.kio
+// Every `db: Db` is kio test's default, a fresh `:memory:` database.
+mod sqlmigrate;
+
+fn mig(v: Int, name: Str, sql: List<Str>) -> sqlmigrate::Migration {
+  sqlmigrate::Migration { version: v, name: name, sql: sql }
+}
+
+fn base() -> List<sqlmigrate::Migration> {
+  [
+    mig(1, "notes", ["CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)"]),
+    mig(2, "note_titles", ["ALTER TABLE notes ADD COLUMN title TEXT NOT NULL DEFAULT ''", "CREATE INDEX notes_title ON notes (title)"]),
+  ]
+}
+
+fn states(db: Db, ms: List<sqlmigrate::Migration>) -> Str {
+  match sqlmigrate::status(db, ms) {
+    Ok(rows) => sqlmigrate::status_str(rows),
+    Err(e) => "error: " + sqlmigrate::err_to_str(e),
+  }
+}
+
+fn tables(db: Db) -> List<Str> {
+  let rows = db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", []).unwrap_or([]);
+  rows.map(|r| r[0].as_str().unwrap_or(""))
+}
+
+fn err_text(r: Result<List<Int>, sqlmigrate::MigErr>) -> Str {
+  match r { Ok(vs) => "ok " + vs.map(|v| v.to_str()).join(","), Err(e) => sqlmigrate::err_to_str(e) }
+}
+
+#[test]
+fn fresh_database_is_all_pending(db: Db) {
+  assert_eq(states(db, base()), "1 notes: pending\n2 note_titles: pending");
+  assert_eq(sqlmigrate::applied(db), Ok([]));
+  assert_eq(tables(db), []);   // status wrote nothing, not even the table
+}
+
+#[test]
+fn migrate_applies_in_order_once(db: Db) -> Result<(), DbErr> {
+  assert_eq(err_text(sqlmigrate::migrate(db, base())), "ok 1,2");
+  assert_eq(err_text(sqlmigrate::migrate(db, base())), "ok ");
+  assert_eq(states(db, base()), "1 notes: applied\n2 note_titles: applied");
+  let cols = db.query("SELECT name FROM pragma_table_info(?)", [SqlValue::Text("notes")])?;
+  assert_eq(cols.map(|r| r[0].as_str().unwrap_or("")), ["id", "body", "title"]);
+  let rows = sqlmigrate::applied(db)?;
+  assert_eq(rows.map(|a| a.hash), base().map(sqlmigrate::hash));
+  Ok(())
+}
+
+#[test]
+fn appended_migration_runs_alone(db: Db) {
+  sqlmigrate::migrate(db, base());
+  let mut more = base();
+  more.push(mig(5, "tags", ["CREATE TABLE tags (note INTEGER NOT NULL REFERENCES notes (id), tag TEXT NOT NULL)"]));
+  assert_eq(sqlmigrate::plan(db, more).map(sqlmigrate::plan_str), Ok("would apply 5 tags (1 statements)"));
+  assert_eq(err_text(sqlmigrate::migrate(db, more)), "ok 5");
+  assert_eq(tables(db), ["notes", "schema_migrations", "tags"]);
+}
+
+#[test]
+fn edited_after_apply_is_refused(db: Db) {
+  sqlmigrate::migrate(db, base());
+  let edited = [base()[0], mig(2, "note_titles", ["ALTER TABLE notes ADD COLUMN title TEXT"])];
+  assert_eq(states(db, edited), "1 notes: applied\n2 note_titles: edited after it was applied");
+  assert_eq(err_text(sqlmigrate::migrate(db, edited)), "migration 2 note_titles changed after it was applied; restore it and put the change in a new migration");
+  let renamed = [mig(1, "notes_v1", base()[0].sql), base()[1]];
+  assert_eq(sqlmigrate::plan(db, renamed).map(sqlmigrate::plan_str), Err(sqlmigrate::MigErr::Edited(1, "notes_v1")));
+}
+
+#[test]
+fn removed_migration_is_refused(db: Db) {
+  sqlmigrate::migrate(db, base());
+  let older = [base()[0]];
+  assert_eq(states(db, older), "1 notes: applied\n2 note_titles: applied, not in the list");
+  assert_eq(err_text(sqlmigrate::migrate(db, older)), "migration 2 note_titles is applied to this database but not in the list; migrations are never removed (is this program older than the database?)");
+}
+
+#[test]
+fn out_of_order_is_refused(db: Db) {
+  let ms = [mig(1, "a", ["CREATE TABLE a (x)"]), mig(3, "c", ["CREATE TABLE c (x)"])];
+  sqlmigrate::migrate(db, ms);
+  let late = [ms[0], mig(2, "b", ["CREATE TABLE b (x)"]), ms[1]];
+  assert_eq(states(db, late), "1 a: applied\n2 b: pending below an applied version\n3 c: applied");
+  assert_eq(err_text(sqlmigrate::migrate(db, late)), "migration 2 is not applied but 3 is; give it a version above 3");
+  assert_eq(tables(db), ["a", "c", "schema_migrations"]);
+}
+
+#[test]
+fn failing_statement_rolls_back_its_migration_only(db: Db) {
+  let ms = [
+    mig(1, "a", ["CREATE TABLE a (x)"]),
+    mig(2, "b", ["CREATE TABLE b (x)", "INSERT INTO nowhere VALUES (1)"]),
+    mig(3, "c", ["CREATE TABLE c (x)"]),
+  ];
+  let r = sqlmigrate::migrate(db, ms);
+  assert_eq(err_text(r), "migration 2 rolled back: invalid: no such table: nowhere");
+  assert_eq(tables(db), ["a", "schema_migrations"]);
+  assert_eq(states(db, ms), "1 a: applied\n2 b: pending\n3 c: pending");
+}
+
+#[test]
+fn version_taken_meanwhile_is_named(db: Db) -> Result<(), DbErr> {
+  // Another process recorded version 1 after this one's plan: the row's primary key refuses it.
+  db.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, hash TEXT NOT NULL)", [])?;
+  db.exec("CREATE TABLE a (x)", [])?;
+  let err = sqlmigrate::MigErr::Db(1, DbErr::Constraint("UNIQUE constraint failed: schema_migrations.version"));
+  assert_eq(sqlmigrate::err_to_str(err), "migration 1 was applied by another process meanwhile; run again");
+  // And a plain failure on the same table is a rollback.
+  let r = sqlmigrate::migrate(db, [mig(1, "a", ["CREATE TABLE a (x)"])]);
+  assert_eq(err_text(r), "migration 1 rolled back: invalid: table a already exists at byte 13");
+  Ok(())
+}
+
+#[test]
+fn hash_sees_same_length_edits() {
+  let h = sqlmigrate::hash(mig(1, "ab", ["CREATE TABLE a (x)"]));
+  assert(sqlmigrate::hash(mig(1, "ba", ["CREATE TABLE a (x)"])) != h, "name");
+  assert(sqlmigrate::hash(mig(1, "ab", ["CREATE TABLE b (x)"])) != h, "statement");
+  assert(sqlmigrate::hash(mig(2, "ab", ["CREATE TABLE a (x)"])) != h, "version");
+  assert_eq(h.len(), 64);
+}
+
+#[test]
+fn check_names_the_problem() {
+  let c = |ms: List<sqlmigrate::Migration>| sqlmigrate::check(ms).map(sqlmigrate::err_to_str);
+  assert_eq(c([]), None);
+  assert_eq(c(base()), None);
+  assert_eq(c([mig(0, "a", ["x"])]), Some("migration 1 in the list: version 0 is not positive"));
+  assert_eq(c([mig(2, "a", ["x"]), mig(2, "b", ["y"])]), Some("migration 2 in the list: version 2 follows 2; versions must increase down the list"));
+  assert_eq(c([mig(3, "a", ["x"]), mig(1, "b", ["y"])]), Some("migration 2 in the list: version 1 follows 3; versions must increase down the list"));
+  assert_eq(c([mig(1, " ", ["x"])]), Some("migration 1 in the list: version 1 has no name"));
+  assert_eq(c([mig(1, "a", [])]), Some("migration 1 in the list: version 1 has no statements"));
+  assert_eq(c([mig(1, "a", ["x", "  "])]), Some("migration 1 in the list: version 1: statement 2 is empty"));
+}
+
+#[test]
+fn bad_list_is_refused_before_reading(db: Db) {
+  assert_eq(states(db, [mig(2, "b", ["x"]), mig(1, "a", ["y"])]), "error: migration 2 in the list: version 1 follows 2; versions must increase down the list");
+  assert_eq(sqlmigrate::status_str([]), "no migrations");
+  assert_eq(sqlmigrate::plan_str([]), "nothing to apply");
+}
+
+// Properties.
+
+fn within(x: Int, lo: Int, hi: Int) -> Int { lo + ((x % (hi - lo + 1)) + (hi - lo + 1)) % (hi - lo + 1) }
+
+fn chain(n: Int) -> List<sqlmigrate::Migration> {
+  let mut ms: List<sqlmigrate::Migration> = [];
+  for i in 1..n + 1 {
+    ms.push(mig(i * 10, "t" + i.to_str(), ["CREATE TABLE t" + i.to_str() + " (x INTEGER)", "INSERT INTO t" + i.to_str() + " VALUES (" + i.to_str() + ")"]));
+  }
+  ms
+}
+
+// Applying the first k, then all, leaves the same database as applying all at once.
+#[test]
+fn two_steps_equal_one(n: Int, k: Int, a: Db, b: Db) {
+  let all = chain(within(n, 1, 6));
+  let first = all.slice(0, within(k, 0, all.len()));
+  assert_eq(sqlmigrate::migrate(a, first).unwrap().len(), first.len());
+  assert_eq(sqlmigrate::migrate(a, all).unwrap().len(), all.len() - first.len());
+  assert_eq(sqlmigrate::migrate(b, all).unwrap().len(), all.len());
+  assert_eq(sqlmigrate::applied(a).unwrap(), sqlmigrate::applied(b).unwrap());
+  assert_eq(tables(a), tables(b));
+  assert_eq(sqlmigrate::migrate(a, all).unwrap(), []);
+}
+
+// Any change to the version, the name or a statement, or a different split of the statements, changes the hash.
+#[test]
+fn hash_sees_every_edit(v: Int, name: Str, sql: List<Str>, extra: Str, at: Int) {
+  assume(extra != "");
+  let m = mig(v, name, sql);
+  let h = sqlmigrate::hash(m);
+  assert_eq(sqlmigrate::hash(mig(v, name, sql)), h);
+  assert(sqlmigrate::hash(mig(v.checked_add(1).unwrap_or(0), name, sql)) != h, "version");
+  assert(sqlmigrate::hash(mig(v, name + extra, sql)) != h, "name");
+  let mut more = sql;
+  more.push(extra);
+  assert(sqlmigrate::hash(mig(v, name, more)) != h, "added statement");
+  if sql.len() > 0 {
+    let i = within(at, 0, sql.len() - 1);
+    let mut edited = sql;
+    edited[i] = sql[i] + extra;
+    assert(sqlmigrate::hash(mig(v, name, edited)) != h, "edited statement");
+    assert(sqlmigrate::hash(mig(v, name, [sql.join("")])) != h || sql.len() == 1, "joined statements");
+  }
+}
+
+// `check` accepts exactly the lists whose versions are positive and strictly increasing.
+#[test]
+fn check_accepts_increasing_versions(vs: List<Int>, steps: List<Int>) {
+  let ms = vs.map(|v| mig(v, "m", ["SELECT 1"]));
+  let mut ok = true;
+  for i in 0..vs.len() {
+    if vs[i] <= 0 || (i > 0 && vs[i] <= vs[i - 1]) { ok = false; }
+  }
+  assert_eq(sqlmigrate::check(ms).is_none(), ok);
+  // A list built increasing is always accepted.
+  let mut v = 0;
+  let mut inc: List<sqlmigrate::Migration> = [];
+  for s in steps {
+    v += within(s, 1, 1000);
+    inc.push(mig(v, "m", ["SELECT 1"]));
+  }
+  assert_eq(sqlmigrate::check(inc), None);
+}

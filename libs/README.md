@@ -9,6 +9,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [retry](retry) | backoff, jitter, try limit, deadline | the `Clock` and `Rng` passed in |
 | [router](router) | routes, 404/405/400, query, JSON, middleware for `--listen` | the `Incoming`/`Response` passed to `request`/`send` |
 | [template](template) | HTML templates (a Mustache subset), escaped by default | none |
+| [sqlmigrate](sqlmigrate) | ordered SQL migrations with a hashed `schema_migrations` table; a read-only status | `db query`; `migrate` adds `db transaction` |
 
 ## Layout
 

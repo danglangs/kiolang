@@ -1,0 +1,18 @@
+// The notes app's schema, shared by migrate.kio and status.kio. Append only: a new change is
+// a new migration with a higher version; an applied one is never edited or removed.
+// Uses `sqlmigrate`, which the root declares (modules are flat).
+
+pub fn all() -> List<sqlmigrate::Migration> {
+  [
+    sqlmigrate::Migration { version: 1, name: "notes", sql: [
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+    ] },
+    sqlmigrate::Migration { version: 2, name: "note_titles", sql: [
+      "ALTER TABLE notes ADD COLUMN title TEXT NOT NULL DEFAULT ''",
+      "CREATE INDEX notes_title ON notes (title)",
+    ] },
+    sqlmigrate::Migration { version: 3, name: "tags", sql: [
+      "CREATE TABLE tags (note INTEGER NOT NULL REFERENCES notes (id) ON DELETE CASCADE, tag TEXT NOT NULL, PRIMARY KEY (note, tag))",
+    ] },
+  ]
+}

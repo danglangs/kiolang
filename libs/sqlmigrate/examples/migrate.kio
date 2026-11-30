@@ -1,0 +1,27 @@
+// Brings a notes database up to date; run before starting the server that uses it.
+// kio run migrate.kio --db db=/tmp/notes.db
+mod sqlmigrate;
+mod migrations;
+
+fn main(db: Db) -> Result<Str, Str> {
+  let done = sqlmigrate::migrate(db, migrations::all()).map_err(sqlmigrate::err_to_str)?;
+  if done.len() == 0 { return Ok("up to date"); }
+  Ok("applied " + done.map(|v| v.to_str()).join(", "))
+}
+
+#[test]
+fn migrates_once(db: Db) -> Result<(), DbErr> {
+  assert_eq(main(db), Ok("applied 1, 2, 3"));
+  assert_eq(main(db), Ok("up to date"));
+  db.exec("INSERT INTO notes (body, title) VALUES (?, ?)", [SqlValue::Text("hi"), SqlValue::Text("first")])?;
+  db.exec("INSERT INTO tags (note, tag) VALUES (1, ?)", [SqlValue::Text("x")])?;
+  Ok(())
+}
+
+#[test]
+fn an_edited_schema_is_refused(db: Db) -> Result<(), DbErr> {
+  db.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, hash TEXT NOT NULL)", [])?;
+  db.exec("INSERT INTO schema_migrations VALUES (1, 'notes', 'not-this-hash')", [])?;
+  assert_eq(main(db), Err("migration 1 notes changed after it was applied; restore it and put the change in a new migration"));
+  Ok(())
+}
