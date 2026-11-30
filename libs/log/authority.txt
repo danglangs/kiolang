@@ -1,0 +1,24 @@
+bool : none
+debug : out write
+enabled : none
+error : out write
+float : none
+for_request : none
+info : out write
+int : none
+json : none
+level_str : none
+line : none
+logger : none
+parse_format : none
+parse_level : none
+pick_request_id : none
+redacting : none
+request_id : req header_names header_values, rng bytes
+sensitive : none
+str : none
+time : none
+valid_request_id : none
+warn : out write
+with : none
+write : out write

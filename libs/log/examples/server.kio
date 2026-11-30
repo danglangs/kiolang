@@ -1,0 +1,54 @@
+// A --listen handler that logs one logfmt line per request, with a request id.
+//   kio run server.kio --listen 127.0.0.1:8080 --log out=- --rng rng --value level=info
+//   kio test server.kio
+mod log;
+
+struct Reply { status: Int, body: Str }
+
+fn handle(method: Str, path: Str) -> Reply {
+  if method != "GET" { return Reply { status: 405, body: "method not allowed" }; }
+  match path {
+    "/health" => Reply { status: 200, body: "ok" },
+    _ => Reply { status: 404, body: "not found" },
+  }
+}
+
+// The line a request gets: warn for a 4xx, error for a 5xx.
+fn access(l: log::Logger, method: Str, target: Str, r: Reply) -> Option<Str> {
+  let level = if r.status >= 500 { log::Level::Error } else if r.status >= 400 { log::Level::Warn } else { log::Level::Info };
+  log::line(l, level, "request", [log::str("method", method), log::str("path", target), log::int("status", r.status)])
+}
+
+fn base(level: Str, id: Str) -> log::Logger {
+  let min = log::parse_level(level).unwrap_or(log::Level::Info);
+  log::for_request(log::logger(log::Format::Logfmt, min), id)
+}
+
+fn main(req: Incoming, res: Outgoing, out: Log, rng: Rng, level: Value) -> Result<(), WebErr> {
+  let id = log::request_id(req, rng);
+  let l = base(level.get(), id);
+  let r = handle(req.method(), req.target().split("?")[0]);
+  // A full log must not fail the request.
+  if let Some(s) = access(l, req.method(), req.target(), r) { let _ = out.write(s); }
+  res.send(r.status, ["content-type", "x-request-id"], ["text/plain", id], r.body.to_bytes())
+}
+
+#[test]
+fn access_lines() {
+  let l = base("info", "r1");
+  assert_eq(access(l, "GET", "/health", handle("GET", "/health")),
+            Some("level=info msg=request request_id=r1 method=GET path=/health status=200"));
+  assert_eq(access(l, "POST", "/x?a=b c", handle("POST", "/x")),
+            Some("level=warn msg=request request_id=r1 method=POST path=\"/x?a=b c\" status=405"));
+  assert_eq(access(base("warn", "r2"), "GET", "/health", handle("GET", "/health")), None);
+  assert_eq(access(base("nonsense", "r3"), "GET", "/nope", handle("GET", "/nope")),
+            Some("level=warn msg=request request_id=r3 method=GET path=/nope status=404"));
+}
+
+#[test]
+fn ids_from_rng(rng: Rng) {
+  let a = log::pick_request_id(None, rng.bytes(8));
+  assert_eq(a.len(), 16);
+  assert(log::valid_request_id(a), a);
+  assert_eq(log::pick_request_id(Some("abc-123"), rng.bytes(8)), "abc-123");
+}

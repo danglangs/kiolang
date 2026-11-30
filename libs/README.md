@@ -13,6 +13,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [semver](semver) | SemVer 2.0.0 versions, npm-style ranges, `satisfies`, `max_satisfying` | none |
 | [jsonschema](jsonschema) | validate `Json` against a JSON Schema subset, errors as JSON pointers | none |
 | [httpjson](httpjson) | JSON API client: verbs, bearer, status errors with the body, `Link`/cursor pagination, `retryable` for retry | the `Http` passed in, one method per function |
+| [log](log) | structured lines (JSON or logfmt), levels, redaction, request ids | the `Log` passed to `write`; `request_id`: the request's headers and an `Rng` |
 
 ## Layout
 

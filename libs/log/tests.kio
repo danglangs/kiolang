@@ -1,0 +1,231 @@
+// kio test tests.kio
+mod log;
+
+fn js() -> log::Logger { log::logger(log::Format::Json, log::Level::Debug) }
+fn lf() -> log::Logger { log::logger(log::Format::Logfmt, log::Level::Debug) }
+
+// The line, or "" below the threshold.
+fn at(l: log::Logger, level: log::Level, msg: Str, fields: List<log::Field>) -> Str {
+  log::line(l, level, msg, fields).unwrap_or("")
+}
+
+fn i(l: log::Logger, msg: Str, fields: List<log::Field>) -> Str { at(l, log::Level::Info, msg, fields) }
+
+// ---- JSON lines ----
+
+#[test]
+fn json_lines_exact() {
+  assert_eq(i(js(), "started", []), "{\"level\":\"info\",\"msg\":\"started\"}");
+  assert_eq(i(js(), "job done", [log::str("job", "a1"), log::int("ms", 42), log::float("ratio", 0.5),
+                                 log::bool("ok", true), log::json("tags", Json::Arr([Json::Str("x"), Json::Null]))]),
+            "{\"level\":\"info\",\"msg\":\"job done\",\"job\":\"a1\",\"ms\":42,\"ratio\":0.5,\"ok\":true,\"tags\":[\"x\",null]}");
+  assert_eq(at(js(), log::Level::Error, "say \"hi\"\n\tbye\\", []),
+            "{\"level\":\"error\",\"msg\":\"say \\\"hi\\\"\\n\\tbye\\\\\"}");
+  // Field order is the caller's, not key order.
+  assert_eq(i(js(), "m", [log::int("z", 1), log::int("a", 2)]), "{\"level\":\"info\",\"msg\":\"m\",\"z\":1,\"a\":2}");
+  // Floats as to_json writes them: 2.0, NaN as null.
+  assert_eq(i(js(), "m", [log::float("x", 2.0), log::float("n", 0.0 / 0.0)]), "{\"level\":\"info\",\"msg\":\"m\",\"x\":2.0,\"n\":null}");
+}
+
+#[test]
+fn json_escapes_del_and_controls() {
+  let mut b = "a".to_bytes();
+  b.push(127);
+  b.push(1);
+  assert_eq(i(js(), b.to_str(), []), "{\"level\":\"info\",\"msg\":\"a\\u007f\\u0001\"}");
+}
+
+#[test]
+fn time_field() {
+  assert_eq(i(js(), "m", [log::time("ts", 1700000000123)]), "{\"level\":\"info\",\"msg\":\"m\",\"ts\":\"2023-11-14T22:13:20.123Z\"}");
+  assert_eq(i(lf(), "m", [log::time("ts", 0)]), "level=info msg=m ts=1970-01-01T00:00:00.000Z");
+  assert_eq(i(lf(), "m", [log::time("ts", 253402300800000)]), "level=info msg=m ts=253402300800000");
+}
+
+// ---- logfmt ----
+
+#[test]
+fn logfmt_lines_exact() {
+  assert_eq(i(lf(), "started", []), "level=info msg=started");
+  assert_eq(at(lf(), log::Level::Warn, "slow request", [log::str("path", "/jobs/7"), log::int("ms", 1500),
+                                                        log::float("load", 1.25), log::bool("retry", false)]),
+            "level=warn msg=\"slow request\" path=/jobs/7 ms=1500 load=1.25 retry=false");
+  assert_eq(i(lf(), "m", [log::json("n", Json::Null), log::json("o", Json::obj().with("a", Json::Num(1)))]),
+            "level=info msg=m n=null o=\"{\\\"a\\\":1}\"");
+  assert_eq(i(lf(), "m", [log::json("l", Json::Arr([Json::Num(1), Json::Num(2)]))]), "level=info msg=m l=[1,2]");
+}
+
+#[test]
+fn logfmt_quoting() {
+  assert_eq(i(lf(), "", [log::str("e", "")]), "level=info msg=\"\" e=\"\"");
+  assert_eq(i(lf(), "m", [log::str("q", "a=b")]), "level=info msg=m q=\"a=b\"");
+  assert_eq(i(lf(), "m", [log::str("q", "say \"x\"")]), "level=info msg=m q=\"say \\\"x\\\"\"");
+  assert_eq(i(lf(), "m", [log::str("q", "a\nb\rc\td")]), "level=info msg=m q=\"a\\nb\\rc\\td\"");
+  // A backslash alone needs no quotes; inside quotes it is doubled.
+  assert_eq(i(lf(), "m", [log::str("p", "C:\\x"), log::str("q", "C:\\x y")]), "level=info msg=m p=C:\\x q=\"C:\\\\x y\"");
+  let mut b = "a".to_bytes();
+  b.push(0);
+  b.push(127);
+  assert_eq(i(lf(), "m", [log::str("c", b.to_str())]), "level=info msg=m c=\"a\\u0000\\u007f\"");
+  // Non-ASCII text is written as is.
+  assert_eq(i(lf(), "m", [log::str("who", "Zoë")]), "level=info msg=m who=Zoë");
+}
+
+#[test]
+fn logfmt_keys_sanitized() {
+  assert_eq(i(lf(), "m", [log::str("a b", "1"), log::str("x=y", "2"), log::str("q\"", "3"), log::str("", "4"), log::str("é", "5")]),
+            "level=info msg=m a_b=1 x_y=2 q_=3 _=4 __=5");
+}
+
+// ---- levels ----
+
+#[test]
+fn threshold() {
+  let l = log::logger(log::Format::Logfmt, log::Level::Warn);
+  assert_eq(log::line(l, log::Level::Debug, "x", []), None);
+  assert_eq(log::line(l, log::Level::Info, "x", []), None);
+  assert_eq(log::line(l, log::Level::Warn, "x", []), Some("level=warn msg=x"));
+  assert_eq(log::line(l, log::Level::Error, "x", []), Some("level=error msg=x"));
+  assert(log::enabled(l, log::Level::Error) && !log::enabled(l, log::Level::Info), "enabled");
+  assert_eq(at(lf(), log::Level::Debug, "x", []), "level=debug msg=x");
+}
+
+#[test]
+fn levels_and_formats_parse() {
+  assert_eq(log::parse_level("DEBUG"), Some(log::Level::Debug));
+  assert_eq(log::parse_level("info"), Some(log::Level::Info));
+  assert_eq(log::parse_level("Warning"), Some(log::Level::Warn));
+  assert_eq(log::parse_level("warn"), Some(log::Level::Warn));
+  assert_eq(log::parse_level("error"), Some(log::Level::Error));
+  assert_eq(log::parse_level("fatal"), None);
+  assert_eq(log::parse_level(" info"), None);
+  assert_eq(log::parse_format("JSON"), Some(log::Format::Json));
+  assert_eq(log::parse_format("logfmt"), Some(log::Format::Logfmt));
+  assert_eq(log::parse_format("text"), None);
+  assert_eq(log::level_str(log::Level::Warn), "warn");
+}
+
+// ---- context, duplicates, reserved keys ----
+
+#[test]
+fn context_then_call_fields() {
+  let l = log::with(log::with(lf(), [log::str("svc", "api")]), [log::int("pid", 7)]);
+  assert_eq(i(l, "m", [log::str("k", "v")]), "level=info msg=m svc=api pid=7 k=v");
+  // with does not change the logger it was given.
+  assert_eq(i(lf(), "m", []), "level=info msg=m");
+}
+
+#[test]
+fn repeated_key_first_place_last_value() {
+  let l = log::with(lf(), [log::str("a", "ctx"), log::str("b", "1")]);
+  assert_eq(i(l, "m", [log::str("c", "2"), log::str("a", "call")]), "level=info msg=m a=call b=1 c=2");
+  assert_eq(i(js(), "m", [log::int("x", 1), log::int("x", 2)]), "{\"level\":\"info\",\"msg\":\"m\",\"x\":2}");
+}
+
+#[test]
+fn reserved_keys_moved_aside() {
+  assert_eq(i(lf(), "m", [log::str("level", "fake"), log::str("msg", "other")]),
+            "level=info msg=m fields.level=fake fields.msg=other");
+  assert_eq(i(js(), "m", [log::str("msg", "x")]), "{\"level\":\"info\",\"msg\":\"m\",\"fields.msg\":\"x\"}");
+}
+
+// ---- redaction ----
+
+#[test]
+fn redacts_named_fields() {
+  assert_eq(i(lf(), "login", [log::str("user", "ann"), log::str("Password", "hunter2"), log::str("token", "t0k")]),
+            "level=info msg=login user=ann Password=[REDACTED] token=[REDACTED]");
+  let l = log::redacting(lf(), ["SSN"]);
+  assert_eq(i(l, "m", [log::str("ssn", "123"), log::int("n", 1)]), "level=info msg=m ssn=[REDACTED] n=1");
+  // Context fields are redacted too, and a number is replaced by the text.
+  assert_eq(i(log::with(l, [log::int("ssn", 5)]), "m", []), "level=info msg=m ssn=[REDACTED]");
+  // No redaction at all when the list is empty.
+  let open = log::Logger { redact: [], ..lf() };
+  assert_eq(i(open, "m", [log::str("token", "t")]), "level=info msg=m token=t");
+}
+
+#[test]
+fn redacts_inside_json_values() {
+  let body = Json::obj().with("user", Json::Str("ann"))
+    .with("auth", Json::obj().with("Authorization", Json::Str("Bearer x")).with("scheme", Json::Str("bearer")))
+    .with("items", Json::Arr([Json::obj().with("api_key", Json::Num(1))]));
+  assert_eq(i(js(), "req", [log::json("body", body)]),
+            "{\"level\":\"info\",\"msg\":\"req\",\"body\":{\"auth\":{\"Authorization\":\"[REDACTED]\",\"scheme\":\"bearer\"},\"items\":[{\"api_key\":\"[REDACTED]\"}],\"user\":\"ann\"}}");
+  // The message is not scanned.
+  assert_eq(i(lf(), "token=abc", []), "level=info msg=\"token=abc\"");
+}
+
+// ---- request ids ----
+
+#[test]
+fn request_ids() {
+  let r = "".to_bytes();
+  let mut rnd = r;
+  rnd.push(1); rnd.push(171); rnd.push(255);
+  assert_eq(log::pick_request_id(Some("req-7.a:b_C"), rnd), "req-7.a:b_C");
+  assert_eq(log::pick_request_id(None, rnd), "01abff");
+  assert_eq(log::pick_request_id(Some(""), rnd), "01abff");
+  assert_eq(log::pick_request_id(Some("a b"), rnd), "01abff");
+  assert_eq(log::pick_request_id(Some("x\ny"), rnd), "01abff");
+  assert_eq(log::pick_request_id(Some("a".pad_start(129, "a")), rnd), "01abff");
+  assert(log::valid_request_id("a".pad_start(128, "a")), "128 bytes is valid");
+  assert_eq(i(log::for_request(lf(), "r1"), "m", []), "level=info msg=m request_id=r1");
+}
+
+// Writing goes through a Log; kio test's Log is a buffer shown only on failure.
+#[test]
+fn writes_through_log(out: Log) -> Result<(), LogErr> {
+  log::info(out, lf(), "hello", [log::int("n", 1)])?;
+  log::debug(out, log::logger(log::Format::Json, log::Level::Info), "dropped", [])?;
+  log::warn(out, lf(), "w", [])?;
+  log::error(out, lf(), "e", [])?;
+  log::write(out, lf(), log::Level::Info, "w2", [])
+}
+
+// ---- properties ----
+
+fn clean(s: Str) -> Bool {
+  for c in s.to_bytes() { if c < 32 || c == 127 { return false; } }
+  true
+}
+
+fn del_mapped(s: Str) -> Str {
+  let mut d = "".to_bytes();
+  d.push(127);
+  s.replace("~", d.to_str())
+}
+
+#[test]
+fn lines_hold_no_control_bytes(msg: Str, key: Str, v: Str, n: Int, json: Bool) {
+  let l = if json { js() } else { lf() };
+  let line = i(l, del_mapped(msg), [log::str(del_mapped(key), del_mapped(v)), log::int("n", n),
+                                   log::json("o", Json::obj().with(del_mapped(key), Json::Str(v)))]);
+  assert(clean(line), line);
+}
+
+#[test]
+fn json_line_parses_back(msg: Str, key: Str, v: Str, n: Int) {
+  assume(key != "level" && key != "msg" && key != "n" && key.to_lowercase() != "token");
+  let l = log::Logger { redact: [], ..js() };
+  let line = i(l, msg, [log::str(key, v), log::int("n", n)]);
+  let Ok(doc) = line.parse_json() else { assert(false, "not JSON: " + line); return; };
+  assert_eq(doc.get_str("level"), Some("info"));
+  assert_eq(doc.get_str("msg"), Some(msg));
+  assert_eq(doc.get_str(key), Some(v));
+  assert_eq(doc.get_int("n"), Some(n));
+}
+
+#[test]
+fn redacted_value_never_written(secret: Str, other: Str, json: Bool) {
+  assume(secret.len() > 3 && !other.contains(secret) && !"REDACTED".contains(secret));
+  let l = if json { js() } else { lf() };
+  let line = i(l, "m", [log::str("password", secret), log::str("x", other),
+                        log::json("body", Json::obj().with("token", Json::Str(secret)))]);
+  assert(!line.contains(secret), line);
+}
+
+#[test]
+fn picked_id_is_valid(given: Option<Str>, random: Bytes) {
+  assume(random.len() > 0 && random.len() <= 64);
+  assert(log::valid_request_id(log::pick_request_id(given, random)), "valid");
+}

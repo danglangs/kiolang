@@ -1,0 +1,256 @@
+// log: structured log lines (JSON or logfmt) written to a `Log` the caller passes in.
+// Rendering is pure (`line`); only `write` and its level shorthands, and `request_id`, take a capability.
+
+pub enum Level { Debug, Info, Warn, Error }
+pub enum Format { Json, Logfmt }
+
+pub struct Field { key: Str, value: Json }
+
+// `redact`: field names whose values are replaced, ASCII case ignored. `fields`: context written on every line.
+pub struct Logger { format: Format, min: Level, redact: List<Str>, fields: List<Field> }
+
+pub const REDACTED: Str = "[REDACTED]";
+
+pub fn sensitive() -> List<Str> {
+  ["authorization", "cookie", "set-cookie", "password", "passwd", "secret", "token",
+   "access_token", "refresh_token", "api_key", "apikey"]
+}
+
+pub fn logger(format: Format, min: Level) -> Logger {
+  Logger { format: format, min: min, redact: sensitive(), fields: [] }
+}
+
+pub fn with(l: Logger, fields: List<Field>) -> Logger {
+  let mut all = l.fields;
+  for f in fields { all.push(f); }
+  Logger { fields: all, ..l }
+}
+
+pub fn redacting(l: Logger, names: List<Str>) -> Logger {
+  let mut all = l.redact;
+  for n in names { all.push(n); }
+  Logger { redact: all, ..l }
+}
+
+fn rank(level: Level) -> Int {
+  match level { Level::Debug => 0, Level::Info => 1, Level::Warn => 2, Level::Error => 3 }
+}
+
+pub fn enabled(l: Logger, level: Level) -> Bool { rank(level) >= rank(l.min) }
+
+pub fn level_str(level: Level) -> Str {
+  match level { Level::Debug => "debug", Level::Info => "info", Level::Warn => "warn", Level::Error => "error" }
+}
+
+pub fn parse_level(s: Str) -> Option<Level> {
+  match s.to_lowercase() {
+    "debug" => Some(Level::Debug),
+    "info" => Some(Level::Info),
+    "warn" | "warning" => Some(Level::Warn),
+    "error" => Some(Level::Error),
+    _ => None,
+  }
+}
+
+pub fn parse_format(s: Str) -> Option<Format> {
+  match s.to_lowercase() { "json" => Some(Format::Json), "logfmt" => Some(Format::Logfmt), _ => None }
+}
+
+// ---- fields ----
+
+pub fn str(key: Str, v: Str) -> Field { Field { key: key, value: Json::Str(v) } }
+pub fn int(key: Str, v: Int) -> Field { Field { key: key, value: Json::Num(v) } }
+pub fn float(key: Str, v: Float) -> Field { Field { key: key, value: Json::Float(v) } }
+pub fn bool(key: Str, v: Bool) -> Field { Field { key: key, value: Json::Bool(v) } }
+pub fn json(key: Str, v: Json) -> Field { Field { key: key, value: v } }
+
+// Unix ms as ISO 8601 UTC text; outside years 0000-9999 (where `iso_utc` stops the run) the number.
+pub fn time(key: Str, ms: Int) -> Field {
+  if ms >= -62167219200000 && ms < 253402300800000 { str(key, ms.iso_utc()) } else { int(key, ms) }
+}
+
+// ---- rendering ----
+
+fn lower(c: Int) -> Int { if c >= 65 && c <= 90 { c + 32 } else { c } }
+
+// ASCII case ignored; lengths first, since most keys are no redacted name.
+fn same_name(a: Str, b: Str) -> Bool {
+  if a.len() != b.len() { return false; }
+  let x = a.to_bytes();
+  let y = b.to_bytes();
+  for i in 0..x.len() { if lower(x[i]) != lower(y[i]) { return false; } }
+  true
+}
+
+fn redacted(names: List<Str>, key: Str) -> Bool { names.any(|n| same_name(n, key)) }
+
+fn scrub(names: List<Str>, v: Json) -> Json {
+  match v {
+    Json::Obj(m) => {
+      let mut out: Map<Str, Json> = Map::new();
+      for k in m.keys() {
+        let x = m.get(k).unwrap_or(Json::Null);
+        out.insert(k, if redacted(names, k) { Json::Str(REDACTED) } else { scrub(names, x) });
+      }
+      Json::Obj(out)
+    }
+    Json::Arr(xs) => Json::Arr(xs.map(|x| scrub(names, x))),
+    _ => v,
+  }
+}
+
+// The line's fields after `level` and `msg`: context then call, a repeated key in its first
+// place with its last value, reserved names moved aside, redaction applied.
+fn merged(l: Logger, fields: List<Field>) -> List<Field> {
+  let mut out: List<Field> = [];
+  let mut all = l.fields;
+  for f in fields { all.push(f); }
+  for f in all {
+    let key = if f.key == "level" || f.key == "msg" { "fields." + f.key } else { f.key };
+    let value = if redacted(l.redact, key) { Json::Str(REDACTED) } else { scrub(l.redact, f.value) };
+    let mut placed = false;
+    for i in 0..out.len() {
+      if out[i].key == key { out[i] = Field { key: key, value: value }; placed = true; break; }
+    }
+    if !placed { out.push(Field { key: key, value: value }); }
+  }
+  out
+}
+
+pub fn line(l: Logger, level: Level, msg: Str, fields: List<Field>) -> Option<Str> {
+  if !enabled(l, level) { return None; }
+  let fs = merged(l, fields);
+  Some(match l.format {
+    Format::Json => json_line(level, msg, fs),
+    Format::Logfmt => logfmt_line(level, msg, fs),
+  })
+}
+
+fn json_line(level: Level, msg: Str, fs: List<Field>) -> Str {
+  let mut out = "{\"level\":\"".to_bytes();
+  out.extend(level_str(level).to_bytes());
+  out.extend("\",\"msg\":".to_bytes());
+  out.extend(Json::Str(msg).to_json().to_bytes());
+  for f in fs {
+    out.push(44);
+    out.extend(Json::Str(f.key).to_json().to_bytes());
+    out.push(58);
+    out.extend(f.value.to_json().to_bytes());
+  }
+  out.push(125);
+  del_escaped(out.to_str())
+}
+
+// `to_json` escapes control bytes below 0x20 but not DEL (0x7F), which only a string holds: \u007f.
+fn del_escaped(s: Str) -> Str {
+  let mut d = "".to_bytes();
+  d.push(127);
+  let del = d.to_str();
+  if s.contains(del) { s.replace(del, "\\u007f") } else { s }
+}
+
+fn logfmt_line(level: Level, msg: Str, fs: List<Field>) -> Str {
+  let mut out = "level=".to_bytes();
+  out.extend(level_str(level).to_bytes());
+  out.extend(" msg=".to_bytes());
+  out = push_value(out, msg);
+  for f in fs {
+    out.push(32);
+    out = push_key(out, f.key);
+    out.push(61);
+    out = push_value(out, logfmt_value(f.value));
+  }
+  out.to_str()
+}
+
+fn logfmt_value(v: Json) -> Str {
+  match v {
+    Json::Str(s) => s,
+    Json::Num(n) => n.to_str(),
+    Json::Float(x) => x.to_str(),
+    Json::Bool(b) => b.to_str(),
+    Json::Null => "null",
+    _ => v.to_json(),
+  }
+}
+
+fn push_key(out: Bytes, key: Str) -> Bytes {
+  let mut o = out;
+  let b = key.to_bytes();
+  if b.len() == 0 { o.push(95); return o; }
+  for c in b {
+    if c <= 32 || c >= 127 || c == 61 || c == 34 { o.push(95); } else { o.push(c); }
+  }
+  o
+}
+
+fn needs_quotes(b: Bytes) -> Bool {
+  if b.len() == 0 { return true; }
+  for c in b { if c <= 32 || c == 61 || c == 34 || c == 127 { return true; } }
+  false
+}
+
+const HEX: Str = "0123456789abcdef";
+
+fn push_value(out: Bytes, v: Str) -> Bytes {
+  let mut o = out;
+  let b = v.to_bytes();
+  if !needs_quotes(b) { o.extend(b); return o; }
+  let hex = HEX.to_bytes();
+  o.push(34);
+  for c in b {
+    if c == 34 || c == 92 { o.push(92); o.push(c); }
+    else if c == 10 { o.push(92); o.push(110); }
+    else if c == 13 { o.push(92); o.push(114); }
+    else if c == 9 { o.push(92); o.push(116); }
+    else if c < 32 || c == 127 {
+      o.extend("\\u00".to_bytes());
+      o.push(hex[c / 16]);
+      o.push(hex[c % 16]);
+    } else { o.push(c); }
+  }
+  o.push(34);
+  o
+}
+
+// ---- writing ----
+
+pub fn write(out: Log, l: Logger, level: Level, msg: Str, fields: List<Field>) -> Result<(), LogErr> {
+  match line(l, level, msg, fields) {
+    Some(s) => out.write(s),
+    None => Ok(()),
+  }
+}
+
+pub fn debug(out: Log, l: Logger, msg: Str, fields: List<Field>) -> Result<(), LogErr> { write(out, l, Level::Debug, msg, fields) }
+pub fn info(out: Log, l: Logger, msg: Str, fields: List<Field>) -> Result<(), LogErr> { write(out, l, Level::Info, msg, fields) }
+pub fn warn(out: Log, l: Logger, msg: Str, fields: List<Field>) -> Result<(), LogErr> { write(out, l, Level::Warn, msg, fields) }
+pub fn error(out: Log, l: Logger, msg: Str, fields: List<Field>) -> Result<(), LogErr> { write(out, l, Level::Error, msg, fields) }
+
+// ---- request ids ----
+
+pub fn valid_request_id(s: Str) -> Bool {
+  let b = s.to_bytes();
+  if b.len() == 0 || b.len() > 128 { return false; }
+  for c in b {
+    let ok = (c >= 48 && c <= 58) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46;
+    if !ok { return false; }
+  }
+  true
+}
+
+pub fn pick_request_id(given: Option<Str>, random: Bytes) -> Str {
+  match given {
+    Some(s) => if valid_request_id(s) { s } else { random.to_hex() },
+    None => random.to_hex(),
+  }
+}
+
+// The client's `x-request-id` when it is a plain token, else 16 hex digits from `rng`.
+pub fn request_id(req: Incoming, rng: Rng) -> Str {
+  let given = req.header("x-request-id");
+  if let Some(s) = given { if valid_request_id(s) { return s; } }
+  rng.bytes(8).to_hex()
+}
+
+pub fn for_request(l: Logger, id: Str) -> Logger { with(l, [str("request_id", id)]) }
