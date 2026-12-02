@@ -2,7 +2,7 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
-## Unreleased
+## 0.1.16
 
 - A property's case and `init`'s value are decoded by the runtime (P18): a case's fuel and a request's under `init` fall (the monitor's value 331 K to 141 K); decoding no longer uses Wasm stack in proportion to the value's depth (a value 998 levels deep reaches `main` at `--stack 96`); `--fuel-profile` shows one `Str.decode_data` row where it showed `case#rd` and `case#decN`. What fuel counts is unchanged; a script matching those rows: `grep -rn 'case#' --include='*.sh' --include='*.py' .`.
 - A helper only tests reach may `unwrap`, `expect`, `unwrap_err` and call into `mod tests` (L41): programs refused before now check; a helper `main` or `init` also reaches is refused as before. A `tests.kio`-under-`suite.kio` layout kept only for this can fold back into the program's files; nothing to change.
