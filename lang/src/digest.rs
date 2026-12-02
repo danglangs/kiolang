@@ -43,29 +43,59 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// One 64-byte block (P22): the rounds unrolled 16 at a time with the names rotated rather than
+/// moved, and the message schedule kept as 16 words updated in place, so every index is a
+/// constant and the words stay in locals. Compiled to Wasm: 82 fuel a byte, was 130.
 fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
-    let mut w = [0u32; 64];
-    for (i, c) in block.as_chunks::<4>().0.iter().enumerate() {
-        w[i] = u32::from_be_bytes(*c);
-    }
-    for i in 16..64 {
-        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-        w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+    let mut w = [0u32; 16];
+    for (x, c) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+        *x = u32::from_be_bytes(*c);
     }
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
-    for i in 0..64 {
-        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-        let ch = (e & f) ^ (!e & g);
-        let t1 = hh
-            .wrapping_add(s1)
-            .wrapping_add(ch)
-            .wrapping_add(K[i])
-            .wrapping_add(w[i]);
-        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-        let maj = (a & b) ^ (a & c) ^ (b & c);
-        let t2 = s0.wrapping_add(maj);
-        (hh, g, f, e, d, c, b, a) = (g, f, e, d.wrapping_add(t1), c, b, a, t1.wrapping_add(t2));
+    // Round `j` of 16 with key `k`: `$d` becomes the new e and `$h` the new a.
+    macro_rules! round {
+        ($k:ident, $j:literal, $a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident) => {
+            let t1 = $h
+                .wrapping_add($e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25))
+                .wrapping_add($g ^ ($e & ($f ^ $g)))
+                .wrapping_add($k[$j])
+                .wrapping_add(w[$j]);
+            let t2 = ($a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22))
+                .wrapping_add(($a & $b) | ($c & ($a | $b)));
+            $d = $d.wrapping_add(t1);
+            $h = t1.wrapping_add(t2);
+        };
+    }
+    // The next 16 schedule words over the last 16, in order: w[j] becomes w[j + 16].
+    macro_rules! schedule {
+        ($($j:literal)*) => {$(
+            let x = w[($j + 1) % 16];
+            let y = w[($j + 14) % 16];
+            let s0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
+            let s1 = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
+            w[$j] = w[$j].wrapping_add(s0).wrapping_add(w[($j + 9) % 16]).wrapping_add(s1);
+        )*};
+    }
+    for (i, k) in K.as_chunks::<16>().0.iter().enumerate() {
+        if i > 0 {
+            schedule!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
+        }
+        round!(k, 0, a, b, c, d, e, f, g, hh);
+        round!(k, 1, hh, a, b, c, d, e, f, g);
+        round!(k, 2, g, hh, a, b, c, d, e, f);
+        round!(k, 3, f, g, hh, a, b, c, d, e);
+        round!(k, 4, e, f, g, hh, a, b, c, d);
+        round!(k, 5, d, e, f, g, hh, a, b, c);
+        round!(k, 6, c, d, e, f, g, hh, a, b);
+        round!(k, 7, b, c, d, e, f, g, hh, a);
+        round!(k, 8, a, b, c, d, e, f, g, hh);
+        round!(k, 9, hh, a, b, c, d, e, f, g);
+        round!(k, 10, g, hh, a, b, c, d, e, f);
+        round!(k, 11, f, g, hh, a, b, c, d, e);
+        round!(k, 12, e, f, g, hh, a, b, c, d);
+        round!(k, 13, d, e, f, g, hh, a, b, c);
+        round!(k, 14, c, d, e, f, g, hh, a, b);
+        round!(k, 15, b, c, d, e, f, g, hh, a);
     }
     for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
         *x = x.wrapping_add(y);

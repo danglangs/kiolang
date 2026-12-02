@@ -233,6 +233,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | LIB44 | libs/multipart: RFC 7578 `boundary`, `parse` (one `Bytes.split` for every delimiter, headers searched only in their first 8 KB, `filename*` preferred, errors at the body's byte), `field`/`files`, `build` refusing a boundary in the data; 17 tests (3 properties: build-then-parse round trip, random and one-byte-changed bodies never trap), 44 mutants killed; a 100 KB upload parses in 3.9 M fuel (FRICTION 179) |
 | H64 | `Incoming.peer() -> Str` (caps.wit, taken on recommendation): the accepted socket's IP, no port, IPv4-mapped shown as IPv4, never a header; each audit line of a `--listen` request carries `"peer"`; libs/ratelimit `peer_key` (IPv6 by /64), its example keys anonymous callers per address (FRICTION 107, 128) |
 | LIB46 | libs/cookie `sign_until(key, name, value, expires_ms)`/`verify_at(key, name, signed, now_ms)` (expiry inside the signed text, MAC of `name@exp=value`, expired is `None`; 47 mutants); libs/config `doc_str_list`/`_opt` (a bad element's error at the element; 41 mutants); guide.md: `--listen 127.0.0.1:0` picks a free port, `listening on` goes to stderr (FRICTION 184, 186, 187) |
+| P22 | `Bytes.sha256` in the runtime's Wasm (shared with the interpreter): rounds unrolled 16 at a time, schedule in locals, safe and bit-exact; 130 -> 82 fuel a byte (target 20 needs the host: P22b, waiting on the maintainer); filedrop's 100 KB upload 13.9 M -> 9.1 M |
 
 ## Next
 
@@ -252,6 +253,7 @@ Releases: v0.1.0 to v0.1.21, 2026-11-12 to 2026-12-02; each release's contents i
 | W1 participants | recruit; the packet needs no further setup |
 | LIB13: the language questions left from the libraries (byte literals, `priv` fields, small built-ins, test-only `unwrap`, `List.extend`, `mod` in any file, raw strings, `Json` key order and `main`'s `Ok` printed raw are done or in flight: L37-L39, L41-L45, H62): function values taking capabilities (retry and middleware combinators), range-constrained property inputs, `seed:` stream stability, a type containing itself through `Option`, `transaction` caps | per row in [proposals/lib-frictions.md](proposals/lib-frictions.md) |
 | Signing the macOS binary (#232) | needs an Apple account |
+| P22b: `sha256` hashed in the host at a stated fuel rate (a caps.wit import; changes what fuel counts for a built-in) | take it if uploads must fit the default 10 M: about 1 a byte against 82; otherwise leave P22 as is |
 | `--log :json`'s shape (H52, open_questions 425-427) | keep: opt-in, non-JSON text as a JSON string, `{"req":N,"line":..}` under `--listen`; the default's escaping unchanged |
 
 ## Speed

@@ -5,6 +5,7 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - libs/ (LIB46): APIs added, none removed. cookie gains `sign_until(key, name, value, expires_ms)` and `verify_at(key, name, signed, now_ms)` (the expiry inside the signed text, so an app no longer splits `value~exp` itself; a value from `sign` does not verify through `verify_at`, nor the reverse, so sessions issued with `sign` end when an app switches); config gains `doc_str_list` and `doc_str_list_opt`. A vendored copy is re-pinned with `kio deps repin .`.
+- `sha256()` on `Bytes` and `Str` costs about 82 fuel a byte, was 130 (P22: the compression loop unrolled); results unchanged. A `--fuel` raised for hashing can come down by a third.
 
 None breaking.
 
