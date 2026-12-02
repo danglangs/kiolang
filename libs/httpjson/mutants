@@ -81,3 +81,11 @@ httpjson::retryable: a 5xx is final
 httpjson::retryable: no answer is final
 - retry::retryable_http(h)
 + false
+---
+httpjson::decode_raw: an error body that is not UTF-8 is kept, replaced
+- res.body.try_to_str().unwrap_or("")
++ res.body.to_str_lossy()
+---
+httpjson::decode: a body that is not UTF-8 reads as empty
+- else { return Err(Error::Decode(res.status, "body is not UTF-8")); };
++ else { return Ok(Reply { status: res.status, headers: res.headers, json: Json::Null }); };

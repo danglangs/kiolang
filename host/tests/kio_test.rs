@@ -1423,3 +1423,118 @@ fn bad() { let _ = num("x"); }
         format!("FAIL bad\n  {app}:1:25: called `unwrap` on `None`\nok   good\n1 passed, 1 failed\n")
     );
 }
+
+/// H61: a body after a `base64:` line is those bytes, padding optional and whitespace ignored;
+/// a client's not-UTF-8 path is testable through the fake.
+#[test]
+fn a_fake_body_in_base64_is_bytes() {
+    let c = Case::new(
+        r#"#[test]
+fn binary(hook: Http) -> Result<(), HttpErr> {
+    let r = hook.send("GET", "/b", [], "".to_bytes(), 0)?;
+    assert_eq(r.body.to_hex(), "ff0068");
+    assert_eq(r.body.try_to_str(), None);
+    Ok(())
+}
+
+#[test]
+fn unpadded(hook: Http) -> Result<(), HttpErr> {
+    assert_eq(hook.send("GET", "/u", [], "".to_bytes(), 0)?.body.to_str(), "hi");
+    Ok(())
+}
+
+#[test]
+fn empty(hook: Http) -> Result<(), HttpErr> {
+    assert_eq(hook.send("GET", "/e", [], "".to_bytes(), 0)?.body.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn text(hook: Http) -> Result<(), HttpErr> {
+    assert_eq(hook.send("GET", "/t", [], "".to_bytes(), 0)?.body.to_str(), "base64: no\nYWJj");
+    Ok(())
+}
+"#,
+    );
+    let hook = c.file(
+        "hook.http",
+        "GET /b\n200\ncontent-type: application/octet-stream\n\nbase64:\n/w\n  B o\n---\nGET /u\n200\n\nbase64:\r\naGk\n---\nGET /e\n200\n\nbase64:\n---\nGET /t\n200\n\nbase64: no\nYWJj\n",
+    );
+    let g = c.file("t.grants", &format!("--http hook=fake:{hook}\n"));
+    let (code, out, err) = c.kio(&["--grants", &g]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.ends_with("4 passed, 0 failed\n"), "{out}");
+}
+
+/// H61: a bad base64 body is refused at its line, with how to write one.
+#[test]
+fn a_bad_base64_body_names_its_line() {
+    let c = Case::new("#[test]\nfn t(hook: Http) {}\n");
+    let hint = "  hint: after `base64:`, write the body's bytes in standard base64 (A-Z a-z 0-9 + /, `=` padding optional), as `base64 < body.bin` prints them";
+    let ends = "the base64 ends badly: its length, padding or last character is wrong";
+    let cases = [
+        (
+            "GET /a\n200\n\nbase64:\naGk\nYW*j\n",
+            "6: `*` is not base64 here".to_string(),
+        ),
+        (
+            "GET /a\n200\n\nbase64:\naGk=\nYWJj\n",
+            "6: `Y` is not base64 here".into(),
+        ),
+        ("GET /a\n200\n\nbase64:\naG-k\n", "5: `-` is not base64 here".into()),
+        ("GET /a\n200\n\nbase64:\naG=k\n", "5: `k` is not base64 here".into()),
+        (
+            "GET /a\n200\n\nbase64:\naGk\u{1b}\n",
+            "5: `\\u{1b}` is not base64 here".into(),
+        ),
+        ("GET /a\n200\n\nbase64:\naGVsb\n\n", format!("5: {ends}")),
+        ("GET /a\n200\n\nbase64:\naG==\n", format!("5: {ends}")),
+        ("GET /a\n200\n\nbase64:\naGk==\n", format!("5: {ends}")),
+        ("GET /a\n200\n\nbase64:\naGl=\n", format!("5: {ends}")),
+    ];
+    for (text, want) in cases {
+        let hook = c.file("hook.http", text);
+        let g = c.file("t.grants", &format!("--http hook=fake:{hook}\n"));
+        let (code, out, err) = c.kio(&["--grants", &g]);
+        assert!(!err.contains('\u{1b}'), "{err:?}");
+        assert_eq!(
+            (code, out.as_str(), err),
+            (2, "", format!("kio: {hook}:{want}\n{hint}\n")),
+            "{text:?}"
+        );
+    }
+}
+
+/// H61: a grants file's `--clock now` is the system clock in tests too: one warning before the
+/// tests when a test reaches `now.now_ms`; none for a fixed clock or when no test reads it.
+#[test]
+fn a_system_clock_in_tests_warns() {
+    let c = Case::new(
+        r#"fn stamp(now: Clock) -> Int { now.now_ms() }
+#[test]
+fn t(now: Clock) { assert(stamp(now) > 0, "a time"); }
+#[test]
+fn other() {}
+"#,
+    );
+    let g = c.file("t.grants", "# tests\n--clock now\n");
+    let msg = format!("`--clock now` in {g}:2 is the system clock in tests too");
+    let hint = "give the tests `--clock now=fixed:2026-01-01T00:00:00Z` in a tests grants file";
+    let (code, out, err) = c.kio(&["--grants", &g]);
+    assert_eq!((code, out.as_str()), (0, "ok   other\nok   t\n2 passed, 0 failed\n"));
+    assert_eq!(err, format!("kio: warning: {msg}\n  hint: {hint}\n"));
+    let (code, j) = c.json(&["--grants", &g]);
+    let row = serde_json::json!([{"message": msg, "hint": hint, "file": g, "line": 2, "col": 1}]);
+    assert_eq!((code, &j["warnings"]), (0, &row));
+    // No warning: under a filter that skips the reader; for a fixed clock.
+    let (code, _, err) = c.kio(&["--grants", &g, "--filter", "other"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let fixed = c.file("f.grants", "--clock now=fixed:2026-01-01T00:00:00Z\n");
+    let (code, _, err) = c.kio(&["--grants", &fixed]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    // A test that takes the clock but never reads it.
+    let c = Case::new("#[test]\nfn t(now: Clock) {}\n");
+    let g = c.file("t.grants", "--clock now\n");
+    let (code, _, err) = c.kio(&["--grants", &g]);
+    assert_eq!((code, err.as_str()), (0, ""));
+}

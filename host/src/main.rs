@@ -1975,9 +1975,15 @@ fn test(path: &str, flags: &[&str], json: bool, verbose: bool) -> i32 {
     };
     // Printed before any test runs; in `--json`, the object's `warnings` (LIB16).
     let warnings = warning_rows(&tests.prog, &tests.program);
+    let clocks = clock_warnings(&tests);
     if !json {
         eprint_warnings(&warnings);
+        for w in &clocks {
+            eprintln!("kio: warning: {}", w["message"].as_str().unwrap_or_default());
+            eprintln!("  hint: {}", w["hint"].as_str().unwrap_or_default());
+        }
     }
+    let warnings: Vec<_> = (warnings.into_iter().map(|(w, _)| w)).chain(clocks).collect();
     let mut profile_file = None;
     if let Some(p) = profile_path {
         // The grants file's flags as written, fakes and records included.
@@ -2027,7 +2033,7 @@ fn test(path: &str, flags: &[&str], json: bool, verbose: bool) -> i32 {
         println!(
             "{}",
             json!({"ok": failed == 0, "passed": passed, "failed": failed, "tests": rows,
-                "warnings": warnings.into_iter().map(|(w, _)| w).collect::<Vec<_>>(),
+                "warnings": warnings,
                 "runtime_cache": runtime_cache_json(tests.engine.runtime_cache_served())})
         );
     } else {
@@ -2046,6 +2052,39 @@ fn test(path: &str, flags: &[&str], json: bool, verbose: bool) -> i32 {
         println!("{passed} passed, {failed} failed");
     }
     i32::from(failed > 0)
+}
+
+/// A warning for each `--clock name` of the grants file that is the system clock when a test to
+/// run reaches `name.now_ms` (H61): a fixed-time assertion would pass or fail by the day. As
+/// `--json` rows `{message, hint, file, line, col}`; the message names the line, shown escaped.
+fn clock_warnings(tests: &Tests) -> Vec<serde_json::Value> {
+    let lines = GRANTS_LINES.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let mut rows = Vec::new();
+    for (at, line) in &lines {
+        // `--clock name` alone is the system clock; `name=fixed:T` is not (a bad value is
+        // `run_program`'s to report).
+        let Some(name) = line.strip_prefix("--clock ").filter(|v| !v.contains('=')) else {
+            continue;
+        };
+        let reaches = (tests.program.tests().iter())
+            .filter(|t| t.name.contains(&tests.filter) && !tests.skip.contains(&t.name))
+            .any(|t| {
+                let a = tests.authority(t).1;
+                (a.funcs.get("main").into_iter().flatten()).any(|(leaf, ms)| leaf == name && ms.contains("now_ms"))
+            });
+        if !reaches {
+            continue;
+        }
+        let (file, n) = at.rsplit_once(':').unwrap_or((at, "0"));
+        rows.push(json!({
+            "message": format!("`--clock {}` in {} is the system clock in tests too", kio_host::escape_shown(name), kio_host::escape_shown(at)),
+            "hint": format!("give the tests `--clock {}=fixed:2026-01-01T00:00:00Z` in a tests grants file", kio_host::escape_shown(name)),
+            "file": file,
+            "line": n.parse::<usize>().unwrap_or(0),
+            "col": 1,
+        }));
+    }
+    rows
 }
 
 /// `--json`'s `runtime_cache`: whether this command's engine takes the runtime's native code

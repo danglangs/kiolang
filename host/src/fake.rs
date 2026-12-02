@@ -142,7 +142,50 @@ fn response(lines: &[&str], from: usize, status: u16, at: &dyn Fn(usize) -> Stri
     let body: Vec<&str> = (lines.get(i + 1..).unwrap_or_default().iter())
         .map(|l| l.trim_end_matches('\r'))
         .collect();
-    Ok(Answer::Response(status, headers, body.join("\n").into_bytes().into()))
+    let bytes = match body.split_first() {
+        Some((&"base64:", rest)) => base64(rest, &|j| at(i + 2 + j))?,
+        _ => body.join("\n").into_bytes(),
+    };
+    Ok(Answer::Response(status, headers, bytes.into()))
+}
+
+/// The bytes of a body given after a `base64:` line (H61): `lines` in standard base64, padding
+/// optional, whitespace ignored; `at(j)` names line `j`. A line with another character is named;
+/// a length no bytes have, the last line.
+fn base64(lines: &[&str], at: &dyn Fn(usize) -> String) -> Result<Vec<u8>, String> {
+    let hint = "hint: after `base64:`, write the body's bytes in standard base64 (A-Z a-z 0-9 + /, `=` padding optional), as `base64 < body.bin` prints them";
+    let mut text = Vec::new();
+    let mut last = 0;
+    for (j, l) in lines.iter().enumerate() {
+        for c in l.chars().filter(|c| !c.is_ascii_whitespace()) {
+            let ok = c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=';
+            // `=` only at the end: nothing but `=` after it.
+            if !ok || (text.last() == Some(&b'=') && c != '=') {
+                let c = crate::escape_shown(&c.to_string());
+                return Err(format!("{}: `{c}` is not base64 here\n  {hint}", at(j)));
+            }
+            text.push(c as u8);
+            last = j;
+        }
+    }
+    let pad = text.iter().rev().take_while(|&&b| b == b'=').count();
+    let data: Vec<u8> = text[..text.len() - pad]
+        .iter()
+        .map(|&b| match b {
+            b'+' => b'-',
+            b'/' => b'_',
+            b => b,
+        })
+        .collect();
+    // The padding, when given, completes the last group.
+    let padded = pad == 0 || (pad <= 2 && text.len().is_multiple_of(4));
+    match lang::conv::from_base64(&data, true).filter(|_| padded) {
+        Some(bytes) => Ok(bytes),
+        None => Err(format!(
+            "{}: the base64 ends badly: its length, padding or last character is wrong\n  {hint}",
+            at(last)
+        )),
+    }
 }
 
 /// The most unmatched requests `Fake::unmatched` names.

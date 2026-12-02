@@ -830,7 +830,7 @@ Every line is one JSON object on one line. In its strings, beyond `"` and `\` as
 | `ok` | no errors |
 | `value` | `run`: `main`'s value as text; for a `Result`, the `Ok` payload alone, a `Str` unquoted (return `Ok(j.to_json())` to hand back JSON); `null` for `()` and failures |
 | `errors` | `[{"kind", "message", "hint", "file", "line", "col"}]`; `file`, `line`, `col` (1-based, in characters) are `null` without a place; a failed `assert_eq` adds `"left"` and `"right"`, its two values as shown (L47) |
-| `warnings` | `check`, `run` (and `kio test --json`): `[{"message", "hint", "file", "line", "col"}]`, the checker's warnings; they never set `ok` |
+| `warnings` | `check`, `run` (and `kio test --json`): `[{"message", "hint", "file", "line", "col"}]`, the checker's warnings (and `kio test`'s system-clock warning, at the grants file's line, col 1); they never set `ok` |
 | `report` | the authority report's lines: `main`'s, then each function it reaches that uses a capability (`check --all`: every function) |
 | `report_tests` | the lines of functions only a test reaches |
 | `hidden` | the functions counted without a line: `{"no_capability", "unreached", "unreached_with_capability"}`; `null` when no report was made |
@@ -901,7 +901,7 @@ With `--audit log` (or the grants file's own `--audit`), each call is a run in t
 |---|---|
 | `Dir` | a new empty directory under the system's temporary directory (`$TMPDIR`), mode 0700, removed afterwards |
 | `Kv`, `Db` | `:memory:`; a grants file's `--db name=:memory::ro` (tests only) is an empty database opened read-only, in a fresh file removed afterwards |
-| `Clock` | fixed at 2026-01-01T00:00:00Z |
+| `Clock` | fixed at 2026-01-01T00:00:00Z; a grants file's `--clock now` is the system clock in tests too: when a test to run reads `now.now_ms`, `kio test` warns before the tests (``kio: warning: `--clock now` in app.grants:3 is the system clock in tests too``, hint "give the tests `--clock now=fixed:2026-01-01T00:00:00Z` in a tests grants file"; in `--json`, a `warnings` row with `file` and `line`); exit codes unchanged |
 | `Rng` | `seed:1`; in a property, a seed per case from `--seed` and the case number |
 | `Log` | a buffer, printed when the test fails |
 | `Http`, `Hmac`, `Secret`, `Value` | none (an `Http` can be a [fake](#a-fake-host)): the test fails with "test `t` needs `api: Http`", hint "name it in a --grants file: `--http api=..`" (with a grants file: "add `--http api=..` to t.grants") |
@@ -953,12 +953,19 @@ content-type: application/json
 ---
 POST /v1/slow
 timeout
+---
+GET /v1/blob
+200
+content-type: application/octet-stream
+
+base64:
+//4A
 ```
 
 - An entry answers a request with the same method and path (query included). The n-th entry for one `METHOD /path` answers the n-th such request and the last repeats, so `503` then `200` tests a retry; `send_all` counts in list order.
 - `timeout` is `Err(Timeout)` at once, and `unreachable` `Err(Unreachable)`, as a peer that is down; neither takes headers or a body. A 3xx is the response (`send`) or `Err(Status(3xx))` (`get`): never followed. `get` turns any non-2xx into `Err(Status(n))`.
 - No entry is `Err(Denied)`, as a real grant refuses a path outside it. A failing test lists the requests that had none: `hook: 3 requests, 1 unmatched: POST /v1/evnts` (`--json`: `unmatched`).
-- The file is read once, before the first test: UTF-8, at most 1 MiB, a regular file with no other hard links, not inside a writable `--dir` nor a file of a `--log`, `--kv` or `--db` of the same grants file (a database's `-wal`, `-journal` and `-shm` included; "give kio a fake file of its own"). Blank lines and `#` lines before an entry's request line are skipped; an entry's path follows a request's rules (one leading `/`, no space, `\`, `#` or control character), or is a URL as a request on a set names one (`GET https://a.example/health`): the fake stands in for the origins its URL entries name, so a URL naming another origin, or a path when the entries name two or more, is `Denied` before the fake (and not recorded), as on a real grant (a file with no URL entry answers paths only, though a real one-origin grant also sends a URL naming its origin: name the origin in one entry to test URLs); a URL is answered by its entries (any spelling of the origin), else by its path's, and on a file naming one origin a path by that origin's URL's when it has no entry of its own; a record keeps the request line as the program gave it; header names are lowercased; a body runs to the next `---` line, its last newline dropped; a line's trailing `\r` is dropped, so a CRLF file answers as an LF one. Each error names its line (`hook.http:7: expected METHOD /path or METHOD https://host/path (GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS)`, `expected a status 100-599, timeout or unreachable`, `expected name: value`), and an entry for a method the grant lacks is refused (`hook.http:3: PUT /x: --http hook grants only GET, POST`).
+- The file is read once, before the first test: UTF-8, at most 1 MiB, a regular file with no other hard links, not inside a writable `--dir` nor a file of a `--log`, `--kv` or `--db` of the same grants file (a database's `-wal`, `-journal` and `-shm` included; "give kio a fake file of its own"). Blank lines and `#` lines before an entry's request line are skipped; an entry's path follows a request's rules (one leading `/`, no space, `\`, `#` or control character), or is a URL as a request on a set names one (`GET https://a.example/health`): the fake stands in for the origins its URL entries name, so a URL naming another origin, or a path when the entries name two or more, is `Denied` before the fake (and not recorded), as on a real grant (a file with no URL entry answers paths only, though a real one-origin grant also sends a URL naming its origin: name the origin in one entry to test URLs); a URL is answered by its entries (any spelling of the origin), else by its path's, and on a file naming one origin a path by that origin's URL's when it has no entry of its own; a record keeps the request line as the program gave it; header names are lowercased; a body runs to the next `---` line, its last newline dropped; a body whose first line is exactly `base64:` is the bytes the lines after it give in standard base64 (padding optional, whitespace and line breaks ignored), so a test reaches a client's not-UTF-8 path (`//4A` is the bytes ff fe 00; `base64 < body.bin` writes one); a line's trailing `\r` is dropped, so a CRLF file answers as an LF one. Each error names its line (`hook.http:7: expected METHOD /path or METHOD https://host/path (GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS)`, `expected a status 100-599, timeout or unreachable`, `expected name: value`, ``hook.http:9: `*` is not base64 here``, `the base64 ends badly: its length, padding or last character is wrong` at its last line), and an entry for a method the grant lacks is refused (`hook.http:3: PUT /x: --http hook grants only GET, POST`).
 - Each request counts toward `--calls` and `--io`, as a real one.
 
 A test reads back what it sent: `--http-record hook=sent` in the same grants file writes each request on `hook` into the test's default temporary `sent: Dir` before its answer returns, as `hook-1`, `hook-2`, .. (numbered per test from 1; `send_all` in list order). A record is the request as HTTP writes it, byte-exact (a binary body too): `METHOD /path`, the program's headers (names lowercased) then each injected one as `name: <injected>`, never its value, a blank line, the body.

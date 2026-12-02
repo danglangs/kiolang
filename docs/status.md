@@ -226,6 +226,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | LIB42 | what shortlinks hand-rolled, into the libraries: url `normalize` (RFC 3986 6.2.2) and `parse_http`, `parse` names a missing scheme first; router `redirect` and `unauthorized_because`; no encoding `random_id` (the built-in is the same line); url 48 mutants, router 12, all killed; kio-web `lib41` shortlinks on them (FRICTION 169-172) |
 | H60 | `kio check --base` prints its verdict first; when no grant line adds but functions do, `grants unchanged; new functions reach: f, g (exit 3: review these)`; exit codes unchanged by decision (function-only gains and moves into a dependency stay 3); `--json` `grants_changed` (FRICTION 79, 105; upgrading.md) |
 | L47 | diagnostics the libraries tripped on: a private type in a module's `pub fn` signature warns ("`mk` is pub but returns private `Q`"); `assert_eq` prints `left:`/`right:` lines unquoted (both paths); `map_err(E::V)` names the closure; a refused constant's uses are not reported again; the capture hint names a capability struct (FRICTION 7, 12, 109, 173, 175) |
+| H61 | fake host bodies as bytes: a body after a `base64:` line (padding optional, whitespace ignored; a bad character or length names its line); `kio test` warns when the grants file's system `--clock` is read by a test to run (hint: a tests grants file with `fixed:`); libs/httpjson tests its not-UTF-8 paths through the fake (FRICTION 86, 160) |
 
 ## Next
 

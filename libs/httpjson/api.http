@@ -168,3 +168,17 @@ GET /feed?cursor=n2
 200
 
 {"data":[2],"meta":{"next":null}}
+---
+# A body that is not UTF-8 (bytes ff fe 00), as a 2xx and as an error (H61).
+GET /binary
+200
+content-type: application/octet-stream
+
+base64:
+//4A
+---
+GET /binary-error
+502
+
+base64:
+//4A
