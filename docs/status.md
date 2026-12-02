@@ -251,7 +251,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 
 Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", set 2026-11-21):
 
-1. The library track (product-todo LIB): LIB0-LIB50 done; kio-web flow, monitor, etl, agent-tools, shortlinks and filedrop run on the libraries. Next: LIB51, kio-web board (HTML forms on libs/csrf, template and markdown served); then the frictions still open and not pinned (libs/FRICTION.md "Open": 188, 189, 192, 193 from session and csrf among them) into tasks or LIB13 rows. P20's (a') and (b') stay options if an `init` value's decode cost matters again.
+1. The library track (product-todo LIB): LIB0-LIB51 done; kio-web flow, monitor, etl, agent-tools, shortlinks, filedrop and board run on the libraries. In flight: LIB52 (what board hand-rolled: csrf host origin, template layouts, router HTML errors, url form_parse) and P23 (markdown worst-case cost); then the frictions still open and not pinned (libs/FRICTION.md "Open": 188, 189, 192, 193 from session and csrf among them) into tasks or LIB13 rows. P20's (a') and (b') stay options if an `init` value's decode cost matters again.
 2. W1 with outside developers on the sealed change set (the milestone). The participant packet is prepared outside the repo; recruiting is the maintainer's.
 
 Open, pinned: L18/L19 (concurrency stages 2 and 3, when a program needs them). Not taken: C8c9 (per-loop fuel), C8c5, C8c6. Tuples stay a hint (L20) unless an eval shows models reach for them. Instantiation trimming stays deferred (8-10 µs, under C28's bar).
