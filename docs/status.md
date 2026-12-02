@@ -242,7 +242,7 @@ Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", set 2026
 
 Open, pinned: L18/L19 (concurrency stages 2 and 3, when a program needs them). Not taken: C8c9 (per-loop fuel), C8c5, C8c6. Tuples stay a hint (L20) unless an eval shows models reach for them. Instantiation trimming stays deferred (8-10 µs, under C28's bar).
 
-Releases: v0.1.0 to v0.1.20, 2026-11-12 to 2026-12-02; each release's contents in its GitHub notes, breaking changes in [upgrading.md](upgrading.md).
+Releases: v0.1.0 to v0.1.21, 2026-11-12 to 2026-12-02; each release's contents in its GitHub notes, breaking changes in [upgrading.md](upgrading.md).
 
 ## Waiting on the maintainer
 

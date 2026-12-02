@@ -2,7 +2,7 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
-## Unreleased
+## 0.1.21
 
 - `Bytes.find`, `rfind` and `split` with a needle of 9 or more bytes, and `rfind` with any, cost what `Str.find` does (P21: two-way search, about 2.7 fuel a byte for `find`, was 35; `rfind` 43 to 2.5-13.5); results unchanged. New built-in `Bytes.find_from(n, at)`: `find` from offset `at` on, without copying the rest.
 - `Incoming.peer() -> Str` (H64, a caps.wit change): the client's IP address under `--listen`, from the accepted socket, never a header. Programs need no change. A `--listen` request's audit lines gain `"peer":"<ip>"` right after `"req":N`; a script matching those lines exactly: `grep -rn '"req":' --include='*.sh' --include='*.py' .`. Rust code building `kio_host::Request` adds the `peer` field (`String::new()` for none). libs/ratelimit gains `peer_key(peer)` (an IPv6 client keyed by its /64), and its example keys callers without an API key per address instead of one shared bucket.
