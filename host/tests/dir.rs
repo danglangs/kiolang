@@ -527,12 +527,15 @@ fn read_range_while_a_writer_truncates_and_rewrites() {
     use std::io::Write;
     let t = tempfile::tempdir().unwrap();
     let f = t.path().join("log");
-    fs::write(&f, "a").unwrap();
+    // Sizes 30-70 KB from the first rewrite, so reads land in data even when the writer runs
+    // only a few times (a slow CI runner read nothing in 3,000 calls with sizes 0, 1, 2, ..).
+    fs::write(&f, vec![b'a'; 60_000]).unwrap();
     let rewrite = {
         let f = f.clone();
         move |n: u32| {
             let mut w = fs::File::create(&f).unwrap();
-            w.write_all(&vec![b'a'; n as usize % 70_000]).unwrap();
+            w.write_all(&vec![b'a'; 30_000 + (n as usize * 7_919) % 40_000])
+                .unwrap();
         }
     };
     // Never more than asked, every byte an `a` or a NUL, and no call fails. A NUL is the OS's
