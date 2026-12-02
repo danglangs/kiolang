@@ -51,7 +51,7 @@ Errors (exit 2): a malformed line (`kio.deps:3: ... is not a dependency line`: a
 
 | Type | Flag | Grants |
 |---|---|---|
-| `Dir` | `--dir name=path`, `name=path:ro` | a directory: `read`, `create`, `list`, `write`, `append`, `remove`, `exists`, `create_dir` |
+| `Dir` | `--dir name=path`, `name=path:ro` | a directory: `read`, `read_range`, `stat`, `create`, `list`, `write`, `append`, `remove`, `exists`, `create_dir` |
 | `Http` | `--http name=host`, `--http-methods name=POST,..`, `--http-header name=Header:env:VAR` | one host over HTTPS, GET unless more methods are granted; `--http name=http://127.0.0.1:9000` plain HTTP, for local testing |
 | `Kv` | `--kv name=path`, `name=path:ro`, `name=:memory:` | a key-value store |
 | `Db` | `--db name=path`, `name=path:ro`, `name=:memory:` | a SQLite database: `query` (reads), `exec`, `exec_rows`, `transaction`, `transaction_rows` |
@@ -76,6 +76,44 @@ error: IoErr::InvalidPath
 `write` replaces a file atomically (a reader sees the old or the new file); `append(path, data)` creates the file if missing and adds `data` at its end in one `O_APPEND` write, so the concurrent requests of a `--listen` server never interleave within a call (a log file). Both charge `data` to `--io`; `append` on a directory, a symlink or a path ending in `/` is `Denied`, as `write` is.
 
 `write`, `append` and `create` never create parent directories: `out.write("2026/11/a.json", ..)` is `Err(IoErr::NotFound)` unless `2026/11` exists. `create_dir` makes one level; parents first: `out.create_dir("2026")?; out.create_dir("2026/11")?;`. Any existing name (a directory, a file, a symlink, even a dangling one) is `Err(IoErr::Exists)`, so a program learns the directory was already there (another run's, perhaps); nothing is replaced and no symlink is followed. A missing parent is `NotFound`, a path ending in `/` `Denied`, and `..`, an absolute path or a symlink out `InvalidPath`, as for every method. Each call takes one `--calls` and no `--io`: `--calls` bounds the creation attempts of one run, not the directories kept across runs (each holds an inode and metadata that no kio limit counts), and is not a disk bound.
+
+**Large files and tails.** `read` takes a whole file of at most 10 MB. `read_range(path, offset, len)` reads `len` bytes from byte `offset` of one regular file, opened once per call: fewer at the end, `Ok([])` at or past it (and for `len` 0); `len` over 10 MB is `Err(IoErr::TooLarge)`, nothing read; a negative `offset` or `len` stops the run. `stat(path)` gives a regular file's `FileStat { size, inode }` (a directory, FIFO or socket is `Denied`); `inode` is the filesystem's number for the file: the same across appends and under every name of it, new after a rotation (`mv access.log access.log.1` and a new `access.log`); a mount beneath the root may repeat one. No time, mode or owner is exposed: a run without `--clock` stays deterministic. Each call is one `--calls`; `read_range` charges `--io` the bytes it returns, `stat` nothing; both are reads, so `:ro` allows them and `read` covers them in `kio check --base`. The audit line of `read_range` adds `"offset"` and `"len"`.
+
+The host promises one call at a time: a `read_range` is one file's bytes at that offset during the call, a `stat` one look. Between calls a writer may append, truncate or rotate; the protocol is the program's. Whole lines appended since the last run, with a cursor of inode and offset kept in a `Kv`:
+
+```
+// Lines appended to access.log since the last run; the first run reads the 2,000-line log. Fuel: 7,456,478.
+struct Cursor { inode: Int, offset: Int }
+struct Tail { lines: List<Bytes>, next: Cursor }
+const CHUNK: Int = 1048576;
+
+// Whole lines appended since `c`; a rotated (new inode) or truncated (shorter) file starts over.
+fn tail(logs: Dir, path: Str, c: Cursor) -> Result<Tail, IoErr> {
+  let st = logs.stat(path)?;
+  let mut off = if st.inode == c.inode && st.size >= c.offset { c.offset } else { 0 };
+  let mut lines: List<Bytes> = [];
+  loop {
+    let chunk = logs.read_range(path, off, CHUNK)?;                        // short at the end; empty past it
+    let end = match chunk.rfind("\n".to_bytes()) { Some(i) => i + 1, None => 0 };
+    for l in chunk.slice(0, end).lines() { lines.push(l); }
+    off += end;
+    if end == 0 || chunk.len() < CHUNK { break; }                          // a partial line waits for the next run
+  }
+  Ok(Tail { lines: lines, next: Cursor { inode: st.inode, offset: off } })
+}
+
+fn main(logs: Dir, state: Kv) -> Result<Int, Str> {
+  let saved = state.get("cursor").map_err(|e: KvErr| e.to_str())?.unwrap_or("0 0".to_bytes()).to_str().split(" ");
+  let c = Cursor { inode: saved[0].parse_int().unwrap_or(0), offset: saved[1].parse_int().unwrap_or(0) };
+  let t = tail(logs, "access.log", c).map_err(|e: IoErr| e.to_str())?;
+  let errors = t.lines.filter(|l: Bytes| l.find(" status=500 ".to_bytes()).is_some()).len();
+  let next = t.next.inode.to_str() + " " + t.next.offset.to_str();
+  state.set("cursor", next.to_bytes()).map_err(|e: KvErr| e.to_str())?;
+  Ok(errors)
+}
+```
+
+A partial last line is left for the next run; a file truncated after `stat` reads short or empty, and the next run's `stat` sees `size < offset`; a rotation after `stat` can read the old file's tail under the new name only if the new file is longer than the cursor, which the next run's inode check corrects. A line longer than `CHUNK` stalls the cursor (`end == 0` on a full chunk): raise `CHUNK`, or skip to the next `\n`. `Bytes` has `find`, `rfind`, `split` and `lines` (as `Str`'s, over bytes) and `to_str_lossy()` (each invalid sequence U+FFFD), so a log need not be valid UTF-8 as a whole.
 
 `path:ro` is read-only: `write`, `create`, `append`, `remove` and `create_dir` are `Err(IoErr::Denied)` (audited `denied`), and a program whose report shows any of them on that grant is refused at startup, under `--listen` and by `kio check --grants`. The audit header shows the grant as `path:ro`.
 
@@ -537,7 +575,7 @@ Every run is bounded; each limit's error names the flag that raises it. Under `-
 | Bytes read plus written | 100 MB | same | `--io mb` |
 | A `Kv` store, a `Db` file | 64 MB each | same | `--kv-mb n`, `--db-mb n` |
 | Rows from one `query`, `exec_rows` or `transaction_rows` | 10,000, or 8 MB | same | none: page with `LIMIT ?` |
-| One `Dir.read`; one `Dir.list` | 10 MB; 10,000 names | same | none |
+| One `Dir.read` or `read_range`; one `Dir.list` | 10 MB; 10,000 names | same | none: a larger file in ranges, `read_range` |
 | An `Http` request body; response body | 8 MB; 10 MB | same | none |
 | A request body a server reads | | 1 MB | none |
 | A `Kv` value; a `Log` line; `Log` per run; WebSocket sends per event | 1 MB; 64 KB; 1 MB; 1 MB | same | none |
@@ -546,7 +584,7 @@ Every run is bounded; each limit's error names the flag that raises it. Under `-
 
 | Capability | Charged |
 |---|---|
-| `Dir` | `read`: the bytes read; `list`: the names' bytes; `write`, `append`, `create`: `data`, before the write, refused or not |
+| `Dir` | `read`, `read_range`: the bytes read; `list`: the names' bytes; `write`, `append`, `create`: `data`, before the write, refused or not |
 | `Kv` | `get`: the value returned; `set`: the value; `swap`: both values; `add`: 20 bytes; `keys`: the keys' bytes; `scan`: the keys' and values' bytes. Keys passed in are not charged |
 | `Db` | every parameter's bytes, before the statement runs, refused or not; the result's bytes |
 | `Http` | the request body, before sending; the response body as read, a `TooLarge` one included; a fake's record beyond the body |

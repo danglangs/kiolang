@@ -27,6 +27,21 @@ fn exists(root: &Path, p: &str) -> String {
 fn create_dir(root: &Path, p: &str) -> String {
     on(root, "()", &format!("d.create_dir(\"{p}\")"))
 }
+fn read_range(root: &Path, p: &str, offset: i64, len: i64) -> String {
+    on(
+        root,
+        "Str",
+        &format!("Ok(d.read_range(\"{p}\", {offset}, {len})?.to_str())"),
+    )
+}
+/// `Ok("size inode")`.
+fn stat(root: &Path, p: &str) -> String {
+    on(
+        root,
+        "Str",
+        &format!("let s = d.stat(\"{p}\")?; Ok(s.size.to_str() + \" \" + s.inode.to_str())"),
+    )
+}
 
 const OK: &str = "Ok(())";
 const NOT_FOUND: &str = "IoErr::NotFound";
@@ -204,6 +219,8 @@ fn escapes_are_invalid_path() {
         assert_eq!(write(&root, p, "x"), INVALID, "write {p}");
         assert_eq!(remove(&root, p), INVALID, "remove {p}");
         assert_eq!(exists(&root, p), INVALID, "exists {p}");
+        assert_eq!(read_range(&root, p, 0, 1), INVALID, "read_range {p}");
+        assert_eq!(stat(&root, p), INVALID, "stat {p}");
     }
     for p in ["..", "../outside", "/", "dir", "in/../..", long.as_str()] {
         assert_eq!(list(&root, p), INVALID, "list {p}");
@@ -213,6 +230,8 @@ fn escapes_are_invalid_path() {
         assert_eq!(write(&root, p, "x"), INVALID);
         assert_eq!(remove(&root, p), INVALID);
         assert_eq!(exists(&root, p), INVALID);
+        assert_eq!(read_range(&root, p, 0, 1), INVALID);
+        assert_eq!(stat(&root, p), INVALID);
     }
     assert_eq!(fs::read(outer.path().join("secret")).unwrap(), b"s");
     assert_eq!(names(&outer.path().join("outside")), ["x"]);
@@ -373,10 +392,213 @@ fn report_lists_the_new_methods() {
     let t = tempfile::tempdir().unwrap();
     let src = "fn main(d: Dir) -> Result<Bool, IoErr> { \
         d.write(\"f\", \"x\".to_bytes())?; let n = d.list(\"\")?; d.remove(\"f\")?; \
-        d.create_dir(\"s\")?; d.exists(\"f\") }";
+        d.create_dir(\"s\")?; d.write(\"g\", \"y\".to_bytes())?; let r = d.read_range(\"g\", 0, 1)?; \
+        let st = d.stat(\"g\")?; d.exists(\"f\") }";
     let d = kio_host::open_dir(t.path()).unwrap();
     let out = Kio::new(Limits::default()).unwrap().run(src, vec![("d".into(), d)]);
     let out = out.unwrap().unwrap();
     assert_eq!(out.value, "Ok(false)");
-    assert_eq!(out.report.lines, ["main : d create_dir exists list remove write"]);
+    assert_eq!(
+        out.report.lines,
+        ["main : d create_dir exists list read_range remove stat write"]
+    );
+}
+
+/// The `Ok` value of `stat`: size and inode.
+fn size_inode(root: &Path, p: &str) -> (i64, i64) {
+    let v = stat(root, p);
+    let v = v
+        .strip_prefix("Ok(\"")
+        .and_then(|v| v.strip_suffix("\")"))
+        .unwrap_or_else(|| panic!("{v}"));
+    let (a, b) = v.split_once(' ').unwrap();
+    (a.parse().unwrap(), b.parse().unwrap())
+}
+
+#[test]
+fn stat_size_and_inode() {
+    use std::os::unix::fs::MetadataExt;
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    fs::write(r.join("f"), "abc").unwrap();
+    let (size, inode) = size_inode(r, "f");
+    assert_eq!((size, inode as u64), (3, fs::metadata(r.join("f")).unwrap().ino()));
+    // Appending grows the size; the inode stays.
+    on(r, "()", "d.append(\"f\", \"defg\".to_bytes())");
+    assert_eq!(size_inode(r, "f"), (7, inode));
+    // A hard link and a symlink inside share it.
+    fs::hard_link(r.join("f"), r.join("hard")).unwrap();
+    symlink("f", r.join("link")).unwrap();
+    assert_eq!(size_inode(r, "hard"), (7, inode));
+    assert_eq!(size_inode(r, "link"), (7, inode));
+    // A rotation: the old name's file renamed away, a new file at the name.
+    fs::rename(r.join("f"), r.join("f.1")).unwrap();
+    fs::write(r.join("f"), "").unwrap();
+    let (size, new) = size_inode(r, "f");
+    assert_eq!(size, 0);
+    assert_ne!(new, inode);
+    assert_eq!(size_inode(r, "f.1"), (7, inode));
+    fs::create_dir(r.join("sub")).unwrap();
+    mkfifo(&r.join("fifo"));
+    assert_eq!(stat(r, "sub"), DENIED);
+    assert_eq!(stat(r, "fifo"), DENIED);
+    assert_eq!(stat(r, "missing"), NOT_FOUND);
+    assert_eq!(stat(r, "f/x"), NOT_FOUND);
+    assert_eq!(read_range(r, "fifo", 0, 1), DENIED);
+    assert_eq!(read_range(r, "sub", 0, 1), DENIED);
+}
+
+/// A writer thread changes the file while a program reads it in ranges: every result is bytes
+/// of the file as it was during that call, never an error, never bytes from past the file.
+fn with_writer(root: &Path, write: impl Fn(u32) + Send + 'static, src: &str) -> String {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut n = 0;
+            while !stop.load(Ordering::Relaxed) {
+                write(n);
+                n += 1;
+            }
+            n
+        })
+    };
+    let d = kio_host::open_dir(root).unwrap();
+    let out = Kio::new(Limits::default()).unwrap().run(src, vec![("d".into(), d)]);
+    stop.store(true, Ordering::Relaxed);
+    assert!(writer.join().unwrap() > 0, "the writer never ran");
+    out.unwrap().unwrap().value
+}
+
+/// Byte `i` of the appended file.
+fn pattern(i: usize) -> u8 {
+    (i.wrapping_mul(2_654_435_761) >> 11) as u8
+}
+
+#[test]
+fn read_range_while_a_writer_appends() {
+    use std::io::Write;
+    let t = tempfile::tempdir().unwrap();
+    let f = t.path().join("log");
+    fs::write(&f, "").unwrap();
+    let append = {
+        let f = f.clone();
+        move |n: u32| {
+            let len = fs::metadata(&f).unwrap().len() as usize;
+            if len < 4 << 20 {
+                let chunk: Vec<u8> = (len..len + 1 + n as usize % 5000).map(pattern).collect();
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(&f)
+                    .unwrap()
+                    .write_all(&chunk)
+                    .unwrap();
+            }
+        }
+    };
+    // Each call reads from where the last ended; the reads together are a prefix of the file.
+    let src = r#"fn main(d: Dir) -> Result<Int, IoErr> {
+  let mut off = 0;
+  let mut all: Bytes = "".to_bytes();
+  for i in 0..3000 {
+    let b = d.read_range("log", off, 1 + i % 7000)?;
+    off += b.len();
+    all.extend(b);
+  }
+  d.write("copy", all)?;
+  Ok(off)
+}"#;
+    let value = with_writer(t.path(), append, src);
+    let copy = fs::read(t.path().join("copy")).unwrap();
+    let file = fs::read(&f).unwrap();
+    assert_eq!(value, format!("Ok({})", copy.len()));
+    assert!(!copy.is_empty() && copy.len() <= file.len());
+    assert!(
+        copy == file[..copy.len()],
+        "a chunk differs from the file at its offset"
+    );
+    assert!(file.iter().enumerate().all(|(i, b)| *b == pattern(i)));
+}
+
+#[test]
+fn read_range_while_a_writer_truncates_and_rewrites() {
+    use std::io::Write;
+    let t = tempfile::tempdir().unwrap();
+    let f = t.path().join("log");
+    fs::write(&f, "a").unwrap();
+    let rewrite = {
+        let f = f.clone();
+        move |n: u32| {
+            let mut w = fs::File::create(&f).unwrap();
+            w.write_all(&vec![b'a'; n as usize % 70_000]).unwrap();
+        }
+    };
+    // Every byte read is an `a` (split at `a` gives one more empty part than there are bytes),
+    // never more than asked, and no call fails.
+    let src = r#"fn main(d: Dir) -> Str {
+  let mut bad = 0;
+  let mut read = 0;
+  for i in 0..3000 {
+    let len = 1 + (i * 7919) % 50000;
+    match d.read_range("log", (i * 104729) % 60000, len) {
+      Ok(b) => {
+        if b.len() > len || b.split("a".to_bytes()).len() != b.len() + 1 { bad += 1; }
+        read += b.len();
+      },
+      Err(_) => { bad += 1; },
+    }
+  }
+  bad.to_str() + " bad, " + (read > 0).to_str()
+}"#;
+    assert_eq!(with_writer(t.path(), rewrite, src), "0 bad, true");
+}
+
+/// A thread swaps `p` between a regular file inside the root and a symlink to a file outside
+/// (by `rename`): `read_range` and `stat` give the inside file's bytes or size, `InvalidPath`
+/// or `NotFound`; never the outside file's.
+#[test]
+fn read_range_and_stat_under_a_swapped_symlink_stay_inside() {
+    let outer = tempfile::tempdir().unwrap();
+    let o = outer.path();
+    fs::write(o.join("secret"), "SECRET-OUTSIDE").unwrap();
+    let root = o.join("root");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("p"), "inside").unwrap();
+    symlink(o.join("secret"), root.join("link")).unwrap();
+    let swap = {
+        let root = root.clone();
+        move |_| {
+            fs::rename(root.join("p"), root.join("real")).unwrap();
+            fs::rename(root.join("link"), root.join("p")).unwrap();
+            fs::rename(root.join("p"), root.join("link")).unwrap();
+            fs::rename(root.join("real"), root.join("p")).unwrap();
+        }
+    };
+    let src = r#"fn main(d: Dir) -> Str {
+  let mut inside = 0;
+  let mut invalid = 0;
+  let mut other = 0;
+  for i in 0..3000 {
+    match d.read_range("p", 0, 100) {
+      Ok(b) => { if b.to_str_lossy() == "inside" { inside += 1; } else { other += 1; } },
+      Err(IoErr::InvalidPath) | Err(IoErr::NotFound) => { invalid += 1; },
+      Err(_) => { other += 1; },
+    }
+    match d.stat("p") {
+      Ok(s) => { if s.size == 6 { inside += 1; } else { other += 1; } },
+      Err(IoErr::InvalidPath) | Err(IoErr::NotFound) => { invalid += 1; },
+      Err(_) => { other += 1; },
+    }
+  }
+  inside.to_str() + " " + invalid.to_str() + " " + other.to_str()
+}"#;
+    let value = with_writer(&root, swap, src);
+    let n: Vec<u32> = value.split(' ').map(|x| x.parse().unwrap()).collect();
+    assert_eq!(n[2], 0, "{value}");
+    assert_eq!(n[0] + n[1], 6000, "{value}");
+    if n[1] == 0 {
+        eprintln!("the race did not interleave this run: {value}");
+    }
 }

@@ -287,6 +287,29 @@ pub unsafe extern "C" fn rt_str_lines(desc: u32, s: u32) -> u32 {
     unsafe { addr(text::lines(desc, ptr(s))) }
 }
 
+/// `desc` is `List<Bytes>`; an empty separator traps at `site`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_bytes_split(desc: u32, b: u32, sep: u32, site: u32) -> u32 {
+    // SAFETY: the group's contract.
+    match unsafe { text::bytes_split(desc, ptr(b), ptr(sep)) } {
+        Ok(p) => addr(p),
+        Err(_) => rt_trap(site, 0, 0),
+    }
+}
+
+/// `desc` is `List<Bytes>`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_bytes_lines(desc: u32, b: u32) -> u32 {
+    // SAFETY: the group's contract.
+    unsafe { addr(text::bytes_lines(desc, ptr(b))) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_bytes_to_str_lossy(b: u32) -> u32 {
+    // SAFETY: the group's contract.
+    unsafe { addr(text::to_str_lossy(ptr(b))) }
+}
+
 /// `desc` is `List<Str>`.
 #[no_mangle]
 pub unsafe extern "C" fn rt_str_chars(desc: u32, s: u32) -> u32 {
@@ -740,6 +763,27 @@ pub unsafe extern "C" fn rt_str_find_u(s: u32, sub: u32) -> u32 {
 pub unsafe extern "C" fn rt_str_from_hex_u(s: u32) -> u32 {
     // SAFETY: the group's contract.
     unboxed(unsafe { text::from_hex_opt(ptr(s)) })
+}
+
+/// `s.rfind(sub)`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_str_rfind_u(s: u32, sub: u32) -> u32 {
+    // SAFETY: the group's contract.
+    unboxed(unsafe { text::rfind_opt(ptr(s), ptr(sub)) })
+}
+
+/// `b.find(n)`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_bytes_find_u(b: u32, n: u32) -> u32 {
+    // SAFETY: the group's contract.
+    unboxed(unsafe { text::bytes_find_opt(ptr(b), ptr(n)) })
+}
+
+/// `b.rfind(n)`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_bytes_rfind_u(b: u32, n: u32) -> u32 {
+    // SAFETY: the group's contract.
+    unboxed(unsafe { text::bytes_rfind_opt(ptr(b), ptr(n)) })
 }
 
 /// `b.try_to_str()`: the payload is a new `Str`.

@@ -1826,6 +1826,10 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
         }
         (Ty::Int | Ty::Bool | Ty::Bytes, "to_str") => Some((vec![], Ty::Str)),
         (Ty::Bytes, "try_to_str") => Some((vec![], Ty::Option(Box::new(Ty::Str)))),
+        (Ty::Bytes, "to_str_lossy") => Some((vec![], Ty::Str)),
+        (Ty::Bytes, "find" | "rfind") => Some((vec![Ty::Bytes], Ty::Option(Box::new(Ty::Int)))),
+        (Ty::Bytes, "split") => Some((vec![Ty::Bytes], Ty::List(Box::new(Ty::Bytes)))),
+        (Ty::Bytes, "lines") => Some((vec![], Ty::List(Box::new(Ty::Bytes)))),
         (Ty::Str, "len") | (Ty::Bytes, "len") | (Ty::List(_), "len") => Some((vec![], Ty::Int)),
         (Ty::List(t), "push") => Some((vec![(**t).clone()], Ty::Unit)),
         (Ty::List(t), "contains") => Some((vec![(**t).clone()], Ty::Bool)),
@@ -1848,7 +1852,7 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
         (Ty::Str, "trim") => Some((vec![], Ty::Str)),
         (Ty::Str, "contains" | "starts_with" | "ends_with") => Some((vec![Ty::Str], Ty::Bool)),
         (Ty::Str, "strip_prefix" | "strip_suffix") => Some((vec![Ty::Str], Ty::Option(Box::new(Ty::Str)))),
-        (Ty::Str, "find") => Some((vec![Ty::Str], Ty::Option(Box::new(Ty::Int)))),
+        (Ty::Str, "find" | "rfind") => Some((vec![Ty::Str], Ty::Option(Box::new(Ty::Int)))),
         (Ty::Str, "replace") => Some((vec![Ty::Str, Ty::Str], Ty::Str)),
         (Ty::Str, "parse_int") => Some((vec![], Ty::Option(Box::new(Ty::Int)))),
         (Ty::Str, "parse_float") => Some((vec![], Ty::Option(Box::new(Ty::Float)))),
@@ -2047,6 +2051,7 @@ const METHODS: &[&str] = &[
     "push",
     "remove",
     "replace",
+    "rfind",
     "reverse",
     "round",
     "sha256",
@@ -2070,6 +2075,7 @@ const METHODS: &[&str] = &[
     "to_json",
     "to_lowercase",
     "to_str",
+    "to_str_lossy",
     "to_uppercase",
     "trim",
     "try_to_str",
@@ -3646,6 +3652,14 @@ impl<'a> Checker<'a> {
                 )
             } else if matches!((&recv_ty, name), (Ty::Cap(c), "mkdir" | "make_dir" | "create_dir_all") if c == "Dir") {
                 "use `create_dir`, one level at a time".to_string()
+            } else if matches!((&recv_ty, name), (Ty::Cap(c), "read_at" | "pread" | "seek" | "read_from" | "open") if c == "Dir")
+            {
+                "use `read_range(path, offset, len)`".to_string()
+            } else if matches!((&recv_ty, name), (Ty::Cap(c), "size" | "len" | "metadata" | "file_size") if c == "Dir")
+            {
+                "use `stat(path)?.size`".to_string()
+            } else if matches!((&recv_ty, name), (Ty::Bytes, "from_utf8_lossy")) {
+                "use `to_str_lossy()`".to_string()
             } else if names.is_empty() {
                 format!("{recv_ty} has no methods")
             } else {
@@ -3709,6 +3723,17 @@ impl<'a> Checker<'a> {
         for (a, param) in args.iter().zip(&params) {
             let found = self.expr(a, Some(param))?;
             want_expr(a, &found, param).map_err(|mut d| {
+                if recv_ty == Ty::Bytes
+                    && matches!(name, "find" | "rfind" | "split")
+                    && found == Ty::Str
+                    && d.hint.is_none()
+                {
+                    let arg = match &a.kind {
+                        ExprKind::Str(s) => format!("{s:?}"),
+                        _ => "s".to_string(),
+                    };
+                    d.hint = Some(format!("`{name}` on Bytes takes Bytes: `{arg}.to_bytes()`"));
+                }
                 if !matches!(recv_ty, Ty::Cap(_)) {
                     d.hint.get_or_insert_with(|| declared(&recv_ty, name, &params, &ret));
                 }

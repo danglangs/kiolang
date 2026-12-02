@@ -75,6 +75,19 @@ pub fn v0() -> CapTable {
                         vec![Ty::Str],
                         Ty::Result(Box::new(Ty::Unit), Box::new(Ty::Enum("IoErr".into(), vec![]))),
                     ),
+                    method(
+                        "read_range",
+                        vec![Ty::Str, Ty::Int, Ty::Int],
+                        Ty::Result(Box::new(Ty::Bytes), Box::new(Ty::Enum("IoErr".into(), vec![]))),
+                    ),
+                    method(
+                        "stat",
+                        vec![Ty::Str],
+                        Ty::Result(
+                            Box::new(Ty::Struct("FileStat".into(), vec![])),
+                            Box::new(Ty::Enum("IoErr".into(), vec![])),
+                        ),
+                    ),
                 ],
             },
             CapType {
@@ -405,6 +418,13 @@ pub fn v0() -> CapTable {
             },
         ],
         structs: vec![
+            Struct {
+                name: "FileStat".into(),
+                tparams: vec![],
+                fields: vec![field("size", ty("Int")), field("inode", ty("Int"))],
+                span: at,
+                public: true,
+            },
             Struct {
                 name: "HttpResponse".into(),
                 tparams: vec![],

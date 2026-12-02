@@ -6,6 +6,10 @@ package kio:caps;
 
 interface fs {
   variant io-err { not-found, denied, too-large, invalid-path, exists }
+  // A regular file's size in bytes and its inode number (`st_ino`, the bits as s64; only equality
+  // means anything): the same under two names and across appends, new after a rotation. No time,
+  // mode or owner.
+  record file-stat { size: s64, inode: s64 }
 
   // A directory the host opened. Paths are relative to it and cannot escape it.
   resource dir {
@@ -17,6 +21,10 @@ interface fs {
     exists: func(path: string) -> result<bool, io-err>;
     append: func(path: string, data: list<u8>) -> result<_, io-err>;     // create or append, one write per call
     create-dir: func(path: string) -> result<_, io-err>;                 // one new directory; the parent must exist
+    // `len` bytes of one regular file from byte `offset`, fewer at the end and none at or past it;
+    // `len` over 10 MB is too-large with nothing read; a negative argument stops the run.
+    read-range: func(path: string, offset: s64, len: s64) -> result<list<u8>, io-err>;
+    stat: func(path: string) -> result<file-stat, io-err>;               // a regular file; a directory is denied
   }
 }
 

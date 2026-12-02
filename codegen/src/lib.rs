@@ -1175,10 +1175,12 @@ const DIV_ZERO: &str = "division by zero";
 const OUT_OF_BOUNDS: &str = "index {a} out of bounds for length {b}";
 /// `{c}` is the length, which the runtime passes through its `EXTRA` site.
 const SLICE_BOUNDS: &str = "slice {a}..{b} out of bounds for length {c}";
-/// `Rng`'s and `Clock`'s argument checks (`arg_check`); the texts are `lang::eval::cap_arg_error`'s.
+/// `Rng`'s, `Clock`'s and `Dir.read_range`'s argument checks (`arg_check`); the texts are
+/// `lang::eval::cap_arg_error`'s.
 const RNG_BYTES: &str = "Rng.bytes({a}): the count must be 0 to 65536";
 const RNG_INT: &str = "Rng.int({a}, {b}): lo must be less than hi";
 const CLOCK_SLEEP: &str = "Clock.sleep_ms({a}): the duration must be 0 to 60000";
+const READ_RANGE: &str = "Dir.read_range({a}, {b}): offset and len must be 0 or more";
 /// L29's errors; the texts are `lang::eval::builtin`'s.
 const POW_NEGATIVE: &str = "Int.pow({a}): the exponent must be 0 or more";
 const SHL_COUNT: &str = "Int.shl({a}): the count must be 0 to 63";
@@ -3199,6 +3201,12 @@ impl<'m> FuncGen<'_, 'm> {
                     Builtin::BytesLen => ("rt_bytes_len", Nothing, None),
                     Builtin::BytesToStr => ("rt_bytes_to_str", Nothing, Some("invalid UTF-8")),
                     Builtin::BytesTryToStr => ("rt_bytes_try_to_str_u", Nothing, None),
+                    Builtin::StrRfind => ("rt_str_rfind_u", Nothing, None),
+                    Builtin::BytesFind => ("rt_bytes_find_u", Nothing, None),
+                    Builtin::BytesRfind => ("rt_bytes_rfind_u", Nothing, None),
+                    Builtin::BytesSplit => ("rt_bytes_split", Desc, Some(lang::conv::EMPTY_BYTES_SEPARATOR)),
+                    Builtin::BytesLines => ("rt_bytes_lines", Desc, None),
+                    Builtin::BytesToStrLossy => ("rt_bytes_to_str_lossy", Nothing, None),
                     Builtin::ListLen => ("rt_list_len", Nothing, None),
                     Builtin::MapLen => ("rt_map_len", Nothing, None),
                     Builtin::MapKeys => ("rt_map_keys", Desc, None),
@@ -3653,8 +3661,9 @@ impl<'m> FuncGen<'_, 'm> {
         }
     }
 
-    /// `Rng.bytes(n)` needs `n` in 0 to 65,536, `Rng.int(lo, hi)` needs `lo < hi` and
-    /// `Clock.sleep_ms(ms)` needs `ms` in 0 to 60,000: a runtime error at the call with the
+    /// `Rng.bytes(n)` needs `n` in 0 to 65,536, `Rng.int(lo, hi)` needs `lo < hi`,
+    /// `Clock.sleep_ms(ms)` needs `ms` in 0 to 60,000 and `Dir.read_range`'s offset and len are 0
+    /// or more (one sign test of their `or`): a runtime error at the call with the
     /// interpreter's message (lang/src/eval.rs `cap_arg_error`); the host checks again and stops
     /// a run whose code skipped this. An argument of type `!` has no local, and the call after it
     /// is unreachable.
@@ -3666,6 +3675,10 @@ impl<'m> FuncGen<'_, 'm> {
                 self.trap_if(span, RNG_INT, *lo, *hi);
             }
             ("Clock", "sleep_ms", [Val::One(ms)]) => self.range_check(span, *ms, lang::eval::SLEEP_MS_MAX, CLOCK_SLEEP),
+            ("Dir", "read_range", [_, Val::One(o), Val::One(n)]) => {
+                self.sink().local_get(*o).local_get(*n).i64_or().i64_const(0).i64_lt_s();
+                self.trap_if(span, READ_RANGE, *o, *n);
+            }
             _ => {}
         }
     }

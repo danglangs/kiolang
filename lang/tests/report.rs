@@ -426,6 +426,7 @@ fn call(ty: &str, m: &str) -> String {
     let args = match (ty, m) {
         ("Dir", "create" | "write" | "append") => r#""a", "x".to_bytes()"#,
         ("Dir", "list") => r#""""#,
+        ("Dir", "read_range") => r#""a", 0, 1"#,
         ("Dir", _) => r#""a""#,
         ("Http", "get") => r#""/""#,
         ("Http", "send") => r#""POST", "/", [], "x".to_bytes(), 0"#,

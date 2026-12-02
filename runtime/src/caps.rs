@@ -17,7 +17,7 @@ use crate::abi::{addr, ptr, table};
 use crate::desc::{self, Desc, Table};
 use crate::entry::kio::caps::clock::Clock;
 use crate::entry::kio::caps::db::{Db, DbErr, SqlValue};
-use crate::entry::kio::caps::fs::{Dir, IoErr};
+use crate::entry::kio::caps::fs::{Dir, FileStat, IoErr};
 use crate::entry::kio::caps::hmac::{Hmac, HmacErr};
 use crate::entry::kio::caps::kv::{Kv, KvEntry, KvErr};
 use crate::entry::kio::caps::log::{Log, LogErr};
@@ -249,6 +249,32 @@ pub unsafe extern "C" fn rt_cap_dir_create_dir(ret: u32, h: u32, path: u32) -> u
     // SAFETY: the contract above.
     let (d, path) = unsafe { (handle(h, Dir::from_handle), text(path)) };
     result(ret, in_place(|| d.create_dir(path)), unit, io_err)
+}
+
+/// The guest checked `offset` and `len` (codegen's `arg_check`).
+#[no_mangle]
+pub unsafe extern "C" fn rt_cap_dir_read_range(ret: u32, h: u32, path: u32, offset: i64, len: i64) -> u32 {
+    // SAFETY: the contract above.
+    let (d, path) = unsafe { (handle(h, Dir::from_handle), text(path)) };
+    let r = in_place(|| d.read_range(path, offset, len));
+    result(ret, r, |_, b| to_slot(bytes_obj(b)), io_err)
+}
+
+/// `Ok` holds a `FileStat`: its two `Int` slots, size then inode.
+#[no_mangle]
+pub unsafe extern "C" fn rt_cap_dir_stat(ret: u32, h: u32, path: u32) -> u32 {
+    // SAFETY: the contract above.
+    let (d, path) = unsafe { (handle(h, Dir::from_handle), text(path)) };
+    let stat = |t: &Table, f: FileStat| {
+        let p = obj::alloc(t, payload(t, ret, 0), 0);
+        // SAFETY: `FileStat` has two `Int` slots.
+        unsafe {
+            *obj::slot(t, p, 0) = f.size as u64;
+            *obj::slot(t, p, 1) = f.inode as u64;
+        }
+        to_slot(p)
+    };
+    result(ret, in_place(|| d.stat(path)), stat, io_err)
 }
 
 #[no_mangle]

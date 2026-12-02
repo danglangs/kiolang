@@ -131,9 +131,10 @@ pub const RNG_BYTES_MAX: i64 = 65_536;
 pub const SLEEP_MS_MAX: i64 = 60_000;
 
 /// A capability argument refused before the host is called: `Rng.bytes(n)` with `n` outside 0
-/// to 65,536, `Rng.int(lo, hi)` with `lo >= hi`. A runtime error at the call, as an index out of
-/// bounds is; codegen emits the same checks with the same messages (codegen/src/lib.rs
-/// `rng_check`), and the host checks again and stops a run whose code skipped them.
+/// to 65,536, `Rng.int(lo, hi)` with `lo >= hi`, `Dir.read_range` with a negative offset or
+/// len. A runtime error at the call, as an index out of bounds is; codegen emits the same checks
+/// with the same messages (codegen/src/lib.rs `arg_check`), and the host checks again and stops
+/// a run whose code skipped them.
 pub fn cap_arg_error(cap: &str, method: &str, args: &[Value]) -> Option<String> {
     match (cap, method, args) {
         ("Rng", "bytes", [Value::Int(n)]) if !(0..=RNG_BYTES_MAX).contains(n) => {
@@ -145,6 +146,9 @@ pub fn cap_arg_error(cap: &str, method: &str, args: &[Value]) -> Option<String> 
         ("Clock", "sleep_ms", [Value::Int(ms)]) if !(0..=SLEEP_MS_MAX).contains(ms) => Some(format!(
             "Clock.sleep_ms({ms}): the duration must be 0 to {SLEEP_MS_MAX}"
         )),
+        ("Dir", "read_range", [_, Value::Int(o), Value::Int(n)]) if *o < 0 || *n < 0 => {
+            Some(format!("Dir.read_range({o}, {n}): offset and len must be 0 or more"))
+        }
         _ => None,
     }
 }
@@ -1307,6 +1311,13 @@ fn str_arg(arg: Option<Value>) -> Rc<str> {
     }
 }
 
+fn bytes_arg(arg: Option<Value>) -> Rc<Vec<u8>> {
+    match arg {
+        Some(Value::Bytes(b)) => b,
+        _ => unreachable!("checked argument"),
+    }
+}
+
 /// Built-in method `b` on `recv`, which may be part of a local, with its argument if it takes one.
 fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
     use Builtin as B;
@@ -1362,6 +1373,33 @@ fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
             Ok(s) => some(Value::Str(s.into())),
             Err(_) => none(),
         },
+        (B::StrRfind, Value::Str(s)) => match s.rfind(&*str_arg(arg)) {
+            Some(i) => some(Value::Int(i as i64)),
+            None => none(),
+        },
+        (B::BytesFind, Value::Bytes(h)) => match crate::conv::find(h, &bytes_arg(arg)) {
+            Some(i) => some(Value::Int(i as i64)),
+            None => none(),
+        },
+        (B::BytesRfind, Value::Bytes(h)) => match crate::conv::rfind(h, &bytes_arg(arg)) {
+            Some(i) => some(Value::Int(i as i64)),
+            None => none(),
+        },
+        (B::BytesSplit, Value::Bytes(v)) => {
+            let sep = bytes_arg(arg);
+            if sep.is_empty() {
+                return Err(fail(span, crate::conv::EMPTY_BYTES_SEPARATOR));
+            }
+            let parts = crate::conv::split(v, &sep)
+                .into_iter()
+                .map(|p| Value::Bytes(Rc::new(p.to_vec())));
+            Value::List(parts.collect::<Vec<_>>().into())
+        }
+        (B::BytesLines, Value::Bytes(v)) => {
+            let parts = crate::conv::lines(v).map(|p| Value::Bytes(Rc::new(p.to_vec())));
+            Value::List(parts.collect::<Vec<_>>().into())
+        }
+        (B::BytesToStrLossy, Value::Bytes(v)) => Value::Str(String::from_utf8_lossy(v).into()),
         (B::ListLen, Value::List(v)) => Value::Int(v.len() as i64),
         (B::MapLen, Value::Map(m)) => Value::Int(m.len() as i64),
         (B::MapKeys, Value::Map(m)) => Value::List(m.keys().map(Key::to_value).collect::<Vec<_>>().into()),

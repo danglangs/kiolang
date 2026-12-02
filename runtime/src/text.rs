@@ -413,40 +413,125 @@ pub unsafe fn split(list: u32, s: *mut Header, sep: *mut Header) -> Result<*mut 
         }
         let s = str_of(s);
         Ok(match *sep.as_bytes() {
-            [c] => split_byte(list, s.as_bytes(), c),
-            _ if sep.len() <= SHORT => split_short(list, s.as_bytes(), sep.as_bytes()),
+            [c] => split_byte(list, desc::STR, s.as_bytes(), c),
+            _ if sep.len() <= SHORT => split_short(list, desc::STR, s.as_bytes(), sep.as_bytes()),
             _ => strs(list, s.split(sep)),
         })
     }
 }
 
+/// `Bytes.split(sep)` (H44): a `List<Bytes>` with descriptor `list`, `Str.split`'s parts over
+/// bytes. `EmptySeparator` if `sep` is empty.
+///
+/// # Safety
+/// The module's contract; `list` is the descriptor of `List<Bytes>`.
+pub unsafe fn bytes_split(list: u32, b: *mut Header, sep: *mut Header) -> Result<*mut Header, Err> {
+    // SAFETY: the caller's guarantee.
+    let (b, sep) = unsafe { (obj::bytes(b), obj::bytes(sep)) };
+    Ok(match *sep {
+        [] => return Err(Err::EmptySeparator),
+        [c] => split_byte(list, desc::BYTES, b, c),
+        _ if sep.len() <= SHORT => split_short(list, desc::BYTES, b, sep),
+        _ => {
+            let parts = crate::conv::split(b, sep);
+            obj::new_list(list, parts.into_iter().map(|p| to_slot(new_bytes(p))).collect::<List>())
+        }
+    })
+}
+
+/// `Bytes.lines()` (H44): a `List<Bytes>` with descriptor `list`, `Str.lines`' rule over bytes
+/// (`lang::conv::lines`): split at `\n`, found 8 bytes at a time, one `\r` before it dropped, no
+/// final empty line.
+///
+/// # Safety
+/// The module's contract; `list` is the descriptor of `List<Bytes>`.
+pub unsafe fn bytes_lines(list: u32, b: *mut Header) -> *mut Header {
+    // SAFETY: the caller's guarantee.
+    let s = unsafe { obj::bytes(b) };
+    let mut parts = List::new();
+    let mut start = 0;
+    each_byte(s, b'\n', |i| {
+        let end = if i > start && s[i - 1] == b'\r' { i - 1 } else { i };
+        parts.push(to_slot(new_bytes(&s[start..end])));
+        start = i + 1;
+    });
+    if start < s.len() {
+        parts.push(to_slot(new_bytes(&s[start..])));
+    }
+    obj::new_list(list, parts)
+}
+
+/// `Bytes.find(n)`'s payload (H44): `find_short` for a needle of 1 to `SHORT` bytes, else
+/// `lang::conv::find`.
+///
+/// # Safety
+/// The module's contract.
+pub unsafe fn bytes_find_opt(b: *mut Header, n: *mut Header) -> Option<u64> {
+    // SAFETY: the caller's guarantee.
+    let (h, n) = unsafe { (obj::bytes(b), obj::bytes(n)) };
+    let at = match n.len() {
+        1..=SHORT => find_short(h, n),
+        _ => crate::conv::find(h, n),
+    };
+    at.map(|i| i as u64)
+}
+
+/// `Bytes.rfind(n)`'s payload (H44).
+///
+/// # Safety
+/// The module's contract.
+pub unsafe fn bytes_rfind_opt(b: *mut Header, n: *mut Header) -> Option<u64> {
+    // SAFETY: the caller's guarantee.
+    unsafe { crate::conv::rfind(obj::bytes(b), obj::bytes(n)).map(|i| i as u64) }
+}
+
+/// `Str.rfind(sub)`'s payload (H44).
+///
+/// # Safety
+/// The module's contract.
+pub unsafe fn rfind_opt(s: *mut Header, sub: *mut Header) -> Option<u64> {
+    // SAFETY: the caller's guarantee.
+    unsafe { str_of(s).rfind(str_of(sub)).map(|i| i as u64) }
+}
+
+/// `Bytes.to_str_lossy()` (H44): a new `Str`, each maximal invalid sequence U+FFFD.
+///
+/// # Safety
+/// The module's contract.
+pub unsafe fn to_str_lossy(b: *mut Header) -> *mut Header {
+    // SAFETY: the caller's guarantee.
+    new_str(&alloc::string::String::from_utf8_lossy(unsafe { obj::bytes(b) }))
+}
+
 /// `split` at the one-byte separator `c` (C8b6): the list sized once by counting `c` first,
-/// and `c` found 8 bytes at a time. `c` is ASCII (a one-byte `Str`), and an ASCII byte in UTF-8
-/// is always a whole character, so these are `str::split`'s parts, and each is UTF-8.
-fn split_byte(list: u32, s: &[u8], c: u8) -> *mut Header {
+/// and `c` found 8 bytes at a time; each part an object of descriptor `elem`. For a `Str`, `c`
+/// is ASCII (a one-byte `Str`), and an ASCII byte in UTF-8 is always a whole character, so these
+/// are `str::split`'s parts, and each is UTF-8.
+fn split_byte(list: u32, elem: u32, s: &[u8], c: u8) -> *mut Header {
     let mut n = 1;
     each_byte(s, c, |_| n += 1);
     let mut parts = List::with_capacity(n);
     let mut start = 0;
     each_byte(s, c, |i| {
-        parts.push(to_slot(obj::new_bytes(desc::STR, &s[start..i])));
+        parts.push(to_slot(obj::new_bytes(elem, &s[start..i])));
         start = i + 1;
     });
-    parts.push(to_slot(obj::new_bytes(desc::STR, &s[start..])));
+    parts.push(to_slot(obj::new_bytes(elem, &s[start..])));
     obj::new_list(list, parts)
 }
 
 /// `split` at a separator of 2 to `SHORT` bytes (C20): each match found by `find_short`, so no
-/// searcher is built. A match of a UTF-8 separator in UTF-8 text starts and ends at character
-/// boundaries, so the parts are `str::split`'s, each UTF-8.
-fn split_short(list: u32, s: &[u8], sep: &[u8]) -> *mut Header {
+/// searcher is built; each part an object of descriptor `elem`. A match of a UTF-8 separator in
+/// UTF-8 text starts and ends at character boundaries, so a `Str`'s parts are `str::split`'s,
+/// each UTF-8.
+fn split_short(list: u32, elem: u32, s: &[u8], sep: &[u8]) -> *mut Header {
     let mut parts = List::new();
     let mut start = 0;
     while let Some(k) = find_short(&s[start..], sep) {
-        parts.push(to_slot(obj::new_bytes(desc::STR, &s[start..start + k])));
+        parts.push(to_slot(obj::new_bytes(elem, &s[start..start + k])));
         start += k + sep.len();
     }
-    parts.push(to_slot(obj::new_bytes(desc::STR, &s[start..])));
+    parts.push(to_slot(obj::new_bytes(elem, &s[start..])));
     obj::new_list(list, parts)
 }
 

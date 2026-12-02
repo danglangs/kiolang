@@ -410,6 +410,77 @@ fn main() -> List<Str> {
     assert_eq!(fails(src).0, "invalid UTF-8");
 }
 
+/// H44: `Bytes.find`, `rfind`, `split`, `lines`, `to_str_lossy`, and `Str.rfind`.
+#[test]
+fn bytes_search_split_lines_lossy() {
+    let src = r#"
+fn main() -> List<Str> {
+    let b = |s: Str| s.to_bytes();
+    let o = |x: Option<Int>| match x { Some(i) => i.to_str(), None => "none" };
+    let parts = |xs: List<Bytes>| "[" + xs.map(|x: Bytes| x.to_str_lossy()).join("|") + "]";
+    let h = b("abcabcab");
+    [o(h.find(b("ab"))), o(h.rfind(b("ab"))), o(h.find(b("cab"))), o(h.rfind(b("cab"))), o(h.find(b("x"))),
+     o(h.find(b(""))), o(h.rfind(b(""))), o(b("").find(b(""))), o(b("").rfind(b("a"))), o(h.find(b("abcabcabc"))),
+     o(b("aaaaaaaaaaaaaaaaaab").find(b("aaaaaaaaab"))), o(b("baaaaaaaaaaaaaaaaaa").rfind(b("baaaaaaaaa"))),
+     o(b("xyz123456789xyz123456789").rfind(b("xyz123456789"))), o("aXbXc".rfind("X")), o("€a€".rfind("€")), o("abc".rfind("")),
+     parts(b("a,b,,c,").split(b(","))), parts(b("").split(b(","))), parts(b("a--b---c").split(b("--"))),
+     parts(b("one<sep-long>two<sep-long>").split(b("<sep-long>"))),
+     parts(b("a\nb\r\nc\n\nd\r").lines()), parts(b("").lines()), parts(b("\n").lines()), parts(b("x\r\r\n").lines()),
+     "61ff62".from_hex().unwrap_or(b("")).to_str_lossy(), "e282ac41c3".from_hex().unwrap_or(b("")).to_str_lossy(),
+     "f08041".from_hex().unwrap_or(b("")).to_str_lossy(), b("héllo").to_str_lossy()]
+}"#;
+    assert_eq!(
+        shows(src),
+        concat!(
+            r#"["0", "6", "2", "5", "none", "0", "8", "0", "none", "none", "9", "0", "12", "3", "4", "3", "#,
+            r#""[a|b||c|]", "[]", "[a|b|-c]", "[one|two|]", "[a|b|c||d\r]", "[]", "[]", "[x\r]", "#,
+            r#""a�b", "€A�", "��A", "héllo"]"#
+        )
+    );
+    // The property: for UTF-8 text, `lines` on its bytes is `Str.lines` as bytes.
+    let src = r#"
+fn main() -> Bool {
+    let texts = ["", "a", "\n", "\r\n", "a\r", "a\r\nb", "\n\na\n\r\r\n", "é\r\n€\n😀", "x\ry\nz\r\n\r\n"];
+    texts.all(|t: Str| t.lines().map(|l: Str| l.to_bytes()) == t.to_bytes().lines())
+        && texts.all(|t: Str| t.split("\n").map(|l: Str| l.to_bytes()) == t.to_bytes().split("\n".to_bytes()))
+        && texts.all(|t: Str| t.to_bytes().to_str_lossy() == t)
+}"#;
+    assert_eq!(shows(src), "true");
+    let src = "fn main() -> List<Bytes> { \"ab\".to_bytes().split(\"\".to_bytes()) }";
+    assert_eq!(fails(src).0, "`split` needs a non-empty separator");
+    let (msg, hint) = rejects("fn main() { let x = \"ab\".to_bytes().find(\" \"); }");
+    assert_eq!(msg, "expected Bytes, found Str");
+    assert_eq!(hint.as_deref(), Some("`find` on Bytes takes Bytes: `\" \".to_bytes()`"));
+    let (_, hint) = rejects("fn main() { let x = \"ab\".to_bytes().from_utf8_lossy(); }");
+    assert_eq!(hint.as_deref(), Some("use `to_str_lossy()`"));
+    let (msg, _) = rejects("fn main() { \"a\".lines().to_str_lossy(); }");
+    assert_eq!(msg, "no method `to_str_lossy` on List<Str>");
+}
+
+/// The byte search is linear: KMP against a brute force over every short pattern of two letters.
+#[test]
+fn bytes_find_matches_a_brute_force() {
+    let brute = |h: &[u8], n: &[u8]| (0..=h.len().saturating_sub(n.len())).find(|&i| h[i..].starts_with(n));
+    let rbrute = |h: &[u8], n: &[u8]| {
+        (0..=h.len())
+            .rev()
+            .find(|&i| i + n.len() <= h.len() && h[i..].starts_with(n))
+    };
+    let words =
+        |len: usize| (0..1u32 << len).map(move |m| (0..len).map(|i| b'a' + (m >> i & 1) as u8).collect::<Vec<u8>>());
+    for hl in 0..9 {
+        for h in words(hl) {
+            for nl in 0..5 {
+                for n in words(nl) {
+                    let want = if n.len() > h.len() { None } else { brute(&h, &n) };
+                    assert_eq!(lang::conv::find(&h, &n), want, "{h:?} {n:?}");
+                    assert_eq!(lang::conv::rfind(&h, &n), rbrute(&h, &n), "{h:?} {n:?}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn ct_eq() {
     let src = r#"

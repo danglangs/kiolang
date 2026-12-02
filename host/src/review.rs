@@ -48,7 +48,7 @@ const BLIND_SPOTS: [(&str, &[&str], &str); 8] = [
 /// decides the result. Every caps.wit method is here or in `BLIND_SPOTS` (a unit test).
 #[cfg(test)]
 const NO_BLIND_SPOT: &[(&str, &[&str])] = &[
-    ("Dir", &["read", "list", "exists"]),
+    ("Dir", &["read", "list", "exists", "read_range", "stat"]),
     (
         "Incoming",
         &["method", "target", "header_names", "header_values", "body"],

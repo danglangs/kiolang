@@ -344,3 +344,82 @@ pub fn from_base64(s: &[u8], url: bool) -> Option<Vec<u8>> {
     }
     Some(out)
 }
+
+/// `Bytes.split` with an empty separator (H44).
+pub const EMPTY_BYTES_SEPARATOR: &str = "`split` needs a non-empty separator";
+
+/// `Bytes.find` (H44): the offset of the first match of `n` in `h`, `Some(0)` for an empty `n`.
+/// Linear in both lengths whatever the bytes (Knuth-Morris-Pratt).
+pub fn find(h: &[u8], n: &[u8]) -> Option<usize> {
+    match n {
+        [c] => h.iter().position(|b| b == c),
+        _ => kmp(h.len(), n.len(), |i| h[i], |j| n[j]),
+    }
+}
+
+/// `Bytes.rfind`: the offset of the last match, `Some(h.len())` for an empty `n`; `find` over
+/// both reversed.
+pub fn rfind(h: &[u8], n: &[u8]) -> Option<usize> {
+    let (hl, nl) = (h.len(), n.len());
+    match n {
+        [c] => h.iter().rposition(|b| b == c),
+        _ => kmp(hl, nl, |i| h[hl - 1 - i], |j| n[nl - 1 - j]).map(|k| hl - k - nl),
+    }
+}
+
+/// The first match of the needle (`nl` bytes, `n(j)`) in the haystack (`hl` bytes, `h(i)`).
+fn kmp(hl: usize, nl: usize, h: impl Fn(usize) -> u8, n: impl Fn(usize) -> u8) -> Option<usize> {
+    if nl == 0 {
+        return Some(0);
+    }
+    if nl > hl {
+        return None;
+    }
+    // `border[j]`: the length of the longest proper prefix of `n[..=j]` that is also its suffix.
+    let mut border = alloc::vec![0usize; nl];
+    let mut k = 0;
+    for j in 1..nl {
+        while k > 0 && n(j) != n(k) {
+            k = border[k - 1];
+        }
+        if n(j) == n(k) {
+            k += 1;
+        }
+        border[j] = k;
+    }
+    let mut k = 0;
+    for i in 0..hl {
+        while k > 0 && h(i) != n(k) {
+            k = border[k - 1];
+        }
+        if h(i) == n(k) {
+            k += 1;
+        }
+        if k == nl {
+            return Some(i + 1 - nl);
+        }
+    }
+    None
+}
+
+/// `Bytes.split(sep)`, `sep` not empty: the parts between non-overlapping matches, left to
+/// right, as `str::split`'s.
+pub fn split<'a>(h: &'a [u8], sep: &[u8]) -> Vec<&'a [u8]> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    while let Some(k) = find(&h[start..], sep) {
+        parts.push(&h[start..start + k]);
+        start += k + sep.len();
+    }
+    parts.push(&h[start..]);
+    parts
+}
+
+/// `Bytes.lines()`: `str::lines` over bytes: split at `\n`, one `\r` before it dropped, no final
+/// empty line.
+pub fn lines(h: &[u8]) -> impl Iterator<Item = &[u8]> {
+    h.split_inclusive(|&b| b == b'\n').map(|l| match l.strip_suffix(b"\n") {
+        Some(l) => l.strip_suffix(b"\r").unwrap_or(l),
+        None => l,
+    })
+}

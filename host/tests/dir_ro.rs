@@ -68,9 +68,10 @@ fn writes_are_denied_and_reads_work_on_both_paths() {
         let src = r#"fn main(d: Dir) -> Result<Str, IoErr> {
           let names = d.list("")?;
           let e = d.exists("a")?;
-          Ok(d.read("a")?.to_str() + " " + names.len().to_str() + " " + e.to_str())
+          let r = d.read_range("a", 1, 5)?.to_str() + d.stat("a")?.size.to_str();
+          Ok(d.read("a")?.to_str() + " " + names.len().to_str() + " " + e.to_str() + " " + r)
         }"#;
-        assert_eq!(run(src, t.path(), compiled).0, r#"Ok("old 1 true")"#);
+        assert_eq!(run(src, t.path(), compiled).0, r#"Ok("old 1 true ld3")"#);
     }
 }
 
@@ -129,7 +130,10 @@ fn a_program_that_can_write_is_refused_at_start() {
     let prog = write(
         t.path(),
         "r.kio",
-        r#"fn main(input: Dir) -> Str { match input.read("a") { Ok(b) => b.to_str(), Err(_) => "no" } }"#,
+        r#"fn main(input: Dir) -> Str {
+          let n = match input.stat("a") { Ok(s) => s.size, Err(_) => 0 };
+          match input.read_range("a", 0, n) { Ok(b) => b.to_str(), Err(_) => "no" }
+        }"#,
     );
     let audit = t.path().join("audit.log");
     let (code, out, err) = kio(&["run", &prog, "--dir", &ro, "--audit", audit.to_str().unwrap()]);

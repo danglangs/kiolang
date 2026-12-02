@@ -196,7 +196,9 @@ fn report_check_holds_without_a_log() {
 fn dir_methods_are_logged() {
     let src = "fn main(d: Dir) -> Result<Bool, IoErr> { \
         d.write(\"f\", \"abc\".to_bytes())?; let n = d.list(\"\")?; d.remove(\"f\")?; let e = d.exists(\"f\"); \
-        d.create_dir(\"new\")?; let x = d.create_dir(\"new\"); e }";
+        d.create_dir(\"new\")?; let x = d.create_dir(\"new\"); \
+        d.write(\"g\", \"0123456789\".to_bytes())?; let st = d.stat(\"g\")?; let r = d.read_range(\"g\", 2, 4)?; \
+        let big = d.read_range(\"g\", 0, 10485761); e }";
     let t = tempfile::tempdir().unwrap();
     std::fs::create_dir(t.path().join("sub")).unwrap();
     let run = |hide: Option<&str>| {
@@ -227,7 +229,18 @@ fn dir_methods_are_logged() {
         lines[6],
         call(6, "create_dir", "new", 0).replace(r#""result":"ok""#, r#""result":"exists""#)
     );
-    for m in ["list", "write", "remove", "exists", "create_dir"] {
+    // H44: `read_range` adds its offset and len; `bytes` is what it read, 0 when refused.
+    assert_eq!(lines[7], call(7, "write", "g", 10));
+    assert_eq!(lines[8], call(8, "stat", "g", 0));
+    assert_eq!(
+        lines[9],
+        call(9, "read_range", "g", 4).replace(r#""ok"}"#, r#""ok","offset":2,"len":4}"#)
+    );
+    assert_eq!(
+        lines[10],
+        call(10, "read_range", "g", 0).replace(r#""ok"}"#, r#""too-large","offset":0,"len":10485761}"#)
+    );
+    for m in ["list", "write", "remove", "exists", "create_dir", "stat", "read_range"] {
         let _ = std::fs::remove_dir(t.path().join("new"));
         let (lines, stopped) = run(Some(m));
         assert!(stopped, "{m}");

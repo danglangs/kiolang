@@ -49,6 +49,7 @@ pub(crate) fn interpret(
         grants,
         entry: struct_id("KvEntry"),
         response: struct_id("HttpResponse"),
+        stat: struct_id("FileStat"),
         sql_value: enum_id("SqlValue"),
         ticks: 0,
     };
@@ -271,6 +272,8 @@ struct Native<'a> {
     /// (`send` and `send_all` do).
     entry: StructId,
     response: StructId,
+    /// The program's id for the built-in `FileStat` (`Dir.stat` returns it).
+    stat: StructId,
     /// The program's id for the built-in `SqlValue`, which `Db` takes and returns.
     sql_value: EnumId,
     /// Calls and loop passes so far; the deadline is read every 1,024.
@@ -356,6 +359,18 @@ impl lang::Caps for Native<'_> {
             ("Dir", "create_dir", [Value::Str(p)]) => {
                 let r = HostDir::create_dir(s, own(rep), p.to_string()).map_err(stop)?;
                 result(r.map(unit).map_err(io_err))
+            }
+            ("Dir", "read_range", [Value::Str(p), Value::Int(o), Value::Int(n)]) => {
+                let r = HostDir::read_range(s, own(rep), p.to_string(), *o, *n).map_err(stop)?;
+                result(r.map(bytes).map_err(io_err))
+            }
+            ("Dir", "stat", [Value::Str(p)]) => {
+                let r = HostDir::stat(s, own(rep), p.to_string()).map_err(stop)?;
+                let stat = self.stat;
+                result(
+                    r.map(|f| Value::Struct(stat, vec![Value::Int(f.size), Value::Int(f.inode)]))
+                        .map_err(io_err),
+                )
             }
             ("Dir", "remove", [Value::Str(p)]) => result(
                 HostDir::remove(s, own(rep), p.to_string())

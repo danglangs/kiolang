@@ -11,7 +11,7 @@
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir as RealDir, OpenOptions, OpenOptionsExt};
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -1636,7 +1636,7 @@ impl State {
     }
 
     /// Whether the directory behind a guest handle is granted `:ro`: `write`, `create`, `append`,
-    /// `remove` and `create_dir` are then `denied`.
+    /// `remove` and `create_dir` are then `denied` (`read_range` and `stat` read).
     fn read_only(&self, h: &Resource<kio::caps::fs::Dir>) -> bool {
         let g = self.table.get(&Resource::<Granted>::new_borrow(h.rep()));
         g.is_ok_and(|g| g.1)
@@ -1802,6 +1802,40 @@ impl kio::caps::fs::HostDir for State {
         self.call(d.rep(), "create_dir", &arg, create_dir, outcome)
     }
 
+    fn read_range(
+        &mut self,
+        d: Resource<kio::caps::fs::Dir>,
+        path: String,
+        offset: i64,
+        len: i64,
+    ) -> Result<Result<Vec<u8>, IoErr>> {
+        let arg = path.clone();
+        let read = |s: &mut Self| s.read_range_file(&d, path, offset, len);
+        self.call(d.rep(), "read_range", &arg, read, outcome)
+    }
+
+    fn stat(
+        &mut self,
+        d: Resource<kio::caps::fs::Dir>,
+        path: String,
+    ) -> Result<Result<kio::caps::fs::FileStat, IoErr>> {
+        let arg = path.clone();
+        // One `fstatat`, following a symlink inside the root as `exists` and `read` do.
+        let work = |dir: &RealDir, path: &str| {
+            use cap_std::fs::MetadataExt;
+            let m = dir.metadata(path).map_err(|e| io_err(&e))?;
+            if !m.is_file() {
+                return Err(IoErr::Denied);
+            }
+            let size = i64::try_from(m.len()).unwrap_or(i64::MAX);
+            Ok(kio::caps::fs::FileStat {
+                size,
+                inode: m.ino() as i64,
+            })
+        };
+        self.call(d.rep(), "stat", &arg, |s| s.on_dir(&d, path, work), outcome)
+    }
+
     fn drop(&mut self, d: Resource<kio::caps::fs::Dir>) -> Result<()> {
         let _ = self.table.delete(Resource::<Granted>::new_own(d.rep()));
         Ok(())
@@ -1848,6 +1882,59 @@ impl State {
             let moved = data.len();
             match read {
                 Ok(_) if moved as u64 > READ_CAP => (Err(IoErr::TooLarge), moved),
+                Ok(_) => (Ok(data), moved),
+                Err(e) => (Err(io_err(&e)), moved),
+            }
+        })?;
+        self.spend_io(moved)?;
+        Ok(read)
+    }
+
+    /// `Dir.read_range`: at most `len` bytes from `offset` of one regular file, opened once and
+    /// read with one seek, so the bytes come from one file whatever happens to the name meanwhile.
+    /// The guest refuses a negative argument first (lang/src/eval.rs `cap_arg_error`); one here
+    /// came from code that skipped its check, and stops the run. `--io` is charged the bytes read.
+    fn read_range_file(
+        &mut self,
+        d: &Resource<kio::caps::fs::Dir>,
+        path: String,
+        offset: i64,
+        len: i64,
+    ) -> Result<Result<Vec<u8>, IoErr>> {
+        self.audit_extra = format!(r#","offset":{offset},"len":{len}"#);
+        if offset < 0 || len < 0 {
+            wasmtime::bail!("Dir.read_range({offset}, {len}): offset and len must be 0 or more");
+        }
+        if let Err(e) = check_path(&path) {
+            return Ok(Err(e));
+        }
+        // Refused before anything is opened, so nothing is charged.
+        if len as u64 > READ_CAP {
+            return Ok(Err(IoErr::TooLarge));
+        }
+        let Some(dir) = self.dir(d) else {
+            return Ok(Err(IoErr::Denied));
+        };
+        let (offset, len) = (offset as u64, len as u64);
+        let (read, moved) = self.within(move || {
+            let mut file = match open_regular(&dir, &path, OpenOptions::new().read(true)) {
+                Ok(f) => f,
+                Err(e) => return (Err(io_err(&e)), 0),
+            };
+            // One buffer of what the file holds there now (H45); a file that grows meanwhile is
+            // still read to at most `len`.
+            let room = match file.metadata() {
+                Ok(m) => m.len().saturating_sub(offset).min(len),
+                Err(e) => return (Err(io_err(&e)), 0),
+            };
+            let mut data = Vec::new();
+            data.reserve_exact(room as usize);
+            if let Err(e) = file.seek(io::SeekFrom::Start(offset)) {
+                return (Err(io_err(&e)), 0);
+            }
+            let read = file.take(len).read_to_end(&mut data);
+            let moved = data.len();
+            match read {
                 Ok(_) => (Ok(data), moved),
                 Err(e) => (Err(io_err(&e)), moved),
             }

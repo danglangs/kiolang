@@ -540,6 +540,8 @@ pub const COVERS: &[(&str, &str, &[&str])] = &[
     ("Dir", "exists", &["read"]),
     ("Dir", "append", &["write"]),
     ("Dir", "create_dir", &[]),
+    ("Dir", "read_range", &["read"]),
+    ("Dir", "stat", &["read"]),
     ("Http", "get", &["send", "send_all"]),
     ("Http", "send", &["send_all"]),
     ("Http", "send_all", &["send"]),

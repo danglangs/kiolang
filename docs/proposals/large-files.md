@@ -1,6 +1,6 @@
 # H44: large files. `Dir.read_range`, `Dir.stat`, byte scanning
 
-Proposal only; caps.wit and language built-ins are the maintainer's. Context: A6's log analyzer (a6-findings.md:3,
+Approved by the maintainer 2026-12-01 (the recommended column) and built as H44 (guest-host-todo.md); the guide (Dir) is the reference now. Context: A6's log analyzer (a6-findings.md:3,
 #1, #4) must read lines appended since the last run, read files of 100 MB or more, and recognize a file after rotation.
 Today `Dir.read` stops at 10 MB (`READ_CAP`, lib.rs:194, guide.md:519), reads whole files only, and nothing reports a
 size or an identity; `Bytes` has no `find`, `split` or `lines` (language.md:129), and one bad byte makes `try_to_str`

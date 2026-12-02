@@ -918,7 +918,7 @@ fn methods() {
     assert_eq!(hint("fn main() { \"a\".lenn(); }"), "did you mean `len`?");
     assert_eq!(
         hint("fn main() { \"a\".zzzzzz(); }"),
-        "Str has: chars, contains, ct_eq, ends_with, find, form_decode, from_base64, from_base64url, from_hex, len, lines, pad_start, parse_float, parse_int, parse_iso_utc, parse_json, replace, sha256, slice, split, starts_with, strip_prefix, strip_suffix, to_bytes, to_lowercase, to_uppercase, trim, url_decode, url_encode"
+        "Str has: chars, contains, ct_eq, ends_with, find, form_decode, from_base64, from_base64url, from_hex, len, lines, pad_start, parse_float, parse_int, parse_iso_utc, parse_json, replace, rfind, sha256, slice, split, starts_with, strip_prefix, strip_suffix, to_bytes, to_lowercase, to_uppercase, trim, url_decode, url_encode"
     );
     ok("fn main() { let a: List<Str> = \"a\".split(\",\"); let b: List<Str> = \"a\".lines(); let c: Str = \"a\".trim(); let d: Bool = \"a\".contains(\"a\") && \"a\".starts_with(\"a\"); let e: Option<Int> = \"1\".parse_int(); }");
     assert_eq!(reject("fn main() { \"a\".split(1); }").0, "expected Str, found Int");
@@ -1132,7 +1132,7 @@ fn capability_methods_are_typed() {
         (msg.as_str(), hint.as_str()),
         (
             "no method `delete` on Dir",
-            "Dir has: read, create, list, write, remove, exists, append, create_dir"
+            "Dir has: read, create, list, write, remove, exists, append, create_dir, read_range, stat"
         )
     );
     for m in ["mkdir", "make_dir", "create_dir_all"] {
@@ -1144,6 +1144,21 @@ fn capability_methods_are_typed() {
                 "use `create_dir`, one level at a time"
             )
         );
+    }
+    // H44.
+    for (m, want) in [
+        ("read_at", "use `read_range(path, offset, len)`"),
+        ("pread", "use `read_range(path, offset, len)`"),
+        ("seek", "use `read_range(path, offset, len)`"),
+        ("read_from", "use `read_range(path, offset, len)`"),
+        ("open", "use `read_range(path, offset, len)`"),
+        ("size", "use `stat(path)?.size`"),
+        ("len", "use `stat(path)?.size`"),
+        ("metadata", "use `stat(path)?.size`"),
+        ("file_size", "use `stat(path)?.size`"),
+    ] {
+        let (msg, hint, _) = reject_cap(&format!("fn main(d: Dir) {{ d.{m}(\"x\"); }}"));
+        assert_eq!((msg, hint.as_str()), (format!("no method `{m}` on Dir"), want));
     }
     let (msg, hint, _) = reject_cap("fn main(d: Dir) { d.read(); }");
     assert_eq!(msg, "`read` takes 1 arguments, found 0");

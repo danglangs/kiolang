@@ -130,6 +130,68 @@ fn fast_forms_use_the_fuel_shown() {
     assert_eq!(table, want);
 }
 
+/// H44: guide.md's `tail` program over the fast-forms access log: the first run reads every line,
+/// within 5% of the fuel its first line states; later runs read only whole lines appended since.
+#[test]
+fn tail_runs_as_shown() {
+    let guide = doc("guide.md");
+    let program = blocks(section(&guide, "### Dir"))
+        .into_iter()
+        .find(|b| b.contains("struct Cursor"))
+        .unwrap();
+    let line = program.lines().next().unwrap();
+    let want: u64 = line
+        .split("Fuel: ")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches('.')
+        .replace(',', "")
+        .parse()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("logs");
+    std::fs::create_dir(&logs).unwrap();
+    inputs(&logs);
+    let app = dir.path().join("tail.kio");
+    std::fs::write(&app, program).unwrap();
+    let (grant, kv) = (
+        format!("logs={}:ro", logs.display()),
+        format!("state={}", dir.path().join("state.kv").display()),
+    );
+    let run = || {
+        let (_, out, _) = kio(&["run", app.to_str().unwrap(), "--dir", &grant, "--kv", &kv, "--json"]);
+        let t: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(t["ok"], true, "{t}");
+        (
+            t["value"].as_str().unwrap().to_string(),
+            t["used"]["fuel"].as_u64().unwrap(),
+        )
+    };
+    let (value, got) = run();
+    assert_eq!(value, "400");
+    let off = got.abs_diff(want) as f64 / want as f64;
+    assert!(
+        std::env::var_os("KIO_TEST_HEAP").is_some() || off <= 0.05,
+        "{line}\n  used {got}"
+    );
+    assert_eq!(run().0, "0");
+    let append = |s: &str| {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(logs.join("access.log"))
+            .unwrap();
+        f.write_all(s.as_bytes()).unwrap();
+    };
+    append("a status=500 b\nc status=500 partial");
+    assert_eq!(run().0, "1");
+    append(" line\n");
+    assert_eq!(run().0, "1");
+    std::fs::rename(logs.join("access.log"), logs.join("access.log.1")).unwrap();
+    std::fs::write(logs.join("access.log"), "d status=500 e\n").unwrap();
+    assert_eq!(run().0, "1");
+}
+
 /// D10: guide.md's outbox program, its grants and fake host files, run as the session shows.
 #[test]
 fn outbox_runs_as_shown() {

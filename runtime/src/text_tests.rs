@@ -208,6 +208,77 @@ fn short_needles_match_str() {
     assert_eq!(obj::live(), base);
 }
 
+/// H44: the `Bytes` forms of `split`, `lines`, `find` and `rfind`, and `Str.rfind`, over UTF-8
+/// text give `str`'s answers (each part is then UTF-8), for one-byte, short and long needles.
+#[test]
+fn bytes_forms_match_str() {
+    let _g = lock();
+    let base = obj::live();
+    let alphabet = ["a", "b", "ab", "é", "\r", "\n", "\r\n", "\0"];
+    let needles = [
+        "a",
+        "\n",
+        "ab",
+        "é",
+        "\r\n",
+        "abab",
+        "aaaaaaab",
+        "aaaaaaaab",
+        "ab\r\nab\r\nab",
+    ];
+    let mut x = 5u64;
+    let n = if cfg!(miri) { 20 } else { 1500 };
+    for len in 0..n {
+        let mut h = String::new();
+        for _ in 0..len % 30 {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            h.push_str(alphabet[(x >> 33) as usize % alphabet.len()]);
+        }
+        let a = text::new_bytes(h.as_bytes());
+        // SAFETY: a live `Bytes`; the list descriptor's element type is not read.
+        let lines = take_list(unsafe { text::bytes_lines(LIST_STR, a) });
+        assert_eq!(lines, h.lines().collect::<Vec<_>>(), "{h:?} lines");
+        for sep in needles {
+            let b = text::new_bytes(sep.as_bytes());
+            // SAFETY: live `Bytes`, as above.
+            let parts = unsafe { text::bytes_split(LIST_STR, a, b) }.map(take_list);
+            assert_eq!(parts, Ok(h.split(sep).map(String::from).collect()), "{h:?} at {sep:?}");
+            let (hs, ss) = (s(&h), s(sep));
+            // SAFETY: live objects.
+            let (f, r, sr) = unsafe {
+                (
+                    text::bytes_find_opt(a, b),
+                    text::bytes_rfind_opt(a, b),
+                    text::rfind_opt(hs, ss),
+                )
+            };
+            assert_eq!(f, h.find(sep).map(|i| i as u64), "{h:?} find {sep:?}");
+            assert_eq!(r, h.rfind(sep).map(|i| i as u64), "{h:?} rfind {sep:?}");
+            assert_eq!(sr, r, "{h:?} Str.rfind {sep:?}");
+            dec(b);
+            dec(hs);
+            dec(ss);
+        }
+        dec(a);
+    }
+    let (a, e) = (text::new_bytes(b"ab"), text::new_bytes(b""));
+    // SAFETY: live `Bytes`.
+    assert!(matches!(
+        unsafe { text::bytes_split(LIST_STR, a, e) },
+        Err(Err::EmptySeparator)
+    ));
+    // SAFETY: live `Bytes`.
+    let lossy = take(unsafe { text::to_str_lossy(a) });
+    assert_eq!(lossy, "ab");
+    dec(a);
+    let bad = text::new_bytes(b"a\xffb\xe2\x82");
+    // SAFETY: a live `Bytes`.
+    assert_eq!(take(unsafe { text::to_str_lossy(bad) }), "a\u{fffd}b\u{fffd}");
+    dec(bad);
+    dec(e);
+    assert_eq!(obj::live(), base);
+}
+
 /// `append` of 0 to 9 bytes (the short copies, C20) in place and onto a shared `Str`.
 #[test]
 fn short_appends_copy_every_byte() {

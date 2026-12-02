@@ -202,7 +202,7 @@ fn every_capability_method_compiles() {
     let src = format!("fn main({}) {{\n{body}}}", params.join(", "));
     let wasm = compile(&module(&src)).unwrap();
     wasmparser::Validator::new().validate_all(&wasm.component).unwrap();
-    assert_eq!(calls, 46);
+    assert_eq!(calls, 48);
 }
 
 #[test]
@@ -291,6 +291,12 @@ fn the_runtime_exports_every_operation() {
         "rt_str_find_u",
         "rt_str_from_hex_u",
         "rt_bytes_try_to_str_u",
+        "rt_str_rfind_u",
+        "rt_bytes_find_u",
+        "rt_bytes_rfind_u",
+        "rt_bytes_split",
+        "rt_bytes_lines",
+        "rt_bytes_to_str_lossy",
         "rt_str_url_decode_u",
         "rt_str_form_decode_u",
         "rt_str_url_encode",
