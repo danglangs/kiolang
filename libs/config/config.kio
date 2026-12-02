@@ -270,7 +270,7 @@ fn int_of(d: Str, base: Int, neg: Bool) -> Option<Int> {
   Some(n)
 }
 
-fn number(src: Src, i: Int, end: Int) -> Result<Tok<Json>, ConfigErr> {
+fn number(src: Src, i: Int, end: Int) -> Result<Json, ConfigErr> {
   let t = src.s.slice(i, end);
   let bad = "invalid value `" + t + "`";
   let sign = if t.starts_with("+") || t.starts_with("-") { 1 } else { 0 };
@@ -278,7 +278,7 @@ fn number(src: Src, i: Int, end: Int) -> Result<Tok<Json>, ConfigErr> {
   let body = t.slice(sign, t.len());
   if body == "inf" || body == "nan" {
     let f = if body == "nan" { 0.0 / 0.0 } else { 1.0 / 0.0 };
-    return Ok(Tok { v: Json::Float(if neg { -f } else { f }), i: end });
+    return Ok(Json::Float(if neg { -f } else { f }));
   }
   for p in ["0x", "0o", "0b"] {
     if let Some(rest) = body.strip_prefix(p) {
@@ -287,7 +287,7 @@ fn number(src: Src, i: Int, end: Int) -> Result<Tok<Json>, ConfigErr> {
       let ok: fn(Int) -> Bool = if base == 16 { is_hex } else if base == 8 { |c| c >= 48 && c <= 55 } else { |c| c == 48 || c == 49 };
       let Some(d) = digits(rest, ok) else { return fail(src, i, bad); };
       let Some(n) = int_of(d, base, false) else { return fail(src, i, bad + ": out of range for a 64-bit integer"); };
-      return Ok(Tok { v: Json::Num(n), i: end });
+      return Ok(Json::Num(n));
     }
   }
   // Decimal: an integer part, then a fraction and/or an exponent for a float.
@@ -298,7 +298,7 @@ fn number(src: Src, i: Int, end: Int) -> Result<Tok<Json>, ConfigErr> {
   if int_part.len() > 1 && int_part.starts_with("0") { return fail(src, i, bad + ": leading zeros are not allowed"); }
   if k == b.len() {
     let Some(n) = int_of(int_part, 10, neg) else { return fail(src, i, bad + ": out of range for a 64-bit integer"); };
-    return Ok(Tok { v: Json::Num(n), i: end });
+    return Ok(Json::Num(n));
   }
   let mut text = t.slice(0, sign) + int_part;
   if b[k] == 46 {
@@ -318,31 +318,49 @@ fn number(src: Src, i: Int, end: Int) -> Result<Tok<Json>, ConfigErr> {
   }
   if k != b.len() { return fail(src, i, bad); }
   let Some(f) = text.parse_float() else { return fail(src, i, bad); };
-  Ok(Tok { v: Json::Float(f), i: end })
+  Ok(Json::Float(f))
 }
 
-fn value(src: Src, i: Int, depth: Int) -> Result<Tok<Json>, ConfigErr> {
+// A parsed value, its end, and the places `parse_doc` records (`Doc.at`), extended by those
+// inside it.
+struct Val { v: Json, i: Int, at: Map<Str, Int> }
+
+// The value at `i`. `path` is its lookup path (`None` when not tracking places, or past a key
+// holding `.`, which no path names): each element of an array, or key of an inline table, at any
+// depth, is placed in `pos` at its value.
+fn value(src: Src, i: Int, depth: Int, path: Option<Str>, pos: Map<Str, Int>) -> Result<Val, ConfigErr> {
   if depth > 64 { return fail(src, i, "arrays and inline tables nest more than 64 deep"); }
   let c = at(src, i);
-  if c == 34 || c == 39 { let t = string(src, i)?; return Ok(Tok { v: Json::Str(t.v), i: t.i }); }
-  if c == 91 { return array(src, i, depth); }
-  if c == 123 { return inline(src, i, depth); }
+  if c == 34 || c == 39 { let t = string(src, i)?; return Ok(Val { v: Json::Str(t.v), i: t.i, at: pos }); }
+  if c == 91 { return array(src, i, depth, path, pos); }
+  if c == 123 { return inline(src, i, depth, path, pos); }
   let mut end = i;
   while end < src.b.len() && is_tok(src.b[end]) { end += 1; }
   if end == i { return fail(src, i, "expected a value"); }
   let t = src.s.slice(i, end);
-  if t == "true" { return Ok(Tok { v: Json::Bool(true), i: end }); }
-  if t == "false" { return Ok(Tok { v: Json::Bool(false), i: end }); }
-  if is_digit(c) && (at(src, i + 2) == 58 || (end - i >= 5 && at(src, i + 4) == 45)) { return datetime(src, i, end); }
-  number(src, i, end)
+  if t == "true" { return Ok(Val { v: Json::Bool(true), i: end, at: pos }); }
+  if t == "false" { return Ok(Val { v: Json::Bool(false), i: end, at: pos }); }
+  if is_digit(c) && (at(src, i + 2) == 58 || (end - i >= 5 && at(src, i + 4) == 45)) {
+    let d = datetime(src, i, end)?;
+    return Ok(Val { v: d.v, i: d.i, at: pos });
+  }
+  Ok(Val { v: number(src, i, end)?, i: end, at: pos })
 }
 
-fn array(src: Src, i: Int, depth: Int) -> Result<Tok<Json>, ConfigErr> {
+fn array(src: Src, i: Int, depth: Int, path: Option<Str>, pos: Map<Str, Int>) -> Result<Val, ConfigErr> {
+  let mut m = pos;
   let mut items: List<Json> = [];
   let mut j = skip_all(src, i + 1)?;
   loop {
-    if at(src, j) == 93 { return Ok(Tok { v: Json::Arr(items), i: j + 1 }); }
-    let v = value(src, j, depth + 1)?;
+    if at(src, j) == 93 { return Ok(Val { v: Json::Arr(items), i: j + 1, at: m }); }
+    let mut inside: Option<Str> = None;
+    if let Some(b) = path {
+      let q = b + "." + items.len().to_str();
+      m.insert(q, j);
+      inside = Some(q);
+    }
+    let v = value(src, j, depth + 1, inside, m)?;
+    m = v.at;
     items.push(v.v);
     j = skip_all(src, v.i)?;
     if at(src, j) == 44 { j = skip_all(src, j + 1)?; }
@@ -350,17 +368,22 @@ fn array(src: Src, i: Int, depth: Int) -> Result<Tok<Json>, ConfigErr> {
   }
 }
 
-fn inline(src: Src, i: Int, depth: Int) -> Result<Tok<Json>, ConfigErr> {
+fn inline(src: Src, i: Int, depth: Int, path: Option<Str>, pos: Map<Str, Int>) -> Result<Val, ConfigErr> {
+  let mut m = pos;
+  let pre = match path { Some(p) => Some(p + "."), None => None };
   let mut st = empty();
   let mut j = skip_ws(src, i + 1);
-  if at(src, j) == 125 { return Ok(Tok { v: Json::obj(), i: j + 1 }); }
+  if at(src, j) == 125 { return Ok(Val { v: Json::obj(), i: j + 1, at: m }); }
   loop {
     let k = key(src, j)?;
     if at(src, k.i) != 61 { return fail(src, k.i, "expected `=` after a key"); }
-    let v = value(src, skip_ws(src, k.i + 1), depth + 1)?;
-    st = match put(st, [], k.v, v.v) { Ok(s) => s, Err(m) => return fail(src, j, m) };
+    let vs = skip_ws(src, k.i + 1);
+    let pl = place(m, pre, k.v, j, vs);
+    let v = value(src, vs, depth + 1, pl.path, pl.at)?;
+    m = v.at;
+    st = match put(st, [], k.v, v.v) { Ok(s) => s, Err(e) => return fail(src, j, e) };
     j = skip_ws(src, v.i);
-    if at(src, j) == 125 { return Ok(Tok { v: build(st), i: j + 1 }); }
+    if at(src, j) == 125 { return Ok(Val { v: build(st), i: j + 1, at: m }); }
     if at(src, j) != 44 { return fail(src, j, "expected `,` or `}` in an inline table (on one line, no trailing comma)"); }
     j = skip_ws(src, j + 1);
   }
@@ -536,6 +559,8 @@ fn read(text: Str, track: Bool) -> Result<Doc, ConfigErr> {
   let mut st = empty();
   let mut cur: List<Seg> = [];
   let mut pos: Map<Str, Int> = Map::new();
+  // The lookup path of the current table and a `.`, "" at the top (`place`).
+  let mut here: Option<Str> = if track { Some("") } else { None };
   let mut i = 0;
   // A byte order mark is not part of the document.
   if src.b.len() >= 3 && src.b[0] == 239 && src.b[1] == 187 && src.b[2] == 191 { i = 3; }
@@ -553,117 +578,43 @@ fn read(text: Str, track: Bool) -> Result<Doc, ConfigErr> {
       let w = match if double { array_table(st, k.v) } else { table(st, k.v) } { Ok(w) => w, Err(m) => return fail(src, i, m) };
       st = w.st;
       cur = w.path;
-      if track { pos = mark(pos, steps(cur), i, i); }
+      if track {
+        let pl = place(pos, Some(""), steps(cur), i, i);
+        pos = pl.at;
+        here = match pl.path { Some(p) => Some(p + "."), None => None };
+      }
       i = line_end(src, if double { k.i + 2 } else { k.i + 1 }, "a table header")?;
       continue;
     }
     let k = key(src, i)?;
     if at(src, k.i) != 61 { return fail(src, k.i, "expected `=` after a key"); }
     let vs = skip_ws(src, k.i + 1);
-    let v = value(src, vs, 0)?;
+    // The table's own path was placed at its header: only the key's steps are new.
+    let pl = place(pos, here, k.v, i, vs);
+    let v = value(src, vs, 0, pl.path, pl.at)?;
+    pos = v.at;
     st = match put(st, cur, k.v, v.v) { Ok(s) => s, Err(m) => return fail(src, i, m) };
-    if track {
-      let mut p = steps(cur);
-      for s in k.v { p.push(s); }
-      pos = mark(pos, p, i, vs);
-      if at(src, vs) == 91 || at(src, vs) == 123 {
-        let base = if p.any(|x| x.contains(".")) { None } else { Some(p.join(".")) };
-        pos = inner(src, vs, base, pos)?.v;
-      }
-    }
     i = line_end(src, v.i, "a value")?;
   }
   Ok(Doc { json: build(st), text: text, at: pos })
 }
 
-// Records where each path along `p` begins: the whole path at `last_at` (a later header of the
-// same table wins), each shorter one, when first seen, at `first_at`. Stops at a key holding `.`.
-fn mark(pos: Map<Str, Int>, p: List<Str>, first_at: Int, last_at: Int) -> Map<Str, Int> {
-  let mut m = pos;
-  let mut path = "";
-  for n in 0..p.len() {
-    if p[n].contains(".") { return m; }
-    path = if n == 0 { p[n] } else { path + "." + p[n] };
-    if n == p.len() - 1 { m.insert(path, last_at); } else if m.get(path).is_none() { m.insert(path, first_at); }
-  }
-  m
-}
+// Places so far, and the lookup path of what was just placed.
+struct Placed { at: Map<Str, Int>, path: Option<Str> }
 
-// Records where each element of the array, or each key of the inline table, at `i` begins (its
-// value), at any depth, under `base`, the path of the value (`None` past a key holding `.`,
-// which no path names); returns `pos` so extended and the value's end. The value parsed
-// already: this only finds places.
-fn inner(src: Src, i: Int, base: Option<Str>, pos: Map<Str, Int>) -> Result<Tok<Map<Str, Int>>, ConfigErr> {
+// Records where each path along `keys` begins, under `pre` (the enclosing lookup path and a `.`,
+// "" at the top; `None` places nothing): the whole path at `last_at` (a later header of the same
+// table wins), each shorter one, when first seen, at `first_at`. Stops at a key holding `.`.
+fn place(pos: Map<Str, Int>, pre: Option<Str>, keys: List<Str>, first_at: Int, last_at: Int) -> Placed {
   let mut m = pos;
-  if at(src, i) == 91 {
-    let mut j = skip_all(src, i + 1)?;
-    let mut n = 0;
-    while at(src, j) != 93 {
-      let mut path: Option<Str> = None;
-      if let Some(b) = base {
-        let q = b + "." + n.to_str();
-        m.insert(q, j);
-        path = Some(q);
-      }
-      let t = inner(src, j, path, m)?;
-      m = t.v;
-      j = skip_all(src, t.i)?;
-      if at(src, j) == 44 { j = skip_all(src, j + 1)?; }
-      n += 1;
-    }
-    return Ok(Tok { v: m, i: j + 1 });
+  let Some(start) = pre else { return Placed { at: m, path: None }; };
+  let mut path = start;
+  for n in 0..keys.len() {
+    if keys[n].contains(".") { return Placed { at: m, path: None }; }
+    path = if n == 0 { start + keys[n] } else { path + "." + keys[n] };
+    if n == keys.len() - 1 { m.insert(path, last_at); } else if m.get(path).is_none() { m.insert(path, first_at); }
   }
-  if at(src, i) == 123 {
-    let mut j = skip_ws(src, i + 1);
-    while at(src, j) != 125 {
-      let k = key(src, j)?;
-      let vs = skip_ws(src, k.i + 1);
-      // As `mark`: the whole key at its value, each shorter one, when first seen, at the key.
-      let mut path = base;
-      for x in 0..k.v.len() {
-        if let Some(b) = path {
-          if k.v[x].contains(".") {
-            path = None;
-          } else {
-            let q = b + "." + k.v[x];
-            if x == k.v.len() - 1 { m.insert(q, vs); } else if m.get(q).is_none() { m.insert(q, j); }
-            path = Some(q);
-          }
-        }
-      }
-      let t = inner(src, vs, path, m)?;
-      m = t.v;
-      j = skip_ws(src, t.i);
-      if at(src, j) == 44 { j = skip_ws(src, j + 1); }
-    }
-    return Ok(Tok { v: m, i: j + 1 });
-  }
-  if at(src, i) == 34 || at(src, i) == 39 { return Ok(Tok { v: m, i: string_end(src, i) }); }
-  Ok(Tok { v: m, i: value(src, i, 0)?.i })
-}
-
-// The end of the string at `i`, which `string` read already: only its closing quotes are found.
-fn string_end(src: Src, i: Int) -> Int {
-  let q = at(src, i);
-  let triple = at(src, i + 1) == q && at(src, i + 2) == q;
-  let mut j = if triple { i + 3 } else { i + 1 };
-  loop {
-    let c = at(src, j);
-    if c < 0 { return j; }
-    if c == 92 && q == 34 {
-      j += 2;
-      continue;
-    }
-    if c == q && !triple { return j + 1; }
-    if c == q && at(src, j + 1) == q && at(src, j + 2) == q {
-      // A multi-line string may end in one or two quotes of its own before its closing three.
-      let mut e = j + 3;
-      if at(src, e) == q { e += 1; }
-      if at(src, e) == q { e += 1; }
-      return e;
-    }
-    j += 1;
-  }
+  Placed { at: m, path: Some(path) }
 }
 
 // ---- writing ----

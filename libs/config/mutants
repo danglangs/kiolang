@@ -72,25 +72,29 @@ config::steps: an element of an array of tables has no index in its path
 - if g.idx >= 0 { parts.push(g.idx.to_str()); }
 +
 ---
-config::mark: a value is placed at its key, not at the value
+config::place: a value is placed at its key, not at the value
 - m.insert(path, last_at); }
 + m.insert(path, first_at); }
 ---
-config::mark: an enclosing table is placed at its latest mention, not its first
+config::place: an enclosing table is placed at its latest mention, not its first
 - else if m.get(path).is_none() {
 + else if true {
 ---
-config::mark: a key holding `.` is placed as if it were a path
-- if p[n].contains(".") { return m; }
+config::place: a key holding `.` is placed as if it were a path
+- if keys[n].contains(".") { return Placed { at: m, path: None }; }
 +
 ---
 config::read: table headers are not placed
-- if track { pos = mark(pos, steps(cur), i, i); }
+- pos = pl.at;
 +
 ---
 config::read: a value is placed at its key's line start
-- pos = mark(pos, p, i, vs);
-+ pos = mark(pos, p, i, i);
+- let pl = place(pos, here, k.v, i, vs);
++ let pl = place(pos, here, k.v, i, i);
+---
+config::read: keys under a header are placed without the `.` after its path
+- here = match pl.path { Some(p) => Some(p + "."), None => None };
++ here = match pl.path { Some(p) => Some(p), None => None };
 ---
 config::err_at: every lookup error is at line 1, column 1
 - at = i;
@@ -108,30 +112,34 @@ config::get_bool_opt: a present key reads as missing
 - if get(doc, path).is_none() { return Ok(None); }
 + if true { return Ok(None); }
 ---
-config::inner: an element is recorded under the next index
-- let q = b + "." + n.to_str();
-+ let q = b + "." + (n + 1).to_str();
+config::array: an element is recorded under the next index
+- let q = b + "." + items.len().to_str();
++ let q = b + "." + (items.len() + 1).to_str();
 ---
-config::inner: an inline table's key is placed at the key, not its value
-- if x == k.v.len() - 1 { m.insert(q, vs); }
-+ if x == k.v.len() - 1 { m.insert(q, j); }
+config::array: an element's own elements and keys are not placed
+- inside = Some(q);
++ inside = None;
 ---
-config::inner: a key holding `.` in an inline table gets a path anyway
-- path = None;
-+ path = Some(b + "." + k.v[x]);
+config::inline: an inline table's key is placed at the key, not its value
+- let pl = place(m, pre, k.v, j, vs);
++ let pl = place(m, pre, k.v, j, j);
+---
+config::inline: an inline table's keys are placed without the `.` after its path
+- let pre = match path { Some(p) => Some(p + "."), None => None };
++ let pre = match path { Some(p) => Some(p), None => None };
 ---
 config::read: elements of arrays and inline tables are not placed
-- pos = inner(src, vs, base, pos)?.v;
-+ pos = pos;
+- let v = value(src, vs, 0, pl.path, pl.at)?;
++ let v = value(src, vs, 0, None, pl.at)?;
 ---
-config::string_end: an escaped quote ends a basic string
-- j += 2;
-+ j += 1;
+config::string: escapes are not decoded, so an escaped quote ends a basic string
+- } else if basic && c == 92 {
++ } else if false && c == 92 {
 ---
-config::string_end: a backslash escapes in a literal string too
-- if c == 92 && q == 34 {
-+ if c == 92 {
+config::string: a backslash escapes in a literal string too
+- let basic = q == 34;
++ let basic = true;
 ---
-config::string_end: a multi-line string's closing quotes are miscounted
-- let mut e = j + 3;
-+ let mut e = j + 2;
+config::string: a multi-line string ending in its own quotes ends too early
+- return Ok(Tok { v: out.to_str(), i: j + run });
++ return Ok(Tok { v: out.to_str(), i: j + 3 });
