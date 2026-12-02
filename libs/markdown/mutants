@@ -76,3 +76,7 @@ markdown::link_tail: DEL is part of a destination
 markdown::cr: a line end is added after one
 - if last.byte_at(last.len() - 1) != 10 { o.push("\n"); }
 + o.push("\n");
+---
+markdown::emphasis: an opener inside a link's text is closed after the link (LIB53)
+- for x in openers { ns[x].active = false; }
++

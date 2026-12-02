@@ -5,8 +5,9 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - libs/ (LIB52): what the kio-web board hand-rolled. csrf: `same_origin_host(r, scheme)` (Origin or Referer against the request's own `Host`, for `--listen :0`), and **`submitted(r)` becomes `submitted(r, form)`**: it reads the header, else the `csrf_token` of fields the handler already parsed, and no longer parses the body itself. Change `csrf::submitted(r)` to `csrf::submitted(r, fields)` with `fields` from `router::form(r)` (`[]` for a body that is not a form); to find callers: `grep -rn 'csrf::submitted(' --include='*.kio' .`. router: `form(r)` (a urlencoded body's fields, 415 or 400), `html_error(status, title)`, `error_message(res)` and `errors_with(page)` (its errors as HTML or the app's page). template: `render_in(layout, page, data)`. url: `form_parse(body)`. Re-pin with `kio deps repin .`.
+- libs/ (LIB53): markdown's emphasis no longer crosses a link's bounds, as CommonMark: an opener inside a link's text is closed only inside it, so `[*a](/u) b*` renders `<a href="/u">*a</a> b*` (was `<a href="/u"><em>a</a> b</em>`, mis-nested HTML) and `*a [*b](/u) c*` renders `<em>a <a href="/u">*b</a> c</em>`. Only text with a `*` or `_` left open inside a link and a matching one after it renders differently. To find such text in a program's Markdown: `grep -rnE '\[[^]]*[*_][^]]*\]\([^)]*\).*[*_]' --include='*.md' .`. Re-pin with `kio deps repin .`.
 
-Breaking for a program calling `csrf::submitted` (LIB52; grep above).
+Breaking for a program calling `csrf::submitted` (LIB52), or one comparing rendered Markdown byte for byte where emphasis crosses a link (LIB53); greps above.
 
 ## 0.1.25
 

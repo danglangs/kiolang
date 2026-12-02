@@ -609,7 +609,8 @@ fn run_of(x: Node) -> Run {
 
 // The spec's "process emphasis" over the runs from node `bottom` on. `openers`: the active
 // runs before `cur` that can open, in order (the spec's delimiter stack, less the runs that
-// cannot open: no closer looks at those).
+// cannot open: no closer looks at those). No run can match after it, as the spec removes the
+// delimiters above `bottom`: an opener inside a link's text is not closed after the link.
 fn emphasis(nodes: List<Node>, bottom: Int) -> List<Node> {
   let mut ns = nodes;
   let mut cur = bottom;
@@ -668,6 +669,7 @@ fn emphasis(nodes: List<Node>, bottom: Int) -> List<Node> {
     if xcount <= k { let _ = openers.pop(); }
     if count <= k { cur += 1; }
   }
+  for x in openers { ns[x].active = false; }
   ns
 }
 

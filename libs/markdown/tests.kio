@@ -154,6 +154,65 @@ fn no_markup_from_any_text(s: Str) {
   assert(well_formed(html(s)), "every < and & is the renderer's");
 }
 
+// Whether every tag the output opens is closed, innermost first (`<hr />`, `<br />` close
+// themselves). Run after `well_formed`: every `<` is then a tag.
+fn well_nested(out: Str) -> Bool {
+  let mut open: List<Str> = [];
+  let mut at = 0;
+  loop {
+    let Some(i) = out.slice(at, out.len()).find("<") else { break; };
+    let rest = out.slice(at + i, out.len());
+    let Some(end) = rest.find(">") else { return false; };
+    let tag = rest.slice(1, end);
+    at = at + i + end + 1;
+    if tag.ends_with(" /") { continue; }
+    if tag.starts_with("/") {
+      if open.len() == 0 || open[open.len() - 1] != tag.slice(1, tag.len()) { return false; }
+      let _ = open.pop();
+    } else {
+      open.push(match tag.find(" ") { Some(sp) => tag.slice(0, sp), None => tag });
+    }
+  }
+  open.len() == 0
+}
+
+// Generated token lists as text dense in emphasis and links.
+fn inline_of(tokens: List<Int>) -> Str {
+  let pieces = ["*", "_", "**", "__", "[", "](/u)", "]", "a", " ", "`", "\n", "- ", "> "];
+  let mut out = "".to_bytes();
+  for t in tokens {
+    let k = t % pieces.len();
+    out.extend(pieces[if k < 0 { k + pieces.len() } else { k }].to_bytes());
+  }
+  out.to_str()
+}
+
+#[test]
+fn output_is_well_nested(tokens: List<Int>) {
+  for md in [doc_of(tokens), inline_of(tokens)] {
+    let out = html(md);
+    assert(well_formed(out) && well_nested(out), "every tag is closed in order: " + Json::Str(out).to_json());
+  }
+}
+
+// CommonMark: a link's text is processed as a unit, so emphasis does not cross its bounds
+// (the spec examples 404, 419, 422, 433, 473, 474, 516, 519, 521-523 cover the rest).
+#[test]
+fn emphasis_does_not_cross_a_link() {
+  assert_eq(html("[*a](/u) b*"), "<p><a href=\"/u\">*a</a> b*</p>\n");
+  assert_eq(html("[_a](/u) b_"), "<p><a href=\"/u\">_a</a> b_</p>\n");
+  assert_eq(html("[**a](/u) b**"), "<p><a href=\"/u\">**a</a> b**</p>\n");
+  assert_eq(html("[*a **b](/u) c**"), "<p><a href=\"/u\">*a **b</a> c**</p>\n");
+  assert_eq(html("[*a*](/u) b*"), "<p><a href=\"/u\"><em>a</em></a> b*</p>\n");
+  // An opener before the link still matches a closer after it, past the link's own.
+  assert_eq(html("*[a](/u) b*"), "<p><em><a href=\"/u\">a</a> b</em></p>\n");
+  assert_eq(html("*a [*b](/u) c*"), "<p><em>a <a href=\"/u\">*b</a> c</em></p>\n");
+  // Not a link: the brackets are text and emphasis crosses them.
+  assert_eq(html("[*a] b*"), "<p>[<em>a] b</em></p>\n");
+  // An unsafe link is its text alone, still a unit.
+  assert_eq(html("[*a](javascript:x) b*"), "<p>*a b*</p>\n");
+}
+
 #[test]
 fn plain_text_is_one_paragraph(s: Str) {
   let mut t = "".to_bytes();
