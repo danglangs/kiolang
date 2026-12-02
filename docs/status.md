@@ -228,9 +228,6 @@ Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", set 2026
 
 1. The unpinned frictions (libs/FRICTION.md "Open") into tasks; next library candidates from what the apps hand-roll.
 2. The library track (product-todo LIB): LIB0-LIB40 done; kio-web flow, monitor, etl and agent-tools run on the libraries. Next: the frictions still open (libs/FRICTION.md "Open") into tasks or LIB13 rows, then the next app or library they point to.
-1. In flight: L45, `Json` objects keep insertion order (libs/FRICTION.md 149, 162).
-2. v0.1.17: H59, L44, LIB38, LIB39, and L45 if it lands ([upgrading.md](upgrading.md) "Unreleased").
-3. The library track (product-todo LIB): LIB0-LIB40 done; kio-web flow, monitor, etl and agent-tools run on the libraries. Next: the frictions still open (libs/FRICTION.md "Open") into tasks or LIB13 rows, then the next app or library they point to.
 3. W1 with outside developers on the sealed change set (the milestone). The participant packet is prepared outside the repo; recruiting is the maintainer's.
 
 Open, pinned: L18/L19 (concurrency stages 2 and 3, when a program needs them). Not taken: C8c9 (per-loop fuel), C8c5, C8c6. Tuples stay a hint (L20) unless an eval shows models reach for them. Instantiation trimming stays deferred (8-10 µs, under C28's bar).
