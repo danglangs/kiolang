@@ -2,7 +2,7 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
-## Unreleased
+## 0.1.25
 
 - `Option.or`, `Option.or_else` and `Result.or_else` (L52; each is the `match` a program would write), and a `kio.deps` line with an absolute path now says so, with the relative path as the hint (H66; exit 2 as before). Not breaking: a struct field or function named `or` or `or_else` is unaffected.
 - libs/ (LIB50): a new library, csrf: tokens bound to a session id with a maximum age (`token`, `check`, through an `Hmac` grant), an `Origin`/`Referer` check (`same_origin`), `submitted` and `hidden_input`. It uses router and url, so a program adding it pins three lines (`kio deps pin app.kio` adds the two it declares). No other library changed.
