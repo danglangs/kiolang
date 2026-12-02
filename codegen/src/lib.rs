@@ -121,7 +121,7 @@ fn compile_counting(m: &Module, mut prof: Option<Vec<String>>, checked: Option<b
     let mut sites = Vec::new();
     let mut types: Vec<FuncSig> = Vec::new();
     let mut funcs = Vec::new();
-    let lent = moves::borrowed(m, &|t| sh.owns(t), &|t| sh.nfields(t));
+    let lent = moves::borrowed(m, &sh);
     let inlined = inline::inlined(m);
     for (i, f) in m.funcs.iter().enumerate() {
         // A function `main` does not reach is never called: it keeps its index, as a stub (P11).
@@ -1049,7 +1049,7 @@ fn func<'m>(
         list_scratch: None,
         enum_scratch: None,
         owned: Vec::new(),
-        moves: moves::moves(f, &|t| sh.owns(t), &|t| sh.nfields(t)),
+        moves: moves::moves(f, sh),
         lent,
         own_lent: &lent[index],
         inlined,
@@ -3572,10 +3572,7 @@ impl<'m> FuncGen<'_, 'm> {
             std::mem::replace(&mut self.f, callee),
             std::mem::replace(&mut self.ret, &callee.ret),
             std::mem::replace(&mut self.locals, locals),
-            std::mem::replace(
-                &mut self.moves,
-                moves::moves(callee, &|t| sh.owns(t), &|t| sh.nfields(t)),
-            ),
+            std::mem::replace(&mut self.moves, moves::moves(callee, sh)),
             std::mem::replace(&mut self.own_lent, &all[f.0 as usize]),
             self.exit,
             std::mem::replace(&mut self.nonneg, bounds::nonneg(callee, nonneg)),

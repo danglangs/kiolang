@@ -2481,3 +2481,89 @@ fn main() -> Str {
         assert_eq!(value(src), want);
     }
 }
+
+/// P16's review, kept by P17: a field read twice in one expression (each read before the last
+/// copies; the operands are evaluated in codegen's order), a `?` exit between two fields taken
+/// from a boxed struct parameter, and getters whose argument the caller keeps or does not.
+#[test]
+fn fields_moved_out_keep_order_and_exits() {
+    let cases = [
+        (
+            r#"struct W { f: fn(Int) -> Int, xs: List<Int>, a: Str, b: Int, c: Int }
+struct S { f: fn(Int) -> Int, xs: List<Int>, a: Str }
+fn pair(x: List<Int>, y: List<Int>) -> Int { x.len() + y.len() }
+fn main() -> Str {
+  let k = 3;
+  let w = W { f: |x| x + k, xs: [1, 2], a: "a" + "", b: 0, c: 0 };
+  let s = S { f: |x| x * k, xs: [1, 2, 3], a: "s" + "" };
+  let r1 = (w.f)((w.f)(1));
+  let r2 = w.xs[w.xs.len() - 1];
+  let r3 = w.a + w.a;
+  let r4 = pair(w.xs, w.xs);
+  let w2 = W { a: w.a, ..w };
+  let q1 = (s.f)((s.f)(1));
+  let q2 = s.xs[s.xs.len() - 1];
+  let q3 = s.a + s.a;
+  let q4 = pair(s.xs, s.xs);
+  let s2 = S { a: s.a, f: s.f, xs: s.xs };
+  r1.to_str() + r2.to_str() + r3 + r4.to_str() + w2.a + q1.to_str() + q2.to_str() + q3 + q4.to_str() + s2.a + (s2.f)(2).to_str()
+}"#,
+            "72aa4a93ss6s6",
+        ),
+        (
+            r#"struct W { m: Map<Str, Int>, a: Str, b: Int, c: Int, d: List<Str> }
+fn f(w: W, fail: Bool) -> Option<Int> {
+  let mut m = w.m;
+  m.insert("k", 1);
+  let n = if fail { None } else { Some(1) }?;
+  let d = w.d;
+  Some(m.len() + d.len() + n + w.b)
+}
+fn g(w: W, fail: Bool) -> Option<Int> {
+  let mut m = w.m;
+  m.insert("k", 1);
+  let n = if fail { None } else { Some(1) }?;
+  Some(m.len() + n + w.d.len() + w.a.len())
+}
+fn main() -> Str {
+  let w = W { m: Map::new(), a: "aa" + "", b: 3, c: 4, d: ["p" + "q"] };
+  let r1 = f(w, false);
+  let r2 = f(w, true);
+  let r3 = g(w, true);
+  let r4 = g(w, false);
+  let w2 = w;
+  let r5 = f(w2, false);
+  r1.unwrap_or(-1).to_str() + r2.unwrap_or(-1).to_str() + r3.unwrap_or(-1).to_str() + r4.unwrap_or(-1).to_str() + r5.unwrap_or(-1).to_str() + w.m.len().to_str() + w.d.len().to_str()
+}"#,
+            "6-1-15601",
+        ),
+        (
+            r#"struct P { name: Str, tags: List<Str>, n: Int }
+struct W { name: Str, tags: List<Str>, n: Int, a: Int, b: Int }
+fn name(p: P) -> Str { p.name }
+fn wname(w: W) -> Str { w.name }
+fn tags(p: P) -> List<Str> { p.tags }
+fn both(w: W) -> Str { let t = w.tags; let n = w.name; n + t.len().to_str() }
+fn main() -> Str {
+  let p = P { name: "n" + "", tags: ["t" + ""], n: 1 };
+  let w = W { name: "wn" + "", tags: ["t" + "", "u"], n: 1, a: 2, b: 3 };
+  let mut acc = "";
+  for i in 0..3 {
+    acc += name(p);
+    acc += wname(w);
+    acc += tags(p).len().to_str();
+    acc += both(w);
+  }
+  let moved = name(P { name: "m" + "", tags: [], n: 0 });
+  let p2 = p;
+  acc += name(p2);
+  acc += both(w);
+  acc + moved + p.name + w.name + p.tags.len().to_str()
+}"#,
+            "nwn1wn2nwn1wn2nwn1wn2nwn2mnwn1",
+        ),
+    ];
+    for (src, want) in cases {
+        assert_eq!(value(src), want);
+    }
+}

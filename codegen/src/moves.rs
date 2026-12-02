@@ -16,34 +16,36 @@
 //! scrutinee local is dead releases the scrutinee there, so a part bound from a unique value is
 //! unique.
 
+use crate::Shapes;
 use lang::ir::{self, Expr, ExprKind, LocalId, Pat, PlaceStep, StmtKind};
 use std::collections::HashSet;
 
 pub(crate) struct Moves {
     /// The reads (`ExprKind::Local` nodes, by address) that may move. The base of a field read
-    /// `s.f` of a struct local is here when the read moves that field.
+    /// `s.f` of a struct local is here when the read moves that field and codegen can: a
+    /// pointer field, or an object in an unboxed struct's field local (`FuncGen::field`,
+    /// `slot_expr`).
     pub reads: HashSet<*const Expr>,
     /// The arms after whose bindings their scrutinee, a local holding a reference, is never
     /// read again.
     pub released: HashSet<*const ir::Arm>,
 }
 
-/// The moves of `f`; `owns` says which types hold a reference, `fields` how many fields a
-/// struct type has (0 for any other type).
-pub(crate) fn moves(f: &ir::Func, owns: &dyn Fn(&ir::Ty) -> bool, fields: &dyn Fn(&ir::Ty) -> usize) -> Moves {
+/// The moves of `f`.
+pub(crate) fn moves(f: &ir::Func, sh: &Shapes) -> Moves {
     // A local's fields, if any, get ids after the locals'.
     let mut next = f.locals.len() as u32;
     let field_ids = f
         .locals
         .iter()
         .map(|l| {
-            let n = fields(&l.ty) as u32;
+            let n = sh.nfields(&l.ty) as u32;
             next += n;
             (next - n, n)
         })
         .collect();
     let mut a = Analysis {
-        owns,
+        sh,
         field_ids,
         size: next as usize,
         moves: Moves {
@@ -85,7 +87,7 @@ impl Live {
 }
 
 struct Analysis<'f> {
-    owns: &'f dyn Fn(&ir::Ty) -> bool,
+    sh: &'f Shapes<'f>,
     /// For each local, the first id of its fields and how many (0 unless a struct).
     field_ids: Vec<(u32, u32)>,
     /// Locals and fields: the size of a `Live`.
@@ -250,7 +252,7 @@ impl Analysis<'_> {
     fn expr(&mut self, e: &Expr, live: &mut Live) {
         match &e.kind {
             ExprKind::Local(id) => {
-                if !self.any_live(*id, live) && (self.owns)(&e.ty) {
+                if !self.any_live(*id, live) && self.sh.owns(&e.ty) {
                     self.moves.reads.insert(e);
                 }
                 live.insert(*id);
@@ -259,7 +261,11 @@ impl Analysis<'_> {
             ExprKind::Field(x, f) if self.struct_local(x).is_some() => {
                 let id = self.struct_local(x).expect("checked");
                 let v = self.field_id(id, *f).expect("a struct");
-                if !live.contains(id) && !live.contains(v) && (self.owns)(&e.ty) {
+                let movable = match self.sh.fields(&x.ty) {
+                    Some(_) => self.sh.owns(&e.ty),
+                    None => self.sh.is_ptr(&e.ty),
+                };
+                if !live.contains(id) && !live.contains(v) && movable {
                     self.moves.reads.insert(&**x);
                 }
                 live.insert(v);
@@ -327,7 +333,7 @@ impl Analysis<'_> {
                     let mut l = live.clone();
                     self.expr(&arm.body, &mut l);
                     binds(&arm.pat, &mut |id| self.kill(id, &mut l));
-                    let dead = |s| (self.owns)(&scrut.ty) && !self.any_live(s, &l);
+                    let dead = |s| self.sh.owns(&scrut.ty) && !self.any_live(s, &l);
                     if matches!(scrut.kind, ExprKind::Local(s) if dead(s)) {
                         self.moves.released.insert(arm);
                     }
@@ -478,23 +484,24 @@ fn each_local_block(b: &ir::Block, f: &mut impl FnMut(LocalId, bool)) {
 /// reference is taken, at that field's last use (`Moves::reads`), makes the parameter owned
 /// (P16): the field then moves out, so a container taken from it and changed is unique; so does
 /// a `match` on a parameter with an arm that releases it (`Moves::released`) and binds a part
-/// read where a reference is taken (and then every binding of that arm is owned).
+/// read where a reference is taken (and then every binding of that arm is owned). P17: the
+/// field only when it is a pointer (what `FuncGen::field` moves), and either only when some call
+/// may pass the parameter a value the caller does not keep (`unique_args`); otherwise the part
+/// is copied either way and an owned parameter would only add the caller's `inc` and the
+/// callee's drop.
 ///
 /// A `for` variable is borrowed under the same reading rule. A `match` binding is, when also
 /// its scrutinee is a local that cannot change while the arm runs: a borrowed local itself, or
 /// one no arm's body mentions (only the function's own code can assign, move or change a local,
 /// and only the arm runs). Neither takes part in the fixpoint: a call sees only parameters.
-pub(crate) fn borrowed(
-    m: &ir::Module,
-    owns: &dyn Fn(&ir::Ty) -> bool,
-    fields: &dyn Fn(&ir::Ty) -> usize,
-) -> Vec<Vec<bool>> {
-    let mv: Vec<Moves> = m.funcs.iter().map(|f| moves(f, owns, fields)).collect();
+pub(crate) fn borrowed(m: &ir::Module, sh: &Shapes) -> Vec<Vec<bool>> {
+    let mv: Vec<Moves> = m.funcs.iter().map(|f| moves(f, sh)).collect();
+    let unique = unique_args(m, &mv);
     let mut b: Vec<Vec<bool>> = m
         .funcs
         .iter()
         .map(|f| {
-            let mut v: Vec<bool> = f.locals[..f.params as usize].iter().map(|l| owns(&l.ty)).collect();
+            let mut v: Vec<bool> = f.locals[..f.params as usize].iter().map(|l| sh.owns(&l.ty)).collect();
             v.resize(f.locals.len(), false);
             v
         })
@@ -505,9 +512,9 @@ pub(crate) fn borrowed(
             let mut u = Uses {
                 borrowed: &b,
                 f,
-                owns,
-                fields,
+                sh,
                 moves: &mv[i],
+                unique: &unique[i],
                 owned: Live::new(f.locals.len()),
                 for_vars: Vec::new(),
                 bindings: Vec::new(),
@@ -526,7 +533,7 @@ pub(crate) fn borrowed(
                     changed = true;
                 }
             }
-            let in_place = |id: LocalId| owns(&f.locals[id.0 as usize].ty) && !owned.contains(id);
+            let in_place = |id: LocalId| sh.owns(&f.locals[id.0 as usize].ty) && !owned.contains(id);
             for x in for_vars {
                 lent[x.0 as usize] = in_place(x);
             }
@@ -541,14 +548,121 @@ pub(crate) fn borrowed(
     }
 }
 
+/// For each function's parameters, whether a call may pass one a value the caller does not
+/// keep (P17): an argument that is not a read of a local live after it. Every parameter of
+/// `main` and of a function used as a value or closure, whose callers are not all seen here.
+fn unique_args(m: &ir::Module, mv: &[Moves]) -> Vec<Vec<bool>> {
+    let mut u: Vec<Vec<bool>> = m.funcs.iter().map(|f| vec![false; f.params as usize]).collect();
+    u[m.main.0 as usize].fill(true);
+    for (f, moves) in m.funcs.iter().zip(mv) {
+        each_expr_block(&f.body, &mut |e| match &e.kind {
+            ExprKind::Call(g, args) => {
+                for (x, unique) in args.iter().zip(&mut u[g.0 as usize]) {
+                    let kept = matches!(x.kind, ExprKind::Local(_)) && !moves.reads.contains(&(x as *const Expr));
+                    *unique |= !kept;
+                }
+            }
+            ExprKind::FnRef(g) | ExprKind::Closure(g, _) => u[g.0 as usize].fill(true),
+            _ => {}
+        });
+    }
+    u
+}
+
+/// Calls `f` with every expression in `b`.
+fn each_expr_block(b: &ir::Block, f: &mut impl FnMut(&Expr)) {
+    for s in &b.stmts {
+        match &s.kind {
+            StmtKind::Let(_, e) | StmtKind::Expr(e) => each_expr(e, f),
+            StmtKind::Assign(place, _, value) => {
+                each_expr_place(place, f);
+                each_expr(value, f);
+            }
+            StmtKind::Return(value) => value.iter().for_each(|e| each_expr(e, f)),
+            StmtKind::While(cond, body) => {
+                each_expr(cond, f);
+                each_expr_block(body, f);
+            }
+            StmtKind::Loop(body) => each_expr_block(body, f),
+            StmtKind::ForList(_, xs, body) => {
+                each_expr(xs, f);
+                each_expr_block(body, f);
+            }
+            StmtKind::ForRange(_, a, b, body) => {
+                each_expr(a, f);
+                each_expr(b, f);
+                each_expr_block(body, f);
+            }
+            StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
+    if let Some(t) = &b.tail {
+        each_expr(t, f);
+    }
+}
+
+fn each_expr_place(place: &ir::Place, f: &mut impl FnMut(&Expr)) {
+    for step in &place.steps {
+        if let PlaceStep::Index(i, _) = step {
+            each_expr(i, f);
+        }
+    }
+}
+
+fn each_expr(e: &Expr, f: &mut impl FnMut(&Expr)) {
+    f(e);
+    match &e.kind {
+        ExprKind::Local(_)
+        | ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Unit
+        | ExprKind::FnRef(_)
+        | ExprKind::MapNew
+        | ExprKind::Closure(..) => {}
+        ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Assume(x) => each_expr(x, f),
+        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
+            each_expr(a, f);
+            each_expr(b, f);
+        }
+        ExprKind::If(cond, then, els) => {
+            each_expr(cond, f);
+            each_expr_block(then, f);
+            if let Some(els) = els {
+                each_expr(els, f);
+            }
+        }
+        ExprKind::Block(b) => each_expr_block(b, f),
+        ExprKind::Call(_, args)
+        | ExprKind::List(args)
+        | ExprKind::Variant(_, _, args)
+        | ExprKind::CapCall(_, _, args) => args.iter().for_each(|x| each_expr(x, f)),
+        ExprKind::CallValue(callee, args) | ExprKind::Builtin(_, callee, args) => {
+            each_expr(callee, f);
+            args.iter().for_each(|x| each_expr(x, f));
+        }
+        ExprKind::Mutate(place, _, args) => {
+            each_expr_place(place, f);
+            args.iter().for_each(|x| each_expr(x, f));
+        }
+        ExprKind::StructLit(_, inits) => inits.iter().for_each(|(_, x)| each_expr(x, f)),
+        ExprKind::Match(scrut, arms) => {
+            each_expr(scrut, f);
+            arms.iter().for_each(|arm| each_expr(&arm.body, f));
+        }
+    }
+}
+
 /// The locals of a function that are read where a reference is taken, or assigned or changed
 /// in place.
 struct Uses<'b> {
     borrowed: &'b [Vec<bool>],
     f: &'b ir::Func,
-    owns: &'b dyn Fn(&ir::Ty) -> bool,
-    fields: &'b dyn Fn(&ir::Ty) -> usize,
+    sh: &'b Shapes<'b>,
     moves: &'b Moves,
+    /// This function's parameters, from `unique_args`.
+    unique: &'b [bool],
     owned: Live,
     /// The `for` variables declared, in program order.
     for_vars: Vec<LocalId>,
@@ -558,12 +672,22 @@ struct Uses<'b> {
 }
 
 impl Uses<'_> {
+    /// Whether a part moved out of local `id` can be its only reference: not a parameter whose
+    /// every caller keeps the argument (P17).
+    fn may_be_unique(&self, id: LocalId) -> bool {
+        self.unique.get(id.0 as usize) != Some(&false)
+    }
+
     /// `e` where its value is taken: a read of a local there takes a reference.
     fn owned(&mut self, e: &Expr) {
         match &e.kind {
             ExprKind::Local(id) => self.owned.insert(*id),
-            // A field moved out of a struct local.
-            ExprKind::Field(x, _) if (self.fields)(&x.ty) > 0 && self.moves.reads.contains(&(&**x as *const Expr)) => {
+            // A pointer field moved out of a struct local (`FuncGen::field`).
+            ExprKind::Field(x, _)
+                if self.sh.is_ptr(&e.ty)
+                    && self.moves.reads.contains(&(&**x as *const Expr))
+                    && matches!(x.kind, ExprKind::Local(id) if self.may_be_unique(id)) =>
+            {
                 self.owned(x)
             }
             _ => self.inner(e),
@@ -651,9 +775,9 @@ impl Uses<'_> {
                     for arm in arms {
                         let mut taken = false;
                         binds(&arm.pat, &mut |id| {
-                            taken |= (self.owns)(&self.f.locals[id.0 as usize].ty) && self.owned.contains(id)
+                            taken |= self.sh.owns(&self.f.locals[id.0 as usize].ty) && self.owned.contains(id)
                         });
-                        if taken && self.moves.released.contains(&(arm as *const ir::Arm)) {
+                        if taken && self.moves.released.contains(&(arm as *const ir::Arm)) && self.may_be_unique(s) {
                             self.owned.insert(s);
                             binds(&arm.pat, &mut |id| self.owned.insert(id));
                         }

@@ -554,7 +554,7 @@ fn main() -> Int { 0 }
 "#,
     );
     let sh = Shapes::new(&m);
-    let lent = moves::borrowed(&m, &|t| sh.owns(t), &|t| sh.nfields(t));
+    let lent = moves::borrowed(&m, &sh);
     let func = |name: &str| &m.funcs[m.funcs.iter().position(|f| f.name == name).unwrap()];
     let of = |name: &str| {
         let f = func(name);
@@ -605,6 +605,58 @@ fn main() -> Int { 0 }
         assert_eq!(local("bindings", var), want, "{var}");
     }
     assert!(local("size", "s") && local("size", "ks") && local("size", "k"));
+}
+
+/// P17: a struct or enum parameter is owned for a part taken from it only when that part can
+/// be unique: a pointer field (an `Option` field is copied either way), with some call that may
+/// pass a value the caller does not keep (a temporary, a last use, a call through a value).
+#[test]
+fn a_parameter_is_owned_for_a_part_only_where_it_can_be_unique() {
+    let m = module(
+        r#"
+struct P { name: Str, n: Int }
+struct U { o: Option<Str>, n: Int }
+struct W { name: Str, o: Option<Str>, a: Int, b: Int, c: Int }
+enum E { A(List<Str>), B }
+fn kept(p: P) -> Str { p.name }
+fn passed(p: P) -> Str { p.name }
+fn last(p: P) -> Str { p.name }
+fn valued(p: P) -> Str { p.name }
+fn wkept(w: W) -> Str { w.name }
+fn wpassed(w: W) -> Str { w.name }
+fn uopt(u: U) -> Option<Str> { u.o }
+fn wopt(w: W) -> Option<Str> { w.o }
+fn ekept(e: E) -> List<Str> { match e { E::A(xs) => xs, E::B => [] } }
+fn elast(e: E) -> List<Str> { match e { E::A(xs) => xs, E::B => [] } }
+fn main() -> Int {
+    let p = P { name: "a" + "", n: 1 };
+    let w = W { name: "w" + "", o: None, a: 1, b: 2, c: 3 };
+    let e = E::A([]);
+    let f = valued;
+    let mut n = kept(p).len() + passed(P { name: "b", n: 2 }).len() + wkept(w).len() + f(p).len();
+    n += wpassed(W { name: "v", o: None, a: 0, b: 0, c: 0 }).len() + ekept(e).len();
+    n += uopt(U { o: None, n: 0 }).unwrap_or("").len() + wopt(W { name: "", o: None, a: 0, b: 0, c: 0 }).unwrap_or("").len();
+    n + elast(e).len() + p.n + w.a + last(p).len()
+}
+"#,
+    );
+    let sh = Shapes::new(&m);
+    let lent = moves::borrowed(&m, &sh);
+    let of = |name: &str| lent[m.funcs.iter().position(|f| f.name == name).unwrap()][0];
+    for (name, want) in [
+        ("kept", true),
+        ("passed", false),
+        ("last", false),
+        ("valued", false),
+        ("wkept", true),
+        ("wpassed", false),
+        ("uopt", true),
+        ("wopt", true),
+        ("ekept", true),
+        ("elast", false),
+    ] {
+        assert_eq!(of(name), want, "{name}");
+    }
 }
 
 /// A program that names no `Json` type itself still has its descriptors: `parse_json`'s result
