@@ -447,7 +447,7 @@ impl Scope<'_> {
     /// The key of `name` in module `m`, as written `m::name`; `m` is a declared module, possibly this one.
     fn member(&self, m: &str, name: &str, span: Span) -> Result<String, Diag> {
         if !self.mods.contains(m) {
-            let hint = format!("declare it with `mod {m};` in the root file");
+            let hint = format!("declare it with `mod {m};` in this file or the root");
             return Err(err(span, format!("unknown module `{m}`"), Some(&hint)));
         }
         Ok(format!("{m}::{name}"))
@@ -2437,7 +2437,8 @@ pub fn check(src: &str, caps: &CapTable) -> Result<Program, Vec<Diag>> {
 }
 
 /// Checks a program of `(name, source)` files. `files[0]` is the root; every other file is the
-/// module named by its name without `.kio`, which the root must declare once with `mod name;`.
+/// module named by its name without `.kio`, declared with `mod name;` by the root or by a module
+/// the root loads (L43).
 /// Reports at most one `Diag` per function, in source order.
 pub fn check_files(files: &[(&str, &str)], caps: &CapTable) -> Result<Program, Vec<Diag>> {
     check_all(files, caps, true).map_err(|diags| cap_diags(diags, MAX_DIAGS))
@@ -2449,23 +2450,35 @@ pub fn check_files_for_tests(files: &[(&str, &str)], caps: &CapTable) -> Result<
     check_all(files, caps, false).map_err(|diags| cap_diags(diags, MAX_DIAGS))
 }
 
-/// Checks that `mod` appears only in the root and that modules and files match one to one.
+/// The program's modules: the closure of `mod` declarations from the root (L43), each file
+/// declaring a name at most once. Every declared name must be a file, and every file declared.
 fn declared_modules(names: &[&str], parsed: &[Vec<Item>]) -> Result<HashSet<String>, Vec<Diag>> {
     let root = names[0];
+    // The root's name as a module would be named (a host passes its path).
+    let stem = root.rsplit(['/', '\\']).next().unwrap_or(root);
     let mut mods = HashSet::new();
     let mut diags = Vec::new();
-    for (i, items) in parsed.iter().enumerate() {
-        for item in items {
+    let mut queue = std::collections::VecDeque::from([0]);
+    while let Some(i) = queue.pop_front() {
+        let mut here = HashSet::new();
+        for item in &parsed[i] {
             let Item::Mod(m, span) = item else { continue };
-            if i != 0 {
-                let msg = "`mod` is only allowed in the root file".to_string();
-                diags.push(err(*span, msg, Some(&format!("declare `mod {m};` in {root}.kio"))));
-            } else if !names[1..].contains(&m.as_str()) {
-                let hint = format!("add a file named {m}.kio, or list it in kio.deps");
-                diags.push(err(*span, format!("unknown module `{m}`"), Some(&hint)));
-            } else if !mods.insert(m.clone()) {
+            if !here.insert(m.as_str()) {
                 let msg = format!("duplicate `mod {m};`");
                 diags.push(err(*span, msg, Some("declare each module once")));
+            } else if m == stem {
+                let msg = format!("`{m}` is the root file; a module cannot declare it");
+                diags.push(err(*span, msg, Some("rename the module or the root")));
+            } else if i > 0 && m == names[i] {
+                let msg = "a module cannot declare itself".to_string();
+                diags.push(err(*span, msg, Some(&format!("delete `mod {m};`"))));
+            } else if let Some(f) = names[1..].iter().position(|n| n == m) {
+                if mods.insert(m.clone()) {
+                    queue.push_back(f + 1);
+                }
+            } else {
+                let hint = format!("add a file named {m}.kio, or list it in kio.deps");
+                diags.push(err(*span, format!("unknown module `{m}`"), Some(&hint)));
             }
         }
     }

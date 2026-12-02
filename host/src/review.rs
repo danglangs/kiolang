@@ -2134,7 +2134,7 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
             if seen.contains(&change) {
                 continue;
             }
-            let (name, o, n) = &change;
+            let (name, o, n, via) = &change;
             // Code added or changed that the page does not show: exit 3, as authority added (#280).
             page.added |= n.is_some();
             let what = match (o, n) {
@@ -2144,9 +2144,14 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
             };
             let prefix = entry.map_or(String::new(), |e| format!("{e}: "));
             page.not_checked.push(format!(
-                "{prefix}dependency {name} {what}: its code is not shown; its authority is above"
+                "{prefix}dependency {name}{} {what}: its code is not shown; its authority is above",
+                deps::via(via)
             ));
-            dep_rows.push(json!({"entry": entry, "name": name, "old": o, "new": n}));
+            let mut row = json!({"entry": entry, "name": name, "old": o, "new": n});
+            if via.is_some() {
+                row["via"] = json!(via);
+            }
+            dep_rows.push(row);
             seen.push(change);
         }
     }
@@ -2292,12 +2297,11 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
         let side_deps = side_deps(inputs, new);
         for d in &side_deps {
             let path = kio_host::escape_line(&d.path);
+            let via = d.via.as_ref().map_or(String::new(), |m| format!(" via {m}"));
             page.identity
-                .push(format!("{side} dep {} {path} sha256:{}", d.name, d.sha256));
+                .push(format!("{side} dep {} {path} sha256:{}{via}", d.name, d.sha256));
         }
-        let rows: Vec<_> = (side_deps.iter())
-            .map(|d| json!({"name": d.name, "path": d.path, "sha256": d.sha256}))
-            .collect();
+        let rows: Vec<_> = side_deps.iter().map(deps::json).collect();
         deps[side] = json!(rows);
     }
     let mut file = |what: &str, f: &Option<(String, Vec<u8>)>, show: fn(&str) -> String| {

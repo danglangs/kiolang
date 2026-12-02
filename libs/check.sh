@@ -119,20 +119,21 @@ for name in $libs; do
     fi
     (cd "$name/examples" && "$KIO" test "$(basename "$ex")" $g) || no "$name: kio test $ex"
   done
-  # The library's own report (each `pub fn`), spaces squeezed. A kio built before this checkout's
-  # compiler is named instead of authority.txt.
+  # The library's own report (each `pub fn`), spaces squeezed, without the `dep` lines after it
+  # (kio.deps pins those). A kio built before this checkout's compiler is named instead of
+  # authority.txt.
   if ! "$KIO" check "$name/$name.kio" > "$tmp/out" 2> "$tmp/err"; then
     cat "$tmp/err" >&2
     if stale; then no "$name: kio check $name.kio; $(rebuild)"; else no "$name: kio check $name.kio"; fi
     continue
   fi
   cat "$tmp/err" >&2
-  tr -s ' ' < "$tmp/out" > "$tmp/$name.txt"
+  sed '/^$/,$d' "$tmp/out" | tr -s ' ' > "$tmp/$name.txt"
   if ! diff -u "$name/authority.txt" "$tmp/$name.txt"; then
     if stale; then
       no "$name: authority differs; $(rebuild)"
     else
-      no "$name: authority changed; review it, then: $KIO check libs/$name/$name.kio | tr -s ' ' > libs/$name/authority.txt"
+      no "$name: authority changed; review it, then: $KIO check libs/$name/$name.kio | sed '/^\$/,\$d' | tr -s ' ' > libs/$name/authority.txt"
     fi
   fi
 done

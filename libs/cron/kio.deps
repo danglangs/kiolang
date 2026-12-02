@@ -1,2 +1,2 @@
-# tests.kio checks cron against libs/datetime
+# cron.kio declares `mod datetime;`; tests.kio uses it too
 datetime  ../datetime/datetime.kio  sha256:ad2c132f1823d4186b298d3612b4140e7b12b3ba921b90d8310f30dee1b12a86

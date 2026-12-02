@@ -219,14 +219,79 @@ fn file_list_errors() {
     );
     fails(
         &[("app", "mod web; fn main() {}"), ("web", "mod util;")],
-        "`mod` is only allowed in the root file",
-        "declare `mod util;` in app.kio",
+        "unknown module `util`",
+        "add a file named util.kio, or list it in kio.deps",
+    );
+    fails(
+        &[
+            ("app", "mod web; fn main() {}"),
+            ("web", "mod util; mod util;"),
+            ("util", ""),
+        ],
+        "duplicate `mod util;`",
+        "declare each module once",
+    );
+    // A file only an undeclared file declares is not part of the program.
+    fails(
+        &[("app", "fn main() {}"), ("web", "mod util;"), ("util", "mod web;")],
+        "module `web` is never declared",
+        "add `mod web;` to app.kio",
     );
     fails(
         &[("app", "mod web; fn main() {}"), ("web", ""), ("web", "")],
         "duplicate file for module `web`",
         "give each file its own name",
     );
+    // One file, one name: the root is not a module, nor a module its own (L43).
+    fails(
+        &[("app", "mod web; fn main() {}"), ("web", "mod app;"), ("app", "")],
+        "`app` is the root file; a module cannot declare it",
+        "rename the module or the root",
+    );
+    fails(
+        &[("dir/app.kio", "mod app; fn main() {}"), ("app", "")],
+        "`app` is the root file; a module cannot declare it",
+        "rename the module or the root",
+    );
+    fails(
+        &[("app", "mod web; fn main() {}"), ("web", "mod web;")],
+        "a module cannot declare itself",
+        "delete `mod web;`",
+    );
+}
+
+/// L43: a module declares the modules it uses; the program is the closure from the root.
+#[test]
+fn a_module_declares_the_modules_it_uses() {
+    // The root names only web; web declares util.
+    let files = [
+        ("app", "mod web; fn main() -> Int { web::f() }"),
+        ("web", "mod util; pub fn f() -> Int { util::g() + 1 }"),
+        ("util", "pub fn g() -> Int { 41 }"),
+    ];
+    assert!(check(&files).is_ok());
+    // A name declared by the root and a module, by two modules, and a cycle: each one file.
+    let files = [
+        ("app", "mod web; mod util; fn main() -> Int { web::f() + db::h() }"),
+        ("web", "mod util; mod db; pub fn f() -> Int { util::g() }"),
+        ("db", "mod util; mod web; pub fn h() -> Int { util::g() }"),
+        ("util", "pub fn g() -> Int { 1 }"),
+    ];
+    let p = check(&files).unwrap_or_else(|d| panic!("{d:?}"));
+    let lines: Vec<String> = report(&p)
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    assert!(lines.iter().any(|l| l.starts_with("util::g")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("db::h")), "{lines:?}");
+    // A module may use a module only another module declared (visibility is program-wide).
+    let files = [
+        ("app", "mod web; fn main() -> Int { web::f() }"),
+        ("web", "mod db; pub fn f() -> Int { util::g() }"),
+        ("db", "mod util; pub fn h() -> Int { 0 }"),
+        ("util", "pub fn g() -> Int { 1 }"),
+    ];
+    assert!(check(&files).is_ok());
 }
 
 #[test]
@@ -338,7 +403,7 @@ fn a_sibling_module_must_be_declared_and_public() {
     fails(
         &[("app", "mod web; fn main() {}"), ("web", "fn f() { db::g(); }")],
         "unknown module `db`",
-        "declare it with `mod db;` in the root file",
+        "declare it with `mod db;` in this file or the root",
     );
     fails(
         &[
@@ -370,7 +435,7 @@ fn modules_cannot_reach_the_root() {
     fails(
         &[("app", "mod web; fn main() {}"), ("web", "fn f() { app::g(); }")],
         "unknown module `app`",
-        "declare it with `mod app;` in the root file",
+        "declare it with `mod app;` in this file or the root",
     );
 }
 
@@ -379,7 +444,7 @@ fn unknown_names_in_a_module_path() {
     fails(
         &[("app", "mod web; fn main() { util::f(); }"), ("web", "")],
         "unknown module `util`",
-        "declare it with `mod util;` in the root file",
+        "declare it with `mod util;` in this file or the root",
     );
     fails(
         &[("app", "mod web; fn main() { web::fx(); }"), ("web", "pub fn f() {}")],

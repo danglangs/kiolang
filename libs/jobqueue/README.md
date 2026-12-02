@@ -48,7 +48,7 @@ Ok("sent 1, failed 0")
 
 ## Schema
 
-`migrations(q)` is the table's schema as steps, one `List<Str>` of statements each, in order. Hand them to [libs/sqlmigrate](../sqlmigrate) under versions and names of your own (a library cannot declare `mod sqlmigrate;` itself: [FRICTION.md](../FRICTION.md) 97):
+`migrations(q)` is the table's schema as steps, one `List<Str>` of statements each, in order. Hand them to [libs/sqlmigrate](../sqlmigrate) under versions and names of your own (jobqueue does not declare `mod sqlmigrate;` itself; since L43 it could, a follow-up):
 
 ```rust
 fn migrations() -> List<sqlmigrate::Migration> {

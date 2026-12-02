@@ -1357,12 +1357,14 @@ pub fn places_of(paths: &[PathBuf]) -> Places {
 }
 
 /// A module loaded through `kio.deps` (PK1): its name, its path as `kio.deps` gives it, and the
-/// sha256 (hex) of the source read.
+/// sha256 (hex) of the source read; `via`, the module whose `mod` line loaded it when the root
+/// has none (L43).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dep {
     pub name: String,
     pub path: String,
     pub sha256: String,
+    pub via: Option<String>,
 }
 
 /// Why startup is refused, if it is: a program file checked (`ends`, from `source_places`) is not

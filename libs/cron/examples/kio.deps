@@ -1,3 +1,3 @@
-# cron one directory up, and the datetime library it is tested against
-cron      ../cron.kio  sha256:e7336dc3fae4ef753189308b8a2e0c6d8a633fd323a91f79d38c8aee06faf22d
+# cron one directory up, and datetime, which cron and this example both use
+cron      ../cron.kio  sha256:637d872c266fd8218ff2eb650b87f586f34c5c65729441d216fc75323e741c86
 datetime  ../../datetime/datetime.kio  sha256:ad2c132f1823d4186b298d3612b4140e7b12b3ba921b90d8310f30dee1b12a86

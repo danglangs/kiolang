@@ -1,7 +1,7 @@
 // When a schedule last fired and fires next, in UTC.
 //   kio run schedule.kio --clock now=fixed:2026-11-27T17:50:00Z --value schedule='*/15 9-17 * * MON-FRI'
 //   kio test schedule.kio
-// cron and datetime both come through kio.deps; modules are flat, so this root declares both.
+// cron and datetime both come through kio.deps; this root formats dates itself, so it declares both.
 mod datetime;
 mod cron;
 

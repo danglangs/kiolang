@@ -1,5 +1,7 @@
 // cron: 5-field cron expressions, and their next and previous fire times in UTC. Pure.
 
+mod datetime;
+
 // Allowed values, ascending. `weekdays` 0-6, Sunday 0. `any_day`/`any_weekday`: that field
 // started with `*`, which decides the day rule (`day_matches`).
 pub struct Cron {
@@ -18,56 +20,6 @@ fn fail<T>(at: Int, msg: Str, hint: Str) -> Result<T, CronErr> { Err(CronErr { a
 
 const MINUTE: Int = 60000;
 const DAY: Int = 86400000;
-
-// ---- calendar ----
-// libs/datetime has these (`div_floor`, `mod_floor`, `days_in_month`, `to_days`, `from_days`), but a
-// library cannot declare `mod datetime;` and still be checked on its own (libs/FRICTION.md 94),
-// so the few lines are repeated here; tests.kio checks them against libs/datetime.
-
-fn div_floor(a: Int, b: Int) -> Int {
-  let q = a / b;
-  if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
-}
-
-fn mod_floor(a: Int, b: Int) -> Int {
-  let r = a % b;
-  if r != 0 && (r < 0) != (b < 0) { r + b } else { r }
-}
-
-fn is_leap(year: Int) -> Bool { (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 }
-
-fn days_in_month(year: Int, month: Int) -> Int {
-  match month {
-    4 | 6 | 9 | 11 => 30,
-    2 => if is_leap(year) { 29 } else { 28 },
-    _ => 31,
-  }
-}
-
-struct Ymd { year: Int, month: Int, day: Int }
-
-// H. Hinnant's days_from_civil and civil_from_days: days since 1970-01-01.
-fn to_days(year: Int, month: Int, day: Int) -> Int {
-  let y = if month <= 2 { year - 1 } else { year };
-  let era = div_floor(y, 400);
-  let yoe = y - era * 400;
-  let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-  era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
-}
-
-fn from_days(days: Int) -> Ymd {
-  let z = days + 719468;
-  let era = div_floor(z, 146097);
-  let doe = z - era * 146097;
-  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-  let mp = (5 * doy + 2) / 153;
-  let month = if mp < 10 { mp + 3 } else { mp - 9 };
-  Ymd { year: yoe + era * 400 + (if month <= 2 { 1 } else { 0 }), month: month, day: doy - (153 * mp + 2) / 5 + 1 }
-}
-
-// Sunday 0; 1970-01-01 was a Thursday.
-fn weekday_of_days(days: Int) -> Int { mod_floor(days + 4, 7) }
 
 // ---- parsing ----
 
@@ -278,7 +230,7 @@ pub fn parse(s: Str) -> Result<Cron, CronErr> {
   // When a day must match both fields, a day the months never have never fires.
   if c.any_day || c.any_weekday {
     let mut most = 0;
-    for m in c.months { most = most.max(if m == 2 { 29 } else { days_in_month(2001, m) }); }
+    for m in c.months { most = most.max(if m == 2 { 29 } else { datetime::days_in_month(2001, m) }); }
     if c.days[0] > most {
       return fail(toks[2].start, "never fires: the months in the month field have at most " + most.to_str() + " days",
                   "use days up to " + most.to_str() + ", or other months");
@@ -290,16 +242,17 @@ pub fn parse(s: Str) -> Result<Cron, CronErr> {
 // ---- matching ----
 
 // Vixie cron and POSIX: when either day field starts with `*`, a day must match both; else either.
-fn day_ok(c: Cron, days: Int, d: Ymd) -> Bool {
+fn day_ok(c: Cron, days: Int, d: datetime::Date) -> Bool {
   let dom = c.days.contains(d.day);
-  let dow = c.weekdays.contains(weekday_of_days(days));
+  // Sunday 0; 1970-01-01 was a Thursday.
+  let dow = c.weekdays.contains(datetime::mod_floor(days + 4, 7));
   if c.any_day || c.any_weekday { dom && dow } else { dom || dow }
 }
 
 pub fn matches(c: Cron, ms: Int) -> Bool {
-  let days = div_floor(ms, DAY);
-  let m = mod_floor(ms, DAY) / MINUTE;
-  let d = from_days(days);
+  let days = datetime::div_floor(ms, DAY);
+  let m = datetime::mod_floor(ms, DAY) / MINUTE;
+  let d = datetime::from_days(days);
   c.months.contains(d.month) && day_ok(c, days, d) && c.hours.contains(m / 60) && c.minutes.contains(m % 60)
 }
 
@@ -337,13 +290,13 @@ const HORIZON: Int = 146100;
 
 // The first minute start after `ms` that matches, or None past the Int range.
 pub fn next(c: Cron, ms: Int) -> Option<Int> {
-  let start = (ms - mod_floor(ms, MINUTE)).checked_add(MINUTE)?;
-  let first = div_floor(start, DAY);
+  let start = (ms - datetime::mod_floor(ms, MINUTE)).checked_add(MINUTE)?;
+  let first = datetime::div_floor(start, DAY);
   let mut days = first;
-  let mut m = mod_floor(start, DAY) / MINUTE;
+  let mut m = datetime::mod_floor(start, DAY) / MINUTE;
   let and_rule = c.any_day || c.any_weekday;
   while days - first <= HORIZON {
-    let d = from_days(days);
+    let d = datetime::from_days(days);
     if !c.months.contains(d.month) {
       // The first day of the next allowed month.
       let mut y = d.year;
@@ -353,7 +306,7 @@ pub fn next(c: Cron, ms: Int) -> Option<Int> {
         if mo > 12 { mo = 1; y += 1; }
         if c.months.contains(mo) { break; }
       }
-      days = to_days(y, mo, 1);
+      days = datetime::to_days(datetime::date(y, mo, 1)?);
       m = 0;
       continue;
     }
@@ -361,7 +314,7 @@ pub fn next(c: Cron, ms: Int) -> Option<Int> {
       let mut step = 1;
       if and_rule && !c.days.contains(d.day) {
         // Straight to the next allowed day of the month, or past its end.
-        step = days_in_month(d.year, d.month) - d.day + 1;
+        step = datetime::days_in_month(d.year, d.month) - d.day + 1;
         for v in c.days { if v > d.day { step = (v - d.day).min(step); break; } }
       }
       days += step;
@@ -378,14 +331,14 @@ pub fn next(c: Cron, ms: Int) -> Option<Int> {
 
 // The last minute start before `ms` that matches, or None past the Int range.
 pub fn prev(c: Cron, ms: Int) -> Option<Int> {
-  let r = mod_floor(ms, MINUTE);
+  let r = datetime::mod_floor(ms, MINUTE);
   let start = ms.checked_sub(if r == 0 { MINUTE } else { r })?;
-  let first = div_floor(start, DAY);
+  let first = datetime::div_floor(start, DAY);
   let mut days = first;
-  let mut m = mod_floor(start, DAY) / MINUTE;
+  let mut m = datetime::mod_floor(start, DAY) / MINUTE;
   let and_rule = c.any_day || c.any_weekday;
   while first - days <= HORIZON {
-    let d = from_days(days);
+    let d = datetime::from_days(days);
     if !c.months.contains(d.month) {
       // The last day of the previous allowed month.
       let mut y = d.year;
@@ -395,7 +348,7 @@ pub fn prev(c: Cron, ms: Int) -> Option<Int> {
         if mo < 1 { mo = 12; y -= 1; }
         if c.months.contains(mo) { break; }
       }
-      days = to_days(y, mo, days_in_month(y, mo));
+      days = datetime::to_days(datetime::date(y, mo, datetime::days_in_month(y, mo))?);
       m = 1439;
       continue;
     }

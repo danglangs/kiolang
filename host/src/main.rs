@@ -110,7 +110,7 @@ fn cli() -> i32 {
         "audit": o.audit,
         "used": used,
         "runtime_cache": o.runtime_cache,
-        "deps": o.deps.iter().map(|d| json!({"name": d.name, "path": d.path, "sha256": d.sha256})).collect::<Vec<_>>(),
+        "deps": o.deps.iter().map(deps::json).collect::<Vec<_>>(),
     });
     println!("{line}");
     code
@@ -176,37 +176,97 @@ impl Program {
     }
 }
 
-/// The root file, then for each `mod NAME;` line the module: from the path `kio.deps` beside the
-/// root gives, if it lists NAME, else `NAME.kio` beside the root. This is operator input, read by
-/// the host like the root; the program never sees the filesystem.
+/// The root file, then for each `mod NAME;` line of the root or of a module loaded (L43), once per
+/// name, the module: from the path `kio.deps` beside the root gives, if it lists NAME, else
+/// `NAME.kio` beside the root. This is operator input, read by the host like the root; the program
+/// never sees the filesystem.
 fn read_program(path: &str) -> Result<Program, i32> {
     let (root, root_id) = kio_host::read_source(path.as_ref()).map_err(|e| fail(cannot_read(path, &e)))?;
     with_modules(path, root, root_id)
 }
 
 /// The program whose root, read from `path` (`root_id` its identity), is `root`: its modules
-/// loaded as `read_program` loads them.
+/// loaded as `read_program` loads them, breadth-first from the root.
 fn with_modules(path: &str, root: String, root_id: FileId) -> Result<Program, i32> {
     let read = kio_host::read_source;
     let dir = std::path::Path::new(path).parent().unwrap_or(".".as_ref());
     let (listed, pins) = deps::read(dir)?;
-    let mods = mod_lines(&root);
     let mut prog = Program {
         files: vec![(path.to_string(), root)],
         paths: vec![path.into()],
         ids: vec![root_id],
         deps: vec![],
     };
-    for (name, span) in mods {
-        if let Some(line) = listed.iter().find(|l| l.name == name) {
-            deps::load(&mut prog, dir, line, span)?;
-            continue;
+    let root = path.to_string();
+    let base = std::path::Path::new(path)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let stem = std::path::Path::new(path)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    // An error at the `mod` line `span` of file `i`.
+    let refuse = |prog: &Program, i: usize, span: (usize, usize), message: String, hint: String| {
+        let (start, end, file, hint) = (span.0 as u32, span.1 as u32, i as u32, Some(hint));
+        print_diags(
+            prog,
+            vec![Diag {
+                start,
+                end,
+                message,
+                hint,
+                file,
+            }],
+            "deps",
+        );
+        Err(2)
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut i = 0;
+    while i < prog.files.len() {
+        // The module declaring the names below; `None` for the root.
+        let via = (i > 0).then(|| prog.files[i].0.trim_end_matches(".kio").to_string());
+        for (name, span) in mod_lines(&prog.files[i].1) {
+            // One file, one name: the root is never a module too, nor a module its own.
+            if name == stem {
+                let msg = format!("`{name}` is the root file; a module cannot declare it");
+                return refuse(&prog, i, span, msg, "rename the module or the root".into());
+            }
+            if via.as_deref() == Some(name.as_str()) {
+                let msg = "a module cannot declare itself".to_string();
+                return refuse(&prog, i, span, msg, format!("delete `mod {name};`"));
+            }
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            if let Some(line) = listed.iter().find(|l| l.name == name) {
+                deps::load(&mut prog, dir, line, (i, span), via.clone())?;
+                continue;
+            }
+            let file = dir.join(format!("{name}.kio"));
+            let (src, id) = match (read(&file), &via) {
+                (Ok(r), _) => r,
+                (Err(e), Some(m)) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let msg = format!("{m} declares `mod {name};` but kio.deps has no `{name}` and there is no {name}.kio beside {base}");
+                    // `pin` looks beside the declaring module, which helps only outside the root's directory.
+                    let pinned = prog.deps.iter().any(|d| d.name == *m);
+                    let hint = match (pinned, pins.is_some()) {
+                        (true, _) => format!("`kio deps pin {root}` adds it"),
+                        (false, true) => format!("add {name}.kio beside {base}, or a line `{name}  PATH` to kio.deps, then `kio deps pin {root}`"),
+                        (false, false) => format!("add {name}.kio beside {base}, or create kio.deps beside it with a line `{name}  PATH`, then `kio deps pin {root}`"),
+                    };
+                    return refuse(&prog, i, span, msg, hint);
+                }
+                (Err(e), _) => return Err(fail(format!("mod {name}: cannot read {}: {e}", file.display()))),
+            };
+            prog.files.push((format!("{name}.kio"), src));
+            prog.paths.push(file);
+            prog.ids.push(id);
         }
-        let file = dir.join(format!("{name}.kio"));
-        let (src, id) = read(&file).map_err(|e| fail(format!("mod {name}: cannot read {}: {e}", file.display())))?;
-        prog.files.push((format!("{name}.kio"), src));
-        prog.paths.push(file);
-        prog.ids.push(id);
+        i += 1;
     }
     prog.paths.extend(pins.iter().map(|(p, _)| p.clone()));
     prog.ids.extend(pins.iter().map(|(_, id)| *id));
@@ -270,7 +330,8 @@ fn check(path: &str, all: bool) -> i32 {
                 lang::ast::Item::Const(c) => c.public,
                 lang::ast::Item::Mod(..) => false,
             };
-            // Only a root declares `mod`, so a file that does is a root without `main` (LIB9).
+            // A file that declares `mod` is taken for a root without `main` (LIB9); a module may too
+            // since L43, and then `kio test` is still the hint that runs its tests.
             let items = lang::parse::parse_all(&prog.files[0].1, 0).items;
             let root = items.iter().any(|i| matches!(i, lang::ast::Item::Mod(..)));
             let hint = match root {
@@ -296,7 +357,7 @@ fn check(path: &str, all: bool) -> i32 {
     set_json(|o| o.deps = prog.deps.clone());
     if !json_out() && !prog.deps.is_empty() {
         println!();
-        (prog.deps.iter()).for_each(|d| println!("dep {} {} sha256:{}", d.name, d.path, d.sha256));
+        (prog.deps.iter()).for_each(|d| println!("dep {}", deps::line(d)));
     }
     0
 }
@@ -316,7 +377,7 @@ fn check_library(prog: &Program) -> i32 {
         if !prog.deps.is_empty() {
             println!();
         }
-        (prog.deps.iter()).for_each(|d| println!("dep {} {} sha256:{}", d.name, d.path, d.sha256));
+        (prog.deps.iter()).for_each(|d| println!("dep {}", deps::line(d)));
     }
     0
 }
@@ -344,7 +405,13 @@ fn check_base(path: &str, base: &str, detail: bool) -> i32 {
             set_json_shown(&lang::shown(&p));
         }
         let deps: Vec<_> = (deps::changes(&old.deps, &new.deps).into_iter())
-            .map(|(name, o, n)| json!({"name": name, "old": o, "new": n}))
+            .map(|(name, o, n, via)| {
+                let mut j = json!({"name": name, "old": o, "new": n});
+                if via.is_some() {
+                    j["via"] = json!(via);
+                }
+                j
+            })
             .collect();
         let bindings = kio_host::bindings_json(&diff);
         let d = json!({"grants": diff.grants, "funcs": diff.funcs, "bindings": bindings, "added": diff.added, "deps": deps});
@@ -357,11 +424,12 @@ fn check_base(path: &str, base: &str, detail: bool) -> i32 {
     if !changed.is_empty() {
         println!();
     }
-    for (name, o, n) in changed {
+    for (name, o, n, via) in changed {
+        let via = deps::via(&via);
         match (o, n) {
-            (Some(o), Some(n)) => println!("dep {name} changed ({} -> {})", deps::short(&o), deps::short(&n)),
-            (None, _) => println!("dep {name} added"),
-            (_, None) => println!("dep {name} removed"),
+            (Some(o), Some(n)) => println!("dep {name} changed ({} -> {}){via}", deps::short(&o), deps::short(&n)),
+            (None, _) => println!("dep {name} added{via}"),
+            (_, None) => println!("dep {name} removed{via}"),
         }
     }
     if diff.added {

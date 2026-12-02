@@ -55,7 +55,7 @@ $ kio deps pin app.kio
 csv  none -> sha256:43e7b46f818e..
 ```
 
-and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again. Modules are flat: a library that uses another needs that one declared (`mod`) in your root and listed too ([guide](../docs/guide.md#dependencies)). Such a library cannot be checked on its own (`kio check lib.kio`: "unknown module"), so step 3 below fails for it; until that changes ([FRICTION.md](FRICTION.md) 94), a library here uses another only in its tests, through a `kio.deps` beside tests.kio ([cron](cron/README.md#depending-on-libsdatetime)).
+and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again. A library stays one file and may declare the libraries it uses (`mod datetime;` in cron.kio); `libs/<name>/kio.deps` pins them for `kio check <name>.kio` and `kio test tests.kio` alike. Your program loads them too, pinned in your root's `kio.deps`: `kio deps pin app.kio` adds the line from beside the library, `datetime  added ../kiolang/libs/datetime/datetime.kio sha256:ad2c132f1823.. (declared by cron)` ([guide](../docs/guide.md#dependencies)).
 
 ## What is checked
 

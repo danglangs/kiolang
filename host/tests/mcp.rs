@@ -128,3 +128,24 @@ fn kio_check_returns_every_parse_error() {
     let want = [(1, "kio has no references"), (3, "macros are not supported")];
     assert_eq!(got, want.map(|(l, m)| (json!(l), json!(m))));
 }
+
+/// L43: a module's `mod` line names a file the client sends; one it names and is not sent is an
+/// error in that module.
+#[test]
+fn kio_check_follows_a_modules_mod_line() {
+    let call = |id, files: Value| {
+        req(
+            id,
+            "tools/call",
+            json!({ "name": "kio_check", "arguments": { "files": files } }),
+        )
+    };
+    let root = json!({ "name": "a.kio", "source": "mod b;\nfn main() -> Int {\n    b::f()\n}\n" });
+    let b = json!({ "name": "b.kio", "source": "mod c;\npub fn f() -> Int {\n    c::g()\n}\n" });
+    let c = json!({ "name": "c.kio", "source": "pub fn g() -> Int {\n    1\n}\n" });
+    let replies = session(&[call(1, json!([root, b, c])), call(2, json!([root, b]))]);
+    assert_eq!(replies[0]["result"]["isError"], false, "{}", replies[0]);
+    let diags: Value = serde_json::from_str(text(&replies[1])).unwrap();
+    assert_eq!(diags[0]["file"], "b.kio");
+    assert_eq!(diags[0]["message"], "unknown module `c`");
+}

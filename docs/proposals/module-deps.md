@@ -1,6 +1,6 @@
 # Module dependencies (MD): a module names the modules it uses
 
-Status: proposal, 2026-12-01. A one-way door: `mod` in a non-root file is language, and what `kio.deps` must list is a rule programs and CI rely on. Follows [packages.md](packages.md) (PK1, `kio.deps`).
+Status: option A taken and done as L43 (docs/lang-todo.md), 2026-12-01. Proposed 2026-12-01. A one-way door: `mod` in a non-root file is language, and what `kio.deps` must list is a rule programs and CI rely on. Follows [packages.md](packages.md) (PK1, `kio.deps`).
 
 ## The need
 

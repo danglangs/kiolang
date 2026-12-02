@@ -103,7 +103,7 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": { "files": {
                     "type": "array",
-                    "description": "The root file first, then the files it loads with `mod`.",
+                    "description": "The root file first, then the files it and those files load with `mod`.",
                     "items": {
                         "type": "object",
                         "properties": { "name": { "type": "string" }, "source": { "type": "string" } },

@@ -8,6 +8,8 @@ What a program, a grants file or a script must change for each release, newest f
 - A helper only tests reach may `unwrap`, `expect`, `unwrap_err` and call into `mod tests` (L41): programs refused before now check; a helper `main` or `init` also reaches is refused as before. A `tests.kio`-under-`suite.kio` layout kept only for this can fold back into the program's files; nothing to change.
 - `List.extend(List<T>)` (L42): a new method name. `+` on two lists stays an error, its hint now `a.extend(b)`; a script matching the old hint (`` `+` works on two Int, two Float or two Str ``) for lists: `grep -rn 'works on two Int' --include='*.sh' --include='*.py' .`.
 
+- A module may declare the modules it uses (L43): `mod datetime;` in a module file, refused before ("`mod` is only allowed in the root file"), now loads `datetime` for the program, resolved through the root's `kio.deps` or beside the root as before. Nothing to change: every root's `mod` lines load as they did. A root may now drop the lines only its modules need, once those modules declare them; `kio deps pin ROOT` adds a `kio.deps` line for a name a module declares from beside that module. `kio check` prints `via m` after such a dependency, `--json` `deps[].via`; libs/cron declares `mod datetime;`, so a program using a vendored cron re-pins and pins datetime too (`kio deps pin app.kio` adds it). The "unknown module" hint now reads "declare it with `mod m;` in this file or the root". A file declaring the root's own name (`mod app;` in or under app.kio), which loaded the root a second time, or a module declaring itself is now refused: delete the line (`grep -rn "^mod " --include=*.kio .`).
+
 None breaking.
 
 ## 0.1.15
