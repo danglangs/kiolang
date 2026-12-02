@@ -243,7 +243,7 @@ pub fn resolve(base: Url, r: Str) -> Result<Url, Error> {
 
 fn merge(base: Url, rel: Str) -> Str {
   if base.host.is_some() && base.path == "" { return "/" + rel; }
-  match base.path.to_bytes().rfind("/".to_bytes()) {
+  match base.path.rfind("/") {
     Some(k) => base.path.slice(0, k + 1) + rel,
     None => rel,
   }
@@ -334,18 +334,7 @@ fn decode_at(s: Str, base: Int) -> Result<Str, Error> {
     }
   }
   if let Some(t) = out.try_to_str() { return Ok(t); }
-  fail(base + from[valid_up_to(out)], "the decoded bytes are not UTF-8")
-}
-
-// The length of the longest valid UTF-8 prefix of `b` (which is not all valid).
-fn valid_up_to(b: Bytes) -> Int {
-  // to_str_lossy keeps the valid prefix and writes U+FFFD (EF BF BD) where it ends.
-  let l = b.to_str_lossy().to_bytes();
-  let mut d = 0;
-  while d < b.len() && d < l.len() && b[d] == l[d] { d += 1; }
-  let mut v = d;
-  while v > 0 && b.slice(0, v).try_to_str().is_none() { v -= 1; }
-  v
+  fail(base + from[out.utf8_valid_up_to()], "the decoded bytes are not UTF-8")
 }
 
 // As `form_decode`, but a `%` without two hex digits stays and bytes that are not UTF-8 become

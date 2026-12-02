@@ -966,6 +966,45 @@ pub unsafe extern "C" fn rt_bytes_find_any_u(b: u32, set: u32, from: i64, site: 
     }
 }
 
+/// `b.utf8_valid_up_to()` (L46).
+#[no_mangle]
+pub unsafe extern "C" fn rt_bytes_utf8_valid_up_to(b: u32) -> i64 {
+    // SAFETY: the group's contract.
+    conv::utf8_valid_up_to(unsafe { obj::bytes(ptr(b)) }) as i64
+}
+
+/// `x.to_be_bytes(n)` (L46), a new `Bytes`. Errors, with `x` and `n`: `n` outside 1 to 8 at
+/// `count`; `x` not fitting at `fit`.
+#[no_mangle]
+pub extern "C" fn rt_int_to_be_bytes(x: i64, n: i64, count: u32, fit: u32) -> u32 {
+    match conv::to_be_bytes(x, n) {
+        Ok(b) => addr(obj::new_bytes(desc::BYTES, &b)),
+        Err(conv::BeErr::Count) => rt_trap(count, x, n),
+        Err(_) => rt_trap(fit, x, n),
+    }
+}
+
+/// `b.be_int(at, n)` (L46). Errors, with `at`, `n` and the length as the message's third value
+/// (`trap3`): `n` outside 1 to 8 at `count`; out of bounds at `bounds`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_bytes_be_int(b: u32, at: i64, n: i64, count: u32, bounds: u32) -> i64 {
+    // SAFETY: the group's contract.
+    let b = unsafe { obj::bytes(ptr(b)) };
+    match conv::be_int(b, at, n) {
+        Ok(r) => r,
+        Err(conv::BeErr::Count) => trap3(count, at, n, b.len() as i64),
+        Err(_) => trap3(bounds, at, n, b.len() as i64),
+    }
+}
+
+/// `b.reverse()` (L46), a new `Bytes`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_bytes_reverse(b: u32) -> u32 {
+    // SAFETY: the group's contract.
+    let r: alloc::vec::Vec<u8> = unsafe { obj::bytes(ptr(b)) }.iter().rev().copied().collect();
+    addr(obj::new_bytes(desc::BYTES, &r))
+}
+
 #[no_mangle]
 pub extern "C" fn rt_float_to_int_u(x: f64) -> u32 {
     unboxed(float::to_int_opt(x))

@@ -96,9 +96,9 @@ url::remove_dots: a leading `../` stays
 - if at(b, i, "../") { i += 3; }
 + if at(b, i, "../") { out.extend(b.slice(i, i + 3)); i += 3; }
 ---
-url::valid_up_to: the error lands where the replacement started, not on the bad sequence's first byte
-- while v > 0 && b.slice(0, v).try_to_str().is_none() { v -= 1; }
-+
+url::decode_at: the error is at the decoded byte's offset, not at its `%XX` in the input
+- fail(base + from[out.utf8_valid_up_to()]
++ fail(base + out.utf8_valid_up_to()
 ---
 url::form_encode: `*` is encoded
 - || c == b'*' ||

@@ -1548,6 +1548,164 @@ fn main() -> List<Option<Int>> {
     );
 }
 
+/// L46: `utf8_valid_up_to()`, the longest valid UTF-8 prefix's length, as Rust's
+/// `Utf8Error::valid_up_to`: truncated sequences, overlong and surrogate encodings, bytes that
+/// never start a character.
+#[test]
+fn utf8_valid_up_to() {
+    let src = r#"
+fn h(s: Str) -> Bytes { s.from_hex().unwrap_or("".to_bytes()) }
+fn main() -> List<Int> {
+    [h("").utf8_valid_up_to(), "hé€😀".to_bytes().utf8_valid_up_to(), h("61c3").utf8_valid_up_to(),
+     h("6162e282").utf8_valid_up_to(), h("f09f98").utf8_valid_up_to(), h("c080").utf8_valid_up_to(),
+     h("61e08080").utf8_valid_up_to(), h("f0808080").utf8_valid_up_to(), h("eda080").utf8_valid_up_to(),
+     h("616263ff").utf8_valid_up_to(), h("f4908080").utf8_valid_up_to(), h("c3a980").utf8_valid_up_to(),
+     h("c3a9e282ac41").utf8_valid_up_to()]
+}"#;
+    assert_eq!(shows(src), "[0, 10, 1, 2, 0, 0, 1, 0, 0, 3, 0, 2, 6]");
+}
+
+/// L46: `to_be_bytes(n)` and `be_int(at, n)`: unsigned for `n` 1 to 7, two's complement at 8;
+/// each round-trips.
+#[test]
+fn be_bytes() {
+    let src = r#"
+fn main() -> List<Str> {
+    let mut out: List<Str> = [];
+    for n in 1..9 {
+        let top = if n == 8 { -1 } else { (1).shl(8 * n) - 1 };
+        let b = top.to_be_bytes(n);
+        out.push(n.to_str() + ":" + b.to_hex() + "=" + b.be_int(0, n).to_str());
+    }
+    let x = 1234567890123;
+    let m = (-9223372036854775807 - 1).to_be_bytes(8);
+    let mut pre = "ab".to_bytes();
+    pre.extend(x.to_be_bytes(6));
+    out.push(x.to_be_bytes(8).to_hex() + " " + m.to_hex() + " " + m.be_int(0, 8).to_str());
+    out.push((-2).to_be_bytes(8).be_int(0, 8).to_str() + " " + pre.be_int(2, 6).to_str() + " " + pre.be_int(0, 1).to_str());
+    out.push((0).to_be_bytes(3).to_hex() + " " + (258).to_be_bytes(2).to_hex() + " " + pre.be_int(7, 1).to_str());
+    out
+}"#;
+    assert_eq!(
+        shows(src),
+        r#"["1:ff=255", "2:ffff=65535", "3:ffffff=16777215", "4:ffffffff=4294967295", "5:ffffffffff=1099511627775", "6:ffffffffffff=281474976710655", "7:ffffffffffffff=72057594037927935", "8:ffffffffffffffff=-1", "0000011f71fb04cb 8000000000000000 -9223372036854775808", "-2 1234567890123 97", "000000 0102 203"]"#
+    );
+    let cases = [
+        (
+            "fn main() -> Bytes { (256).to_be_bytes(1) }",
+            "Int.to_be_bytes(1): 256 is not 0 to 256^1 - 1; `to_be_bytes(8)` takes any Int",
+        ),
+        (
+            "fn main() -> Bytes { (-1).to_be_bytes(7) }",
+            "Int.to_be_bytes(7): -1 is not 0 to 256^7 - 1; `to_be_bytes(8)` takes any Int",
+        ),
+        (
+            "fn main() -> Bytes { (72057594037927936).to_be_bytes(7) }",
+            "Int.to_be_bytes(7): 72057594037927936 is not 0 to 256^7 - 1; `to_be_bytes(8)` takes any Int",
+        ),
+        (
+            "fn main() -> Bytes { (1).to_be_bytes(0) }",
+            "Int.to_be_bytes(0): the byte count must be 1 to 8",
+        ),
+        (
+            "fn main() -> Bytes { (1).to_be_bytes(9) }",
+            "Int.to_be_bytes(9): the byte count must be 1 to 8",
+        ),
+        (
+            "fn main() -> Int { \"ab\".to_bytes().be_int(0, 0) }",
+            "Bytes.be_int(0, 0): the byte count must be 1 to 8",
+        ),
+        (
+            "fn main() -> Int { \"ab\".to_bytes().be_int(0, 9) }",
+            "Bytes.be_int(0, 9): the byte count must be 1 to 8",
+        ),
+        (
+            "fn main() -> Int { \"ab\".to_bytes().be_int(1, 2) }",
+            "Bytes.be_int(1, 2): out of bounds for length 2; check `at + n <= len()` first",
+        ),
+        (
+            "fn main() -> Int { \"ab\".to_bytes().be_int(-1, 1) }",
+            "Bytes.be_int(-1, 1): out of bounds for length 2; check `at + n <= len()` first",
+        ),
+        (
+            "fn main() -> Int { \"ab\".to_bytes().be_int(2, 1) }",
+            "Bytes.be_int(2, 1): out of bounds for length 2; check `at + n <= len()` first",
+        ),
+        (
+            "fn main() -> Int { \"\".to_bytes().be_int(9223372036854775807, 8) }",
+            "Bytes.be_int(9223372036854775807, 8): out of bounds for length 0; check `at + n <= len()` first",
+        ),
+    ];
+    for (src, msg) in cases {
+        let (m, at) = fails(src);
+        assert_eq!(m, msg, "{src}");
+        assert!(at.contains("to_be_bytes(") || at.contains("be_int("), "{src}: {at}");
+    }
+    let (msg, hint) = rejects("fn main() -> Int { \"ab\".to_bytes().be_int(0) }");
+    assert_eq!(
+        (msg.as_str(), hint.as_deref()),
+        (
+            "`be_int` takes 2 arguments, found 1",
+            Some("`Bytes.be_int` is declared as `be_int(Int, Int) -> Int`")
+        )
+    );
+}
+
+/// L46: `Bytes.reverse()` returns a new value; as a statement, which would do nothing, it is
+/// refused with a hint.
+#[test]
+fn bytes_reverse() {
+    let src = r#"
+fn main() -> List<Str> {
+    let b = "abc".to_bytes();
+    let r = b.reverse();
+    let mut c = "xy".to_bytes();
+    c = c.reverse();
+    [b.to_str(), r.to_str(), "".to_bytes().reverse().to_hex(), "z".to_bytes().reverse().to_str(), c.to_str(),
+     r.reverse().to_str()]
+}"#;
+    assert_eq!(shows(src), r#"["abc", "cba", "", "z", "yx", "abc"]"#);
+    let src = "fn main() -> Int {\n    let b = \"ab\".to_bytes();\n    b.reverse();\n    b.len()\n}";
+    let d = check(src, &CapTable::v0()).unwrap_err();
+    assert_eq!(
+        (
+            d[0].msg.as_str(),
+            d[0].hint.as_deref(),
+            &src[d[0].span.start..d[0].span.end]
+        ),
+        (
+            "`Bytes.reverse()` returns the reversed bytes and leaves its receiver as it is",
+            Some("use the result: `b = b.reverse();` (a `List`'s `reverse` changes it in place)"),
+            "b.reverse()"
+        )
+    );
+}
+
+/// L46: `Str.byte_at(i)`, the byte at `i` without copying; out of range as `Bytes` indexing.
+#[test]
+fn str_byte_at() {
+    let src = r#"
+fn main() -> List<Int> {
+    let s = "aé";
+    let mut sum = 0;
+    let mut i = 0;
+    while i < s.len() { sum += s.byte_at(i); i += 1; }
+    [s.byte_at(0), s.byte_at(1), s.byte_at(2), sum]
+}"#;
+    assert_eq!(shows(src), "[97, 195, 169, 461]");
+    assert_eq!(
+        fails("fn main() -> Int { \"ab\".byte_at(2) }"),
+        ("index 2 out of bounds for length 2".into(), "\"ab\".byte_at(2)".into())
+    );
+    assert_eq!(
+        fails("fn main() -> Int { \"\".byte_at(-1) }").0,
+        "index -1 out of bounds for length 0"
+    );
+    let (msg, hint) = rejects("fn main() -> Int { \"ab\".byte_at(\"0\") }");
+    assert_eq!(msg, "expected Int, found Str");
+    assert!(hint.is_some_and(|h| h.contains("byte_at(Int) -> Int")));
+}
+
 /// L42: `xs.extend(ys)` appends `ys` to a list place, in order; `ys` is unchanged, `xs.extend(xs)`
 /// doubles it, and a place inside a struct or list changes only there.
 #[test]

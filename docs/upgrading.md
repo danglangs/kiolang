@@ -2,6 +2,12 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
+## Unreleased
+
+- New built-ins (L46): `Bytes.utf8_valid_up_to()`, `Int.to_be_bytes(n)`, `Bytes.be_int(at, n)`, `Bytes.reverse()` and `Str.byte_at(i)`; `Str.rfind` (there since L11) is now documented. A program defining a function of one of these names is unaffected (a method never collides with a function). `b.reverse();` on `Bytes` as a statement, which would do nothing, is a check error: `b = b.reverse();`. Hand-written versions keep working; to find them: `grep -rnE 'shr\(40 - 8|\* 256 \+|to_str_lossy\(\)\.to_bytes|rfind\("/"\.to_bytes|b: Bytes, col' --include='*.kio' .`. libs/: encoding, url, uuid and markdown use them (APIs unchanged); a vendored copy is re-pinned with `kio deps pin`.
+
+None breaking.
+
 ## 0.1.18
 
 - **`Json` objects keep insertion order** (L45): `parse_json` keeps the text's order, `with` or `insert` of a new key puts it last, and `to_json`, `keys()` and display follow that order; every `Map<Str, Json>` (a `Json::Obj`'s payload, or one a program builds) now iterates in insertion order, not key order. `==` is unchanged (order-insensitive). Output that relied on sorted keys changes: expected `to_json` text in tests, a signature or hash over it, a `keys()` loop, and `to_json` text compared as a canonical form (two equal objects built or sent in different orders now give different text: compare the `Json` values with `==`). Find them: `grep -rnE 'to_json\(|Map<Str, Json>|as_map\(|Json::Obj' --include='*.kio' .`; where sorted order matters, sort the keys (`let mut ks = m.keys(); ks.sort();`). libs/: config `format` writes keys in the document's order (tables still after plain keys); jsonschema reports errors in the value's and the schema's key order, and its `enum`/`const` now compare objects in any key order (they compared the key lists in order, which sorted maps made the same); jwt `sign` signs the claims in their order. Re-pin a vendored copy with `kio deps pin`.

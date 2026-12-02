@@ -327,6 +327,54 @@ pub fn cmp<T: Ord + ?Sized>(a: &T, b: &T) -> i64 {
     }
 }
 
+/// L46's errors. `to_be_bytes`: `{a}` the value, `{b}` the count; `be_int`: `{a}` the offset,
+/// `{b}` the count, `{c}` the length.
+pub const TO_BE_COUNT: &str = "Int.to_be_bytes({b}): the byte count must be 1 to 8";
+pub const TO_BE_FIT: &str = "Int.to_be_bytes({b}): {a} is not 0 to 256^{b} - 1; `to_be_bytes(8)` takes any Int";
+pub const BE_INT_COUNT: &str = "Bytes.be_int({a}, {b}): the byte count must be 1 to 8";
+pub const BE_INT_BOUNDS: &str = "Bytes.be_int({a}, {b}): out of bounds for length {c}; check `at + n <= len()` first";
+
+pub enum BeErr {
+    Count,
+    Fit,
+    Bounds,
+}
+
+/// `x.to_be_bytes(n)` (L46): the low `n` bytes of `x`, big-endian. `n` is 1 to 8; below 8, `x`
+/// must be 0 to 2^(8n) - 1 (unsigned), at 8 any `Int` (two's complement).
+pub fn to_be_bytes(x: i64, n: i64) -> Result<Vec<u8>, BeErr> {
+    if !(1..=8).contains(&n) {
+        return Err(BeErr::Count);
+    }
+    if n < 8 && !(0..1i64 << (8 * n)).contains(&x) {
+        return Err(BeErr::Fit);
+    }
+    Ok(x.to_be_bytes()[8 - n as usize..].to_vec())
+}
+
+/// `b.be_int(at, n)` (L46): bytes `at` to `at + n` big-endian, unsigned for `n` 1 to 7, signed
+/// (two's complement) for 8.
+pub fn be_int(b: &[u8], at: i64, n: i64) -> Result<i64, BeErr> {
+    if !(1..=8).contains(&n) {
+        return Err(BeErr::Count);
+    }
+    let n = n as usize;
+    let at = match usize::try_from(at) {
+        Ok(at) if at <= b.len() && b.len() - at >= n => at,
+        _ => return Err(BeErr::Bounds),
+    };
+    Ok(b[at..at + n].iter().fold(0u64, |r, &c| r << 8 | u64::from(c)) as i64)
+}
+
+/// `b.utf8_valid_up_to()` (L46): the length of the longest valid UTF-8 prefix, as Rust's
+/// `Utf8Error::valid_up_to` (`b.len()` when all of it is valid).
+pub fn utf8_valid_up_to(b: &[u8]) -> usize {
+    match core::str::from_utf8(b) {
+        Ok(_) => b.len(),
+        Err(e) => e.valid_up_to(),
+    }
+}
+
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const BASE64_URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 

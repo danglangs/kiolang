@@ -198,28 +198,22 @@ pub fn check_utf8(b: Bytes) -> Result<Str, Utf8Err> {
 
 fn cont(c: Int) -> Bool { c >= 128 && c <= 191 }
 
+// `valid_up_to` is the built-in's; `len` is read from the sequence there, as Rust's `error_len`.
 fn utf8_err(b: Bytes) -> Utf8Err {
   let n = b.len();
-  let mut i = 0;
-  while i < n {
-    let c = b[i];
-    if c < 128 { i += 1; continue; }
-    let w = if c >= 194 && c <= 223 { 2 } else if c >= 224 && c <= 239 { 3 } else if c >= 240 && c <= 244 { 4 } else { 0 };
-    if w == 0 { return Utf8Err { valid_up_to: i, len: 1 }; }
-    // The second byte's range excludes overlong forms, surrogates and code points past U+10FFFF.
-    let lo = if c == 224 { 160 } else if c == 240 { 144 } else { 128 };
-    let hi = if c == 237 { 159 } else if c == 244 { 143 } else { 191 };
-    if i + 1 >= n { return Utf8Err { valid_up_to: i, len: 0 }; }
-    if b[i + 1] < lo || b[i + 1] > hi { return Utf8Err { valid_up_to: i, len: 1 }; }
-    let mut k = 2;
-    while k < w {
-      if i + k >= n { return Utf8Err { valid_up_to: i, len: 0 }; }
-      if !cont(b[i + k]) { return Utf8Err { valid_up_to: i, len: k }; }
-      k += 1;
-    }
-    i += w;
-  }
-  Utf8Err { valid_up_to: n, len: 0 }
+  let i = b.utf8_valid_up_to();
+  if i == n { return Utf8Err { valid_up_to: n, len: 0 }; }
+  let c = b[i];
+  let w = if c >= 194 && c <= 223 { 2 } else if c >= 224 && c <= 239 { 3 } else if c >= 240 && c <= 244 { 4 } else { 0 };
+  if w == 0 { return Utf8Err { valid_up_to: i, len: 1 }; }
+  // The second byte's range excludes overlong forms, surrogates and code points past U+10FFFF.
+  let lo = if c == 224 { 160 } else if c == 240 { 144 } else { 128 };
+  let hi = if c == 237 { 159 } else if c == 244 { 143 } else { 191 };
+  if i + 1 >= n { return Utf8Err { valid_up_to: i, len: 0 }; }
+  if b[i + 1] < lo || b[i + 1] > hi { return Utf8Err { valid_up_to: i, len: 1 }; }
+  let mut k = 2;
+  while k < w && i + k < n && cont(b[i + k]) { k += 1; }
+  Utf8Err { valid_up_to: i, len: if i + k >= n { 0 } else { k } }
 }
 
 // ---- constant time ----

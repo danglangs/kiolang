@@ -799,6 +799,9 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `3.checked_pow(20)`, as `3.pow(20)` (L39) | 570 |
 | `"hello".repeat(2)`, freed (L39) | 520 |
 | `b.find_any(set, 2)` (`set` two bytes, built once) finding the byte after; then each byte scanned (a hand-written `while` with four `==`: about 70 a byte) (L39) | 200; 26 |
+| `s.byte_at(i % 16)`, as `b[i % 16]` with no `to_bytes` copy (L46) | 29; 29 |
+| `x.to_be_bytes(8)`, freed; `b.be_int(i % 8, 8)` (L46) | 370; 140 |
+| `b.reverse()` of 16 bytes, freed, then about 13 a byte; `b.utf8_valid_up_to()` of 16 ASCII bytes, then about 2.5 a byte (L46) | 540; 130 |
 | `xs.extend(ys)`, each element: `Int`, or `ys` a temporary (`xs.extend(parts(x))`, moved); `Str` from a list kept (each counted, then dropped); a `for y in ys { xs.push(y); }` loop instead (L42) | 8; 46; 65 to 110 |
 
 So a `contains` guard before `replace` no longer pays; a case-insensitive compare of ASCII names through `to_lowercase` allocates only when a name has a capital; a `Json` object whose fields are read more than once is cheaper read once into a struct; and a list literal in a function called per item (`[a, b, c]` to loop over) allocates each call, where separate calls do not.

@@ -41,8 +41,7 @@ fn stamp(b: Bytes, version: Int) -> Uuid {
 
 // The 48-bit timestamp big-endian, then the 10 random bytes.
 fn ms_bytes(ms: Int, random: Bytes) -> Bytes {
-  let mut b = "".to_bytes();
-  for k in 0..6 { b.push(ms.shr(40 - 8 * k).bit_and(255)); }
+  let mut b = ms.to_be_bytes(6);
   b.extend(random);
   b
 }
@@ -74,7 +73,7 @@ pub fn next_v7_at(prev: Uuid, ms: Int, random: Bytes) -> Option<Uuid> {
   if random.len() != 10 { return None; }
   // Random bits by byte: 15..9 all 8, byte 8 the low 6 (variant above), 7 all 8, 6 the low 4.
   let b = prev.bytes;
-  let mut digits: List<Int> = [];
+  let mut digits = "".to_bytes();
   let mut carry = 1;
   let mut k = 15;
   while k >= 6 {
@@ -86,8 +85,7 @@ pub fn next_v7_at(prev: Uuid, ms: Int, random: Bytes) -> Option<Uuid> {
   }
   if carry == 1 { return v7_from(t + 1, random); }
   let mut out = b.slice(0, 6);
-  digits.reverse();
-  for d in digits { out.push(d); }
+  out.extend(digits.reverse());
   Some(Uuid { bytes: out })
 }
 
@@ -109,9 +107,7 @@ pub fn variant(u: Uuid) -> Variant {
 
 pub fn unix_ms(u: Uuid) -> Option<Int> {
   if version(u) != 7 { return None; }
-  let mut ms = 0;
-  for k in 0..6 { ms = ms * 256 + u.bytes[k]; }
-  Some(ms)
+  Some(u.bytes.be_int(0, 6))
 }
 
 pub fn to_str(u: Uuid) -> Str {

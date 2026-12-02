@@ -2013,6 +2013,11 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
         (Ty::Str, "cmp") => Some((vec![Ty::Str], Ty::Int)),
         (Ty::Str, "repeat") => Some((vec![Ty::Int], Ty::Str)),
         (Ty::Bytes, "find_any") => Some((vec![Ty::Bytes, Ty::Int], Ty::Option(Box::new(Ty::Int)))),
+        (Ty::Bytes, "utf8_valid_up_to") => Some((vec![], Ty::Int)),
+        (Ty::Int, "to_be_bytes") => Some((vec![Ty::Int], Ty::Bytes)),
+        (Ty::Bytes, "be_int") => Some((vec![Ty::Int, Ty::Int], Ty::Int)),
+        (Ty::Bytes, "reverse") => Some((vec![], Ty::Bytes)),
+        (Ty::Str, "byte_at") => Some((vec![Ty::Int], Ty::Int)),
         (Ty::Result(_, e), "unwrap_err") => Some((vec![], (**e).clone())),
         (Ty::Int, "iso_utc") => Some((vec![], Ty::Str)),
         (Ty::Str, "parse_iso_utc") => Some((vec![], Ty::Option(Box::new(Ty::Int)))),
@@ -2134,9 +2139,11 @@ const METHODS: &[&str] = &[
     "as_map",
     "as_str",
     "at",
+    "be_int",
     "bit_and",
     "bit_or",
     "bit_xor",
+    "byte_at",
     "ceil",
     "chars",
     "checked_add",
@@ -2213,6 +2220,7 @@ const METHODS: &[&str] = &[
     "strip_suffix",
     "to_base64",
     "to_base64url",
+    "to_be_bytes",
     "to_bytes",
     "to_float",
     "to_hex",
@@ -2230,6 +2238,7 @@ const METHODS: &[&str] = &[
     "unwrap_or_else",
     "url_decode",
     "url_encode",
+    "utf8_valid_up_to",
     "with",
 ];
 
@@ -3466,6 +3475,12 @@ impl<'a> Checker<'a> {
                     let hint = "handle it with `?` or `match`, or write `let _ = ..;` to discard it on purpose";
                     self.warnings.push(err(e.span, msg, Some(hint)));
                     Ty::Unit
+                }
+                // `List.reverse` changes its receiver; `Bytes.reverse` (L46) returns a new value.
+                Ty::Bytes if matches!(&e.kind, ExprKind::Method(_, m, _) if m == "reverse") => {
+                    let msg = "`Bytes.reverse()` returns the reversed bytes and leaves its receiver as it is";
+                    let hint = "use the result: `b = b.reverse();` (a `List`'s `reverse` changes it in place)";
+                    return Err(err(e.span, msg.to_string(), Some(hint)));
                 }
                 _ => Ty::Unit,
             }),

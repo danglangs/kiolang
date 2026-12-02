@@ -1567,6 +1567,45 @@ fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
                 .collect();
             Value::Str(parts.join(&*str_arg(arg)).into())
         }
+        (B::BytesUtf8ValidUpTo, Value::Bytes(v)) => Value::Int(crate::conv::utf8_valid_up_to(v) as i64),
+        (B::BytesReverse, Value::Bytes(v)) => Value::Bytes(Rc::new(v.iter().rev().copied().collect())),
+        (B::StrByteAt, Value::Str(s)) => {
+            let Some(Value::Int(i)) = arg else {
+                unreachable!("checked argument")
+            };
+            match usize::try_from(i).ok().and_then(|k| s.as_bytes().get(k)) {
+                Some(c) => Value::Int(i64::from(*c)),
+                None => return Err(out_of_bounds(span, i, s.len())),
+            }
+        }
+        (B::IntToBeBytes, Value::Int(x)) => {
+            let Some(Value::Int(n)) = arg else {
+                unreachable!("checked argument")
+            };
+            use crate::conv::{BeErr, TO_BE_COUNT, TO_BE_FIT};
+            let text = match crate::conv::to_be_bytes(*x, n) {
+                Ok(b) => return Ok(Value::Bytes(Rc::new(b))),
+                Err(BeErr::Count) => TO_BE_COUNT,
+                Err(_) => TO_BE_FIT,
+            };
+            return Err(fail(
+                span,
+                &text.replace("{a}", &x.to_string()).replace("{b}", &n.to_string()),
+            ));
+        }
+        (B::BytesBeInt, Value::Bytes(v)) => {
+            let (Some(Value::Int(at)), Some(Value::Int(n))) = (arg, arg2) else {
+                unreachable!("checked arguments")
+            };
+            use crate::conv::{BeErr, BE_INT_BOUNDS, BE_INT_COUNT};
+            let text = match crate::conv::be_int(v, at, n) {
+                Ok(r) => return Ok(Value::Int(r)),
+                Err(BeErr::Count) => BE_INT_COUNT,
+                Err(_) => BE_INT_BOUNDS,
+            };
+            let text = text.replace("{a}", &at.to_string()).replace("{b}", &n.to_string());
+            return Err(fail(span, &text.replace("{c}", &v.len().to_string())));
+        }
         (B::IntAbs, Value::Int(a)) => Value::Int(a.checked_abs().ok_or_else(|| fail(span, "Int overflow"))?),
         (B::IntIsoUtc, Value::Int(a)) => match crate::conv::iso_utc(*a) {
             Some(s) => Value::Str(s.into()),

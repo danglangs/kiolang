@@ -413,6 +413,12 @@ pub enum Builtin {
     StrRepeat,
     BytesFindAny,
     ResultUnwrapErr,
+    /// L46 (lang/src/conv.rs). `StrByteAt` is `b[i]` on the `Str`'s bytes.
+    BytesUtf8ValidUpTo,
+    IntToBeBytes,
+    BytesBeInt,
+    BytesReverse,
+    StrByteAt,
     /// P18: `text.decode_data(k)`, the value of the expression's type whose slot is slot `k` of
     /// `text`, in `prop::data_entry`'s layout (`prop::decode`; the runtime's `rt_decode`). Made
     /// only by `data_entry`: no method names it.

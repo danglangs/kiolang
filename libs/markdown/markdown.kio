@@ -65,11 +65,10 @@ fn unescape(s: Str) -> Str {
 }
 
 fn trim_ws(s: Str) -> Str {
-  let b = s.to_bytes();
   let mut a = 0;
-  let mut e = b.len();
-  while a < e && is_ws(b[a]) { a += 1; }
-  while e > a && is_ws(b[e - 1]) { e -= 1; }
+  let mut e = s.len();
+  while a < e && is_ws(s.byte_at(a)) { a += 1; }
+  while e > a && is_ws(s.byte_at(e - 1)) { e -= 1; }
   s.slice(a, e)
 }
 
@@ -77,7 +76,7 @@ fn trim_ws(s: Str) -> Str {
 
 // A line's text after its containers' markers, the column where it starts (tab stops are
 // every 4 columns from the start of the source line) and whether it is a lazy continuation.
-struct L { s: Str, b: Bytes, col: Int, lazy: Bool }
+struct L { s: Str, col: Int, lazy: Bool }
 
 // Lines end at LF, CRLF or a lone CR; NUL becomes U+FFFD, as the spec says.
 fn split_lines(src: Str) -> List<L> {
@@ -89,47 +88,47 @@ fn split_lines(src: Str) -> List<L> {
   }
   if s.contains("\r") { s = s.replace("\r\n", "\n").replace("\r", "\n"); }
   let mut out: List<L> = [];
-  for line in s.split("\n") { out.push(L { s: line, b: line.to_bytes(), col: 0, lazy: false }); }
+  for line in s.split("\n") { out.push(L { s: line, col: 0, lazy: false }); }
   if out[out.len() - 1].s == "" { let _ = out.pop(); }   // after the last line end
   out
 }
 
-fn is_blank(l: L) -> Bool {
-  for c in l.b { if !is_ws(c) { return false; } }
-  true
-}
+fn is_blank(l: L) -> Bool { ws_len(l.s) == l.s.len() }
 
 // Columns of leading whitespace.
 fn ws_cols(l: L) -> Int {
+  let s = l.s;
   let mut c = l.col;
-  for b in l.b {
+  let mut i = 0;
+  while i < s.len() {
+    let b = s.byte_at(i);
     if b == 32 { c += 1; } else if b == 9 { c += 4 - c % 4; } else { break; }
+    i += 1;
   }
   c - l.col
 }
 
 // Bytes of leading whitespace.
-fn ws_len(b: Bytes) -> Int {
+fn ws_len(s: Str) -> Int {
   let mut i = 0;
-  while i < b.len() && is_ws(b[i]) { i += 1; }
+  while i < s.len() && is_ws(s.byte_at(i)) { i += 1; }
   i
 }
 
 // `l` without up to `n` columns of leading whitespace; a tab only partly removed leaves spaces.
 fn strip_cols(l: L, n: Int) -> L {
-  let b = l.b;
+  let s = l.s;
   let mut c = l.col;
   let mut i = 0;
-  while i < b.len() && c - l.col < n {
-    if b[i] == 32 {
+  while i < s.len() && c - l.col < n {
+    let b = s.byte_at(i);
+    if b == 32 {
       c += 1;
-    } else if b[i] == 9 {
+    } else if b == 9 {
       let w = 4 - c % 4;
       if c - l.col + w > n {
         let left = c - l.col + w - n;
-        let mut s = bytes_of(32, left);
-        s.extend(b.slice(i + 1, b.len()));
-        return L { s: s.to_str(), b: s, col: l.col + n, lazy: l.lazy };
+        return L { s: " ".repeat(left) + s.slice(i + 1, s.len()), col: l.col + n, lazy: l.lazy };
       }
       c += w;
     } else {
@@ -137,30 +136,31 @@ fn strip_cols(l: L, n: Int) -> L {
     }
     i += 1;
   }
-  L { s: l.s.slice(i, l.s.len()), b: b.slice(i, b.len()), col: c, lazy: l.lazy }
+  L { s: s.slice(i, s.len()), col: c, lazy: l.lazy }
 }
 
 fn strip_all(l: L) -> L { strip_cols(l, 1000000) }
 
 // `l` from byte `k` on, with the column it starts at.
 fn advance(l: L, k: Int) -> L {
-  let b = l.b;
+  let s = l.s;
   let mut c = l.col;
   for i in 0..k {
-    let x = b[i];
+    let x = s.byte_at(i);
     if x == 9 { c += 4 - c % 4; } else if x < 128 || x >= 192 { c += 1; }
   }
-  L { s: l.s.slice(k, l.s.len()), b: b.slice(k, b.len()), col: c, lazy: l.lazy }
+  L { s: s.slice(k, s.len()), col: c, lazy: l.lazy }
 }
 
 // ---------------------------------------------------------------- block starts
 
 fn is_hr(l: L) -> Bool {
   if ws_cols(l) >= 4 { return false; }
-  let b = l.b;
+  let s = l.s;
   let mut ch = 0;
   let mut n = 0;
-  for c in b {
+  for i in 0..s.len() {
+    let c = s.byte_at(i);
     if is_ws(c) { continue; }
     if c != 42 && c != 45 && c != 95 { return false; }
     if ch == 0 { ch = c; }
@@ -174,17 +174,16 @@ struct Atx { level: Int, text: Str }
 
 fn atx(l: L) -> Option<Atx> {
   if ws_cols(l) >= 4 { return None; }
-  let b = l.b;
-  let i0 = ws_len(l.b);
+  let s = l.s;
+  let i0 = ws_len(s);
   let mut k = 0;
-  while i0 + k < b.len() && b[i0 + k] == 35 { k += 1; }
+  while i0 + k < s.len() && s.byte_at(i0 + k) == 35 { k += 1; }
   if k < 1 || k > 6 { return None; }
-  if i0 + k < b.len() && !is_ws(b[i0 + k]) { return None; }
-  let t = trim_ws(l.s.slice(i0 + k, b.len()));
-  let tb = t.to_bytes();
-  let mut e = tb.len();
-  while e > 0 && tb[e - 1] == 35 { e -= 1; }
-  let text = if e == 0 { "" } else if is_ws(tb[e - 1]) { trim_ws(t.slice(0, e)) } else { t };
+  if i0 + k < s.len() && !is_ws(s.byte_at(i0 + k)) { return None; }
+  let t = trim_ws(s.slice(i0 + k, s.len()));
+  let mut e = t.len();
+  while e > 0 && t.byte_at(e - 1) == 35 { e -= 1; }
+  let text = if e == 0 { "" } else if is_ws(t.byte_at(e - 1)) { trim_ws(t.slice(0, e)) } else { t };
   Some(Atx { level: k, text: text })
 }
 
@@ -193,40 +192,39 @@ struct Fence { ch: Int, len: Int, indent: Int, info: Str }
 fn fence_open(l: L) -> Option<Fence> {
   let ind = ws_cols(l);
   if ind >= 4 { return None; }
-  let b = l.b;
-  let i0 = ws_len(l.b);
-  if i0 >= b.len() || (b[i0] != 96 && b[i0] != 126) { return None; }
-  let ch = b[i0];
+  let s = l.s;
+  let i0 = ws_len(s);
+  if i0 >= s.len() || (s.byte_at(i0) != 96 && s.byte_at(i0) != 126) { return None; }
+  let ch = s.byte_at(i0);
   let mut k = 0;
-  while i0 + k < b.len() && b[i0 + k] == ch { k += 1; }
+  while i0 + k < s.len() && s.byte_at(i0 + k) == ch { k += 1; }
   if k < 3 { return None; }
-  let info = trim_ws(l.s.slice(i0 + k, b.len()));
+  let info = trim_ws(s.slice(i0 + k, s.len()));
   if ch == 96 && info.contains("`") { return None; }
   Some(Fence { ch: ch, len: k, indent: ind, info: info })
 }
 
 fn fence_close(l: L, f: Fence) -> Bool {
   if ws_cols(l) >= 4 { return false; }
-  let b = l.b;
-  let i0 = ws_len(l.b);
+  let s = l.s;
+  let i0 = ws_len(s);
   let mut k = 0;
-  while i0 + k < b.len() && b[i0 + k] == f.ch { k += 1; }
+  while i0 + k < s.len() && s.byte_at(i0 + k) == f.ch { k += 1; }
   if k < f.len { return false; }
-  for i in i0 + k..b.len() { if !is_ws(b[i]) { return false; } }
+  for i in i0 + k..s.len() { if !is_ws(s.byte_at(i)) { return false; } }
   true
 }
 
 fn quote_start(l: L) -> Bool {
   if ws_cols(l) >= 4 { return false; }
-  let i0 = ws_len(l.b);
-  i0 < l.s.len() && l.b[i0] == 62
+  let i0 = ws_len(l.s);
+  i0 < l.s.len() && l.s.byte_at(i0) == 62
 }
 
 // After `>` and one optional space (a tab gives up one column).
 fn strip_quote(l: L) -> L {
-  let rest = advance(l, ws_len(l.b) + 1);
-  let b = rest.b;
-  if b.len() > 0 && is_ws(b[0]) { return strip_cols(rest, 1); }
+  let rest = advance(l, ws_len(l.s) + 1);
+  if rest.s.len() > 0 && is_ws(rest.s.byte_at(0)) { return strip_cols(rest, 1); }
   rest
 }
 
@@ -235,27 +233,27 @@ struct Marker { ordered: Bool, ch: Int, start: Int, w: Int, empty: Bool, content
 
 fn marker(l: L) -> Option<Marker> {
   if ws_cols(l) >= 4 { return None; }
-  let b = l.b;
-  let i0 = ws_len(l.b);
-  if i0 >= b.len() { return None; }
+  let s = l.s;
+  let i0 = ws_len(s);
+  if i0 >= s.len() { return None; }
   let mut e = i0;
   let mut ordered = false;
   let mut start = 0;
-  let mut ch = b[i0];
+  let mut ch = s.byte_at(i0);
   if ch == 45 || ch == 43 || ch == 42 {
     e = i0 + 1;
   } else {
-    while e < b.len() && e - i0 < 10 && b[e] >= 48 && b[e] <= 57 { start = start * 10 + b[e] - 48; e += 1; }
-    if e == i0 || e - i0 > 9 || e >= b.len() || (b[e] != 46 && b[e] != 41) { return None; }
+    while e < s.len() && e - i0 < 10 && s.byte_at(e) >= 48 && s.byte_at(e) <= 57 { start = start * 10 + s.byte_at(e) - 48; e += 1; }
+    if e == i0 || e - i0 > 9 || e >= s.len() || (s.byte_at(e) != 46 && s.byte_at(e) != 41) { return None; }
     ordered = true;
-    ch = b[e];
+    ch = s.byte_at(e);
     e += 1;
   }
-  if e < b.len() && !is_ws(b[e]) { return None; }
+  if e < s.len() && !is_ws(s.byte_at(e)) { return None; }
   let after = advance(l, e);
   let base = after.col - l.col;
   if is_blank(after) {
-    return Some(Marker { ordered: ordered, ch: ch, start: start, w: base + 1, empty: true, content: L { s: "", b: "".to_bytes(), col: after.col + 1, lazy: false } });
+    return Some(Marker { ordered: ordered, ch: ch, start: start, w: base + 1, empty: true, content: L { s: "", col: after.col + 1, lazy: false } });
   }
   let n = ws_cols(after);
   if n >= 5 {
@@ -276,16 +274,14 @@ fn setext(l: L) -> Int {
   let c = lead(l);
   if (c != 61 && c != 45) || ws_cols(l) >= 4 { return 0; }
   let t = trim_ws(l.s);
-  let b = t.to_bytes();
-  for x in b { if x != c { return 0; } }
+  for i in 0..t.len() { if t.byte_at(i) != c { return 0; } }
   if c == 61 { 1 } else { 2 }
 }
 
 // The first byte after the leading whitespace, or -1.
 fn lead(l: L) -> Int {
-  let b = l.b;
-  for c in b { if !is_ws(c) { return c; } }
-  -1
+  let i = ws_len(l.s);
+  if i < l.s.len() { l.s.byte_at(i) } else { -1 }
 }
 
 // Whether a block may start with byte `c`: `#` `*` `-` `_` `+` `>` a backtick, `~` or a digit.
@@ -432,7 +428,7 @@ fn parse(lines: List<L>, depth: Int, reread: Bool) -> Parsed {
             let mut rereads = 0;
             while j < n {
               let m = lines[j];
-              if is_blank(m) { g.push(L { s: "", b: "".to_bytes(), col: 0, lazy: false }); j += 1; continue; }
+              if is_blank(m) { g.push(L { s: "", col: 0, lazy: false }); j += 1; continue; }
               if ws_cols(m) >= mk.w {
                 let x = strip_cols(m, mk.w);
                 g.push(x);

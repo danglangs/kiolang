@@ -187,6 +187,7 @@ pub fn profiled(b: Builtin) -> bool {
             | B::ResultExpect
             | B::ResultUnwrapErr
             | B::IntCmp
+            | B::StrByteAt
             | B::OptionUnwrapOr
             | B::ResultUnwrapOr
             | B::OptionIsSome

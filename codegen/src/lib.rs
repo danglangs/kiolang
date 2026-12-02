@@ -3152,6 +3152,16 @@ impl<'m> FuncGen<'_, 'm> {
                 self.rt_op_slots("rt_decode", &[desc], &[&**recv, &args[0]], &[], false, false);
                 self.owned_slot_out(&e.ty);
             }
+            // `s.byte_at(i)` (L46): `b[i]` on the `Str`'s bytes, which have `Bytes`' layout.
+            ExprKind::Builtin(Builtin::StrByteAt, recv, args) => {
+                let site = self.site(e.span, OUT_OF_BOUNDS);
+                self.borrowing(&[&**recv, &args[0]], |g, temps, _| match temps {
+                    [Val::One(s), Val::One(i)] => g.bytes_get(*s, *i, site),
+                    _ => {
+                        g.sink().unreachable();
+                    }
+                });
+            }
             ExprKind::Builtin(b, recv, _) if inline_builtin(*b) => {
                 self.expr(recv);
                 self.scalar_builtin(*b);
@@ -3301,6 +3311,11 @@ impl<'m> FuncGen<'_, 'm> {
                     Builtin::StrRepeat => ("rt_str_repeat", Nothing, Some(lang::conv::REPEAT_COUNT)),
                     Builtin::BytesFindAny => ("rt_bytes_find_any_u", Nothing, Some(lang::conv::FIND_ANY_FROM)),
                     Builtin::IntCmp | Builtin::StrCmp => unreachable!("int_method, rt_str_cmp"),
+                    Builtin::BytesUtf8ValidUpTo => ("rt_bytes_utf8_valid_up_to", Nothing, None),
+                    Builtin::IntToBeBytes => ("rt_int_to_be_bytes", Nothing, Some(lang::conv::TO_BE_COUNT)),
+                    Builtin::BytesBeInt => ("rt_bytes_be_int", Nothing, Some(lang::conv::BE_INT_COUNT)),
+                    Builtin::BytesReverse => ("rt_bytes_reverse", Nothing, None),
+                    Builtin::StrByteAt => unreachable!("bytes_get"),
                     Builtin::StrDecodeData => unreachable!("rt_decode"),
                     Builtin::IntIsoUtc => ("rt_int_iso_utc", Nothing, Some(ISO_RANGE)),
                     Builtin::StrUrlDecode => ("rt_str_url_decode_u", Nothing, None),
@@ -3357,6 +3372,12 @@ impl<'m> FuncGen<'_, 'm> {
                 }
                 if *b == Builtin::StrRepeat {
                     sites.push(self.site(e.span, lang::conv::REPEAT_SIZE));
+                }
+                if *b == Builtin::IntToBeBytes {
+                    sites.push(self.site(e.span, lang::conv::TO_BE_FIT));
+                }
+                if *b == Builtin::BytesBeInt {
+                    sites.push(self.site(e.span, lang::conv::BE_INT_BOUNDS));
                 }
                 let xs: Vec<&ir::Expr> = std::iter::once(&**recv).chain(args).collect();
                 // These take their argument as a slot.

@@ -55,7 +55,8 @@ pub struct Features {
     /// compiler's in-place append) and `s = s + s`, `to_str`, `trim`, `len`, `==`, `contains`,
     /// `match` on literals, and `split`, `lines` and `chars` into `List<Str>` locals, indexed, counted,
     /// searched and iterated with `for`; `for b in (s).to_bytes()`; `url_encode`, `url_decode`,
-    /// `form_decode`, `iso_utc` and `parse_iso_utc` (L29).
+    /// `form_decode`, `iso_utc` and `parse_iso_utc` (L29); `byte_at`, `reverse`,
+    /// `utf8_valid_up_to`, `to_be_bytes` and `be_int` (L46).
     pub strings: bool,
     /// `HashMap<Int, Int>` and `HashMap<Str, Int>` locals, helper parameters and `main`
     /// results: `HashMap::new()`, copies, `insert`, `remove`, `get`, `len`, `keys`, `==`, and
@@ -1478,10 +1479,12 @@ impl Gen<'_> {
         }
     }
 
-    /// An `Int` from strings: a length, a count of parts, or a `match` on literals.
+    /// An `Int` from strings: a length, a count of parts, a `match` on literals, or L46's byte
+    /// methods.
     fn str_int(&mut self, d: u32) -> String {
         let lists = self.visible(|v| v.ty == Ty::StrList);
-        match self.rng.below(7) {
+        match self.rng.below(8) {
+            7 => self.byte_int(d),
             0 | 1 => format!("({}).len()", self.str_read(d)),
             2 if !lists.is_empty() => format!("{}.len()", self.rng.pick(&lists)),
             2 | 3 => format!("({}).split({}).len()", self.str_read(d), self.sep()),
@@ -1501,6 +1504,27 @@ impl Gen<'_> {
                 arms.push(format!("_ => {}", self.int(d)));
                 format!("(match {scrut} {{ {} }})", arms.join(", "))
             }
+        }
+    }
+
+    /// L46: `byte_at` (sometimes out of range), `utf8_valid_up_to` of reversed bytes (a
+    /// non-ASCII character reversed is not UTF-8), and `to_be_bytes` then `be_int`, reversed
+    /// too (a value that does not fit is an error both ways).
+    fn byte_int(&mut self, d: u32) -> String {
+        match self.rng.below(4) {
+            0 => format!("({}).byte_at((({}) % 4).abs())", self.str_read(d), self.int(d)),
+            1 => format!("({}).to_bytes().reverse().utf8_valid_up_to()", self.str_read(d)),
+            2 => {
+                let n = 1 + self.rng.below(8);
+                let x = self.int(d);
+                let x = if n < 8 && self.rng.chance(80) {
+                    format!("(({x}) % 256).abs()")
+                } else {
+                    x
+                };
+                format!("({x}).to_be_bytes({n}).be_int(0, {n})")
+            }
+            _ => format!("({}).to_be_bytes(8).reverse().be_int(0, 8)", self.int(d)),
         }
     }
 

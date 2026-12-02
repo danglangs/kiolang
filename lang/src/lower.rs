@@ -1138,6 +1138,11 @@ impl<'a> Lowerer<'a> {
                     (T::Str, "cmp") => Builtin::StrCmp,
                     (T::Str, "repeat") => Builtin::StrRepeat,
                     (T::Bytes, "find_any") => Builtin::BytesFindAny,
+                    (T::Bytes, "utf8_valid_up_to") => Builtin::BytesUtf8ValidUpTo,
+                    (T::Int, "to_be_bytes") => Builtin::IntToBeBytes,
+                    (T::Bytes, "be_int") => Builtin::BytesBeInt,
+                    (T::Bytes, "reverse") => Builtin::BytesReverse,
+                    (T::Str, "byte_at") => Builtin::StrByteAt,
                     (T::Result(..), "unwrap_err") => Builtin::ResultUnwrapErr,
                     _ => unreachable!("checked method"),
                 };
