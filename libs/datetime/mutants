@@ -20,3 +20,43 @@ datetime::is_valid: any year is accepted, past what Unix milliseconds reach
 datetime::to_unix_ms: an invalid date reaches the arithmetic
 - let Some(d) = date_part(t) else { return None; };
 + let d = civil(t);
+---
+datetime::parse_with: an assumed offset of a day or more is accepted
+- if assumed < -1439 || assumed > 1439 {
++ if assumed < -1440 || assumed > 1440 {
+---
+datetime::parse_with: a bare date ignores the assumed offset
+- let Some(ms) = lms.checked_sub(assumed * MINUTE) else
++ let Some(ms) = lms.checked_sub(0) else
+---
+datetime::parse_with: a bare date passes when a time is required
+- if o.time_required { return fail(i, "expected `T` and a time after the date"); }
++
+---
+datetime::parse_with: a time without an offset is read as UTC
+- off = a;
++ off = 0;
+---
+datetime::parse_date_order: the separators may differ
+- if sep >= 0 && b[i] != sep {
++ if false {
+---
+datetime::parse_date_order: a 2-digit year is read as a year
+- if i - start != 4 { return fail(start, "expected a 4-digit year"); }
++ if i - start < 1 { return fail(start, "expected a 4-digit year"); }
+---
+datetime::parse_date_order: a 3-digit day is accepted
+- } else if i - start < 1 || i - start > 2 {
++ } else if i - start < 1 {
+---
+datetime::parse_date_order: month 13 passes the month check
+- if v < 1 || v > 12 {
++ if v < 1 || v > 13 {
+---
+datetime::parse_date_order: text after the date is ignored
+- if i != n { return fail(i, "unexpected text after the date"); }
++
+---
+datetime::parse_date_order: the day is read as the month
+- day = v;
++ day = month;

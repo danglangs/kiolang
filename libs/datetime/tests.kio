@@ -274,3 +274,91 @@ fn add_months_clamps_and_inverts(n: Int, k: Int) {
 fn durations_round_trip(ms: Int) {
   assert_eq(datetime::parse_duration(datetime::format_duration(ms)), Ok(ms));
 }
+
+// LIB34: an assumed offset, a date-time-only parse, day-month-year orders.
+
+fn txt<T>(r: Result<T, datetime::ParseErr>) -> Str {
+  match r { Ok(_) => "ok", Err(e) => datetime::err_text(e) }
+}
+
+#[test]
+fn parse_local_assumes_the_offset() {
+  assert_eq(datetime::parse_local("2026-01-04T10:00:00", 60).map(fmt), Ok("2026-01-04T09:00:00.000Z"));
+  assert_eq(datetime::parse_local("2026-01-04T10:00", -300).map(fmt), Ok("2026-01-04T15:00:00.000Z"));
+  assert_eq(datetime::parse_local("2026-01-04 23:30:00.25", 0).map(fmt), Ok("2026-01-04T23:30:00.250Z"));
+  // Text with its own offset keeps it.
+  assert_eq(datetime::parse_local("2026-01-04T10:00:00Z", 60).map(fmt), Ok("2026-01-04T10:00:00.000Z"));
+  assert_eq(datetime::parse_local("2026-01-04T10:00:00+02:00", 60).map(fmt), Ok("2026-01-04T08:00:00.000Z"));
+  // A bare date is midnight at the offset.
+  assert_eq(datetime::parse_local("2026-01-04", 60).map(fmt), Ok("2026-01-03T23:00:00.000Z"));
+  let z = datetime::parse_with("2026-01-04T10:00", datetime::ParseOpts { assume_offset_min: Some(90), time_required: false });
+  assert_eq(z.map(|z| z.offset_min), Ok(90));
+  assert_eq(txt(datetime::parse_local("2026-01-04T10:00", 1440)), "an assumed offset is -1439 to 1439 minutes, not 1440 (at byte 0)");
+  assert_eq(txt(datetime::parse_local("2026-01-04T10:00", -1440)), "an assumed offset is -1439 to 1439 minutes, not -1440 (at byte 0)");
+  assert_eq(txt(datetime::parse_local("2026-01-04T10:00", 1439)), "ok");
+  assert_eq(txt(datetime::parse_local("2026-01-04T10:00x", 60)), "expected `Z` or an offset such as `+01:00` (at byte 16)");
+}
+
+#[test]
+fn parse_date_time_refuses_a_bare_date() {
+  assert_eq(txt(datetime::parse_date_time("2026-01-04")), "expected `T` and a time after the date (at byte 10)");
+  assert_eq(datetime::parse_date_time("2026-01-04T00:00Z"), datetime::parse("2026-01-04"));
+  assert_eq(txt(datetime::parse_date_time("2026-01-04T10:00")), "expected `Z` or an offset such as `+01:00`: a time without one names no instant (at byte 16)");
+  let o = datetime::ParseOpts { assume_offset_min: Some(60), time_required: true };
+  assert_eq(txt(datetime::parse_with("2026-01-04", o)), "expected `T` and a time after the date (at byte 10)");
+  assert_eq(datetime::parse_with("2026-01-04T10:00", o).map(|z| fmt(z.ms)), Ok("2026-01-04T09:00:00.000Z"));
+  // The defaults are parse_zoned's.
+  assert_eq(datetime::parse_with("2026-01-04", datetime::parse_opts()), datetime::parse_zoned("2026-01-04"));
+}
+
+#[test]
+fn assumed_offset_agrees_with_written_offset(ms: Int, off: Int) {
+  assume(ms >= ISO_MIN + 86400000 && ms < ISO_END - 86400000);
+  let o = datetime::mod_floor(off, 2879) - 1439;
+  let Some(text) = datetime::format_offset(ms, o) else { return; };
+  // The same local time without its offset, read at that offset, is the same instant.
+  let local = text.slice(0, 23);
+  assert_eq(datetime::parse_local(local, o), Ok(ms));
+  assert_eq(datetime::parse_local(text, 0), Ok(ms));
+  assert_eq(datetime::parse_date_time(text), Ok(ms));
+}
+
+#[test]
+fn date_orders() {
+  let f = |s: Str, o: Str| match datetime::parse_date_order(s, o) { Ok(x) => datetime::format_date(x), Err(e) => datetime::err_text(e) };
+  assert_eq(f("5/1/2026", "dmy"), "2026-01-05");
+  assert_eq(f("5/1/2026", "mdy"), "2026-05-01");
+  assert_eq(f("2026/1/5", "ymd"), "2026-01-05");
+  assert_eq(f("31.12.2026", "dmy"), "2026-12-31");
+  assert_eq(f("12-31-2026", "mdy"), "2026-12-31");
+  assert_eq(f("29/02/2024", "dmy"), "2024-02-29");
+  assert_eq(f("05/01/0000", "dmy"), "0000-01-05");
+  assert_eq(f("29/02/2025", "dmy"), "2025-02 has no day 29 (at byte 0)");
+  assert_eq(f("1/0/2026", "dmy"), "month 0 is not 1 to 12 (at byte 2)");
+  assert_eq(f("13/13/2026", "dmy"), "month 13 is not 1 to 12 (at byte 3)");
+  assert_eq(f("0/1/2026", "dmy"), "2026-01 has no day 00 (at byte 0)");
+  assert_eq(f("5/1/26", "dmy"), "expected a 4-digit year (at byte 4)");
+  assert_eq(f("123/1/2026", "dmy"), "expected a 1- or 2-digit day (at byte 0)");
+  assert_eq(f("1//2026", "dmy"), "expected a 1- or 2-digit month (at byte 2)");
+  assert_eq(f("5/1.2026", "dmy"), "the separators differ; use one of `/`, `.` or `-` twice (at byte 3)");
+  assert_eq(f("5 1 2026", "dmy"), "expected `/`, `.` or `-` between the parts (at byte 1)");
+  assert_eq(f("5/1/2026 ", "dmy"), "unexpected text after the date (at byte 8)");
+  assert_eq(f("5/1", "dmy"), "expected `/`, `.` or `-` between the parts (at byte 3)");
+  assert_eq(f("", "dmy"), "expected a 1- or 2-digit day (at byte 0)");
+  assert_eq(f("5/1/2026", "ydm"), "the order is `dmy`, `mdy` or `ymd`, not `ydm` (at byte 0)");
+  assert_eq(f("+5/1/2026", "dmy"), "expected a 1- or 2-digit day (at byte 0)");
+}
+
+#[test]
+fn date_orders_read_what_they_write(days: Int, sep: Int) {
+  assume(days >= -719528 && days < 2932897);
+  let x = datetime::from_days(days);
+  let s = ["/", ".", "-"][datetime::mod_floor(sep, 3)];
+  let y = x.year.to_str().pad_start(4, "0");
+  let m = x.month.to_str();
+  let dd = x.day.to_str().pad_start(2, "0");
+  assert_eq(datetime::parse_date_order(dd + s + m + s + y, "dmy"), Ok(x));
+  assert_eq(datetime::parse_date_order(m + s + dd + s + y, "mdy"), Ok(x));
+  assert_eq(datetime::parse_date_order(y + s + m + s + dd, "ymd"), Ok(x));
+  if s == "-" { assert_eq(datetime::parse_date_order(datetime::format_date(x), "ymd"), Ok(x)); }
+}

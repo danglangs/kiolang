@@ -66,6 +66,10 @@ Constants: `SECOND`, `MINUTE`, `HOUR`, `DAY`, `WEEK` (in ms), `MIN_YEAR`, `MAX_Y
 | `format_date(Date)` | `2026-11-29` |
 | `parse(Str) -> Result<Int, ParseErr>`, `parse_zoned(Str) -> Result<Zoned, ParseErr>` | below |
 | `parse_date(Str) -> Result<Date, ParseErr>` | `YYYY-MM-DD` only |
+| `parse_local(Str, offset_min) -> Result<Int, ParseErr>` | as `parse`, a date-time without an offset read at `offset_min` (-1439..=1439; a bare date is midnight there); text with its own offset keeps it |
+| `parse_date_time(Str) -> Result<Int, ParseErr>` | as `parse`, but a bare date is refused: a timestamp must hold a time |
+| `parse_with(Str, ParseOpts) -> Result<Zoned, ParseErr>`, `parse_opts()` | both at once: `ParseOpts { assume_offset_min: Option<Int>, time_required: Bool }`; `parse_opts()` is `parse_zoned`'s reading |
+| `parse_date_order(Str, order) -> Result<Date, ParseErr>` | `5/1/2026` as `dmy`, `mdy` or `ymd`: day and month 1 or 2 digits, a 4-digit year, `/`, `.` or `-` (the same twice) |
 | `format_duration(ms)` | `PT0S`, `PT1.5S`, `P2DT3H4M5.006S`, `-PT1M` (days are 24 h; weeks, months and years never written) |
 | `parse_duration(Str) -> Result<Int, ParseErr>` | `P2W`, `P1DT2H`, `PT90M`, `PT0.25S`, `-PT5M` |
 | `div_floor(a, b)`, `mod_floor(a, b)` | floored division (kio's `/` and `%` truncate) |
@@ -83,7 +87,7 @@ Constants: `SECOND`, `MINUTE`, `HOUR`, `DAY`, `WEEK` (in ms), `MIN_YEAR`, `MAX_Y
 | `+01:00`, `+0100`, `+01` | offsets up to 23:59 |
 | `+10000-01-01`, `-0001-12-31` | expanded years: a sign and 4 to 9 digits |
 
-Refused, each with the byte it failed at: a date-time with no offset (a local time names no instant), `2026-02-30`, leap seconds (`:60`; Unix time has none), `24:00`, `-0000`, week and ordinal dates, the basic form (`20261129`), anything after the end. Wider than `Str.parse_iso_utc` (which this library agrees with wherever both accept, a tested property) and it keeps the offset.
+Refused, each with the byte it failed at: a date-time with no offset (a local time names no instant), `2026-02-30`, leap seconds (`:60`; Unix time has none), `24:00`, `-0000`, week and ordinal dates, the basic form (`20261129`), anything after the end. `parse_local` and `parse_with` accept a missing offset (and `time_required` refuses a bare date); the other rules are the same. Wider than `Str.parse_iso_utc` (which this library agrees with wherever both accept, a tested property) and it keeps the offset.
 
 `parse_duration` takes units `W`, `D`, then after `T`: `H`, `M`, `S`, in that order, each at most once; only seconds take a fraction. `Y` and `M` before `T` are refused: months and years have no fixed length, use `add_months` on a date.
 
@@ -91,10 +95,10 @@ Refused, each with the byte it failed at: a date-time with no offset (a local ti
 
 ```
 $ kio test tests.kio
-17 passed, 0 failed
+22 passed, 0 failed
 ```
 
-Known vectors (epoch, leap days, 2038, `i64::MIN`/`MAX` as `-292275055-05-16T16:47:04.192Z`/`+292278994-08-17T07:12:55.807Z`, RFC 3339 section 5.8 examples, weekdays, clamping, every parse error's byte) and properties: `from_unix_ms`/`to_unix_ms`, `format`/`parse`, zoned text and durations round-trip over all of `Int`; `format` and `parse` agree with the built-ins `Int.iso_utc` and `Str.parse_iso_utc` on years 0000..9999; text order is time order; weekdays cycle; `add_months` clamps and inverts.
+Known vectors (epoch, leap days, 2038, `i64::MIN`/`MAX` as `-292275055-05-16T16:47:04.192Z`/`+292278994-08-17T07:12:55.807Z`, RFC 3339 section 5.8 examples, weekdays, clamping, every parse error's byte) and properties: `from_unix_ms`/`to_unix_ms`, `format`/`parse`, zoned text and durations round-trip over all of `Int`; `format` and `parse` agree with the built-ins `Int.iso_utc` and `Str.parse_iso_utc` on years 0000..9999; text order is time order; weekdays cycle; `add_months` clamps and inverts; a local time read at its offset (`parse_local`) is the instant `format_offset` wrote; `parse_date_order` reads each order and separator back. [mutants](mutants): 15, all killed.
 
 ## Cost
 

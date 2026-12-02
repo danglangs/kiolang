@@ -321,17 +321,45 @@ pub fn parse_date(s: Str) -> Result<Date, ParseErr> {
 //   2026-11-29t10:00:00+01:00        `T`, `t` or a space; `Z`, `z`, `+HH:MM`, `+HHMM` or `+HH`
 // A date-time needs an offset (a local time names no instant). No leap second
 // (`:60`), no `24:00`, no week or ordinal dates, no basic form (`20261129`).
-pub fn parse_zoned(s: Str) -> Result<Zoned, ParseErr> {
+pub fn parse_zoned(s: Str) -> Result<Zoned, ParseErr> { parse_with(s, parse_opts()) }
+
+// How `parse_with` reads text `parse_zoned` would not: `assume_offset_min`, minutes east of UTC,
+// for a date-time written without an offset (and a bare date's midnight); `time_required`
+// refuses a bare date.
+pub struct ParseOpts { assume_offset_min: Option<Int>, time_required: Bool }
+
+// `parse_zoned`'s reading: no assumed offset, a bare date allowed.
+pub fn parse_opts() -> ParseOpts { ParseOpts { assume_offset_min: None, time_required: false } }
+
+// A local time at `offset_min` minutes east of UTC (-1439 to 1439); text with its own offset
+// keeps it. `parse_local("2026-01-04T10:00", 60)` is 09:00Z.
+pub fn parse_local(s: Str, offset_min: Int) -> Result<Int, ParseErr> {
+  Ok(parse_with(s, ParseOpts { assume_offset_min: Some(offset_min), ..parse_opts() })?.ms)
+}
+
+// As `parse`, but a bare date (`2026-01-04`) is refused: a timestamp field must hold a time.
+pub fn parse_date_time(s: Str) -> Result<Int, ParseErr> {
+  Ok(parse_with(s, ParseOpts { time_required: true, ..parse_opts() })?.ms)
+}
+
+// `parse_zoned` read as `o` says.
+pub fn parse_with(s: Str, o: ParseOpts) -> Result<Zoned, ParseErr> {
+  let assumed = o.assume_offset_min.unwrap_or(0);
+  if assumed < -1439 || assumed > 1439 {
+    return fail(0, "an assumed offset is -1439 to 1439 minutes, not " + assumed.to_str());
+  }
   let b = s.to_bytes();
   let n = b.len();
   let r = date_at(b, 0)?;
   let mut i = r.end;
   let d = r.d;
   if i == n {
-    let Some(ms) = to_unix_ms(DateTime { year: d.year, month: d.month, day: d.day, hour: 0, minute: 0, second: 0, milli: 0 }) else {
+    if o.time_required { return fail(i, "expected `T` and a time after the date"); }
+    let Some(lms) = to_unix_ms(DateTime { year: d.year, month: d.month, day: d.day, hour: 0, minute: 0, second: 0, milli: 0 }) else {
       return fail(0, "the date is outside the range of Unix milliseconds");
     };
-    return Ok(Zoned { ms: ms, offset_min: 0 });
+    let Some(ms) = lms.checked_sub(assumed * MINUTE) else { return fail(0, "the date is outside the range of Unix milliseconds"); };
+    return Ok(Zoned { ms: ms, offset_min: assumed });
   }
   if !(b[i] == b'T' || b[i] == b't' || b[i] == b' ') { return fail(i, "expected `T` between the date and the time"); }
   i += 1;
@@ -362,9 +390,13 @@ pub fn parse_zoned(s: Str) -> Result<Zoned, ParseErr> {
       if len == 1 { milli = milli * 100; } else if len == 2 { milli = milli * 10; }
     }
   }
-  if i == n { return fail(i, "expected `Z` or an offset such as `+01:00`: a time without one names no instant"); }
   let mut off = 0;
-  if b[i] == b'Z' || b[i] == b'z' {
+  if i == n {
+    let Some(a) = o.assume_offset_min else {
+      return fail(i, "expected `Z` or an offset such as `+01:00`: a time without one names no instant");
+    };
+    off = a;
+  } else if b[i] == b'Z' || b[i] == b'z' {
     i += 1;
   } else if b[i] == b'+' || b[i] == b'-' {
     let sign = if b[i] == b'-' { -1 } else { 1 };
@@ -393,6 +425,53 @@ pub fn parse_zoned(s: Str) -> Result<Zoned, ParseErr> {
 
 // parse_zoned's instant, in Unix ms.
 pub fn parse(s: Str) -> Result<Int, ParseErr> { Ok(parse_zoned(s)?.ms) }
+
+// A date as CSV exports write it: day, month and a 4-digit year in `order` (`dmy`, `mdy` or
+// `ymd`), separated by `/`, `.` or `-` (the same one twice); day and month 1 or 2 digits.
+// `parse_date_order("5/1/2026", "dmy")` is 2026-01-05.
+pub fn parse_date_order(s: Str, order: Str) -> Result<Date, ParseErr> {
+  if order != "dmy" && order != "mdy" && order != "ymd" {
+    return fail(0, "the order is `dmy`, `mdy` or `ymd`, not `" + order + "`");
+  }
+  let b = s.to_bytes();
+  let n = b.len();
+  let mut year = 0;
+  let mut month = 0;
+  let mut day = 0;
+  let mut day_at = 0;
+  let mut sep = -1;
+  let mut i = 0;
+  for k in 0..3 {
+    if k > 0 {
+      if i >= n || !(b[i] == b'/' || b[i] == b'.' || b[i] == b'-') { return fail(i, "expected `/`, `.` or `-` between the parts"); }
+      if sep >= 0 && b[i] != sep { return fail(i, "the separators differ; use one of `/`, `.` or `-` twice"); }
+      sep = b[i];
+      i += 1;
+    }
+    let start = i;
+    while i < n && is_digit(b[i]) { i += 1; }
+    let part = order.slice(k, k + 1);
+    let v = s.slice(start, i).parse_int().unwrap_or(-1);
+    if part == "y" {
+      if i - start != 4 { return fail(start, "expected a 4-digit year"); }
+      year = v;
+    } else if i - start < 1 || i - start > 2 {
+      return fail(start, if part == "m" { "expected a 1- or 2-digit month" } else { "expected a 1- or 2-digit day" });
+    } else if part == "m" {
+      if v < 1 || v > 12 { return fail(start, "month " + v.to_str() + " is not 1 to 12"); }
+      month = v;
+    } else {
+      day = v;
+      day_at = start;
+    }
+  }
+  if i != n { return fail(i, "unexpected text after the date"); }
+  let Some(d) = date(year, month, day) else {
+    let ym = format_date(Date { year: year, month: month, day: 1 });
+    return fail(day_at, ym.slice(0, ym.len() - 3) + " has no day " + pad(day, 2));
+  };
+  Ok(d)
+}
 
 // ---- durations ---------------------------------------------------------
 

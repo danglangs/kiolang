@@ -25,7 +25,12 @@ mod_floor : none
 month_name : none
 parse : none
 parse_date : none
+parse_date_order : none
+parse_date_time : none
 parse_duration : none
+parse_local : none
+parse_opts : none
+parse_with : none
 parse_zoned : none
 start_of_day : none
 start_of_month : none
