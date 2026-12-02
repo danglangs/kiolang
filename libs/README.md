@@ -11,11 +11,11 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [template](template) | HTML templates (a Mustache subset), escaped by default | none |
 | [sqlmigrate](sqlmigrate) | ordered SQL migrations with a hashed `schema_migrations` table; a read-only status | `db query`; `migrate` adds `db transaction` |
 | [semver](semver) | SemVer 2.0.0 versions, npm-style ranges, `satisfies`, `max_satisfying` | none |
-| [jsonschema](jsonschema) | validate `Json` against a JSON Schema subset (`pattern` as a linear-time NFA, `format` date and date-time), errors as JSON pointers | none |
+| [jsonschema](jsonschema) | validate `Json` against a JSON Schema subset (`allOf`/`anyOf`/`oneOf`/`not`, local `$ref` to `$defs`, `pattern` as a linear-time NFA, `format` date, date-time, email and uri), errors as JSON pointers | none |
 | [httpjson](httpjson) | JSON API client: verbs, bearer, status errors with the body, `Link`/cursor pagination, `retryable` for retry; text replies (`get_text`) and exact bodies (`post_bytes`) | the `Http` passed in, one method per function |
 | [log](log) | structured lines (JSON or logfmt), levels, redaction, request ids (from `Incoming` or a header value, as for a `router::Request`) | the `Log` passed to `write`; `request_id`: the request's headers and an `Rng`; `request_id_of`: the `Rng` |
 | [encoding](encoding) | hex, base64url padded or not, RFC 3986 segment/query encoding, UTF-8 checks, constant-time compares, errors with offsets | none |
-| [cron](cron) | 5-field cron expressions, macros, `next`/`prev` fire times in UTC; tested against datetime | none |
+| [cron](cron) | 5-field cron expressions, macros, `next`/`prev` fire times in UTC or at a fixed offset; tested against datetime | none |
 | [jobqueue](jobqueue) | a durable job queue in one table: enqueue by key (also as a statement for your own `transaction`), leased claims, retry with backoff, dead, requeue, paging either way; schema steps for sqlmigrate | the `Db` passed in: `exec`, `exec_rows`, `query` (never `transaction`) |
 | [uuid](uuid) | RFC 9562 v4 and v7 (ordered within a millisecond by `next_v7`), parse, format, compare, nil and max | the `Rng` (and for v7 the `Clock`) passed in |
 | [ratelimit](ratelimit) | token bucket and fixed window per key for `--listen`, exact `retry_after_ms`, atomic per key through `swap` | the `Kv` (`get swap`; `sweep`: `scan swap`) and `Clock` passed in |

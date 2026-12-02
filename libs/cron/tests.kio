@@ -301,3 +301,72 @@ fn upcoming_ascends(a: Int, b: Int, d: Int, m: Int, w: Int, x: Int) {
   assert_eq(xs.len(), 5);
   for i in 1..xs.len() { assert(xs[i - 1] < xs[i], e); }
 }
+
+// ---- a fixed UTC offset (LIB38) ----
+
+fn next_at(e: Str, at: Str, off: Int) -> Str { fmt(cron::next_at(c(e), t(at), off)) }
+fn prev_at(e: Str, at: Str, off: Int) -> Str { fmt(cron::prev_at(c(e), t(at), off)) }
+
+#[test]
+fn offsets_shift_the_schedule() {
+  // Weekdays at 9 in New York in winter (-05:00): Friday 12:50 local to Monday 9:00.
+  assert_eq(next_at("0 9 * * MON-FRI", "2026-11-27T17:50:00Z", -300), "2026-11-30T14:00:00Z");
+  assert_eq(prev_at("0 9 * * MON-FRI", "2026-11-30T14:00:00Z", -300), "2026-11-27T14:00:00Z");
+  assert(cron::matches_at(c("0 9 * * MON-FRI"), t("2026-11-30T14:00:59Z"), -300), "matches_at");
+  assert(!cron::matches_at(c("0 9 * * MON-FRI"), t("2026-11-30T14:00:00Z"), 0), "not in UTC");
+  // The local day and weekday, not UTC's: Monday 00:00 at +01:00 is Sunday 23:00 UTC.
+  assert_eq(next_at("0 0 * * MON", "2026-11-29T00:00:00Z", 60), "2026-11-29T23:00:00Z");
+  assert_eq(next_at("0 0 * * MON", "2026-11-29T00:00:00Z", -60), "2026-11-30T01:00:00Z");
+  assert_eq(next_at("30 8 * * *", "2026-11-29T00:00:00Z", 330), "2026-11-29T03:00:00Z");
+  // Offset 0 is UTC.
+  assert_eq(next_at("*/15 9-17 * * MON-FRI", "2026-11-27T17:50:00Z", 0), next("*/15 9-17 * * MON-FRI", "2026-11-27T17:50:00Z"));
+}
+
+#[test]
+fn offsets_at_month_and_year_ends() {
+  assert_eq(next_at("0 0 1 * *", "2026-01-31T12:00:00Z", 330), "2026-01-31T18:30:00Z");
+  assert_eq(next_at("0 0 1 * *", "2026-01-31T12:00:00Z", -330), "2026-02-01T05:30:00Z");
+  // The 31st in local time: May, not April.
+  assert_eq(next_at("0 0 31 * *", "2026-04-01T00:00:00Z", 600), "2026-05-30T14:00:00Z");
+  assert_eq(prev_at("0 0 31 * *", "2026-05-30T14:00:00Z", 600), "2026-03-30T14:00:00Z");
+  assert_eq(next_at("@yearly", "2026-06-01T00:00:00Z", -480), "2027-01-01T08:00:00Z");
+  assert_eq(prev_at("@yearly", "2027-01-01T07:59:00Z", -480), "2026-01-01T08:00:00Z");
+  assert_eq(prev_at("@yearly", "2027-01-01T00:00:00Z", 840), "2026-12-31T10:00:00Z");
+  // A leap day at the largest offsets, +23:59 and -23:59.
+  assert_eq(next_at("0 12 29 2 *", "2026-01-01T00:00:00Z", 1439), "2028-02-28T12:01:00Z");
+  assert_eq(next_at("0 12 29 2 *", "2026-01-01T00:00:00Z", -1439), "2028-03-01T11:59:00Z");
+}
+
+#[test]
+fn offsets_out_of_range() {
+  let x = c("* * * * *");
+  assert_eq(cron::next_at(x, 0, 1440), None);
+  assert_eq(cron::prev_at(x, 0, -1440), None);
+  assert(!cron::matches_at(x, 0, 1440) && cron::matches_at(x, 0, -1439) && cron::matches_at(x, 0, 1439), "matches_at");
+  assert_eq(cron::upcoming_at(x, 0, 3, 1440), []);
+  // Past the Int range, local or UTC.
+  assert_eq(cron::next_at(x, INT_MAX - MINUTE, 60), None);
+  assert_eq(cron::prev_at(x, int_min() + MINUTE, -60), None);
+  assert_eq(cron::next_at(x, INT_MAX - 10 * MINUTE, -60), Some(INT_MAX - 55807 - 9 * MINUTE));
+  assert(!cron::matches_at(x, INT_MAX, 1), "local past the range");
+}
+
+#[test]
+fn upcoming_at_lists() {
+  assert_eq(cron::upcoming_at(c("30 8 * * MON"), t("2026-11-29T00:00:00Z"), 2, 540).map(|x| datetime::format_secs(x)),
+            ["2026-11-29T23:30:00Z", "2026-12-06T23:30:00Z"]);
+}
+
+#[test]
+fn an_offset_is_a_shift(a: Int, b: Int, d: Int, m: Int, w: Int, x: Int, off: Int) {
+  let e = expr(a, b, d, m, w);
+  let Some(cr) = parsed(e) else { return; };
+  let now = instant(x);
+  let o = datetime::mod_floor(off, 2879) - 1439;
+  let Some(n) = cron::next_at(cr, now, o) else { assert(false, e + " has no next_at"); return; };
+  assert_eq(Some(n), cron::next(cr, now + o * MINUTE).map(|l| l - o * MINUTE));
+  assert(n > now && cron::matches_at(cr, n, o), e);
+  let Some(p) = cron::prev_at(cr, n, o) else { assert(false, e + " has no prev_at"); return; };
+  assert(p <= now && cron::matches_at(cr, p, o), e);
+  assert_eq(cron::matches_at(cr, now, o), reference(cr, now + o * MINUTE));
+}

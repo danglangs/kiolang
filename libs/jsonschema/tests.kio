@@ -146,7 +146,7 @@ fn annotations_are_allowed() {
 #[test]
 fn schema_errors_name_the_place() {
   assert_eq(schema_errs("{\"properties\": {\"a\": {\"multipleOf\": 2}}}"),
-    "schema/properties/a/multipleOf: `multipleOf` is not supported, and ignoring it would pass values the schema refuses; supported: type, enum, const, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, pattern, format (date, date-time), minItems, maxItems, required, properties, additionalProperties, items");
+    "schema/properties/a/multipleOf: `multipleOf` is not supported, and ignoring it would pass values the schema refuses; supported: type, enum, const, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, pattern, format (date, date-time, email, uri), minItems, maxItems, required, properties, additionalProperties, items, allOf, anyOf, oneOf, not, $ref (to #/$defs/name or #), $defs (at the root)");
   assert(schema_errs("{\"requird\": [\"a\"]}").starts_with("schema/requird: unknown keyword `requird`; supported: type,"), "a typo");
   assert_eq(schema_errs("{\"type\": [\"string\", \"int\", \"string\", 3]}"),
     "schema/type/1: unknown type `int`; use null, boolean, integer, number, string, array or object\nschema/type/2: `string` is listed twice\nschema/type/3: `type` names types as strings");
@@ -158,7 +158,7 @@ fn schema_errors_name_the_place() {
   assert_eq(schema_errs("{\"properties\": {\"a/b\": 3}, \"additionalProperties\": \"no\"}"),
     "schema/additionalProperties: a schema is an object or `true`/`false`, not string\nschema/properties/a~1b: a schema is an object or `true`/`false`, not integer");
   assert_eq(schema_errs("[]"), "schema: a schema is an object or `true`/`false`, not array");
-  for k in ["$ref", "allOf", "anyOf", "oneOf", "not", "multipleOf", "uniqueItems", "patternProperties", "if"] {
+  for k in ["$anchor", "$dynamicRef", "multipleOf", "uniqueItems", "patternProperties", "if"] {
     assert(schema_errs("{\"" + k + "\": {}}").contains("is not supported"), k);
   }
 }
@@ -269,9 +269,9 @@ fn format_date_time() {
 
 #[test]
 fn format_schema_errors() {
-  assert_eq(schema_errs("{\"format\": \"email\"}"),
-    "schema/format: format `email` is not supported, and ignoring it would pass values the schema refuses; supported: date, date-time");
-  assert_eq(schema_errs("{\"format\": 3}"), "schema/format: `format` is a string: date or date-time");
+  assert_eq(schema_errs(r#"{"format": "hostname"}"#),
+    "schema/format: format `hostname` is not supported, and ignoring it would pass values the schema refuses; supported: date, date-time, email, uri");
+  assert_eq(schema_errs(r#"{"format": 3}"#), "schema/format: `format` is a string: date, date-time, email, uri");
 }
 
 #[test]
@@ -399,4 +399,137 @@ fn property_path_names_a_missing_property() {
   let es = jsonschema::validate(s, j("{\"o\": {}, \"n\": \"q\"}"));
   assert_eq(es.map(|e| e.path), ["", "", "/n", "/o"]);
   assert_eq(es.map(jsonschema::property_path), ["/id", "/a~1b", "/n", "/o/x`y"]);
+}
+
+// LIB38: allOf, anyOf, oneOf, not; local $ref; format email and uri.
+
+#[test]
+fn all_any_one_not() {
+  let all = r##"{"allOf": [{"type": "integer"}, {"minimum": 3}]}"##;
+  assert(ok(all, "3") && !ok(all, "3.5") && !ok(all, "2"), "allOf");
+  assert_eq(errs(all, "2.5"), "(root): expected integer, got number 2.5\n(root): 2.5 is less than the minimum 3");
+  let any = r##"{"anyOf": [{"type": "string"}, {"type": "null"}]}"##;
+  assert(ok(any, "\"x\"") && ok(any, "null") && !ok(any, "5"), "anyOf");
+  assert_eq(errs(any, "5"), "(root): matches no schema of anyOf (0: expected string, got integer 5; 1: expected null, got integer 5)");
+  let one = r##"{"oneOf": [{"type": "integer"}, {"minimum": 0}]}"##;
+  assert(ok(one, "-1") && ok(one, "1.5") && !ok(one, "3"), "oneOf");
+  assert_eq(errs(one, "3"), "(root): matches 2 schemas of oneOf (0, 1); it must match exactly one");
+  assert_eq(errs(one, "-1.5"), "(root): matches no schema of oneOf (0: expected integer, got number -1.5; 1: -1.5 is less than the minimum 0)");
+  let not = r##"{"not": {"type": "string"}}"##;
+  assert(ok(not, "1") && !ok(not, "\"a\""), "not");
+  assert_eq(errs(not, "\"a\""), "(root): matches the schema in `not`");
+  // A branch's first error keeps its path; `false` says so.
+  assert_eq(errs(r##"{"anyOf": [{"properties": {"a": {"type": "string"}}}, false]}"##, r##"{"a": 1}"##),
+    "(root): matches no schema of anyOf (0: /a: expected string, got integer 1; 1: no value is allowed here (the schema is `false`))");
+}
+
+fn paths(s: Str, value: Str) -> List<Str> {
+  jsonschema::validate(schema(s), j(value)).map(|e| e.path + " " + e.schema_path)
+}
+
+#[test]
+fn combinator_paths_and_order() {
+  assert_eq(paths(r##"{"properties": {"n": {"allOf": [true, {"minimum": 3}]}}}"##, r##"{"n": 1}"##), ["/n /properties/n/allOf/1/minimum"]);
+  // Combinators come after the value's own keywords and its children.
+  let s = r##"{"required": ["a"], "properties": {"c": {"type": "string"}}, "allOf": [{"required": ["b"]}], "not": {"required": ["c"]}}"##;
+  assert_eq(paths(s, r##"{"c": 1}"##), [" /required", "/c /properties/c/type", " /allOf/0/required", " /not"]);
+  assert_eq(jsonschema::validate(schema(s), j(r##"{"c": 1}"##)).map(jsonschema::property_path), ["/a", "/c", "/b", ""]);
+}
+
+#[test]
+fn local_refs() {
+  let tree = r##"{"$defs": {"node": {"type": "object", "required": ["v"],
+                  "properties": {"v": {"type": "integer"}, "kids": {"type": "array", "items": {"$ref": "#/$defs/node"}}}}},
+                 "$ref": "#/$defs/node"}"##;
+  assert(ok(tree, r##"{"v": 1, "kids": [{"v": 2, "kids": [{"v": 3}]}, {"v": 4}]}"##), "a tree");
+  assert_eq(paths(tree, r##"{"v": 1, "kids": [{"v": 2, "kids": [{"v": "x"}]}, {}]}"##), [
+    "/kids/0/kids/0/v /$ref/properties/kids/items/$ref/properties/kids/items/$ref/properties/v/type",
+    "/kids/1 /$ref/properties/kids/items/$ref/required"]);
+  // `#` is the root; a name with `/` is written `~1`; a `$ref` applies beside its siblings.
+  let nest = r##"{"type": "array", "items": {"$ref": "#"}}"##;
+  assert(ok(nest, "[[], [[]]]") && !ok(nest, "[[1]]"), "#");
+  assert_eq(errs(nest, "[[1]]"), "/0/0: expected array, got integer 1");
+  assert(ok(r##"{"$defs": {"a/b": {"type": "null"}}, "$ref": "#/$defs/a~1b"}"##, "null"), "~1");
+  assert_eq(errs(r##"{"$defs": {"pos": {"minimum": 0}}, "$ref": "#/$defs/pos", "type": "integer"}"##, "-1.5"),
+    "(root): expected integer, got number -1.5\n(root): -1.5 is less than the minimum 0");
+  // Recursion through a property is bounded by the value's depth.
+  let list = r##"{"$defs": {"l": {"anyOf": [{"type": "null"}, {"type": "object", "properties": {"next": {"$ref": "#/$defs/l"}}, "required": ["next"]}]}}, "$ref": "#/$defs/l"}"##;
+  let mut v = "null";
+  for _i in 0..100 { v = "{\"next\": " + v + "}"; }
+  assert(ok(list, v), "100 deep");
+  assert(!ok(list, "{\"next\": {\"next\": 1}}"), "1 at the end");
+}
+
+#[test]
+fn ref_and_combinator_schema_errors() {
+  assert_eq(schema_errs(r##"{"$ref": "#/$defs/missing"}"##), "schema/$ref: `$ref` `#/$defs/missing` names no entry of the root's `$defs`");
+  assert_eq(schema_errs(r##"{"$ref": "https://example.com/s.json"}"##),
+    "schema/$ref: remote `$ref` `https://example.com/s.json` is not supported (no schema is fetched); copy it into the root's `$defs` and point at `#/$defs/name`");
+  assert_eq(schema_errs(r##"{"$ref": "#/properties/a"}"##),
+    "schema/$ref: `$ref` `#/properties/a` is not supported; a `$ref` is `#/$defs/name` (a root `$defs` entry) or `#` (the root)");
+  assert_eq(schema_errs(r##"{"$defs": {"a": {"$defs": {}}}, "$ref": "#/$defs/a/$defs/b"}"##),
+    "schema/$defs/a/$defs: `$defs` is read at the root only; move this definition to the root's `$defs`\nschema/$ref: `$ref` `#/$defs/a/$defs/b` is not supported; a `$ref` is `#/$defs/name` (a root `$defs` entry) or `#` (the root)");
+  assert_eq(schema_errs(r##"{"$ref": 3, "$defs": [], "definitions": {}}"##),
+    "schema/$defs: `$defs` is an object of a schema per name\nschema/$ref: `$ref` is a string: `#/$defs/name` or `#`\nschema/definitions: `definitions` is not read; name it `$defs` and point `$ref` at `#/$defs/name`");
+  assert_eq(schema_errs(r##"{"allOf": [], "anyOf": {}, "oneOf": [{"type": "int"}], "not": 1}"##),
+    "schema/allOf: `allOf` is a non-empty list of schemas\nschema/anyOf: `anyOf` is a non-empty list of schemas\nschema/not: a schema is an object or `true`/`false`, not integer\nschema/oneOf/0/type: unknown type `int`; use null, boolean, integer, number, string, array or object");
+  assert_eq(schema_errs(r##"{"$defs": {"x": {"$ref": "#/$defs/missing"}}}"##), "schema/$defs/x/$ref: `$ref` `#/$defs/missing` names no entry of the root's `$defs`");
+}
+
+#[test]
+fn ref_loops_are_refused() {
+  let loop_msg = "leads back to itself before any property or item, so checking a value would never end";
+  assert_eq(schema_errs(r##"{"$ref": "#"}"##), "schema/$ref: `$ref` `#` " + loop_msg);
+  assert_eq(schema_errs(r##"{"not": {"anyOf": [true, {"$ref": "#"}]}}"##), "schema/not/anyOf/1/$ref: `$ref` `#` " + loop_msg);
+  assert_eq(schema_errs(r##"{"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"allOf": [{"$ref": "#/$defs/a"}]}}, "$ref": "#/$defs/a"}"##),
+    "schema/$defs/a/$ref: `$ref` `#/$defs/b` " + loop_msg + "\nschema/$defs/b/allOf/0/$ref: `$ref` `#/$defs/a` " + loop_msg);
+  assert_eq(schema_errs(r##"{"$defs": {"a~b": {"$ref": "#/$defs/a~0b"}}}"##), "schema/$defs/a~0b/$ref: `$ref` `#/$defs/a~0b` " + loop_msg);
+  // Unchecked (a `Schema` literal), a looping `$ref` is ignored.
+  let s = jsonschema::Schema { root: j(r##"{"$ref": "#", "type": "string"}"##), nodes: [] };
+  assert_eq(jsonschema::errors_text(jsonschema::validate(s, j("1"))), "(root): expected string, got integer 1");
+}
+
+fn of(k: Str, xs: List<Json>, v: Json) -> Bool {
+  jsonschema::is_valid(jsonschema::Schema { root: Json::obj().with(k, Json::Arr(xs)), nodes: [] }, v)
+}
+
+#[test]
+fn combinators_agree_with_their_meaning(v: Json) {
+  let c = Json::obj().with("const", v);
+  let no = Json::Bool(false);
+  assert(of("anyOf", [no, c], v) && of("allOf", [c, Json::Bool(true)], v) && of("oneOf", [c, no], v), "one branch passes");
+  assert(!of("oneOf", [c, c], v) && !of("anyOf", [no], v) && !of("allOf", [c, no], v), "two or none");
+  match jsonschema::compile(Json::obj().with("not", c)) {
+    Ok(s) => assert(!jsonschema::is_valid(s, v), "not"),
+    Err(es) => assert(false, jsonschema::schema_errors_text(es)),
+  }
+}
+
+#[test]
+fn format_email() {
+  let local64 = "a".repeat(64);
+  let label63 = "b".repeat(63);
+  for s in ["a@b", "first.last@example.com", "x+tag@sub.example.co", "!#$%&'*+-/=?^_`{|}~@example.org", "user@localhost",
+            "A1@x-y.Z9", local64 + "@x", "a@" + [label63, label63, label63, "c".repeat(60)].join(".")] {
+    assert(fmt_ok("email", s), s);
+  }
+  for s in ["", "a", "@example.com", "a@", "a@@b", "a@b@c", ".a@b", "a.@b", "a..b@c", "a@-b.com", "a@b-.com", "a@b..com",
+            "a@.b", "a@b.", "\"q\"@b", "a@[1.2.3.4]", "a b@c", "é@b", "a@é.com", "a@b_c", local64 + "a@x", "a@" + label63 + "b",
+            "a@" + [label63, label63, label63, "c".repeat(61)].join(".")] {
+    assert(!fmt_ok("email", s), s);
+  }
+  assert_eq(errs(r##"{"format": "email"}"##, "\"a@b@c\""), "(root): \"a@b@c\" is not an email address (RFC 5321 dot-atom@domain)");
+}
+
+#[test]
+fn format_uri() {
+  for s in ["https://example.com/a?b=c#d", "urn:isbn:0451450523", "mailto:a@b.c", "file:///etc/hosts", "http://[::1]:8080/",
+            "a:", "x+y.z-w:%20%aF", "http://u:p@h/p;q?x=(1)*'!$,~#frag/?"] {
+    assert(fmt_ok("uri", s), s);
+  }
+  for s in ["", "//example.com", "/path", "1http://x", "http//x", "http://x/a b", "http://x/%2", "http://x/%zz", "http://x#a#b",
+            "http://x/[a]", "x:[a]", "http://例.com", ":x", "a\\b:", "http://x/a\"b", "http://x/<", "http://x/{}"] {
+    assert(!fmt_ok("uri", s), s);
+  }
+  assert_eq(errs(r##"{"format": "uri"}"##, "\"/path\""), "(root): \"/path\" is not a URI (RFC 3986, with a scheme)");
 }

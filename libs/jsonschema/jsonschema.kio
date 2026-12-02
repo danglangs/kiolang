@@ -13,7 +13,9 @@ pub struct SchemaErr { at: Str, msg: Str }
 // `schema_path` one to the keyword that refused it.
 pub struct Error { path: Str, schema_path: Str, msg: Str }
 
-const SUPPORTED: Str = "type, enum, const, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, pattern, format (date, date-time), minItems, maxItems, required, properties, additionalProperties, items";
+const SUPPORTED: Str = "type, enum, const, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, pattern, format (date, date-time, email, uri), minItems, maxItems, required, properties, additionalProperties, items, allOf, anyOf, oneOf, not, $ref (to #/$defs/name or #), $defs (at the root)";
+
+const FORMATS: Str = "date, date-time, email, uri";
 
 // One reference token: `~` as `~0`, `/` as `~1` (RFC 6901).
 fn escape(key: Str) -> Str {
@@ -101,7 +103,7 @@ fn plus(a: List<SchemaErr>, b: List<SchemaErr>) -> List<SchemaErr> {
   out
 }
 
-fn check_keyword(key: Str, val: Json, at: Str) -> List<SchemaErr> {
+fn check_keyword(key: Str, val: Json, at: Str, defs: List<Str>) -> List<SchemaErr> {
   match key {
     "type" => check_type(val, at),
     "enum" => match val {
@@ -132,19 +134,38 @@ fn check_keyword(key: Str, val: Json, at: Str) -> List<SchemaErr> {
     "properties" => {
       let Json::Obj(m) = val else { return [se(at, "`properties` is an object of a schema per property")]; };
       let mut errs: List<SchemaErr> = [];
-      for k in m.keys() { errs = plus(errs, check(m.get(k).unwrap_or(Json::Null), at + "/" + escape(k))); }
+      for k in m.keys() { errs = plus(errs, check(m.get(k).unwrap_or(Json::Null), at + "/" + escape(k), defs)); }
       errs
     }
     "items" => match val {
       Json::Arr(_) => [se(at, "the list form of `items` (one schema per position) is not supported; give one schema for every item")],
-      _ => check(val, at),
+      _ => check(val, at, defs),
     },
-    "additionalProperties" => check(val, at),
+    "additionalProperties" | "not" => check(val, at, defs),
+    "allOf" | "anyOf" | "oneOf" => {
+      let Json::Arr(xs) = val else { return [se(at, "`" + key + "` is a non-empty list of schemas")]; };
+      if xs.len() == 0 { return [se(at, "`" + key + "` is a non-empty list of schemas")]; }
+      let mut errs: List<SchemaErr> = [];
+      for i in 0..xs.len() { errs = plus(errs, check(xs[i], at + "/" + i.to_str(), defs)); }
+      errs
+    }
+    "$defs" => {
+      if at != "/$defs" { return [se(at, "`$defs` is read at the root only; move this definition to the root's `$defs`")]; }
+      let Json::Obj(m) = val else { return [se(at, "`$defs` is an object of a schema per name")]; };
+      let mut errs: List<SchemaErr> = [];
+      for k in m.keys() { errs = plus(errs, check(m.get(k).unwrap_or(Json::Null), at + "/" + escape(k), defs)); }
+      errs
+    }
+    "$ref" => match val {
+      Json::Str(r) => check_ref(r, at, defs),
+      _ => [se(at, "`$ref` is a string: `#/$defs/name` or `#`")],
+    },
+    "definitions" => [se(at, "`definitions` is not read; name it `$defs` and point `$ref` at `#/$defs/name`")],
     "format" => match val {
-      Json::Str(f) => if f == "date" || f == "date-time" { [] } else {
-        [se(at, "format `" + f + "` is not supported, and ignoring it would pass values the schema refuses; supported: date, date-time")]
+      Json::Str(f) => if is_format(f) { [] } else {
+        [se(at, "format `" + f + "` is not supported, and ignoring it would pass values the schema refuses; supported: " + FORMATS)]
       },
-      _ => [se(at, "`format` is a string: date or date-time")],
+      _ => [se(at, "`format` is a string: " + FORMATS)],
     },
     "pattern" => match val {
       Json::Str(p) => {
@@ -154,8 +175,8 @@ fn check_keyword(key: Str, val: Json, at: Str) -> List<SchemaErr> {
       _ => [se(at, "`pattern` is a regular expression, as a string")],
     },
     "const" | "$schema" | "$id" | "$comment" | "title" | "description" | "default" | "examples" => [],
-    "$ref" | "$defs" | "definitions" | "$anchor" | "$dynamicRef" | "$dynamicAnchor" | "$vocabulary"
-      | "multipleOf" | "allOf" | "anyOf" | "oneOf" | "not" | "if" | "then" | "else"
+    "$anchor" | "$dynamicRef" | "$dynamicAnchor" | "$vocabulary"
+      | "multipleOf" | "if" | "then" | "else"
       | "patternProperties" | "propertyNames" | "minProperties" | "maxProperties" | "dependentRequired"
       | "dependentSchemas" | "dependencies" | "unevaluatedProperties" | "unevaluatedItems" | "prefixItems"
       | "additionalItems" | "contains" | "minContains" | "maxContains" | "uniqueItems"
@@ -165,12 +186,35 @@ fn check_keyword(key: Str, val: Json, at: Str) -> List<SchemaErr> {
   }
 }
 
-fn check(s: Json, at: Str) -> List<SchemaErr> {
+fn is_format(f: Str) -> Bool { f == "date" || f == "date-time" || f == "email" || f == "uri" }
+
+// The `$defs` name a local `$ref` names (`#/$defs/a~1b` is `a/b`), `#` for the root, or `None`.
+fn ref_name(r: Str) -> Option<Str> {
+  if r == "#" { return Some("#"); }
+  let name = r.strip_prefix("#/$defs/")?;
+  if name.contains("/") { return None; }
+  Some(name.replace("~1", "/").replace("~0", "~"))
+}
+
+fn check_ref(r: Str, at: Str, defs: List<Str>) -> List<SchemaErr> {
+  if !r.starts_with("#") {
+    return [se(at, "remote `$ref` `" + r + "` is not supported (no schema is fetched); copy it into the root's `$defs` and point at `#/$defs/name`")];
+  }
+  let Some(name) = ref_name(r) else {
+    return [se(at, "`$ref` `" + r + "` is not supported; a `$ref` is `#/$defs/name` (a root `$defs` entry) or `#` (the root)")];
+  };
+  if name != "#" && !defs.contains(name) {
+    return [se(at, "`$ref` `" + r + "` names no entry of the root's `$defs`")];
+  }
+  []
+}
+
+fn check(s: Json, at: Str, defs: List<Str>) -> List<SchemaErr> {
   match s {
     Json::Bool(_) => [],
     Json::Obj(m) => {
       let mut errs: List<SchemaErr> = [];
-      for k in m.keys() { errs = plus(errs, check_keyword(k, m.get(k).unwrap_or(Json::Null), at + "/" + escape(k))); }
+      for k in m.keys() { errs = plus(errs, check_keyword(k, m.get(k).unwrap_or(Json::Null), at + "/" + escape(k), defs)); }
       errs
     }
     _ => [se(at, "a schema is an object or `true`/`false`, not " + kind(s))],
@@ -179,8 +223,15 @@ fn check(s: Json, at: Str) -> List<SchemaErr> {
 
 // The schema, once every keyword is one this subset knows and well formed; else every problem.
 pub fn compile(schema: Json) -> Result<Schema, List<SchemaErr>> {
-  let errs = check(schema, "");
-  if errs.len() == 0 { Ok(Schema { root: schema, nodes: build([], schema).nodes }) } else { Err(errs) }
+  let defs = match schema {
+    Json::Obj(m) => match m.get("$defs") { Some(Json::Obj(d)) => d.keys(), _ => [] },
+    _ => [],
+  };
+  let errs = check(schema, "", defs);
+  if errs.len() > 0 { return Err(errs); }
+  let nodes = build_root(schema);
+  let loops = ref_loops(nodes);
+  if loops.len() > 0 { Err(loops.map(|i| loop_err(nodes[i]))) } else { Ok(Schema { root: schema, nodes: nodes }) }
 }
 
 // An `Int` against a `Float`, exactly (no rounding of large `Int`s).
@@ -273,9 +324,20 @@ struct Node {
   pattern: Str,
   re: List<St>,
   re_at: Int,
+  all_of: List<Int>,
+  any_of: List<Int>,
+  one_of: List<Int>,
+  not: Int,
+  // A `$ref`: the `$defs` name (`#` the root), where it is in the schema, and its node.
+  ref_name: Str,
+  ref_at: Str,
+  target: Int,
 }
 
 struct Built { nodes: List<Node>, at: Int }
+
+// The nodes of a list of schemas, appended, and each one's index.
+struct Kids { nodes: List<Node>, ids: List<Int> }
 
 fn bound(m: Map<Str, Json>, key: Str) -> Json {
   match m.get(key) { Some(Json::Num(n)) => Json::Num(n), Some(Json::Float(f)) => Json::Float(f), _ => Json::Null }
@@ -297,21 +359,103 @@ fn strs(v: Option<Json>) -> List<Str> {
   }
 }
 
-fn child(nodes: List<Node>, m: Map<Str, Json>, key: Str) -> Built {
+fn child(nodes: List<Node>, m: Map<Str, Json>, key: Str, at: Str) -> Built {
   match m.get(key) {
-    Some(s) => build(nodes, s),
+    Some(s) => build(nodes, s, at + "/" + key),
     None => Built { nodes: nodes, at: -1 },
   }
 }
 
-// Appends the nodes of `schema` (children first) and returns its index.
-fn build(nodes: List<Node>, schema: Json) -> Built {
+fn kids(nodes: List<Node>, m: Map<Str, Json>, key: Str, at: Str) -> Kids {
+  let mut out = Kids { nodes: nodes, ids: [] };
+  if let Some(Json::Arr(xs)) = m.get(key) {
+    for i in 0..xs.len() {
+      let b = build(out.nodes, xs[i], at + "/" + key + "/" + i.to_str());
+      out.nodes = b.nodes;
+      out.ids.push(b.at);
+    }
+  }
+  out
+}
+
+// The nodes of a whole schema: each root `$defs` entry, then the root (the last node), every
+// `$ref` pointed at its node.
+fn build_root(schema: Json) -> List<Node> {
+  let mut all: List<Node> = [];
+  let mut names: List<Str> = [];
+  let mut ids: List<Int> = [];
+  if let Json::Obj(m) = schema {
+    if let Some(Json::Obj(ds)) = m.get("$defs") {
+      for k in ds.keys() {
+        let b = build(all, ds.get(k).unwrap_or(Json::Bool(true)), "/$defs/" + escape(k));
+        all = b.nodes;
+        names.push(k);
+        ids.push(b.at);
+      }
+    }
+  }
+  let root = build(all, schema, "");
+  all = root.nodes;
+  for i in 0..all.len() {
+    let r = all[i].ref_name;
+    if r == "#" {
+      all[i].target = root.at;
+    } else if r != "" {
+      for k in 0..names.len() { if names[k] == r { all[i].target = ids[k]; } }
+    }
+  }
+  all
+}
+
+// The nodes the same value goes to from `n`: its `$ref`, `allOf`, `anyOf`, `oneOf`, `not`.
+fn same_value(n: Node) -> List<Int> {
+  let mut out: List<Int> = [];
+  if n.target >= 0 { out.push(n.target); }
+  out.extend(n.all_of);
+  out.extend(n.any_of);
+  out.extend(n.one_of);
+  if n.not >= 0 { out.push(n.not); }
+  out
+}
+
+// The nodes whose `$ref` leads back to them on the same value (no property or item between):
+// checking a value there would never end.
+fn ref_loops(nodes: List<Node>) -> List<Int> {
+  let mut out: List<Int> = [];
+  for i in 0..nodes.len() {
+    if nodes[i].target < 0 { continue; }
+    let mut seen: List<Bool> = [];
+    for _k in 0..nodes.len() { seen.push(false); }
+    let mut todo = [nodes[i].target];
+    let mut back = false;
+    while todo.len() > 0 && !back {
+      let Some(k) = todo.pop() else { break; };
+      if k == i { back = true; }
+      if seen[k] { continue; }
+      seen[k] = true;
+      todo.extend(same_value(nodes[k]));
+    }
+    if back { out.push(i); }
+  }
+  out
+}
+
+fn loop_err(n: Node) -> SchemaErr {
+  se(n.ref_at, "`$ref` `" + ref_text(n.ref_name) + "` leads back to itself before any property or item, so checking a value would never end")
+}
+
+fn ref_text(name: Str) -> Str { if name == "#" { "#" } else { "#/$defs/" + escape(name) } }
+
+// Appends the nodes of `schema` (children first) and returns its index; `at` is its place in
+// the schema, for a `$ref` loop's error.
+fn build(nodes: List<Node>, schema: Json, at: Str) -> Built {
   let mut n = Node {
     never: false, types: [], has_enum: false, allowed: [], has_const: false, equals: Json::Null,
     min: Json::Null, max: Json::Null, xmin: Json::Null, xmax: Json::Null,
     min_len: -1, max_len: -1, min_items: -1, max_items: -1,
     required: [], props: HashMap::new(), extra: -1, items: -1,
     format: "", pattern: "", re: [], re_at: -1,
+    all_of: [], any_of: [], one_of: [], not: -1, ref_name: "", ref_at: "", target: -1,
   };
   let mut all = nodes;
   if let Json::Obj(m) = schema {
@@ -334,7 +478,7 @@ fn build(nodes: List<Node>, schema: Json) -> Built {
     n.max_items = count(m, "maxItems");
     n.required = strs(m.get("required"));
     if let Some(Json::Str(f)) = m.get("format") {
-      if f == "date" || f == "date-time" { n.format = f; }
+      if is_format(f) { n.format = f; }
     }
     if let Some(Json::Str(p)) = m.get("pattern") {
       let r = regex(p);
@@ -346,17 +490,33 @@ fn build(nodes: List<Node>, schema: Json) -> Built {
     }
     if let Some(Json::Obj(ps)) = m.get("properties") {
       for k in ps.keys() {
-        let b = build(all, ps.get(k).unwrap_or(Json::Bool(true)));
+        let b = build(all, ps.get(k).unwrap_or(Json::Bool(true)), at + "/properties/" + escape(k));
         all = b.nodes;
         n.props.insert(k, b.at);
       }
     }
-    let e = child(all, m, "additionalProperties");
+    let e = child(all, m, "additionalProperties", at);
     all = e.nodes;
     n.extra = e.at;
-    let it = child(all, m, "items");
+    let it = child(all, m, "items", at);
     all = it.nodes;
     n.items = it.at;
+    let a = kids(all, m, "allOf", at);
+    n.all_of = a.ids;
+    let b = kids(a.nodes, m, "anyOf", at);
+    n.any_of = b.ids;
+    let o = kids(b.nodes, m, "oneOf", at);
+    n.one_of = o.ids;
+    all = o.nodes;
+    let x = child(all, m, "not", at);
+    all = x.nodes;
+    n.not = x.at;
+    if let Some(Json::Str(r)) = m.get("$ref") {
+      if let Some(name) = ref_name(r) {
+        n.ref_name = name;
+        n.ref_at = at + "/$ref";
+      }
+    }
   } else if let Json::Bool(false) = schema {
     n.never = true;
   }
@@ -418,8 +578,8 @@ fn walk(nodes: List<Node>, i: Int, v: Json) -> List<Error> {
       if n.re_at >= 0 && !re_match(n.re, n.re_at, s) {
         out.push(er("", "/pattern", cut(s) + " does not match the pattern " + n.pattern));
       }
-      if n.format != "" && !(if n.format == "date" { is_date(s) } else { is_date_time(s) }) {
-        out.push(er("", "/format", cut(s) + " is not a " + n.format + " (RFC 3339)"));
+      if n.format != "" && !format_ok(n.format, s) {
+        out.push(er("", "/format", cut(s) + format_msg(n.format)));
       }
     }
     Json::Arr(xs) => {
@@ -455,12 +615,56 @@ fn walk(nodes: List<Node>, i: Int, v: Json) -> List<Error> {
     }
     _ => {}
   }
+  if n.target >= 0 {
+    let sub = walk(nodes, n.target, v);
+    if sub.len() > 0 { out = nest(out, sub, "", "/$ref"); }
+  }
+  for k in 0..n.all_of.len() {
+    let sub = walk(nodes, n.all_of[k], v);
+    if sub.len() > 0 { out = nest(out, sub, "", "/allOf/" + k.to_str()); }
+  }
+  if n.any_of.len() > 0 {
+    let mut why: List<Str> = [];
+    for k in 0..n.any_of.len() {
+      let sub = walk(nodes, n.any_of[k], v);
+      if sub.len() == 0 { break; }
+      why.push(k.to_str() + ": " + first(sub));
+    }
+    if why.len() == n.any_of.len() { out.push(er("", "/anyOf", "matches no schema of anyOf (" + why.join("; ") + ")")); }
+  }
+  if n.one_of.len() > 0 {
+    let mut why: List<Str> = [];
+    let mut hits: List<Str> = [];
+    for k in 0..n.one_of.len() {
+      let sub = walk(nodes, n.one_of[k], v);
+      if sub.len() == 0 { hits.push(k.to_str()); } else { why.push(k.to_str() + ": " + first(sub)); }
+    }
+    if hits.len() == 0 {
+      out.push(er("", "/oneOf", "matches no schema of oneOf (" + why.join("; ") + ")"));
+    } else if hits.len() > 1 {
+      out.push(er("", "/oneOf", "matches " + hits.len().to_str() + " schemas of oneOf (" + hits.join(", ") + "); it must match exactly one"));
+    }
+  }
+  if n.not >= 0 && walk(nodes, n.not, v).len() == 0 {
+    out.push(er("", "/not", "matches the schema in `not`"));
+  }
   out
+}
+
+// A branch's first error, for an `anyOf` or `oneOf` message: `<path>: <msg>`, or `<msg>` at the value.
+fn first(errs: List<Error>) -> Str {
+  let e = errs[0];
+  if e.path == "" { e.msg } else { e.path + ": " + e.msg }
 }
 
 // Every way `value` fails the schema; empty when it is valid.
 pub fn validate(s: Schema, value: Json) -> List<Error> {
-  let nodes = if s.nodes.len() == 0 { build([], s.root).nodes } else { s.nodes };
+  let mut nodes = s.nodes;
+  if nodes.len() == 0 {
+    // Unchecked: a `$ref` that loops is ignored, as a malformed keyword is.
+    nodes = build_root(s.root);
+    for i in ref_loops(nodes) { nodes[i].target = -1; }
+  }
   walk(nodes, nodes.len() - 1, value)
 }
 
@@ -534,6 +738,108 @@ fn is_date_time(s: Str) -> Bool {
   }
   if i != n - 6 || (b[i] != b'+' && b[i] != b'-') || !digits(b, i + 1, i + 3) || b[i + 3] != b':' || !digits(b, i + 4, n) { return false; }
   (s.slice(0, 10) + "T" + s.slice(11, n)).parse_iso_utc().is_some()
+}
+
+fn format_ok(f: Str, s: Str) -> Bool {
+  match f {
+    "date" => is_date(s),
+    "date-time" => is_date_time(s),
+    "email" => is_email(s),
+    _ => is_uri(s),
+  }
+}
+
+fn format_msg(f: Str) -> Str {
+  match f {
+    "email" => " is not an email address (RFC 5321 dot-atom@domain)",
+    "uri" => " is not a URI (RFC 3986, with a scheme)",
+    _ => " is not a " + f + " (RFC 3339)",
+  }
+}
+
+fn is_alnum(c: Int) -> Bool { (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') }
+
+// RFC 5322 atext other than letters and digits; RFC 3986 unreserved and reserved characters
+// other than letters, digits, `#`, `[` and `]`.
+const ATEXT: Str = "!#$%&'*+-/=?^_`{|}~";
+const URI_CHARS: Str = "-._~:/?@!$&'()*+,;=";
+
+fn in_set(set: Str, c: Int) -> Bool {
+  let b = set.to_bytes();
+  for i in 0..b.len() { if b[i] == c { return true; } }
+  false
+}
+
+fn is_hex(c: Int) -> Bool { (c >= b'0' && c <= b'9') || (c >= b'a' && c <= b'f') || (c >= b'A' && c <= b'F') }
+
+// ---- format: `email` (RFC 5321's Mailbox, ASCII, without quoted local parts or address
+// literals) and `uri` (RFC 3986's URI: a scheme, then its characters). See README, Rules.
+
+// `local@domain`: the local part a dot-atom of RFC 5322 atext (1 to 64 bytes), the domain
+// host names (labels of letters, digits and `-`, 1 to 63 bytes, not starting or ending with
+// `-`), 254 bytes in all.
+fn is_email(s: Str) -> Bool {
+  let b = s.to_bytes();
+  let n = b.len();
+  if n > 254 { return false; }
+  let mut at = -1;
+  for i in 0..n { if b[i] == b'@' { at = i; break; } }
+  if at < 1 || at > 64 { return false; }
+  for i in 0..at {
+    let c = b[i];
+    if c == b'.' {
+      if i == 0 || i == at - 1 || b[i - 1] == b'.' { return false; }
+    } else if !is_alnum(c) && !in_set(ATEXT, c) {
+      return false;
+    }
+  }
+  let mut start = at + 1;
+  if start >= n { return false; }
+  for i in at + 1..n + 1 {
+    if i < n && b[i] != b'.' {
+      if !is_alnum(b[i]) && b[i] != b'-' { return false; }
+      continue;
+    }
+    if i - start < 1 || i - start > 63 || b[start] == b'-' || b[i - 1] == b'-' { return false; }
+    start = i + 1;
+  }
+  true
+}
+
+// A scheme (a letter, then letters, digits, `+`, `-`, `.`), `:`, then RFC 3986's characters:
+// `%` only before two hex digits, one `#` at most, `[` and `]` only in the authority.
+fn is_uri(s: Str) -> Bool {
+  let b = s.to_bytes();
+  let n = b.len();
+  if n == 0 || !is_alnum(b[0]) || b[0] <= b'9' { return false; }
+  let mut i = 1;
+  while i < n && (is_alnum(b[i]) || b[i] == b'+' || b[i] == b'-' || b[i] == b'.') { i += 1; }
+  if i >= n || b[i] != b':' { return false; }
+  i += 1;
+  let mut auth_end = i;
+  if i + 1 < n && b[i] == b'/' && b[i + 1] == b'/' {
+    auth_end = i + 2;
+    while auth_end < n && b[auth_end] != b'/' && b[auth_end] != b'?' && b[auth_end] != b'#' { auth_end += 1; }
+  }
+  let mut hashes = 0;
+  while i < n {
+    let c = b[i];
+    if c == b'%' {
+      if i + 2 >= n || !is_hex(b[i + 1]) || !is_hex(b[i + 2]) { return false; }
+      i += 3;
+      continue;
+    }
+    if c == b'#' {
+      hashes += 1;
+      if hashes > 1 { return false; }
+    } else if c == b'[' || c == b']' {
+      if i >= auth_end { return false; }
+    } else if !is_alnum(c) && !in_set(URI_CHARS, c) {
+      return false;
+    }
+    i += 1;
+  }
+  true
 }
 
 // ---- pattern: an ECMA-262 regular expression subset, matched anywhere in the string (as

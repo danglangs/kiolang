@@ -1,6 +1,6 @@
 # cron
 
-5-field cron expressions (lists, ranges, steps, names, `@daily` and the other macros), whether an instant matches, and the next and previous fire times, in UTC over Unix milliseconds. One file, `cron.kio`.
+5-field cron expressions (lists, ranges, steps, names, `@daily` and the other macros), whether an instant matches, and the next and previous fire times over Unix milliseconds, in UTC or at a fixed UTC offset. One file, `cron.kio`.
 
 **Authority: none.** No function takes a capability ([authority.txt](authority.txt)). The library never reads the time: pass `now.now_ms()` from a `Clock` your `main` takes, so `--clock now=fixed:..` replays a run.
 
@@ -41,8 +41,11 @@ Ok("now      2026-11-27T17:50:00Z Friday\nlast     2026-11-27T17:45:00Z Friday\n
 | `next(Cron, ms) -> Option<Int>` | the first minute start after `ms` that matches |
 | `prev(Cron, ms) -> Option<Int>` | the last minute start before `ms` that matches |
 | `upcoming(Cron, ms, n) -> List<Int>` | up to `n` fire times after `ms`, ascending |
+| `matches_at`, `next_at`, `prev_at` `(Cron, ms, offset_min)`, `upcoming_at(Cron, ms, n, offset_min)` | the same, the schedule read in local time `offset_min` minutes from UTC (`-05:00` is -300); instants in and out are still UTC ms. `None`, `false` or `[]` for an offset outside -1439 to 1439 |
 
-`next` and `prev` are `None` only past the instants an `Int` of ms holds (years -292275055 to 292278994). They step by month and by allowed day, never minute by minute.
+`next` and `prev` are `None` only past the instants an `Int` of ms holds (years -292275055 to 292278994), the `_at` forms also when the local time is. They step by month and by allowed day, never minute by minute.
+
+**Offsets, not time zones.** "Weekdays at 9 in New York" is `next_at(c, now, -300)` in winter and `-240` in summer: a fixed offset does not follow daylight saving, which needs a time zone database kio cannot ship today. Pass the offset the operator configures (the caller picks it per season, or schedules in UTC). `next_at(c, ms, o)` is exactly `next(c, ms + o * 60000) - o * 60000`, so day, weekday, month and year ends are local: `0 0 * * MON` at `+01:00` fires Sunday 23:00 UTC.
 
 ## Syntax
 
@@ -68,10 +71,10 @@ cron's calendar is libs/datetime's (H. Hinnant's day algorithms, `days_in_month`
 
 ```
 $ kio test tests.kio
-18 passed, 0 failed
+23 passed, 0 failed
 ```
 
-Vectors: every macro, lists, ranges, steps and names, Sunday as 0 and 7, month ends (31st skipping 30-day months and February), February 29th across 2096-2104 (2100 is not a leap year) and on a Sunday, the day rule both ways, seconds ignored, the `Int` bounds, every error's text and offset; properties over generated expressions and instants in 1900-2300: `next` is later, on a minute and a match, and nothing between it and now matches (by `prev(next) <= now` and a minute-by-minute scan of up to a day), `prev` the mirror, `matches` agrees with the libs/datetime reference, `upcoming` ascends (also clean at 1,500 cases, seed 11).
+Vectors: every macro, lists, ranges, steps and names, Sunday as 0 and 7, month ends (31st skipping 30-day months and February), February 29th across 2096-2104 (2100 is not a leap year) and on a Sunday, the day rule both ways, seconds ignored, the `Int` bounds, every error's text and offset; properties over generated expressions and instants in 1900-2300: `next` is later, on a minute and a match, and nothing between it and now matches (by `prev(next) <= now` and a minute-by-minute scan of up to a day), `prev` the mirror, `matches` agrees with the libs/datetime reference, `upcoming` ascends (also clean at 1,500 cases, seed 11). For LIB38: offsets across weekdays, the local day and weekday (`+01:00`, `-01:00`), month and year ends both ways, a leap day at `+23:59` and `-23:59`, offsets and instants out of range; a property that `next_at` is `next` shifted, matches at the offset, and `prev_at` and `matches_at` agree with the libs/datetime reference. [mutants](mutants): 8, all killed.
 
 ## Cost
 

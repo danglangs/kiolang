@@ -5,6 +5,7 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - Raw string literals (L44): `r".."` and `r#".."#` are a `Str`. A program that wrote an identifier `r` directly before a string (`r"a"`), refused before, now reads a raw string; `r#x` is refused as "kio has no raw identifiers". Nothing to change.
+- libs/ (LIB38): APIs added, none removed. jsonschema now compiles `allOf`, `anyOf`, `oneOf`, `not`, `$ref` (to `#/$defs/name` or `#`), root `$defs` and `format` `email`/`uri`, which were `SchemaErr`s; a schema with them that a program kept out because `compile` refused it now validates. The supported-keyword list in its messages grows; a script matching it: `grep -rn 'supported: ' --include='*.sh' --include='*.py' .`. cron gains `matches_at`, `next_at`, `prev_at`, `upcoming_at` (a fixed UTC offset). A vendored copy is re-pinned with `kio deps pin`.
 
 None breaking.
 

@@ -385,3 +385,44 @@ pub fn upcoming(c: Cron, ms: Int, n: Int) -> List<Int> {
   }
   out
 }
+
+// ---- a fixed UTC offset (LIB38) ----
+// The schedule read in local time `offset_min` minutes from UTC (`-05:00` is -300), -1439 to
+// 1439 as RFC 3339 writes offsets; instants stay UTC ms. A fixed offset does not follow daylight
+// saving: that needs a time zone database.
+
+fn offset_ms(offset_min: Int) -> Option<Int> {
+  if offset_min < -1439 || offset_min > 1439 { None } else { Some(offset_min * MINUTE) }
+}
+
+// Whether the local minute holding `ms` matches; false for an offset out of range.
+pub fn matches_at(c: Cron, ms: Int, offset_min: Int) -> Bool {
+  let Some(o) = offset_ms(offset_min) else { return false; };
+  let Some(local) = ms.checked_add(o) else { return false; };
+  matches(c, local)
+}
+
+// The first local minute start after `ms` that matches, in UTC ms; None for an offset out of
+// range or past the Int range.
+pub fn next_at(c: Cron, ms: Int, offset_min: Int) -> Option<Int> {
+  let o = offset_ms(offset_min)?;
+  next(c, ms.checked_add(o)?)?.checked_sub(o)
+}
+
+// The last local minute start before `ms` that matches, in UTC ms; as `next_at`.
+pub fn prev_at(c: Cron, ms: Int, offset_min: Int) -> Option<Int> {
+  let o = offset_ms(offset_min)?;
+  prev(c, ms.checked_add(o)?)?.checked_sub(o)
+}
+
+// Up to `n` fire times after `ms` at the offset, ascending, in UTC ms.
+pub fn upcoming_at(c: Cron, ms: Int, n: Int, offset_min: Int) -> List<Int> {
+  let mut out: List<Int> = [];
+  let mut t = ms;
+  while out.len() < n {
+    let Some(x) = next_at(c, t, offset_min) else { break; };
+    out.push(x);
+    t = x;
+  }
+  out
+}

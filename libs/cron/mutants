@@ -1,0 +1,35 @@
+# Written mutants of cron.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+# LIB38: a fixed UTC offset.
+cron::offset_ms: an offset of a whole day is accepted
+- if offset_min < -1439 || offset_min > 1439 { None }
++ if offset_min < -1440 || offset_min > 1440 { None }
+---
+cron::offset_ms: the offset is read as seconds
+- Some(offset_min * MINUTE)
++ Some(offset_min * 1000)
+---
+cron::matches_at: the offset is ignored
+- matches(c, local)
++ matches(c, ms)
+---
+cron::matches_at: a local time past the Int range stops the run
+- let Some(local) = ms.checked_add(o) else { return false; };
++ let local = ms + o;
+---
+cron::next_at: the answer is local time
+- next(c, ms.checked_add(o)?)?.checked_sub(o)
++ next(c, ms.checked_add(o)?)
+---
+cron::next_at: the offset's sign is reversed
+- next(c, ms.checked_add(o)?)?.checked_sub(o)
++ next(c, ms.checked_sub(o)?)?.checked_add(o)
+---
+cron::prev_at: the offset is ignored
+- prev(c, ms.checked_add(o)?)?.checked_sub(o)
++ prev(c, ms)
+---
+cron::upcoming_at: the times are UTC's
+- let Some(x) = next_at(c, t, offset_min) else { break; };
++ let Some(x) = next(c, t) else { break; };
+---
