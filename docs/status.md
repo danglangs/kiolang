@@ -222,8 +222,8 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 
 Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", set 2026-11-21):
 
-1. In flight: L45, `Json` objects keep insertion order (libs/FRICTION.md 149, 162).
-2. v0.1.17: H59, L44, LIB38, and L45 if it lands ([upgrading.md](upgrading.md) "Unreleased").
+1. In flight: L45, `Json` objects keep insertion order (libs/FRICTION.md 149, 162); LIB39, libraries use each other's types (17, 85, 99, 134).
+2. v0.1.18: L45, LIB39 ([upgrading.md](upgrading.md) "Unreleased", once they land).
 3. The library track (product-todo LIB): LIB0-LIB38 done; kio-web flow, monitor, etl and agent-tools run on the libraries. Next: the frictions still open (libs/FRICTION.md "Open") into tasks or LIB13 rows, then the next app or library they point to.
 4. W1 with outside developers on the sealed change set (the milestone). The participant packet is prepared outside the repo; recruiting is the maintainer's.
 
