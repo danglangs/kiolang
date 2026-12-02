@@ -433,6 +433,8 @@ pub enum Mut {
     ListSortByKey,
     ListReverse,
     BytesExtend,
+    /// `xs.extend(ys)`: `ys`'s elements appended in order (L42).
+    ListExtend,
 }
 
 #[derive(Debug, Clone, PartialEq)]

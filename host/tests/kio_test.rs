@@ -1357,3 +1357,24 @@ fn a_discarded_result_warns() {
     let j: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!((code, &j["ok"], &j["warnings"]), (0, &serde_json::json!(true), &row));
 }
+
+/// L41: a root without `main` whose helper only tests reach may `unwrap`; compiled, a `None`
+/// stops the test at the helper's call.
+#[test]
+fn test_only_helper_unwraps() {
+    let c = Case::new(
+        r#"fn num(s: Str) -> Int { s.parse_int().unwrap() }
+#[test]
+fn good() { assert_eq(num("2"), 2); }
+#[test]
+fn bad() { let _ = num("x"); }
+"#,
+    );
+    let (code, out, err) = c.kio(&[]);
+    assert_eq!(code, 1, "{err}");
+    let app = &c.app;
+    assert_eq!(
+        out,
+        format!("FAIL bad\n  {app}:1:25: called `unwrap` on `None`\nok   good\n1 passed, 1 failed\n")
+    );
+}

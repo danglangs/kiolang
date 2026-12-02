@@ -994,6 +994,7 @@ impl<'a> Lowerer<'a> {
             (T::List(_), "sort_by_key") => Mut::ListSortByKey,
             (T::List(_), "reverse") => Mut::ListReverse,
             (T::Bytes, "extend") => Mut::BytesExtend,
+            (T::List(_), "extend") => Mut::ListExtend,
             (T::Bytes, "push") => Mut::BytesPush,
             (T::Map(..) | T::HashMap(..), "insert") => Mut::MapInsert,
             (T::Map(..) | T::HashMap(..), "remove") => Mut::MapRemove,

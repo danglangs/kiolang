@@ -798,6 +798,7 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `3.checked_pow(20)`, as `3.pow(20)` (L39) | 570 |
 | `"hello".repeat(2)`, freed (L39) | 520 |
 | `b.find_any(set, 2)` (`set` two bytes, built once) finding the byte after; then each byte scanned (a hand-written `while` with four `==`: about 70 a byte) (L39) | 200; 26 |
+| `xs.extend(ys)`, each element: `Int`, or `ys` a temporary (`xs.extend(parts(x))`, moved); `Str` from a list kept (each counted, then dropped); a `for y in ys { xs.push(y); }` loop instead (L42) | 8; 46; 65 to 110 |
 
 So a `contains` guard before `replace` no longer pays; a case-insensitive compare of ASCII names through `to_lowercase` allocates only when a name has a capital; a `Json` object whose fields are read more than once is cheaper read once into a struct; and a list literal in a function called per item (`[a, b, c]` to loop over) allocates each call, where separate calls do not.
 
@@ -848,7 +849,7 @@ $ kio run spin.kio --fuel 1000 --json
 
 ## Tests
 
-`kio test prog.kio [--grants file] [--filter substr] [--cases n] [--seed s] [--json] [--verbose] [--fuel-profile file] [limits]` runs every `#[test]` function ([language.md](language.md#tests)) whose name contains `--filter`, sorted by name (`util::t` for one in `util.kio`). The program needs no `main`. Each test is compiled as the entry and runs in a fresh instance with the default limits (or the limit flags given). Each parameter gets the grants file's grant of its name and type (`--kv k=..` is for `k: Kv`, `--hmac k=..` for `k: Hmac`, `--secret k=..` for `k: Secret`, `--value k=..` for `k: Value`; a [capability struct](#capability-structs) parameter's fields each by the field's name); the file's other grants are ignored for that test, and a test is held to its own authority as `kio run` holds `main` (`:ro`, `:verify`, the source and grants-file checks). A parameter the file does not name gets, by type:
+`kio test prog.kio [--grants file] [--filter substr] [--cases n] [--seed s] [--json] [--verbose] [--fuel-profile file] [limits]` runs every `#[test]` function ([language.md](language.md#tests)) whose name contains `--filter`, sorted by name (`util::t` for one in `util.kio`). The program needs no `main`. Tests and their helpers may sit in the program's own files: a helper only tests reach may `unwrap`, and one `main` also reaches may not ([language.md](language.md#tests), L41). Each test is compiled as the entry and runs in a fresh instance with the default limits (or the limit flags given). Each parameter gets the grants file's grant of its name and type (`--kv k=..` is for `k: Kv`, `--hmac k=..` for `k: Hmac`, `--secret k=..` for `k: Secret`, `--value k=..` for `k: Value`; a [capability struct](#capability-structs) parameter's fields each by the field's name); the file's other grants are ignored for that test, and a test is held to its own authority as `kio run` holds `main` (`:ro`, `:verify`, the source and grants-file checks). A parameter the file does not name gets, by type:
 
 | Type | Default |
 |---|---|

@@ -4,7 +4,7 @@ use crate::ir;
 use crate::parse::{parse_all, rust_type_hint};
 use crate::{Diag, Span};
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -933,6 +933,19 @@ fn binary_err(
             _ => "x".to_string(),
         };
         let hint = format!("convert with `{shown}.to_str()`");
+        return err(
+            span,
+            format!("`{written}` cannot be applied to {l} and {r}"),
+            Some(&hint),
+        );
+    }
+    if op == "+" && matches!((l, r), (Ty::List(_), Ty::List(_))) {
+        let name = |e: &Expr, or: &str| match &e.kind {
+            ExprKind::Name(n) => n.clone(),
+            _ => or.to_string(),
+        };
+        let (a, b) = (name(operands.0, "xs"), name(operands.1, "ys"));
+        let hint = format!("append in place with `{a}.extend({b})`, `{a}` a `let mut` list");
         return err(
             span,
             format!("`{written}` cannot be applied to {l} and {r}"),
@@ -1954,6 +1967,7 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
         (Ty::Bytes, "lines") => Some((vec![], Ty::List(Box::new(Ty::Bytes)))),
         (Ty::Str, "len") | (Ty::Bytes, "len") | (Ty::List(_), "len") => Some((vec![], Ty::Int)),
         (Ty::List(t), "push") => Some((vec![(**t).clone()], Ty::Unit)),
+        (Ty::List(t), "extend") => Some((vec![Ty::List(t.clone())], Ty::Unit)),
         (Ty::List(t), "contains") => Some((vec![(**t).clone()], Ty::Bool)),
         (Ty::List(_), "sort") => Some((vec![], Ty::Unit)),
         (Ty::List(t), "pop") => Some((vec![], Ty::Option(t.clone()))),
@@ -2737,6 +2751,8 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
     let mut uses = HashMap::new();
     let mut seeds = HashMap::new();
     let mut warnings = Vec::new();
+    // Each function's error, and its first use of what only test code may use.
+    let mut fn_diags = Vec::new();
     for ((module, f), sig_err) in fns.iter().zip(sig_errs) {
         let mut c = Checker {
             caps,
@@ -2768,11 +2784,13 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
             item_uses: HashMap::new(),
             uses: Vec::new(),
             in_test: false,
+            test_only: RefCell::new(None),
             entry: false,
             warnings: Vec::new(),
         };
         // A use of a refused function is that function's error, already reported.
-        diags.extend(sig_err.or_else(|| c.function(f).err().filter(|d| d.msg != REFUSED)));
+        let found = sig_err.or_else(|| c.function(f).err().filter(|d| d.msg != REFUSED));
+        fn_diags.push((key(module, &f.name).into_owned(), found, c.test_only.take()));
         // The types this function's lowering names that are or may become (by substituting
         // a type parameter) instances of generic types: of its expressions and `let`s, and
         // of its parameters and return type.
@@ -2794,6 +2812,23 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
         item_uses.extend(c.item_uses);
         uses.insert(key(module, &f.name).into_owned(), c.uses);
         warnings.extend(c.warnings);
+    }
+    // L41: a function only tests reach is test code; one `main` or `init` reaches, or nothing
+    // does, is not. A function's earlier error is the one reported.
+    let generics: HashMap<Span, String> = (uses.values().flatten()).map(|(s, g, _)| (*s, g.clone())).collect();
+    let by_key: HashMap<String, &Fn> = fns.iter().map(|(m, f)| (key(m, &f.name).into_owned(), f)).collect();
+    let reach = |roots: Vec<&str>| {
+        let generic = |s: &Span| generics.get(s).map(String::as_str);
+        crate::report::reach(&|k| by_key.get(k).copied(), &generic, &item_uses, roots)
+    };
+    let from_main = reach(crate::report::ENTRIES.to_vec());
+    let from_tests = reach(by_key.iter().filter(|(_, f)| f.test).map(|(k, _)| k.as_str()).collect());
+    for (k, found, test_only) in fn_diags {
+        let test_code = from_tests.contains(&k) && !from_main.contains(&k);
+        diags.extend(match (found, test_only.filter(|_| !test_code)) {
+            (Some(a), Some(b)) if (b.span.file, b.span.start) < (a.span.file, a.span.start) => Some(b),
+            (a, b) => a.or(b),
+        });
     }
     let has_main = fns.iter().any(|(m, f)| m.is_empty() && f.name == "main");
     diags.extend(entry_rules(&fns, &sigs, (&fields, &variants, &tparams)));
@@ -3069,6 +3104,9 @@ struct Checker<'a> {
     uses: Vec<Use>,
     /// Whether the function being checked is a `#[test]`, where `assume` may be called.
     in_test: bool,
+    /// The first use in this function, outside a test and `mod tests`, of what only test code
+    /// may use (`unwrap`, `tests::f`): an error unless only tests reach the function (L41).
+    test_only: RefCell<Option<Diag>>,
     /// Whether the function being checked is `main` or a `#[test]`, whose capability
     /// parameters are named by their grants.
     entry: bool,
@@ -3732,13 +3770,19 @@ impl<'a> Checker<'a> {
         self.in_test || self.home.module == "tests"
     }
 
+    /// `d`, a use only test code may make, outside a test and `mod tests`: kept, the first in
+    /// the function, for `check_all` to report unless only tests reach the function (L41).
+    fn test_only(&self, d: Diag) {
+        self.test_only.borrow_mut().get_or_insert(d);
+    }
+
     fn method_call(&mut self, e: &Expr, recv: &Expr, name: &str, args: &[Expr]) -> Result<Ty, Diag> {
         let recv_ty = self.operand(recv, None)?;
         if matches!(
             (&recv_ty, name),
             (
                 Ty::List(_),
-                "push" | "sort" | "pop" | "sort_by" | "sort_by_key" | "reverse"
+                "push" | "sort" | "pop" | "sort_by" | "sort_by_key" | "reverse" | "extend"
             ) | (Ty::Bytes, "push" | "extend")
                 | (Ty::Map(..) | Ty::HashMap(..), "insert" | "remove")
         ) {
@@ -3806,12 +3850,12 @@ impl<'a> Checker<'a> {
             let hint = format!(
                 "use `?`, `match`, `unwrap_or`, or `let {pat}(x) = .. else {{ return .. }}`; to stop on purpose, `assert(false, msg)`"
             );
-            return Err(err(e.span, msg, Some(&hint)));
+            self.test_only(err(e.span, msg, Some(&hint)));
         }
         if matches!((&recv_ty, name), (Ty::Result(..), "unwrap_err")) && !self.in_tests() {
             let msg = "`unwrap_err` is for tests; a stopped run is a 500";
             let hint = "use `match`, `err()`, or `let Err(e) = .. else { return .. }`";
-            return Err(err(e.span, msg.to_string(), Some(hint)));
+            self.test_only(err(e.span, msg.to_string(), Some(hint)));
         }
         if args.len() != params.len() {
             let msg = format!("`{name}` takes {} arguments, found {}", params.len(), args.len());
@@ -4666,7 +4710,7 @@ impl<'a> Checker<'a> {
     /// `let mut` local.
     fn mutation_target(&mut self, recv: &Expr, method: &str, recv_ty: &Ty) -> Result<(), Diag> {
         let (noun, to) = match (recv_ty, method) {
-            (Ty::List(_), "sort" | "sort_by" | "sort_by_key" | "reverse") => ("list", ""),
+            (Ty::List(_), "sort" | "sort_by" | "sort_by_key" | "reverse" | "extend") => ("list", ""),
             (Ty::Bytes, "extend") => ("bytes", ""),
             (Ty::List(_), "pop") => ("list", " from"),
             (Ty::List(_), _) => ("list", " to"),
@@ -5113,7 +5157,7 @@ impl<'a> Checker<'a> {
         if module_of(&k) == "tests" && !self.in_tests() {
             let msg = format!("`{k}` is in `mod tests`; only tests may use it");
             let hint = "move what non-test code needs out of `mod tests` into another module";
-            return Err(err(span, msg, Some(hint)));
+            self.test_only(err(span, msg, Some(hint)));
         }
         Ok((k, sig))
     }

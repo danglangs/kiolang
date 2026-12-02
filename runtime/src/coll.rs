@@ -170,6 +170,35 @@ pub unsafe fn list_push(p: *mut Header, v: u64) {
     unsafe { obj::list_mut(p) }.push(v);
 }
 
+/// `xs.extend(more)` on a unique list, `more` borrowed: each of its elements is shared, in
+/// order. A unique `more` (a temporary only the caller holds) gives them up instead, moved with
+/// no count changed, and is left empty for the caller's `dec`.
+///
+/// # Safety
+/// `p` is a unique `List`; `more` is a `List` of its type, and is not `p`.
+pub unsafe fn list_extend(t: &Table, p: *mut Header, more: *mut Header) {
+    // Codegen never passes the place itself (the walk copies it first); were it to, the
+    // caller's `dec` would free `p`, so it stops the run instead.
+    assert!(p != more);
+    // SAFETY: the caller's guarantee; `p` and `more` are distinct, so the guard on `p` and the
+    // slice or guard on `more` never alias.
+    unsafe {
+        if (*more).rc == 1 {
+            let mut moved = core::mem::take(&mut *obj::list_mut(more));
+            obj::list_mut(p).append(&mut moved);
+            return;
+        }
+        let src = elems(more);
+        obj::list_mut(p).extend_from_slice(src);
+        if t.is_ptr(elem(t, p)) {
+            for &v in src {
+                // A pointer slot holds a live object.
+                obj::inc(from_slot(v));
+            }
+        }
+    }
+}
+
 /// An empty map of descriptor `desc`, a `Map` or a `HashMap`.
 pub fn map_new(t: &Table, desc: u32) -> *mut Header {
     match t.desc(desc) {

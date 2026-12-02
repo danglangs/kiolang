@@ -267,6 +267,7 @@ fn the_runtime_exports_every_operation() {
         "rt_result_is_err",
         "rt_list_set",
         "rt_list_push",
+        "rt_list_extend",
         "rt_bytes_push",
         "rt_map_insert",
         "rt_map_remove",

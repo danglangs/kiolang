@@ -5,6 +5,8 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - A property's case and `init`'s value are decoded by the runtime (P18): a case's fuel and a request's under `init` fall (the monitor's value 331 K to 141 K); decoding no longer uses Wasm stack in proportion to the value's depth (a value 998 levels deep reaches `main` at `--stack 96`); `--fuel-profile` shows one `Str.decode_data` row where it showed `case#rd` and `case#decN`. What fuel counts is unchanged; a script matching those rows: `grep -rn 'case#' --include='*.sh' --include='*.py' .`.
+- A helper only tests reach may `unwrap`, `expect`, `unwrap_err` and call into `mod tests` (L41): programs refused before now check; a helper `main` or `init` also reaches is refused as before. A `tests.kio`-under-`suite.kio` layout kept only for this can fold back into the program's files; nothing to change.
+- `List.extend(List<T>)` (L42): a new method name. `+` on two lists stays an error, its hint now `a.extend(b)`; a script matching the old hint (`` `+` works on two Int, two Float or two Str ``) for lists: `grep -rn 'works on two Int' --include='*.sh' --include='*.py' .`.
 
 None breaking.
 

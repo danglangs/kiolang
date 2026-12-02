@@ -578,6 +578,9 @@ impl<'a> Interp<'a> {
             }),
             (Value::List(vals), Mut::ListReverse, ..) => Rc::make_mut(vals).reverse(),
             (Value::Bytes(b), Mut::BytesExtend, Value::Bytes(more), _) => Rc::make_mut(b).extend_from_slice(&more),
+            (Value::List(vals), Mut::ListExtend, Value::List(more), _) => {
+                Rc::make_mut(vals).extend(Rc::unwrap_or_clone(more))
+            }
             (Value::List(vals), Mut::ListPop, ..) => {
                 return Ok(match Rc::make_mut(vals).pop() {
                     Some(v) => some(v),

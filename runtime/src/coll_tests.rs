@@ -1072,3 +1072,35 @@ fn reverse_slice_join_sort_by_key() {
     }
     assert_eq!(obj::live(), before);
 }
+
+/// L42: `extend` from a shared list shares each element (counts raised, the source kept); from
+/// a unique one moves them (counts unchanged, the source left empty). Nothing leaks either way.
+#[test]
+fn extend_shares_or_moves() {
+    let _l = lock();
+    let before = obj::live();
+    let p = strs(&["a"]);
+    let more = strs(&["b", "c"]);
+    // SAFETY: `p` is a unique `List<Str>`; `more` is another, held twice for the shared call.
+    unsafe {
+        obj::inc(more);
+        coll::list_extend(&T, p, more);
+        assert_eq!((coll::list_len(more), rc(more)), (2, 2));
+        let b = from_slot(obj::elems(more)[0]);
+        assert_eq!(rc(b), 2);
+        dec(more);
+        coll::list_extend(&T, p, more);
+        assert_eq!((coll::list_len(more), rc(b)), (0, 2));
+        dec(more);
+        let q = ints(&[1]);
+        let n = ints(&[2, 3]);
+        coll::list_extend(&T, q, n);
+        dec(n);
+        assert_eq!(contents(q), [1, 2, 3]);
+        dec(q);
+    }
+    let got: alloc::vec::Vec<_> = (0..5).map(|i| str_at(p, i)).collect();
+    assert_eq!(got, [b"a", b"b", b"c", b"b", b"c"]);
+    dec(p);
+    assert_eq!(obj::live(), before);
+}

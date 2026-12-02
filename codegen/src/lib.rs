@@ -2774,6 +2774,16 @@ impl<'m> FuncGen<'_, 'm> {
             if let Val::One(t) = args[0].1 {
                 self.dec(t);
             }
+        } else if op == Mut::ListExtend {
+            // As `BytesExtend`, but the list changes in place (its elements live apart from
+            // its object), so nothing is stored back. `rt_list_extend` shares the argument's
+            // elements, or moves them out when the argument is unique (a temporary).
+            self.sink().local_get(cur);
+            self.get(args[0].0, args[0].1);
+            self.call_rt("rt_list_extend");
+            if let Val::One(t) = args[0].1 {
+                self.dec(t);
+            }
         } else if op == Mut::BytesPush {
             // `rt_bytes_push` returns the object to store back: the same one or a larger one.
             let site = self.site(span, "byte {a} out of range 0..=255");

@@ -1149,6 +1149,13 @@ pub unsafe extern "C" fn rt_list_reverse(l: u32) {
     unsafe { coll::list_reverse(ptr(l)) }
 }
 
+/// `l.extend(more)` on a unique list (L42). `more` is borrowed (emptied when unique), and is not `l`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_list_extend(l: u32, more: u32) {
+    // SAFETY: the group's contract.
+    unsafe { coll::list_extend(table(), ptr(l), ptr(more)) }
+}
+
 /// `b.extend(more)`: returns the `Bytes` to store back in the place, as `rt_bytes_push`.
 /// `more` is borrowed, and is not `b` (which is unique).
 #[no_mangle]

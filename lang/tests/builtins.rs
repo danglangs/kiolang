@@ -1547,3 +1547,60 @@ fn main() -> List<Option<Int>> {
         )
     );
 }
+
+/// L42: `xs.extend(ys)` appends `ys` to a list place, in order; `ys` is unchanged, `xs.extend(xs)`
+/// doubles it, and a place inside a struct or list changes only there.
+#[test]
+fn list_extend() {
+    let src = r#"
+struct Doc { items: List<Str> }
+struct R { a: List<Int>, b: List<Int>, e: List<Int>, d: List<Int>, items: List<Str>, keep: List<Str>,
+           nested: List<List<Int>>, inner: List<Int>, opts: List<Option<Str>> }
+fn main() -> R {
+    let mut a = [1];
+    a.extend([2, 3]);
+    let b = [4, 5];
+    a.extend(b);
+    a.extend([]);
+    let mut e: List<Int> = [];
+    e.extend(b);
+    let mut d = [1, 2];
+    d.extend(d);
+    let mut docs = [Doc { items: ["x"] }];
+    let keep = docs;
+    docs[0].items.extend(["y".repeat(2), "z"]);
+    let mut nested = [[1], [2]];
+    let inner = nested[0];
+    nested.extend([inner, [3]]);
+    nested[2].push(9);
+    let mut opts: List<Option<Str>> = [None];
+    opts.extend([Some("o"), None]);
+    R { a: a, b: b, e: e, d: d, items: docs[0].items, keep: keep[0].items, nested: nested, inner: inner, opts: opts }
+}"#;
+    assert_eq!(
+        shows(src),
+        r#"R { a: [1, 2, 3, 4, 5], b: [4, 5], e: [4, 5], d: [1, 2, 1, 2], items: ["x", "yy", "z"], keep: ["x"], nested: [[1], [2], [1, 9], [3]], inner: [1], opts: [None, Some("o"), None] }"#
+    );
+    assert_eq!(
+        rejects("fn main() { let a = [1]; a.extend([2]); }"),
+        (
+            "cannot `extend` `a`, it is not `mut`".into(),
+            Some("declare it with `let mut`".into())
+        )
+    );
+    assert_eq!(
+        rejects("fn main() { let mut a = [1]; a.extend([\"x\"]); }").0,
+        "expected Int, found Str"
+    );
+    assert_eq!(
+        rejects("fn main() -> List<Int> { let a = [1]; let b = [2]; a + b }"),
+        (
+            "`+` cannot be applied to List<Int> and List<Int>".into(),
+            Some("append in place with `a.extend(b)`, `a` a `let mut` list".into())
+        )
+    );
+    assert_eq!(
+        rejects("fn main() { let mut a = [1]; a += [2]; }").1,
+        Some("append in place with `a.extend(ys)`, `a` a `let mut` list".into())
+    );
+}

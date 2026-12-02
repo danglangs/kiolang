@@ -1,6 +1,7 @@
 use crate::ast::*;
 use crate::check::{key, module_of, Program, Ty};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use crate::Span;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Methods reachable on each capability leaf, keyed by (function, leaf path). A leaf is a
 /// capability parameter (`d`) or a field of a capability struct parameter (`env.db`).
@@ -236,7 +237,7 @@ pub fn shown(p: &Program) -> Shown {
 
 /// The functions the host calls: `main`, and `init` before it (L36). A root `init` that is not
 /// an entry (a test) is no function `authority` lists, so it reaches nothing here.
-const ENTRIES: [&str; 2] = ["init", "main"];
+pub(crate) const ENTRIES: [&str; 2] = ["init", "main"];
 
 /// Every function a call of `roots` may run, `roots` included. A function counts once a reached
 /// body names it, called or not: as a value passed, returned or stored in a struct, list or map,
@@ -245,10 +246,22 @@ const ENTRIES: [&str; 2] = ["init", "main"];
 /// the function of that spelling in the body's own module, as the checker would resolve it. A
 /// module path `web::f` names only `web::f`, never the caller's own `f`.
 pub fn reachable<'a>(p: &Program, roots: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
+    let generic = |s: &Span| p.instances.get(s).map(|(g, _)| g.as_str());
+    reach(&|k| p.funcs.get(k), &generic, &p.item_uses, roots)
+}
+
+/// `reachable` before a `Program` exists (the checker's L41 rule): `func` gives each function's
+/// body by key, `generic` the generic function a span names, as `Program::instances`.
+pub(crate) fn reach<'f, 'a>(
+    func: &dyn std::ops::Fn(&str) -> Option<&'f Fn>,
+    generic: &dyn std::ops::Fn(&Span) -> Option<&'f str>,
+    item_uses: &HashMap<Span, String>,
+    roots: impl IntoIterator<Item = &'a str>,
+) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     let mut todo: Vec<String> = roots.into_iter().map(String::from).collect();
     while let Some(k) = todo.pop() {
-        let Some(f) = p.funcs.get(&k) else { continue };
+        let Some(f) = func(&k) else { continue };
         if !seen.insert(k.clone()) {
             continue;
         }
@@ -257,8 +270,8 @@ pub fn reachable<'a>(p: &Program, roots: impl IntoIterator<Item = &'a str>) -> B
         let mut pathed = HashSet::new();
         walk_block(&f.body, &mut |n| {
             let Node::Expr(e) = n else { return };
-            todo.extend(p.instances.get(&e.span).map(|(g, _)| g.clone()));
-            let resolved = p.item_uses.get(&e.span);
+            todo.extend(generic(&e.span).map(String::from));
+            let resolved = item_uses.get(&e.span);
             todo.extend(resolved.cloned());
             match &e.kind {
                 ExprKind::Name(g) | ExprKind::Turbofish(g, _) if resolved.is_none() && !pathed.contains(&e.span) => {

@@ -480,3 +480,67 @@ fn only_tests_use_mod_tests() {
     let app = "mod tests;\nfn main() {}\n#[test]\nfn t() { let f = |r: Result<Int, Str>| tests::th(r); assert_eq(f(Ok(2)), 2); }";
     check_files(&[("app", app), ("tests", helper)], &caps).unwrap_or_else(|d| panic!("{d:?}"));
 }
+
+/// L41: a function only tests reach (called, as a value or from a closure, across modules) is
+/// test code: it may `unwrap` and use `mod tests`. One `main` or `init` also reaches, or that
+/// nothing reaches, is refused at the `unwrap` with L29's hint.
+#[test]
+fn test_only_helpers_may_unwrap() {
+    let caps = common::caps();
+    let num = "fn num(s: Str) -> Int { s.parse_int().unwrap() }";
+    let allowed = [
+        format!("{num}\n#[test]\nfn t() {{ assert_eq(num(\"2\"), 2); }}\nfn main() {{}}"),
+        format!("{num}\nfn twice(s: Str) -> Int {{ num(s) * 2 }}\n#[test]\nfn t() {{ assert_eq(twice(\"2\"), 4); }}"),
+        format!("{num}\n#[test]\nfn t() {{ let f: fn(Str) -> Int = num; assert_eq(f(\"3\"), 3); }}\nfn main() {{}}"),
+        format!("{num}\n#[test]\nfn t() {{ let f = |s: Str| num(s); assert_eq(f(\"3\"), 3); }}\nfn main() {{}}"),
+    ];
+    for src in &allowed {
+        lang::check_files_for_tests(&[("app", src)], &caps).unwrap_or_else(|d| panic!("{src}\n{d:?}"));
+    }
+    assert_eq!(exec(&allowed[0], "t"), Ok(Value::Unit));
+    assert_eq!(exec(&allowed[2], "t"), Ok(Value::Unit));
+    let refused = [
+        format!("{num}\n#[test]\nfn t() {{ assert_eq(num(\"2\"), 2); }}\nfn main() -> Int {{ num(\"1\") }}"),
+        format!("{num}\nfn twice(s: Str) -> Int {{ num(s) * 2 }}\n#[test]\nfn t() {{ assert_eq(twice(\"2\"), 4); }}\nfn main() -> Int {{ twice(\"1\") }}"),
+        format!("{num}\n#[test]\nfn t() {{ assert_eq(num(\"2\"), 2); }}\nfn main() {{ let f: fn(Str) -> Int = num; let _ = f(\"1\"); }}"),
+        format!("{num}\n#[test]\nfn t() {{ assert_eq(num(\"2\"), 2); }}\nfn main() {{ let f = || num(\"1\"); let _ = f(); }}"),
+        format!("{num}\nfn init() -> Result<Int, Str> {{ Ok(num(\"1\")) }}\n#[test]\nfn t() {{ assert_eq(num(\"2\"), 2); }}\nfn main(n: Int) -> Int {{ n }}"),
+        format!("{num}\nfn main() {{}}"),
+    ];
+    for src in &refused {
+        let d = check(src, &caps).expect_err(src);
+        assert_eq!(
+            (d.len(), d[0].msg.as_str(), d[0].hint.as_deref()),
+            (
+                1,
+                "`unwrap` is for tests; a stopped run is a 500",
+                Some(
+                    "use `?`, `match`, `unwrap_or`, or `let Some(x) = .. else { return .. }`; to stop on purpose, `assert(false, msg)`"
+                )
+            ),
+            "{src}"
+        );
+        assert_eq!(&src[d[0].span.start..d[0].span.end], "s.parse_int().unwrap()", "{src}");
+    }
+    // Across modules: `util::num` is test code while only a root test reaches it.
+    let util = "pub fn num(s: Str) -> Int { s.parse_int().unwrap() }";
+    let test = "#[test]\nfn t() { assert_eq(util::num(\"2\"), 2); }";
+    let app = format!("mod util;\nfn main() {{}}\n{test}");
+    check_files(&[("app", &app), ("util", util)], &caps).unwrap_or_else(|d| panic!("{d:?}"));
+    let app = format!("mod util;\nfn main() -> Int {{ util::num(\"1\") }}\n{test}");
+    let d = check_files(&[("app", &app), ("util", util)], &caps).expect_err("main reaches util::num");
+    assert_eq!(
+        (d[0].span.file, d[0].msg.as_str()),
+        (1, "`unwrap` is for tests; a stopped run is a 500")
+    );
+    // L40 follows: a helper only tests reach may use `mod tests`.
+    let th = "pub fn th(r: Result<Int, Str>) -> Int { r.unwrap() }";
+    let app = "mod tests;\nfn h() -> Int { tests::th(Ok(1)) }\n#[test]\nfn t() { assert_eq(h(), 1); }\nfn main() {}";
+    check_files(&[("app", app), ("tests", th)], &caps).unwrap_or_else(|d| panic!("{d:?}"));
+    let app = "mod tests;\nfn h() -> Int { tests::th(Ok(1)) }\n#[test]\nfn t() { assert_eq(h(), 1); }\nfn main() -> Int { h() }";
+    let d = check_files(&[("app", app), ("tests", th)], &caps).expect_err("main reaches h");
+    assert_eq!(d[0].msg, "`tests::th` is in `mod tests`; only tests may use it");
+    // A function's first error is the one reported: the `unwrap` before a type error.
+    let src = "fn h() -> Int { let _ = Some(1).unwrap(); \"x\" }\nfn main() -> Int { h() }";
+    assert_eq!(reject(src).2, "Some(1).unwrap()");
+}
