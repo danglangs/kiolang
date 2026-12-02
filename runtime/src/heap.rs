@@ -333,7 +333,7 @@ impl<A: GlobalAlloc> Heap<A> {
     }
 
     /// A block of class `c`, uninitialized: listed, else carved.
-    #[inline]
+    #[inline(always)]
     unsafe fn take(&self, c: usize) -> *mut u8 {
         let p = self.free[c].get();
         if p.is_null() {

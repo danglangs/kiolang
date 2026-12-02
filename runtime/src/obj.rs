@@ -455,6 +455,29 @@ pub fn alloc(t: &Table, desc: u32, variant: u32) -> *mut Header {
     p
 }
 
+/// A struct (`variant` `None`) or variant `variant` of enum `desc` with `n` slots, which are
+/// not written: `alloc` without the zeroing and the descriptor lookup, for a caller that has
+/// read the descriptor and writes every slot (P24).
+///
+/// # Safety
+/// `n` is the slot count of `desc`'s record or of its variant `variant`, and the caller writes
+/// each slot before the object is read, shared or freed: it is reachable only from the caller
+/// until the last write.
+#[inline(never)]
+pub unsafe fn alloc_unfilled(desc: u32, variant: Option<u32>, n: usize) -> *mut Header {
+    let off = if variant.is_some() { ENUM_SLOTS } else { HEADER };
+    let p = new(off + 8 * n, desc);
+    if let Some(v) = variant {
+        // SAFETY: `p` is an enum object, with room for the variant and the padding word before
+        // its slots.
+        unsafe {
+            field::<u32>(p, HEADER).write(v);
+            field::<u32>(p, HEADER + 4).write(0);
+        }
+    }
+    p
+}
+
 /// Variant `variant` of enum `desc`, which has one slot, holding `v` (the object owns it): as
 /// `alloc` then `slot(.., 0)`, without the zeroing and the second descriptor lookup (C8b6).
 pub fn variant1(t: &Table, desc: u32, variant: u32, v: u64) -> *mut Header {

@@ -52,6 +52,54 @@ fn decodes_as_the_interpreter() {
     assert_eq!(obj::live(), before);
 }
 
+/// P24: integers on both sides of 2^28, where `word` takes its short path, and a value whose
+/// containers nest past the recursion's `SHALLOW` levels into the loop's and back, each level a
+/// map and a list holding scalars, a string and the next level.
+#[test]
+fn decodes_across_the_short_path_and_the_loop() {
+    let _l = lock();
+    let before = obj::live();
+    let mut deep = String::from("null");
+    for i in 0..40 {
+        deep = alloc::format!("{{\"k{i}\": [{i}, \"s{i}\", {deep}, true], \"z\": {{}}}}");
+    }
+    for src in [
+        "[0, 1, 127, 128, 16383, 16384, 268435455, 268435456, 4294967295, 4294967296, -1]",
+        "[34359738367, 34359738368, 72057594037927935, 72057594037927936]",
+        deep.as_str(),
+    ] {
+        let (got, want) = round_trip(src);
+        assert_eq!(got, want, "{src}");
+    }
+    assert_eq!(obj::live(), before);
+}
+
+/// `MAX_DEPTH` levels decode and one more traps, counted the same across the recursion and the
+/// loop: `n` arrays around `inner` (`[]` or `[null]`), each two levels (the `Json::Arr` and its
+/// list), the `null` one more.
+#[test]
+fn the_depth_bound_counts_every_level() {
+    let _l = lock();
+    // Built, not parsed: `lang::json::parse` nests at most 128 deep.
+    let nested = |n: usize, inner: &str| {
+        let mut v = lang::json::parse(inner, lang::ir::EnumId(0)).unwrap();
+        for _ in 1..n {
+            let list = lang::Value::List(alloc::rc::Rc::new(alloc::vec![v]));
+            let json = lang::ir::EnumRef::User(lang::ir::EnumId(0));
+            v = lang::Value::Enum(json, lang::json::ARR, alloc::vec![list]);
+        }
+        lang::prop::encode(core::slice::from_ref(&v))
+    };
+    let ok = nested(data::MAX_DEPTH / 2, "[]");
+    let j = from_slot(data::decode(&T, JSON, ok.as_bytes(), 0));
+    // SAFETY: `j` is the new `Json`, owned here.
+    unsafe { obj::dec(&T, j) };
+    let over = nested(data::MAX_DEPTH / 2, "[null]");
+    let r = std::panic::catch_unwind(|| data::decode(&T, JSON, over.as_bytes(), 0));
+    let err = r.expect_err("one level more traps");
+    assert_eq!(err.downcast_ref::<&str>().copied(), Some("a value nests too deep"));
+}
+
 #[test]
 fn depth_bound_is_the_hosts() {
     assert_eq!(data::MAX_DEPTH, lang::init::MAX_DEPTH);
