@@ -51,6 +51,43 @@ pub fn err_to_str(e: RlErr) -> Str {
 // Whole seconds to wait, rounded up: a `retry-after` header's value.
 pub fn retry_after_secs(d: Decision) -> Int { (d.retry_after_ms + 999) / 1000 }
 
+// The key for a client by its address, `req.peer()`: an IPv4 address as it is, an IPv6 address
+// its /64 network (`2001:db8:1:2::/64`), since one host may send from any address of its /64.
+// Other text (not an address) is returned as it is.
+pub fn peer_key(peer: Str) -> Str {
+  let Some(g) = ipv6_groups(peer) else { return peer; };
+  g[0] + ":" + g[1] + ":" + g[2] + ":" + g[3] + "::/64"
+}
+
+// The eight groups of an IPv6 address, lowercase without leading zeros; `None` for other text.
+fn ipv6_groups(s: Str) -> Option<List<Str>> {
+  let halves = s.split("::");
+  if halves.len() > 2 { return None; }
+  let mut out = groups_of(halves[0])?;
+  let tail: List<Str> = if halves.len() == 2 { groups_of(halves[1])? } else { [] };
+  let n = out.len() + tail.len();
+  if (halves.len() == 1 && n != 8) || (halves.len() == 2 && n > 7) { return None; }
+  for _ in n..8 { out.push("0"); }
+  for t in tail { out.push(t); }
+  Some(out)
+}
+
+// `a:b:c` as its groups (none for ""); `None` unless each is 1 to 4 hex digits.
+fn groups_of(s: Str) -> Option<List<Str>> {
+  let mut out: List<Str> = [];
+  if s == "" { return Some(out); }
+  for part in s.split(":") {
+    let mut g = part.to_lowercase();
+    if g.len() < 1 || g.len() > 4 { return None; }
+    for b in g.to_bytes() {
+      if !(b >= b'0' && b <= b'9') && !(b >= b'a' && b <= b'f') { return None; }
+    }
+    while g.len() > 1 && g.byte_at(0) == b'0' { g = g.slice(1, g.len()); }
+    out.push(g);
+  }
+  Some(out)
+}
+
 fn int_of(b: Option<Bytes>) -> Option<Int> {
   let Some(v) = b else { return None; };
   let Some(s) = v.try_to_str() else { return None; };

@@ -1310,3 +1310,13 @@ fn main(d: Dir) -> Int { let _r = d.read("a.txt"); 0 }"#;
         want(&[], &["+ web::f: d read"], true)
     );
 }
+
+/// H64: `Incoming.peer()` is a method of its own in the report.
+#[test]
+fn incoming_peer_is_reported() {
+    let src = r#"fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> {
+    let p: Str = req.peer();
+    res.send(200, [], [], p.to_bytes())
+}"#;
+    assert_eq!(rep(src), "main : req peer, res send");
+}

@@ -274,3 +274,33 @@ fn remaining_counts_the_calls_left(kind: Bool, b: Int, r: Int, p: Int, gaps: Lis
   }
   assert(!decide(l, state, t).d.ok, "and then no more");
 }
+
+#[test]
+fn peer_key_keys_ipv6_by_its_64() {
+  assert_eq(ratelimit::peer_key("203.0.113.9"), "203.0.113.9");
+  assert_eq(ratelimit::peer_key("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
+  assert_eq(ratelimit::peer_key("2001:db8:1:2::9"), "2001:db8:1:2::/64");
+  assert_eq(ratelimit::peer_key("2001:DB8:0001:0a0b:ffff::"), "2001:db8:1:a0b::/64");
+  assert_eq(ratelimit::peer_key("2001:db8::1"), "2001:db8:0:0::/64");
+  assert_eq(ratelimit::peer_key("::1"), "0:0:0:0::/64");
+  assert_eq(ratelimit::peer_key("::"), "0:0:0:0::/64");
+  assert_eq(ratelimit::peer_key("1:2:3:4:5:6:7::"), "1:2:3:4::/64");
+  assert_eq(ratelimit::peer_key("::2:3:4:5:6:7:8"), "0:2:3:4::/64");
+  assert_eq(ratelimit::peer_key("fe80:0:0:0:0:0:0:1"), "fe80:0:0:0::/64");
+  // Not an IPv6 address: returned as it is.
+  for s in ["", "-", "abcd", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4::5:6:7:8", "1::2::3",
+            ":::", "1:::2", "12345::", "g::1", "1:2:3:4:5:6:7:", "fe80::1%7", "::ffff:192.0.2.1"] {
+    assert_eq(ratelimit::peer_key(s), s);
+  }
+}
+
+#[test]
+fn peers_get_their_own_buckets(kv: Kv, clock: Clock) {
+  let l = ratelimit::token_bucket(1, 1, 1000);
+  assert_eq(call(kv, clock, l, ratelimit::peer_key("192.0.2.1")), yes(0));
+  assert_eq(call(kv, clock, l, ratelimit::peer_key("192.0.2.1")), no(1000));
+  assert_eq(call(kv, clock, l, ratelimit::peer_key("192.0.2.2")), yes(0));
+  assert_eq(call(kv, clock, l, ratelimit::peer_key("2001:db8:1:2::1")), yes(0));
+  assert_eq(call(kv, clock, l, ratelimit::peer_key("2001:db8:1:2:ffff::7")), no(1000));
+  assert_eq(call(kv, clock, l, ratelimit::peer_key("2001:db8:1:3::1")), yes(0));
+}

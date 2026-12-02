@@ -9,6 +9,7 @@ fn get(target: &str) -> Request {
         header_names: vec!["host".into()],
         header_values: vec!["localhost".into()],
         body: vec![],
+        peer: String::new(),
     }
 }
 

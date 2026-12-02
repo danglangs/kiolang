@@ -124,6 +124,7 @@ pub fn v0() -> CapTable {
                     method("header_names", vec![], Ty::List(Box::new(Ty::Str))),
                     method("header_values", vec![], Ty::List(Box::new(Ty::Str))),
                     method("body", vec![], Ty::Bytes),
+                    method("peer", vec![], Ty::Str),
                 ],
             },
             CapType {

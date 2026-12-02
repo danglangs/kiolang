@@ -5,8 +5,10 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - `Bytes.find`, `rfind` and `split` with a needle of 9 or more bytes, and `rfind` with any, cost what `Str.find` does (P21: two-way search, about 2.7 fuel a byte for `find`, was 35; `rfind` 43 to 2.5-13.5); results unchanged. New built-in `Bytes.find_from(n, at)`: `find` from offset `at` on, without copying the rest.
+- `Incoming.peer() -> Str` (H64, a caps.wit change): the client's IP address under `--listen`, from the accepted socket, never a header. Programs need no change. A `--listen` request's audit lines gain `"peer":"<ip>"` right after `"req":N`; a script matching those lines exactly: `grep -rn '"req":' --include='*.sh' --include='*.py' .`. Rust code building `kio_host::Request` adds the `peer` field (`String::new()` for none). libs/ratelimit gains `peer_key(peer)` (an IPv6 client keyed by its /64), and its example keys callers without an API key per address instead of one shared bucket.
+- Privacy (H64): a `--listen` audit log now records each request's client IP address on every one of its lines; an operator with retention duties rotates or prunes it.
 
-None breaking.
+Breaking for a script matching a `--listen` audit line exactly after `"req":N,`, or Rust code building `kio_host::Request` (H64; grep above).
 
 ## 0.1.20
 

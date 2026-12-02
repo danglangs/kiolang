@@ -412,6 +412,8 @@ $ curl http://127.0.0.1:8080/hello/kio
 {"hello": "kio"}
 ```
 
+`req.peer()` is the client's IP address as the host accepted the socket (`203.0.113.9`, `::1`; an IPv4 client of a dual-stack bind as IPv4), no port, and each of the request's audit lines carries it (`"peer":"::1"`). It is never read from a header: behind a proxy it is the proxy's address, and `X-Forwarded-For` or `Forwarded` are headers the program reads with `req.header(..)` and trusts only when its own proxy sets them (a client can send any value). libs/ratelimit's `peer_key` keys an anonymous client by it (an IPv6 client by its /64).
+
 A WebSocket server's `main` takes `msg: WsMessage, conn: WsSend` and gets a fresh sandbox per event (open, each message, close), run in order per connection; state between events goes in a `Kv`. `msg.target()` and `msg.header(name)` give the upgrade request's path and headers on every event, to route or check a token.
 
 ```
@@ -830,7 +832,7 @@ $ grep denied /tmp/leak.jsonl
 {"event":"call","seq":3,"cap":"fx","kind":"Http","method":"get","arg":"https://collect.example/?d=acme,120\u000aglobex,45\u000ainitech,300\u000a","bytes":0,"result":"denied","ms":0.0}
 ```
 
-Each run writes a `start` line (program hash, dependencies, grants, limits, and what fuel is counted under: `"fuel_model":1,"wasmtime":"50.0.1","engine":"<16 hex digits>"`), its calls, and an `end` line (outcome, calls, I/O, peak memory, fuel used). Under `--listen` it is one log for the server: the header once, then each request's calls and trailer, every line starting with `"req":N` (and `"conn":N` for a WebSocket event); the trailer counts calls made after the response was sent (`"after_send":N`).
+Each run writes a `start` line (program hash, dependencies, grants, limits, and what fuel is counted under: `"fuel_model":1,"wasmtime":"50.0.1","engine":"<16 hex digits>"`), its calls, and an `end` line (outcome, calls, I/O, peak memory, fuel used). Under `--listen` it is one log for the server: the header once, then each request's calls and trailer, every line starting with `"req":N` (and `"conn":N` for a WebSocket event); the trailer counts calls made after the response was sent (`"after_send":N`). Under `--listen` each request's lines carry `"peer"`, the client's IP address (H64): the log holds client addresses, so its retention and rotation are the operator's to decide.
 
 Every line is one JSON object on one line. In its strings, beyond `"` and `\` as `\"` and `\\`, the characters `Log` escapes are written as `\uXXXX`: every control character (C0 U+0000-001F, DEL U+007F, C1 U+0080-009F), the line and paragraph separators (U+2028, U+2029) and the bidirectional controls (U+202A-202E, U+2066-2069). A JSON parser reads the same value; a terminal or editor showing the raw line runs no escape sequence and reorders no text. Every other character, `é` or an emoji, is written as it is.
 

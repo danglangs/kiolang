@@ -455,6 +455,12 @@ pub extern "C" fn rt_cap_incoming_body(_: u32, h: u32) -> u32 {
     addr(bytes_obj(in_place(|| r.body())))
 }
 
+#[no_mangle]
+pub extern "C" fn rt_cap_incoming_peer(_: u32, h: u32) -> u32 {
+    let r = incoming(h);
+    addr(str_obj(in_place(|| r.peer())))
+}
+
 // `send` is imported directly, so its two `list<string>` arguments are lists of pointers into
 // their `Str` objects rather than copies (wit-bindgen's binding takes `&[String]`). The
 // signature is the canonical ABI's lowering of caps.wit's `send`; wit-component checks it.

@@ -344,14 +344,14 @@ fn a_handle_not_granted_is_refused() {
 /// response is the same. A status that is not a `u16` never reaches the host.
 #[test]
 fn web_values_and_response_match_the_interpreter() {
-    let src = r#"struct R { m: Str, t: Str, n: List<Str>, v: List<Str>, b: Bytes,
+    let src = r#"struct R { m: Str, t: Str, n: List<Str>, v: List<Str>, b: Bytes, p: Str,
         big: Result<(), WebErr>, low: Result<(), WebErr>, ok: Result<(), WebErr>, again: Result<(), WebErr> }
     fn main(req: Incoming, res: Outgoing) -> R {
         let big = res.send(70000, [], [], "".to_bytes());
         let low = res.send(99, [], [], "".to_bytes());
         let ok = res.send(201, ["x-a"], [req.method()], req.body());
         let again = res.send(200, [], [], "".to_bytes());
-        R { m: req.method(), t: req.target(), n: req.header_names(), v: req.header_values(), b: req.body(),
+        R { m: req.method(), t: req.target(), n: req.header_names(), v: req.header_values(), b: req.body(), p: req.peer(),
             big: big, low: low, ok: ok, again: again }
     }"#;
     let request = || kio_host::Request {
@@ -360,6 +360,7 @@ fn web_values_and_response_match_the_interpreter() {
         header_names: vec!["host".into(), "x-n".into()],
         header_values: vec!["example".into(), "1".into()],
         body: b"ping".to_vec(),
+        peer: "203.0.113.7".into(),
     };
     let mut c = Kio::new(Limits::default()).unwrap();
     let (got, got_sent) = c.run_web(src, vec![], request()).unwrap();
@@ -369,7 +370,7 @@ fn web_values_and_response_match_the_interpreter() {
     assert_eq!(got, want.unwrap().value);
     assert_eq!(
         got,
-        r#"R { m: "POST", t: "/a?b=1", n: ["host", "x-n"], v: ["example", "1"], b: <4 bytes>, big: Err(WebErr::Invalid), low: Err(WebErr::Invalid), ok: Ok(()), again: Err(WebErr::AlreadySent) }"#
+        r#"R { m: "POST", t: "/a?b=1", n: ["host", "x-n"], v: ["example", "1"], b: <4 bytes>, p: "203.0.113.7", big: Err(WebErr::Invalid), low: Err(WebErr::Invalid), ok: Ok(()), again: Err(WebErr::AlreadySent) }"#
     );
     assert_eq!(got_sent, want_sent);
     let sent = got_sent.unwrap();
@@ -377,8 +378,8 @@ fn web_values_and_response_match_the_interpreter() {
         (sent.status, sent.headers, sent.body),
         (201, vec![("x-a".into(), "POST".into())], b"ping".to_vec())
     );
-    // `send(70000, ..)` made no host call: three sends, seven reads.
-    assert_eq!(c.import_calls(), 3 + 7);
+    // `send(70000, ..)` made no host call: three sends, eight reads.
+    assert_eq!(c.import_calls(), 3 + 8);
 }
 
 /// Every `WsMessage` and `WsSend` method, compiled, as interpreted; the frames are the same. A

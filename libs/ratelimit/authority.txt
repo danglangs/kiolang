@@ -2,6 +2,7 @@ allow : kv get swap, clock now_ms
 check : none
 err_to_str : none
 fixed_window : none
+peer_key : none
 retry_after_secs : none
 step : none
 sweep : kv scan swap, clock now_ms

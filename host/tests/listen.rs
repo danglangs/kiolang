@@ -1201,3 +1201,65 @@ fn one_worker_gives_each_request_its_own_limits() {
         assert_eq!(send(port, "GET", "/", b""), (200, b"ok".to_vec()));
     }
 }
+
+/// Serve `src` in this process on `bind`, its audit log at `log`; the port, or `None` if `bind`
+/// cannot be bound here (no IPv6).
+fn serve_src_at(src: &str, bind: std::net::SocketAddr, log: &std::path::Path) -> Option<u16> {
+    let mut server = kio_host::Server::new(vec![("app.kio".into(), src.into())], kio_host::Limits::web())
+        .unwrap()
+        .unwrap();
+    server.audit(std::fs::File::create(log).unwrap(), vec![]).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = kio_host::listen::serve_with(server, vec![], bind, ListenLimits::default(), |a| {
+            tx.send(a.port()).unwrap()
+        });
+    });
+    rx.recv().ok()
+}
+
+/// H64: `req.peer()` is the accepted socket's IP, no port: IPv4, IPv6 loopback, and an IPv4
+/// client of a dual-stack bind shown as IPv4. Forged `X-Forwarded-For` and `Forwarded` headers
+/// change nothing, and each of the request's audit lines carries the peer.
+#[test]
+fn peer_is_the_socket_address() {
+    let src = r#"fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> {
+        res.send(200, [], [], req.peer().to_bytes())
+    }"#;
+    let dir = tempfile::tempdir().unwrap();
+    let forged = "host: localhost\r\nx-forwarded-for: 203.0.113.9\r\nforwarded: for=203.0.113.9\r\n";
+    let cases = [
+        ("127.0.0.1:0", "127.0.0.1"),
+        ("[::1]:0", "::1"),
+        ("[::]:0", "127.0.0.1"),
+    ];
+    for (i, (bind, from)) in cases.into_iter().enumerate() {
+        let log = dir.path().join(format!("audit{i}.log"));
+        let Some(port) = serve_src_at(src, bind.parse().unwrap(), &log) else {
+            assert!(bind.starts_with('['), "{bind} must bind");
+            eprintln!("skipped {bind}: no IPv6 here");
+            continue;
+        };
+        let ip: std::net::IpAddr = from.parse().unwrap();
+        // A dual-stack bind is IPv6-only on some systems: then no IPv4 client reaches it. The
+        // probe sends no request, so it makes no run.
+        if TcpStream::connect((ip, port)).is_err() {
+            eprintln!("skipped {bind} from {from}: not reachable here");
+            continue;
+        }
+        assert_eq!(get_at(ip, port, forged), (200, from.to_string()), "{bind}");
+        let start = std::time::Instant::now();
+        let text = loop {
+            let text = std::fs::read_to_string(&log).unwrap();
+            if text.contains(r#""event":"end""#) && text.ends_with('\n') {
+                break text;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "{text}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let mine: Vec<_> = lines.iter().filter(|l| l.get("req").is_some()).collect();
+        assert_eq!(mine.len(), 3, "peer, send, end: {text}");
+        assert!(mine.iter().all(|l| l["peer"] == from), "{text}");
+    }
+}

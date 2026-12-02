@@ -2734,6 +2734,9 @@ pub struct Request {
     pub header_names: Vec<String>,
     pub header_values: Vec<String>,
     pub body: Vec<u8>,
+    /// The client's IP as `--listen` accepted the socket (H64); empty for a request with no
+    /// socket (`Kio::run_web`, `kio test`).
+    pub peer: String,
 }
 
 /// The first response a run sent. `Kio::run_web` grants the sender as `res`.
@@ -2840,6 +2843,10 @@ impl kio::caps::web::HostIncoming for State {
             },
             ok,
         )
+    }
+
+    fn peer(&mut self, r: Resource<kio::caps::web::Incoming>) -> Result<String> {
+        self.call(r.rep(), "peer", "peer", |s| Ok(s.request(&r)?.peer.clone()), ok)
     }
 
     fn drop(&mut self, r: Resource<kio::caps::web::Incoming>) -> Result<()> {

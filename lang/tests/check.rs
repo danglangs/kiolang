@@ -2537,3 +2537,19 @@ fn main() -> Result<Int, Str> { 1 + 1; g(); f(5) }";
         .warnings()
         .is_empty());
 }
+
+/// H64: `Incoming.peer()` takes nothing and returns `Str`.
+#[test]
+fn incoming_peer_is_a_str() {
+    let (msg, hint, at) = reject_cap("fn main(req: Incoming) { let _n: Int = req.peer(); }");
+    assert_eq!((msg.as_str(), hint.as_str()), ("expected Int, found Str", ""));
+    assert_eq!(at, "req.peer()");
+    let (msg, hint, _) = reject_cap(r#"fn main(req: Incoming) { let _p = req.peer("x"); }"#);
+    assert_eq!(
+        (msg.as_str(), hint.as_str()),
+        (
+            "`peer` takes 0 arguments, found 1",
+            "`Incoming.peer` is declared as `peer() -> Str`"
+        )
+    );
+}

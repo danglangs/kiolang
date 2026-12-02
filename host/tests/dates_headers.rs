@@ -90,6 +90,7 @@ fn incoming_header_agrees() {
         header_names: vec!["authorization".into(), "x-n".into(), "x-n".into()],
         header_values: vec!["Bearer t".into(), "1".into(), "2".into()],
         body: vec![],
+        peer: String::new(),
     };
     let (c, _) = Kio::new(Limits::default())
         .unwrap()

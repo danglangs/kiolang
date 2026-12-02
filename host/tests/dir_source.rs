@@ -266,6 +266,7 @@ fn the_library_refuses_too() {
         header_names: vec!["host".into()],
         header_values: vec!["localhost".into()],
         body: vec![],
+        peer: String::new(),
     };
     let files = vec![(prog.clone(), web.to_string())];
     let server = kio_host::Server::new(files.clone(), kio_host::Limits::web())

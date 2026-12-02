@@ -1,0 +1,57 @@
+# Written mutants of ratelimit.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+ratelimit::peer_key: an IPv6 client is keyed by its /48, so neighbours share a bucket
+- g[2] + ":" + g[3] + "::/64"
++ g[2] + "::/48"
+---
+ratelimit::peer_key: an IPv6 client is keyed by its whole address, so it rotates buckets within its /64
+- g[3] + "::/64"
++ g[3] + ":" + g[4] + ":" + g[5] + ":" + g[6] + ":" + g[7]
+---
+ratelimit::ipv6_groups: a third `::` half is read
+- if halves.len() > 2 { return None; }
++ if halves.len() > 3 { return None; }
+---
+ratelimit::ipv6_groups: seven groups without `::` read as an address
+- (halves.len() == 1 && n != 8)
++ (halves.len() == 1 && n > 8)
+---
+ratelimit::ipv6_groups: `::` standing for no group is accepted
+- (halves.len() == 2 && n > 7)
++ (halves.len() == 2 && n > 8)
+---
+ratelimit::ipv6_groups: the groups after `::` are dropped
+- for t in tail { out.push(t); }
++
+---
+ratelimit::ipv6_groups: `::` fills one group too few
+- for _ in n..8 { out.push("0"); }
++ for _ in n..7 { out.push("0"); }
+---
+ratelimit::groups_of: an empty group (`1:::2`) is read as zero
+- if g.len() < 1 || g.len() > 4 { return None; }
++ if g.len() > 4 { return None; }
+---
+ratelimit::groups_of: a five-digit group is read
+- g.len() > 4 { return None; }
++ g.len() > 5 { return None; }
+---
+ratelimit::groups_of: a non-hex letter passes as a digit
+- (b >= b'a' && b <= b'f')
++ (b >= b'a' && b <= b'g')
+---
+ratelimit::groups_of: uppercase hex is kept as it is, so one client has two keys
+- let mut g = part.to_lowercase();
++ let mut g = part;
+---
+ratelimit::groups_of: leading zeros are kept, so `01` and `1` are two keys
+- while g.len() > 1 && g.byte_at(0) == b'0' { g = g.slice(1, g.len()); }
++
+---
+ratelimit::groups_of: an all-zero group becomes empty
+- while g.len() > 1 &&
++ while g.len() > 0 &&
+---
+ratelimit::groups_of: "" splits as one empty group, so `::1` is refused
+- if s == "" { return Some(out); }
++

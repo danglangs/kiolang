@@ -63,6 +63,7 @@ interface web {
     header-names: func() -> list<string>;     // lowercased, in order
     header-values: func() -> list<string>;
     body: func() -> list<u8>;
+    peer: func() -> string;                   // the TCP peer's IP as the host saw the socket, no port; never a header
   }
   resource outgoing {
     send: func(status: u16, header-names: list<string>, header-values: list<string>, body: list<u8>) -> result<_, web-err>;

@@ -209,12 +209,13 @@ fn serve_on(
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => return Ok(()),
                 accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else { continue };
+                    let Ok((stream, from)) = accepted else { continue };
                     // Past the cap the stream is dropped, which closes it. A WebSocket keeps a
                     // clone of the slot until it closes.
                     let Ok(slot) = open.clone().try_acquire_owned() else { continue };
                     let slot = Arc::new(slot);
                     let ctx = ctx.clone();
+                    let peer: Arc<str> = peer_ip(from).into();
                     tokio::spawn(async move {
                         // Dropping the future on timeout closes the socket, unless it was upgraded.
                         let _ = tokio::time::timeout(limits.lifetime, async {
@@ -226,9 +227,10 @@ fn serve_on(
                             let ctx = ctx.clone();
                             let slot = slot.clone();
                             let alive = alive.clone();
+                            let peer = peer.clone();
                             async move {
                                 busy.send_modify(|n| *n += 1);
-                                let response = handle(ctx, slot, alive, req).await;
+                                let response = handle(ctx, slot, alive, &peer, req).await;
                                 busy.send_modify(|n| *n -= 1);
                                 response
                             }
@@ -265,6 +267,7 @@ async fn handle(
     ctx: Arc<Ctx>,
     slot: Arc<OwnedSemaphorePermit>,
     alive: Arc<Semaphore>,
+    peer: &str,
     req: hyper::Request<Incoming>,
 ) -> Result<hyper::Response<Full<Bytes>>, Infallible> {
     if ctx.check_host && !host_allowed(req.headers(), &ctx.hosts) {
@@ -276,7 +279,7 @@ async fn handle(
     if ctx.server.ws_params().is_some() {
         return Ok(upgrade(ctx, slot, req));
     }
-    Ok(match read_request(req, ctx.body_deadline).await {
+    Ok(match read_request(req, peer, ctx.body_deadline).await {
         Err(status) => reply(status),
         Ok(request) => match run(ctx, alive, request).await {
             Ok(r) => respond(r),
@@ -285,8 +288,8 @@ async fn handle(
     })
 }
 
-/// The request as the guest sees it, or the status to answer with instead.
-async fn read_request(req: hyper::Request<Incoming>, deadline: Duration) -> Result<Request, StatusCode> {
+/// The request as the guest sees it, from the client at `peer`, or the status to answer with instead.
+async fn read_request(req: hyper::Request<Incoming>, peer: &str, deadline: Duration) -> Result<Request, StatusCode> {
     let (parts, body) = req.into_parts();
     let mut header_names = Vec::new();
     let mut header_values = Vec::new();
@@ -312,7 +315,14 @@ async fn read_request(req: hyper::Request<Incoming>, deadline: Duration) -> Resu
         header_names,
         header_values,
         body: body.to_bytes().to_vec(),
+        peer: peer.to_string(),
     })
+}
+
+/// `Incoming.peer()` (H64): the accepted socket's IP, never a header. No port; IPv6 in RFC 5952
+/// form (Rust's `Display`), an IPv4-mapped IPv6 address as IPv4.
+fn peer_ip(from: SocketAddr) -> String {
+    from.ip().to_canonical().to_string()
 }
 
 /// Run the guest on a blocking thread, once one of the connection's `alive` slots and a worker
@@ -811,7 +821,24 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::host_allowed;
+    use super::{host_allowed, peer_ip};
+
+    /// H64: no port, no zone; IPv6 in RFC 5952 form; IPv4-mapped IPv6 as IPv4.
+    #[test]
+    fn peer_forms() {
+        for (addr, want) in [
+            ("192.0.2.1:443", "192.0.2.1"),
+            ("[::1]:80", "::1"),
+            ("[::ffff:192.0.2.1]:80", "192.0.2.1"),
+            ("[::FFFF:7F00:1]:80", "127.0.0.1"),
+            ("[2001:DB8:0:0:0:0:0:1]:80", "2001:db8::1"),
+            ("[2001:db8:0:0:1:0:0:1]:80", "2001:db8::1:0:0:1"),
+            ("[fe80::1%7]:80", "fe80::1"),
+            ("[::192.0.2.1]:80", "::c000:201"),
+        ] {
+            assert_eq!(peer_ip(addr.parse().unwrap()), want, "{addr}");
+        }
+    }
 
     fn allowed(host: Option<&str>, extra: &[&str]) -> bool {
         let mut h = hyper::HeaderMap::new();

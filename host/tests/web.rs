@@ -13,6 +13,7 @@ fn request(body: &[u8]) -> Request {
         header_names: vec!["host".into()],
         header_values: vec!["localhost".into()],
         body: body.to_vec(),
+        peer: String::new(),
     }
 }
 

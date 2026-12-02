@@ -27,11 +27,11 @@ fn main(req: Incoming, res: Outgoing, hits: Kv, clock: Clock) -> Result<(), WebE
 }
 ```
 
-[examples/server.kio](examples/server.kio) is that handler with a stricter shared bucket for callers without a key, and tests:
+[examples/server.kio](examples/server.kio) is that handler with a stricter bucket per client address for callers without a key, and tests:
 
 ```
 $ cd examples && kio run server.kio --listen 127.0.0.1:8080 --kv hits=:memory: --clock clock
-main             : req header_names header_values, res send, hits get swap, clock now_ms
+main             : req header_names header_values peer, res send, hits get swap, clock now_ms
 handle           : hits get swap, clock now_ms
 ratelimit::allow : kv get swap, clock now_ms
 ...
@@ -40,7 +40,7 @@ listening on http://127.0.0.1:8080
 
 Six `curl -i -H 'x-api-key: k1'` in a row: five `200` with `x-ratelimit-remaining` 4 to 0, then `429` with `retry-after: 1`.
 
-Incoming has no client address, so a key comes from what the request says (an API key, a verified token, a user id). Verify it before limiting by it, or a caller picks a fresh bucket per request.
+A key from what the request says (an API key, a verified token, a user id) must be verified before limiting by it, or a caller picks a fresh bucket per request. Without one, key by the client's address: `ratelimit::peer_key(req.peer())`, the socket's IP as the host saw it (an IPv6 client by its /64, since one host may send from any address of it). Behind a proxy `req.peer()` is the proxy's address, the same for every client: key by `X-Forwarded-For` only when your own proxy sets it.
 
 ## API
 
@@ -53,6 +53,7 @@ Incoming has no client address, so a key comes from what the request says (an AP
 | `allow(kv, clock, l, key) -> Result<Decision, RlErr>` | the decision for one call now; stored when allowed, nothing written when refused |
 | `Decision { ok, retry_after_ms, remaining }` | `retry_after_ms`: 0 when `ok`, else exactly how long until the same call is allowed (1 ms earlier it is still refused); `remaining`: calls still allowed at this instant |
 | `retry_after_secs(d)` | `retry_after_ms` rounded up to seconds, for `retry-after` |
+| `peer_key(peer) -> Str` | the key for a client address from `req.peer()`: IPv4 as it is, IPv6 its /64 network (`2001:db8:1:2::/64`; groups lowercase without leading zeros, none compressed); other text as it is |
 | `step(l, state: Option<Bytes>, now_ms) -> Result<Step, RlErr>` | the pure decision: `Step { d, state }`, `state` what to store (`None`: nothing) |
 | `sweep(kv, clock, l) -> Result<Int, RlErr>` | deletes the entries under `l.prefix` that are idle (a bucket full again, a past window); how many |
 | `RlErr`: `Kv(KvErr)`, `Invalid(Str)`, `Busy`; `err_to_str(e)` | a store error (a key over 1,024 bytes with its prefix is `Kv(TooLarge)`, a full store `Kv(Full)`); a refused limit or a clock before 1970; 8 lost `swap`s in a row |
@@ -71,4 +72,6 @@ The store keeps one entry per key ever seen. `--kv-mb` caps it (a full store mak
 
 ## Tests
 
-`kio test tests.kio`: 14 tests, 4 of them properties on `step`. Exact decisions under kio test's fixed clock moved by `sleep_ms`: burst then refill, rates above one per period with waits rounded up, window edges, a refusal writing nothing, prefixes and keys apart, unreadable state, every `check` message and error, `sweep` (and its paging past 1,000). Properties: `retry_after_ms` is exact; a bucket never allows more than `burst + span*rate/per_ms` in any span; a window never more than `limit`; `remaining` is the number of calls that then pass at the same instant.
+`kio test tests.kio`: 16 tests, 4 of them properties on `step`. Exact decisions under kio test's fixed clock moved by `sleep_ms`: burst then refill, rates above one per period with waits rounded up, window edges, a refusal writing nothing, prefixes and keys apart, unreadable state, every `check` message and error, `sweep` (and its paging past 1,000). Properties: `retry_after_ms` is exact; a bucket never allows more than `burst + span*rate/per_ms` in any span; a window never more than `limit`; `remaining` is the number of calls that then pass at the same instant. `peer_key` on IPv4, IPv6 in every `::` position and case, and text that is not an address; [mutants](mutants) (14) cover it.
+
+`peer_key("")` is `""`: where there is no socket (an embedder's `Kio::run_web`) every caller shares one bucket. `peer_key` normalizes only what `peer()` returns; text taken from a header is not trusted and is normalized only if it is plain IPv6 (`2001:DB8::1` and `2001:db8:0:0:0:0:0:1` agree; `::ffff:1.2.3.4` does not equal `1.2.3.4`).

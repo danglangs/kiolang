@@ -42,6 +42,7 @@ fn main() {
             header_names: vec!["host".into(), "content-type".into()],
             header_values: vec!["localhost".into(), "application/json".into()],
             body: body.clone(),
+            peer: String::new(),
         },
         _ => Request {
             method: "GET".into(),
@@ -49,6 +50,7 @@ fn main() {
             header_names: vec!["host".into()],
             header_values: vec!["localhost".into()],
             body: vec![],
+            peer: String::new(),
         },
     };
     // Opened once, cloned for each request, as `--listen` does.

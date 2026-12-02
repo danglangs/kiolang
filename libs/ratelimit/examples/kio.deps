@@ -1,2 +1,2 @@
 # the ratelimit library one directory up
-ratelimit  ../ratelimit.kio  sha256:04e4b3ecb96bd49bd883a92294cf57e7b9fa7294aad5c15a1d014e49f83c141f
+ratelimit  ../ratelimit.kio  sha256:7ce3eb05d485027ea4f45b0e393a6716c6094c37e3d338e29985661c9fcdf71b

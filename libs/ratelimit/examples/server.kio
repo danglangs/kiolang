@@ -1,5 +1,6 @@
 // A `--listen` handler limited per API key: 5 requests at once, then 1 a second.
-// Callers without a key share one stricter bucket. Over the limit: 429 with retry-after.
+// Callers without a key get a stricter bucket per client address (`req.peer()`; an IPv6
+// client per /64). Over the limit: 429 with retry-after.
 // The key is not checked here; a real server verifies it first (a `Secret`, a `Kv` of keys),
 // or a caller gets a fresh bucket by sending a new key each time.
 //   kio run server.kio --listen 127.0.0.1:8080 --kv hits=:memory: --clock clock
@@ -14,9 +15,9 @@ fn limit_for(key: Option<Str>) -> ratelimit::Limit {
   }
 }
 
-fn handle(hits: Kv, clock: Clock, key: Option<Str>) -> Reply {
+fn handle(hits: Kv, clock: Clock, key: Option<Str>, peer: Str) -> Reply {
   let l = limit_for(key);
-  match ratelimit::allow(hits, clock, l, key.unwrap_or("-")) {
+  match ratelimit::allow(hits, clock, l, key.unwrap_or(ratelimit::peer_key(peer))) {
     Ok(d) => {
       if d.ok {
         Reply { status: 200, names: ["x-ratelimit-remaining"], values: [d.remaining.to_str()], body: "ok\n" }
@@ -31,28 +32,32 @@ fn handle(hits: Kv, clock: Clock, key: Option<Str>) -> Reply {
 }
 
 fn main(req: Incoming, res: Outgoing, hits: Kv, clock: Clock) -> Result<(), WebErr> {
-  let r = handle(hits, clock, req.header("x-api-key"));
+  let r = handle(hits, clock, req.header("x-api-key"), req.peer());
   res.send(r.status, r.names, r.values, r.body.to_bytes())
 }
 
 #[test]
 fn a_key_gets_its_burst_then_429(hits: Kv, clock: Clock) {
   let mut statuses: List<Int> = [];
-  for _ in 0..6 { statuses.push(handle(hits, clock, Some("k1")).status); }
+  for _ in 0..6 { statuses.push(handle(hits, clock, Some("k1"), "192.0.2.1").status); }
   assert_eq(statuses, [200, 200, 200, 200, 200, 429]);
-  let r = handle(hits, clock, Some("k1"));
+  let r = handle(hits, clock, Some("k1"), "192.0.2.1");
   assert_eq(r.values, ["1"]);
   assert_eq(r.body, "too many requests; retry in 1 s\n");
-  assert_eq(handle(hits, clock, Some("k2")).values, ["4"]);
+  assert_eq(handle(hits, clock, Some("k2"), "192.0.2.1").values, ["4"]);
   clock.sleep_ms(1000);
-  assert_eq(handle(hits, clock, Some("k1")).status, 200);
+  assert_eq(handle(hits, clock, Some("k1"), "192.0.2.1").status, 200);
 }
 
 #[test]
-fn callers_without_a_key_share_a_bucket(hits: Kv, clock: Clock) {
-  assert_eq(handle(hits, clock, None).status, 200);
-  assert_eq(handle(hits, clock, None).status, 200);
-  let r = handle(hits, clock, None);
+fn callers_without_a_key_are_limited_per_address(hits: Kv, clock: Clock) {
+  assert_eq(handle(hits, clock, None, "192.0.2.1").status, 200);
+  assert_eq(handle(hits, clock, None, "192.0.2.1").status, 200);
+  let r = handle(hits, clock, None, "192.0.2.1");
   assert_eq(r.status, 429);
   assert_eq(r.values, ["10"]);
+  assert_eq(handle(hits, clock, None, "192.0.2.2").status, 200);
+  assert_eq(handle(hits, clock, None, "2001:db8:1:2::1").status, 200);
+  assert_eq(handle(hits, clock, None, "2001:db8:1:2::2").status, 200);
+  assert_eq(handle(hits, clock, None, "2001:db8:1:2:ffff::").status, 429);
 }

@@ -1422,9 +1422,10 @@ impl Server {
     }
 
     /// Write one audit log (H8) for the server to `out`: the header now, then each request's calls
-    /// and trailer, every line starting with the request's number (`"req":N`, from 1) and, for a
-    /// WebSocket event, its connection (`"conn":N`). Grant the `Kv` stores first: the header lists
-    /// them. `dir_paths` gives each `Dir` grant's path.
+    /// and trailer, every line starting with the request's number (`"req":N`, from 1), then a
+    /// WebSocket event's connection (`"conn":N`) or an HTTP request's client address
+    /// (`"peer":"::1"`, H64). Grant the `Kv` stores first: the header lists them. `dir_paths`
+    /// gives each `Dir` grant's path.
     pub fn audit(&mut self, out: impl Write + Send + 'static, dir_paths: DirPaths) -> std::io::Result<()> {
         let ro = &self.sources.read_only_dirs;
         let shown = |n: &String, p: String| if ro.contains(n) { format!("{p}:ro") } else { p };
@@ -1597,7 +1598,12 @@ impl Server {
         deliver: crate::Deliver,
     ) -> std::result::Result<(), String> {
         let mut sent = None;
-        let result = self.run_fresh(dirs, None, |s| {
+        // H64: the client's address, on each of the request's audit lines.
+        let tag = match request.peer.as_str() {
+            "" => String::new(),
+            p => format!(r#""peer":{},"#, crate::json(p)),
+        };
+        let result = self.run_fresh(dirs, tag, |s| {
             let (slot, handles) = web_grants(s, request, deliver, (&self.http.0, &self.http.1))?;
             sent = Some(slot);
             Ok(handles)
@@ -1637,7 +1643,7 @@ impl Server {
         let names = self.ws.as_ref().ok_or("main takes no WsMessage")?;
         let mut sends = None;
         let conn = event.conn;
-        let result = self.run_fresh(dirs, Some(conn), |s| {
+        let result = self.run_fresh(dirs, format!(r#""conn":{conn},"#), |s| {
             let (out, handles) = ws_grants(s, event, closed, names)?;
             sends = Some(out);
             Ok(handles)
@@ -1658,12 +1664,13 @@ impl Server {
     }
 
     /// Run `main` once in a fresh instance with `dirs`, the shared `Kv` stores and the handles
-    /// `grant` adds; with an audit log, as the next request (of WebSocket connection `conn`). The
-    /// outcome, or why the run failed; `Err` means no instance could be made.
+    /// `grant` adds; with an audit log, as the next request, with `tag` (`"conn":1,`,
+    /// `"peer":"::1",`) after its number on each of its lines. The outcome, or why the run
+    /// failed; `Err` means no instance could be made.
     fn run_fresh(
         &self,
         dirs: Vec<(String, RealDir)>,
-        conn: Option<u64>,
+        tag: String,
         grant: impl FnOnce(&mut State) -> Result<Handles>,
     ) -> std::result::Result<std::result::Result<Outcome, String>, String> {
         let start = |e: wasmtime::Error| format!("cannot start instance: {e:#}");
@@ -1699,10 +1706,7 @@ impl Server {
         let diags = |d: Vec<Diag>| d.iter().map(|d| d.message.as_str()).collect::<Vec<_>>().join("; ");
         let started = instantiate(&mut store, &self.program, &bound).map_err(start)?;
         if let Some(out) = &self.audit {
-            let tag = match conn {
-                Some(c) => format!(r#""req":{req},"conn":{c},"#),
-                None => format!(r#""req":{req},"#),
-            };
+            let tag = format!(r#""req":{req},{tag}"#);
             let out = out.clone();
             store.data_mut().audit = Some(Audit { out, seq: 0, tag });
         }
