@@ -592,6 +592,8 @@ pub struct Kio {
     hidden: Option<(String, String)>,
     #[cfg(feature = "test-hooks")]
     fail_writes: bool,
+    #[cfg(feature = "test-hooks")]
+    link_fallback: bool,
 }
 
 impl Kio {
@@ -658,6 +660,8 @@ impl Kio {
             hidden: None,
             #[cfg(feature = "test-hooks")]
             fail_writes: false,
+            #[cfg(feature = "test-hooks")]
+            link_fallback: false,
         }
     }
 
@@ -717,6 +721,13 @@ impl Kio {
     #[cfg(feature = "test-hooks")]
     pub fn fail_writes(&mut self) {
         self.fail_writes = true;
+    }
+
+    /// Test only: make `Dir.create` link and unlink, as on a filesystem without an exclusive
+    /// rename (H65).
+    #[cfg(feature = "test-hooks")]
+    pub fn link_fallback(&mut self) {
+        self.link_fallback = true;
     }
 
     /// Test and profiling only: the component `files` lower to, and its native code (an ELF image
@@ -999,6 +1010,7 @@ impl Kio {
         #[cfg(feature = "test-hooks")]
         {
             store.data_mut().fail_writes = self.fail_writes;
+            store.data_mut().link_fallback = self.link_fallback;
         }
         let handles = handles(store.data_mut())?;
         let (kvs, sources) = (std::mem::take(&mut self.kvs), std::mem::take(&mut self.sources));

@@ -616,3 +616,179 @@ fn read_range_and_stat_under_a_swapped_symlink_stay_inside() {
         eprintln!("the race did not interleave this run: {value}");
     }
 }
+
+fn create(root: &Path, p: &str, data: &str) -> String {
+    on(root, "()", &format!("d.create(\"{p}\", \"{data}\".to_bytes())"))
+}
+
+/// H65: a reader polling the directory never sees a `create`d file part-written, and a `list`
+/// running at the same time never shows a temporary file.
+#[test]
+fn create_is_never_partial_and_its_temp_is_never_listed() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::Arc;
+    const N: usize = 40;
+    const SIZE: usize = 2 << 20;
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path().to_path_buf();
+    let done = Arc::new(AtomicBool::new(false));
+    // Polls the next file only, so its reads fall inside that file's write; returns how many
+    // files it read and how many of those were short.
+    let reader = {
+        let (r, done) = (r.clone(), done.clone());
+        std::thread::spawn(move || {
+            let (mut i, mut short) = (0, 0);
+            while i < N && !done.load(Relaxed) {
+                if let Ok(b) = fs::read(r.join(format!("f{i}"))) {
+                    short += usize::from(b.len() != SIZE);
+                    i += 1;
+                }
+            }
+            (i, short)
+        })
+    };
+    let lister = {
+        let r = r.clone();
+        let body = "let mut temps = 0; for _ in 0..300 { for n in d.list(\"\")? { if n.starts_with(\".\") { temps += 1; } } } Ok(temps)";
+        std::thread::spawn(move || on(&r, "Int", body))
+    };
+    let body = format!(
+        "let data = \"x\".repeat({SIZE}).to_bytes(); for i in 0..{N} {{ d.create(\"f\" + i.to_str(), data)?; }} Ok(())"
+    );
+    assert_eq!(on(&r, "()", &body), OK);
+    assert_eq!(lister.join().unwrap(), "Ok(0)");
+    done.store(true, Relaxed);
+    let (read, short) = reader.join().unwrap();
+    assert_eq!(short, 0, "{short} of {read} files read part-written");
+    assert!(read > 0);
+    assert_eq!(names(&r).len(), N);
+}
+
+/// H65: of concurrent `create`s of one name, one is `Ok` and every other `Exists`; the file is
+/// the winner's, whole.
+#[test]
+fn concurrent_creates_of_one_name_one_wins() {
+    for round in 0..5 {
+        let t = tempfile::tempdir().unwrap();
+        let racers: Vec<_> = (0..8)
+            .map(|i| {
+                let r = t.path().to_path_buf();
+                std::thread::spawn(move || {
+                    let body = format!("d.create(\"same\", \"{i}\".repeat(100000).to_bytes())");
+                    (i, on(&r, "()", &body))
+                })
+            })
+            .collect();
+        let results: Vec<_> = racers.into_iter().map(|h| h.join().unwrap()).collect();
+        let winners: Vec<_> = results.iter().filter(|(_, v)| v == OK).collect();
+        assert_eq!(winners.len(), 1, "round {round}: {results:?}");
+        assert!(results.iter().all(|(_, v)| v == OK || v == EXISTS), "{results:?}");
+        let want = winners[0].0.to_string().repeat(100000);
+        assert_eq!(fs::read_to_string(t.path().join("same")).unwrap(), want);
+        assert_eq!(names(t.path()), ["same"]);
+    }
+}
+
+/// H65: a crash between writing the temp file and linking it leaves the temp (a complete file
+/// with the host's temp name) and no `path`. Such a name is never listed and never a program
+/// path, so the program sees nothing and `create` then works. A name that only looks similar is
+/// an ordinary file.
+#[test]
+fn crashed_create_leaves_nothing_a_program_sees() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    fs::create_dir(r.join("sub")).unwrap();
+    let temp = ".kio-0123456789abcdef.tmp";
+    fs::write(r.join(temp), "complete").unwrap();
+    fs::write(r.join("sub").join(temp), "complete").unwrap();
+    for near in [
+        ".kio-0123456789abcdeg.tmp",
+        ".kio-0123456789abcde.tmp",
+        "kio-0123456789abcdef.tmp",
+    ] {
+        fs::write(r.join(near), "").unwrap();
+    }
+    assert_eq!(
+        list(r, ""),
+        r#"Ok([".kio-0123456789abcde.tmp", ".kio-0123456789abcdeg.tmp", "kio-0123456789abcdef.tmp", "sub/"])"#
+    );
+    assert_eq!(list(r, "sub"), "Ok([])");
+    // On a case-insensitive filesystem (macOS) the upper-case name is the same file.
+    let upper = temp.to_uppercase();
+    // APFS folds the Kelvin sign to `k` too.
+    let kelvin = temp.replace('k', "\u{212A}");
+    for p in [
+        temp.to_string(),
+        upper,
+        kelvin,
+        format!("sub/{temp}"),
+        format!("{temp}/x"),
+    ] {
+        assert_eq!(on(r, "Str", &format!("Ok(d.read(\"{p}\")?.to_str())")), INVALID, "{p}");
+        assert_eq!(exists(r, &p), INVALID, "{p}");
+        assert_eq!(remove(r, &p), INVALID, "{p}");
+        assert_eq!(write(r, &p, "x"), INVALID, "{p}");
+        assert_eq!(create(r, &p, "x"), INVALID, "{p}");
+        assert_eq!(
+            on(r, "()", &format!("d.append(\"{p}\", \"x\".to_bytes())")),
+            INVALID,
+            "{p}"
+        );
+    }
+    assert_eq!(list(r, temp), INVALID);
+    assert_eq!(fs::read(r.join(temp)).unwrap(), b"complete");
+    assert_eq!(create(r, "f", "new"), OK);
+    assert_eq!(fs::read(r.join("f")).unwrap(), b"new");
+}
+
+/// H65: `create`'s edges, now that it links a temp file into place: through a symlinked
+/// directory inside the root it works; any existing name is `Exists`, a dangling symlink too,
+/// and is left as it was; `a/` is `Denied`, `.` and `..` name a directory. No temp is left.
+#[test]
+fn create_edges_leave_no_temp() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    fs::create_dir(r.join("sub")).unwrap();
+    symlink("sub", r.join("dlink")).unwrap();
+    symlink("nowhere", r.join("dangling")).unwrap();
+    assert_eq!(create(r, "dlink/new", "x"), OK);
+    assert_eq!(fs::read(r.join("sub/new")).unwrap(), b"x");
+    assert_eq!(create(r, "dlink/new", "y"), EXISTS);
+    assert_eq!(create(r, "dangling", "y"), EXISTS);
+    assert!(!r.join("nowhere").exists());
+    assert_eq!(create(r, "sub", "y"), EXISTS);
+    assert_eq!(create(r, "sub/", "y"), DENIED);
+    assert_eq!(create(r, "dlink/", "y"), DENIED);
+    assert_eq!(create(r, "sub/.", "y"), EXISTS);
+    assert_eq!(create(r, "sub/..", "y"), EXISTS);
+    assert_eq!(create(r, "..", "y"), INVALID);
+    assert_eq!(create(r, "missing/..", "y"), NOT_FOUND);
+    assert_eq!(create(r, "./top", "z"), OK);
+    assert_eq!(fs::read(r.join("top")).unwrap(), b"z");
+    assert_eq!(names(r), ["dangling", "dlink", "sub", "top"]);
+    assert_eq!(names(&r.join("sub")), ["new"]);
+}
+
+/// H65: on a filesystem without an exclusive rename `create` links the temp file into place and
+/// unlinks it: the file has one name, an existing name is `Exists`, and no temp is left.
+#[test]
+fn create_by_link_and_unlink() {
+    use std::os::unix::fs::MetadataExt;
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    fs::write(r.join("old"), "keep").unwrap();
+    let run = |body: &str| {
+        let mut kio = Kio::new(Limits::default()).unwrap();
+        kio.link_fallback();
+        let src = format!("fn main(d: Dir) -> Result<(), IoErr> {{ {body} }}");
+        let d = kio_host::open_dir(r).unwrap();
+        kio.run(&src, vec![("d".into(), d)]).unwrap().unwrap().value
+    };
+    assert_eq!(run("d.create(\"new\", \"x\".to_bytes())"), OK);
+    assert_eq!(fs::read(r.join("new")).unwrap(), b"x");
+    assert_eq!(fs::metadata(r.join("new")).unwrap().nlink(), 1);
+    assert_eq!(run("d.append(\"new\", \"y\".to_bytes())"), OK);
+    assert_eq!(run("d.create(\"old\", \"new\".to_bytes())"), EXISTS);
+    assert_eq!(fs::read(r.join("old")).unwrap(), b"keep");
+    assert_eq!(names(r), ["new", "old"]);
+}

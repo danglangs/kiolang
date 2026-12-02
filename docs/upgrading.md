@@ -6,8 +6,9 @@ What a program, a grants file or a script must change for each release, newest f
 
 - libs/ (LIB46): APIs added, none removed. cookie gains `sign_until(key, name, value, expires_ms)` and `verify_at(key, name, signed, now_ms)` (the expiry inside the signed text, so an app no longer splits `value~exp` itself; a value from `sign` does not verify through `verify_at`, nor the reverse, so sessions issued with `sign` end when an app switches); config gains `doc_str_list` and `doc_str_list_opt`. A vendored copy is re-pinned with `kio deps repin .`.
 - `sha256()` on `Bytes` and `Str` costs about 82 fuel a byte, was 130 (P22: the compression loop unrolled); results unchanged. A `--fuel` raised for hashing can come down by a third.
+- `Dir.create` is atomic (H65): it writes a temporary file and links it into place only if the name is free, so a reader sees no file or all of it, and a failed call leaves nothing (it could leave a partial file that every later `create` refused as `Exists`). On a filesystem with neither an exclusive rename nor hard links (FAT, exFAT) `create` is now `Denied`. `list` no longer shows the temporary file of a `write` or `create` in flight, and a path naming one (`.kio-`, 16 hex digits, `.tmp`, in any case) is `InvalidPath`; a program using such a name: `grep -rniE '\.kio-[0-9a-f]{16}\.tmp' --include='*.kio' .`.
 
-None breaking.
+Breaking for a program naming a file like a host temporary file, or creating files on FAT or exFAT (H65; grep above).
 
 ## 0.1.21
 

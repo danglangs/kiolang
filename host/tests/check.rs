@@ -476,7 +476,8 @@ fn failed_write_removes_the_file() {
     kio.fail_writes();
     let out = kio.run(src, vec![("d".into(), d)]).unwrap().unwrap();
     assert_eq!(out.value, DENIED);
-    assert!(!t.path().join("f").exists());
+    // H65: nor its temporary file.
+    assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 0);
 }
 
 /// H6: a huge `--timeout` is capped, never a panic.

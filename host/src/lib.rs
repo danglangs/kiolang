@@ -1445,6 +1445,9 @@ pub struct State {
     timed_out: bool,
     #[cfg(feature = "test-hooks")]
     fail_writes: bool,
+    /// Test only: `create` links as on a filesystem without an exclusive rename.
+    #[cfg(feature = "test-hooks")]
+    link_fallback: bool,
     audit: Option<Audit>,
     /// Set by a call missing from the authority report.
     unexpected: bool,
@@ -1501,6 +1504,8 @@ impl State {
             timed_out: false,
             #[cfg(feature = "test-hooks")]
             fail_writes: false,
+            #[cfg(feature = "test-hooks")]
+            link_fallback: false,
             audit: None,
             unexpected: false,
             read_only_write: false,
@@ -1573,12 +1578,13 @@ fn io_err(e: &io::Error) -> IoErr {
     }
 }
 
-/// Empty paths and NUL bytes never reach cap-std.
 /// Longest path the host accepts, so path handling cannot cost unbounded host memory or time.
 const PATH_MAX: usize = 4096;
 
+/// Empty paths and NUL bytes never reach cap-std, nor a path naming one of the host's temporary
+/// files (`is_temp_name`), so a program cannot read, replace or remove one in flight.
 fn check_path(path: &str) -> Result<(), IoErr> {
-    if path.is_empty() || path.len() > PATH_MAX || path.contains('\0') {
+    if path.is_empty() || path.len() > PATH_MAX || path.contains('\0') || path.split('/').any(is_temp_name) {
         return Err(IoErr::InvalidPath);
     }
     Ok(())
@@ -1603,15 +1609,59 @@ fn kind(dir: &RealDir, path: &str) -> Result<Option<cap_std::fs::FileType>, IoEr
     }
 }
 
-/// A name for `write`'s temporary file that a program cannot predict: a counter and the time,
-/// hashed with std's per-process random keys. Created with `create_new`, so it never replaces
-/// a file.
+/// A name for the temporary file of `write` and `create` that a program cannot predict: a counter
+/// and the time, hashed with std's per-process random keys. Created with `create_new`, so it never
+/// replaces a file. `list` leaves such names out and `check_path` refuses them (H65).
 fn temp_name() -> String {
     use std::hash::BuildHasher;
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let seed = (NEXT.fetch_add(1, Relaxed), std::time::SystemTime::now());
     let h = std::collections::hash_map::RandomState::new().hash_one(seed);
     format!(".kio-{h:016x}.tmp")
+}
+
+/// Whether `name` has the form `temp_name` gives: `.kio-`, 16 hex digits, `.tmp`, in any ASCII
+/// case, since on a case-insensitive filesystem (macOS) `.KIO-..` names the same file. The Kelvin
+/// sign (U+212A) is read as `k`, as APFS folds it; no other character folds to one of these.
+fn is_temp_name(name: &str) -> bool {
+    let folded;
+    let name = if name.contains('\u{212A}') {
+        folded = name.replace('\u{212A}', "k");
+        &folded
+    } else {
+        name
+    };
+    let b = name.as_bytes();
+    b.len() == 25
+        && b[..5].eq_ignore_ascii_case(b".kio-")
+        && b[21..].eq_ignore_ascii_case(b".tmp")
+        && b[5..21].iter().all(u8::is_ascii_hexdigit)
+}
+
+/// Give the file `temp` in `dir` the name `name` too, only if no entry has that name, atomically:
+/// a rename that never replaces (Linux `RENAME_NOREPLACE`, macOS `RENAME_EXCL`). On a filesystem
+/// without one (NFS, some FUSE), a hard link, which fails on an existing name too, then an unlink
+/// of `temp`. Both names are single components of `dir`, so nothing outside it is touched and no
+/// symlink is followed. A filesystem without hard links either (FAT, exFAT) refuses: `Denied`. If
+/// the unlink fails after the link, the file keeps a second, hidden name: `create` still succeeded,
+/// and `append` to the file is `Denied` until that name is deleted. `rename` false (tests only)
+/// takes the fallback.
+fn link_new(dir: &RealDir, temp: &str, name: &str, rename: bool) -> io::Result<()> {
+    use rustix::{fs::AtFlags, io::Errno};
+    let os = |e: Errno| io::Error::from_raw_os_error(e.raw_os_error());
+    let renamed = match rename {
+        true => rustix::fs::renameat_with(dir, temp, dir, name, rustix::fs::RenameFlags::NOREPLACE),
+        false => Err(Errno::NOSYS),
+    };
+    match renamed {
+        // A guard, not a pattern: on Linux `NOTSUP` and `OPNOTSUPP` are one value.
+        Err(e) if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&e) => {
+            rustix::fs::linkat(dir, temp, dir, name, AtFlags::empty()).map_err(os)?;
+            let _ = rustix::fs::unlinkat(dir, temp, AtFlags::empty());
+            Ok(())
+        }
+        r => r.map_err(os),
+    }
 }
 
 /// The audit log (H8): one JSON line per host call. Sizes only, never contents. Under `--listen`
@@ -2207,10 +2257,14 @@ impl State {
                 if !t.is_dir() && !t.is_file() && !t.is_symlink() {
                     t = entry.metadata().map_err(|e| io_err(&e))?.file_type();
                 }
-                // A name that is not UTF-8 cannot cross as a WIT string; it is left out.
+                // A name that is not UTF-8 cannot cross as a WIT string; it is left out, as is
+                // the host's temporary file of a `write` or `create` in flight (or a crashed one).
                 let Ok(name) = entry.file_name().into_string() else {
                     continue;
                 };
+                if is_temp_name(&name) {
+                    continue;
+                }
                 if t.is_dir() {
                     names.push(name + "/");
                 } else if t.is_file() {
@@ -2313,6 +2367,10 @@ impl State {
         })
     }
 
+    /// Write `data` to a temporary file beside `path`, then give it the name `path` only if no
+    /// entry has it (`link_new`), so `path` is absent or complete, never partial (H65). The temp
+    /// file is created in the parent's handle, opened through cap-std (no escape), and removed
+    /// on every failure. Any existing name (a symlink, even a dangling one) is `Exists`.
     fn create_file(
         &mut self,
         d: &Resource<kio::caps::fs::Dir>,
@@ -2321,24 +2379,32 @@ impl State {
     ) -> Result<Result<(), IoErr>> {
         // Charged before the file exists, so a refused call leaves nothing behind.
         self.spend_io(data.len())?;
-        if let Err(e) = check_path(&path) {
-            return Ok(Err(e));
-        }
         #[cfg(feature = "test-hooks")]
-        let fail_write = self.fail_writes;
-        let Some(dir) = self.dir(d) else {
-            return Ok(Err(IoErr::Denied));
-        };
-        // After a timeout the worker may still create the file, if it was only slow to open it.
-        self.within(move || {
-            // `create_new` fails if the path exists, in the same call that creates it.
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            let mut file = match open_regular(&dir, &path, &mut opts) {
-                Ok(f) => f,
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(IoErr::Exists),
-                Err(e) => return Err(io_err(&e)),
-            };
+        let (fail_write, rename) = (self.fail_writes, !self.link_fallback);
+        #[cfg(not(feature = "test-hooks"))]
+        let rename = true;
+        // After a timeout the worker may still create the file, if it was only slow.
+        self.on_dir(d, path, move |dir, path| {
+            let (parent, name) = path.rsplit_once('/').unwrap_or((".", path));
+            match name {
+                // `a/` can only name a directory, as for `write`.
+                "" => return Err(IoErr::Denied),
+                // A directory, if anything: `Exists`, or the error reaching it gives.
+                "." | ".." => return Err(kind(dir, path)?.map_or(IoErr::NotFound, |_| IoErr::Exists)),
+                _ => {}
+            }
+            // `/x`: the parent is `/`, which cap-std refuses as an escape.
+            let parent = dir
+                .open_dir(if parent.is_empty() { "/" } else { parent })
+                .map_err(|e| io_err(&e))?;
+            // A cheap early answer, so a name already there costs no write; the exclusive link
+            // below still decides.
+            if parent.symlink_metadata(name).is_ok() {
+                return Err(IoErr::Exists);
+            }
+            let temp = temp_name();
+            let mut file = open_regular(&parent, &temp, OpenOptions::new().write(true).create_new(true))
+                .map_err(|e| io_err(&e))?;
             let written = file.write_all(&data);
             #[cfg(feature = "test-hooks")]
             let written = if fail_write {
@@ -2346,13 +2412,17 @@ impl State {
             } else {
                 written
             };
-            if let Err(e) = written {
-                // Remove the partial file so a retry is not refused as an overwrite.
-                drop(file);
-                let _ = dir.remove_file(&path);
-                return Err(io_err(&e));
+            drop(file);
+            match written.and_then(|()| link_new(&parent, &temp, name, rename)) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    let _ = parent.remove_file(&temp);
+                    match e.kind() {
+                        io::ErrorKind::AlreadyExists => Err(IoErr::Exists),
+                        _ => Err(io_err(&e)),
+                    }
+                }
             }
-            Ok(())
         })
     }
 }
@@ -4170,6 +4240,17 @@ impl Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every name `temp_name` gives is one `list` hides and `check_path` refuses (H65).
+    #[test]
+    fn temp_names_are_hidden_names() {
+        for _ in 0..1000 {
+            let t = temp_name();
+            assert!(is_temp_name(&t), "{t}");
+            assert!(matches!(check_path(&format!("a/{t}")), Err(IoErr::InvalidPath)));
+        }
+        assert!(check_path("a/.kio-x.tmp").is_ok());
+    }
 
     /// Every code point in an audit string parses back to itself, and none `escape_line`
     /// escapes (C0, DEL, C1, U+2028-202E, U+2066-2069) is written raw (H54).
