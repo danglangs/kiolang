@@ -1,4 +1,4 @@
 # session one directory up, and cookie and datetime, which it uses
-session   ../session.kio  sha256:23f9ad22d4175f25594e40c00c8f5b0a5d5e947a4c627ed5e3816b6a2f04591f
+session   ../session.kio  sha256:c8f5c20e5aa0f5b5f2d49d11dbc9670ab50da482a82216fd6a4fb8fa281848dc
 cookie    ../../cookie/cookie.kio  sha256:905eb800b7cc2129921dee96e87a9f371a987e479b063d714d94d0b38d83d6f3
 datetime  ../../datetime/datetime.kio  sha256:ad2c132f1823d4186b298d3612b4140e7b12b3ba921b90d8310f30dee1b12a86

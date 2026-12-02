@@ -27,12 +27,12 @@ fn form(body: Str, name: Str) -> Option<Str> {
 fn visit(kv: Kv, clock: Clock, rng: Rng, cookie: Str) -> Result<Reply, session::SessionErr> {
   let st = session::store();
   match session::load(kv, st, clock, cookie)? {
-    Some(s) => {
+    session::Loaded::Live(s) => {
       let n = s.data.get_int("visits").unwrap_or(0) + 1;
       session::save(kv, st, s, s.data.with("visits", Json::Num(n)))?;
       Ok(text(200, "visit " + n.to_str()))
     }
-    None => {
+    _ => {
       let c = session::create(kv, st, clock, rng, Json::obj().with("visits", Json::Num(1)))?;
       Ok(with_cookie(text(200, "visit 1"), c.set_cookie))
     }
@@ -43,29 +43,39 @@ fn login(kv: Kv, clock: Clock, rng: Rng, cookie: Str, body: Str) -> Result<Reply
   let st = session::store();
   let Some(user) = form(body, "user") else { return Ok(text(400, "user is missing")); };
   if form(body, "password") != Some("demo") { return Ok(text(401, "wrong user or password")); }
-  // A new id either way: an anonymous session keeps its data under it, the old id is deleted.
+  // A new id either way, the old one deleted. An anonymous session keeps its data and its start
+  // (`rotate`); a login over someone's login starts over (`destroy`, then `create`), so its
+  // 12 hours run from now.
   let c = match session::load(kv, st, clock, cookie)? {
-    Some(s) => session::rotate(kv, st, clock, rng, s, s.data.with("user", Json::Str(user)))?,
-    None => session::create(kv, st, clock, rng, Json::obj().with("user", Json::Str(user)))?,
+    session::Loaded::Live(s) => match s.data.get_str("user") {
+      Some(_) => {
+        session::destroy(kv, st, s)?;
+        session::create(kv, st, clock, rng, Json::obj().with("user", Json::Str(user)))?
+      }
+      None => session::rotate(kv, st, clock, rng, s, s.data.with("user", Json::Str(user)))?,
+    },
+    _ => session::create(kv, st, clock, rng, Json::obj().with("user", Json::Str(user)))?,
   };
   Ok(with_cookie(text(200, "logged in as " + user), c.set_cookie))
 }
 
 fn me(kv: Kv, clock: Clock, cookie: Str) -> Result<Reply, session::SessionErr> {
   match session::load(kv, session::store(), clock, cookie)? {
-    Some(s) => match s.data.get_str("user") {
+    session::Loaded::Live(s) => match s.data.get_str("user") {
       Some(u) => Ok(text(200, "you are " + u)),
       None => Ok(text(401, "not logged in")),
     },
-    None => Ok(text(401, "not logged in")),
+    // A cookie naming no live session: say so, so the client logs in again.
+    session::Loaded::Refused => Ok(text(401, "session ended: log in again")),
+    session::Loaded::None => Ok(text(401, "not logged in")),
   }
 }
 
 fn logout(kv: Kv, clock: Clock, cookie: Str) -> Result<Reply, session::SessionErr> {
   let st = session::store();
   let clear = match session::load(kv, st, clock, cookie)? {
-    Some(s) => session::destroy(kv, st, s)?,
-    None => session::clear_cookie(st)?,
+    session::Loaded::Live(s) => session::destroy(kv, st, s)?,
+    _ => session::clear_cookie(st)?,
   };
   Ok(with_cookie(text(200, "logged out"), clear))
 }
@@ -139,4 +149,21 @@ fn an_idle_login_ends_after_30_minutes(kv: Kv, clock: Clock, rng: Rng) {
   assert_eq(handle(kv, clock, rng, "GET", "/me", c, "").status, 200);
   for _ in 0..30 { clock.sleep_ms(60000); }
   assert_eq(handle(kv, clock, rng, "GET", "/me", c, "").status, 401);
+}
+
+#[test]
+fn a_refused_cookie_is_told_from_no_cookie(kv: Kv, clock: Clock, rng: Rng) {
+  let c = jar(handle(kv, clock, rng, "POST", "/login", "", "user=ada&password=demo"));
+  assert_eq(handle(kv, clock, rng, "GET", "/me", "", "").body, "not logged in\n");
+  handle(kv, clock, rng, "POST", "/logout", c, "");
+  assert_eq(handle(kv, clock, rng, "GET", "/me", c, "").body, "session ended: log in again\n");
+}
+
+#[test]
+fn a_second_login_restarts_the_twelve_hours(kv: Kv, clock: Clock, rng: Rng) {
+  let a = jar(handle(kv, clock, rng, "POST", "/login", "", "user=ada&password=demo"));
+  for _ in 0..60 { clock.sleep_ms(60000); }
+  let b = jar(handle(kv, clock, rng, "POST", "/login", a, "user=bob&password=demo"));
+  assert_eq(handle(kv, clock, rng, "GET", "/me", a, "").status, 401);
+  assert_eq(handle(kv, clock, rng, "GET", "/me", b, "").body, "you are bob\n");
 }

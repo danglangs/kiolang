@@ -6,8 +6,9 @@ What a program, a grants file or a script must change for each release, newest f
 
 - libs/ (LIB48): a new library, session: server-side sessions over a `Kv` grant (a random id in a `__Host-` cookie; idle and absolute timeouts; `rotate` at login, `destroy` at logout; a stale `save` is `Conflict`). It uses cookie and datetime, so a program adding it pins three lines (`kio deps pin app.kio` adds the two it declares). No other library changed.
 - `Bytes.any(f)`, `Bytes.all(f)` and `b[i] = v` (also `+=`, `-=`) on a `let mut` `Bytes` place (L51), as `List` has them: each byte an `Int` 0-255; a stored value outside 0-255 is a runtime error as `push`'s, an index out of range the error `b[i]` gives. Both were check errors ("no method `any` on Bytes", "cannot assign to a byte"), so no program changes meaning. Hand-built replacements keep working; to find them: `grep -rnE '\.slice\(0, [a-z_]+\);|for [a-z_]+ in .*to_bytes\(\) \{ if' --include='*.kio' .`. libs/: tests of encoding, cookie, multipart, semver and log use them (library sources and APIs unchanged).
+- libs/ (LIB49): session's `load` returns `Result<Loaded, SessionErr>` with `enum Loaded { None, Refused, Live(Session) }`, not `Result<Option<Session>, _>`: `None` is no cookie of the store's name, `Refused` a cookie naming no live session (unknown, expired, logged out, not an id). `Some(s)` becomes `session::Loaded::Live(s)` and `None` becomes `_` (or `Loaded::None` and `Loaded::Refused` apart). New `ends_at(st, s) -> Int`, the millisecond a session ends. To find callers: `grep -rn -A4 'session::load' --include='*.kio' . | grep -E 'Some\(|None|is_some|unwrap_or'` lists the matches on its result; `?` and `.is_some()` on it stop checking too. Re-pin with `kio deps repin .`.
 
-None breaking.
+Breaking for a program calling `session::load` (LIB49; grep above).
 
 ## 0.1.23
 

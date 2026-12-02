@@ -107,27 +107,39 @@ fn live(st: Store, s: Option<Session>, now: Int) -> Option<Session> {
   Some(x)
 }
 
-// The session a request's `Cookie` header names: `None` for no cookie, an id that is not one,
-// an unknown id, an unreadable record or an expired session (the last two are deleted).
-pub fn load(kv: Kv, st: Store, clock: Clock, cookie_header: Str) -> Result<Option<Session>, SessionErr> {
+// What `load` found: `None` when the request has no cookie of the store's name, `Refused` when it
+// has one that names no live session (an id that is not one, an unknown id, an unreadable
+// record, an expired or logged-out session), `Live` otherwise.
+pub enum Loaded { None, Refused, Live(Session) }
+
+// The session a request's `Cookie` header names. An unreadable or expired record is deleted.
+pub fn load(kv: Kv, st: Store, clock: Clock, cookie_header: Str) -> Result<Loaded, SessionErr> {
   valid(st)?;
-  let Some(id) = cookie::get(cookie::parse(cookie_header), st.name) else { return Ok(None); };
-  if !is_id(id) { return Ok(None); }
+  let Some(id) = cookie::get(cookie::parse(cookie_header), st.name) else { return Ok(Loaded::None); };
+  if !is_id(id) { return Ok(Loaded::Refused); }
   let k = key_of(st, id);
   let now = clock.now_ms();
   for _ in 0..TRIES {
-    let Some(stored) = kv.get(k).map_err(kv_err)? else { return Ok(None); };
+    let Some(stored) = kv.get(k).map_err(kv_err)? else { return Ok(Loaded::Refused); };
     let Some(s) = live(st, read(id, stored), now) else {
       kv.delete(k).map_err(kv_err)?;
-      return Ok(None);
+      return Ok(Loaded::Refused);
     };
-    if now - s.seen_ms < TOUCH_MS { return Ok(Some(s)); }
+    if now - s.seen_ms < TOUCH_MS { return Ok(Loaded::Live(s)); }
     let touched = record(s.created_ms, now, s.data);
     if kv.swap(k, Some(stored), Some(touched)).map_err(kv_err)? {
-      return Ok(Some(Session { seen_ms: now, stored: touched, ..s }));
+      return Ok(Loaded::Live(Session { seen_ms: now, stored: touched, ..s }));
     }
   }
   Err(SessionErr::Busy)
+}
+
+// The millisecond `s` ends: the earlier of `seen_ms + idle_ms` and `created_ms + absolute_ms`.
+// A later load moves the idle end, so this is the end if nothing touches it again.
+pub fn ends_at(st: Store, s: Session) -> Int {
+  let idle = s.seen_ms + st.idle_ms;
+  let abs = s.created_ms + st.absolute_ms;
+  if idle < abs { idle } else { abs }
 }
 
 // Stores `data` for `s`; `Conflict` when the record changed since `s` was read (another request

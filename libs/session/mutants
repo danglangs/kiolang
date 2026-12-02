@@ -103,3 +103,27 @@ session::destroy: logout leaves the session in the store
 session::clear_cookie: the clearing cookie names the default cookie, not the store's
 - cookie::clear(st.name, cookie::attrs())
 + cookie::clear("__Host-session", cookie::attrs())
+---
+session::load: a cookie that names no live session is reported as no cookie
+- let Some(stored) = kv.get(k).map_err(kv_err)? else { return Ok(Loaded::Refused); };
++ let Some(stored) = kv.get(k).map_err(kv_err)? else { return Ok(Loaded::None); };
+---
+session::load: an id of the wrong shape is reported as no cookie
+- if !is_id(id) { return Ok(Loaded::Refused); }
++ if !is_id(id) { return Ok(Loaded::None); }
+---
+session::load: a request without the cookie is refused
+- else { return Ok(Loaded::None); };
++ else { return Ok(Loaded::Refused); };
+---
+session::ends_at: the later of the two ends, so a busy session outlives its absolute limit
+- if idle < abs { idle } else { abs }
++ if idle < abs { abs } else { idle }
+---
+session::ends_at: the idle end counts from creation, not the last touch
+- let idle = s.seen_ms + st.idle_ms;
++ let idle = s.created_ms + st.idle_ms;
+---
+session::ends_at: the absolute end is off by a millisecond
+- let abs = s.created_ms + st.absolute_ms;
++ let abs = s.created_ms + st.absolute_ms + 1;

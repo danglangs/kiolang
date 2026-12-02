@@ -30,8 +30,20 @@ fn new(kv: Kv, clock: Clock, rng: Rng, data: Json) -> session::Created {
   session::create(kv, st(), clock, rng, data).map_err(session::err_to_str).unwrap()
 }
 
+fn live(l: session::Loaded) -> Option<session::Session> {
+  match l { session::Loaded::Live(s) => Some(s), _ => None }
+}
+
 fn load(kv: Kv, clock: Clock, header: Str) -> Option<session::Session> {
-  session::load(kv, st(), clock, header).map_err(session::err_to_str).unwrap()
+  live(session::load(kv, st(), clock, header).map_err(session::err_to_str).unwrap())
+}
+
+fn kind(kv: Kv, clock: Clock, header: Str) -> Str {
+  match session::load(kv, st(), clock, header).map_err(session::err_to_str).unwrap() {
+    session::Loaded::None => "none",
+    session::Loaded::Refused => "refused",
+    session::Loaded::Live(_) => "live",
+  }
 }
 
 fn data_of(s: Option<session::Session>) -> Option<Json> { s.map(|x| x.data) }
@@ -152,9 +164,9 @@ fn absolute_ends_exactly_at_absolute_ms(kv: Kv, clock: Clock, rng: Rng) -> Resul
   let c = session::create(kv, st, clock, rng, Json::Null)?;
   let h = sent(c.set_cookie);
   wait(clock, 2 * MIN - 1);
-  assert(session::load(kv, st, clock, h)?.is_some(), "touched at 2 min less 1 ms");
+  assert(live(session::load(kv, st, clock, h)?).is_some(), "touched at 2 min less 1 ms");
   wait(clock, 1);
-  assert_eq(session::load(kv, st, clock, h)?, None);
+  assert_eq(live(session::load(kv, st, clock, h)?), None);
   Ok(())
 }
 
@@ -280,7 +292,7 @@ fn prefixes_keep_stores_apart(kv: Kv, clock: Clock, rng: Rng) -> Result<(), sess
   assert_eq(kv.keys("admin:").map_err(|e| session::SessionErr::Kv(e))?.len(), 1);
   // The same id under the default store's name and prefix is not a session there.
   assert_eq(load(kv, clock, "__Host-session=" + c.session.id), None);
-  assert_eq(data_of(session::load(kv, admin, clock, sent(c.set_cookie))?), Some(user("root")));
+  assert_eq(data_of(live(session::load(kv, admin, clock, sent(c.set_cookie))?)), Some(user("root")));
   Ok(())
 }
 
@@ -324,5 +336,54 @@ fn too_much_data_is_a_store_error(kv: Kv, clock: Clock, rng: Rng) -> Result<(), 
   let big = Json::Str("x".repeat(1048576));
   assert_eq(session::create(kv, st(), clock, rng, big).map(|c| c.set_cookie), Err(session::SessionErr::Kv(KvErr::TooLarge)));
   assert_eq(kv.keys("")?, []);
+  Ok(())
+}
+
+#[test]
+fn load_tells_no_cookie_from_a_refused_one(kv: Kv, clock: Clock, rng: Rng) {
+  // No cookie of the store's name: None.
+  assert_eq(kind(kv, clock, ""), "none");
+  assert_eq(kind(kv, clock, "theme=dark; session=x"), "none");
+  let c = new(kv, clock, rng, user("ada"));
+  let id = c.session.id;
+  assert_eq(kind(kv, clock, sent(c.set_cookie)), "live");
+  // A cookie that names no live session: Refused.
+  assert_eq(kind(kv, clock, "__Host-session=" + id.slice(0, 21)), "refused");
+  assert_eq(kind(kv, clock, "__Host-session=" + id.sha256().to_hex()), "refused");
+  assert_eq(kind(kv, clock, "__Host-session="), "refused");
+  assert_eq(kind(kv, clock, "__Host-session=" + rng.bytes(16).to_base64url()), "refused");
+}
+
+#[test]
+fn an_expired_or_logged_out_cookie_is_refused(kv: Kv, clock: Clock, rng: Rng) -> Result<(), session::SessionErr> {
+  let a = new(kv, clock, rng, user("ada"));
+  let b = new(kv, clock, rng, user("bob"));
+  session::destroy(kv, st(), b.session)?;
+  assert_eq(kind(kv, clock, sent(b.set_cookie)), "refused");
+  assert_eq(kind(kv, clock, sent(a.set_cookie)), "live");
+  wait(clock, IDLE);
+  assert_eq(kind(kv, clock, sent(a.set_cookie)), "refused");
+  // An unreadable record is refused too.
+  let d = new(kv, clock, rng, user("cy"));
+  kv.set(key(d.session.id), "not json".to_bytes()).map_err(|e| session::SessionErr::Kv(e))?;
+  assert_eq(kind(kv, clock, sent(d.set_cookie)), "refused");
+  Ok(())
+}
+
+#[test]
+fn ends_at_is_the_earlier_of_idle_and_absolute(kv: Kv, clock: Clock, rng: Rng) -> Result<(), session::SessionErr> {
+  let c = new(kv, clock, rng, Json::Null);
+  assert_eq(session::ends_at(st(), c.session), T0 + IDLE);
+  // Idle is the earlier: a touch moves it.
+  wait(clock, 10 * MIN);
+  let Some(s) = load(kv, clock, sent(c.set_cookie)) else { return Err(session::SessionErr::Invalid("no session")); };
+  assert_eq(session::ends_at(st(), s), T0 + 10 * MIN + IDLE);
+  // Absolute is the earlier here.
+  let near = session::Store { idle_ms: 20 * MIN, absolute_ms: 25 * MIN, ..st() };
+  assert_eq(session::ends_at(near, s), T0 + 25 * MIN);
+  // The session is gone at `ends_at` (a load before it would touch, and move the end).
+  let end = session::ends_at(st(), s);
+  wait(clock, end - T0 - 10 * MIN);
+  assert_eq(kind(kv, clock, sent(c.set_cookie)), "refused");
   Ok(())
 }

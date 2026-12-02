@@ -2,6 +2,7 @@ check : none
 clear_cookie : none
 create : kv swap, clock now_ms, rng bytes
 destroy : kv delete
+ends_at : none
 err_to_str : none
 load : kv delete get swap, clock now_ms
 rotate : kv swap, clock now_ms, rng bytes
