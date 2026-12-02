@@ -422,6 +422,7 @@ pub fn v0() -> CapTable {
                 name: "FileStat".into(),
                 tparams: vec![],
                 fields: vec![field("size", ty("Int")), field("inode", ty("Int"))],
+                private: vec![],
                 span: at,
                 public: true,
             },
