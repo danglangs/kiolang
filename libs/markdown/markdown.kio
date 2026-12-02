@@ -75,8 +75,11 @@ fn trim_ws(s: Str) -> Str {
 // ---------------------------------------------------------------- lines
 
 // A line's text after its containers' markers, the column where it starts (tab stops are
-// every 4 columns from the start of the source line) and whether it is a lazy continuation.
-struct L { s: Str, col: Int, lazy: Bool }
+// every 4 columns from the start of the source line) and whether it is a lazy continuation:
+// 0 not, 2 as it was when taken (so not blank and starting no block: `taken`), 1 stripped since.
+// `open`: a re-read found a paragraph open after it (`open_after(l, d)` at the depth `d` of the
+// lines it is in); false when not known.
+struct L { s: Str, col: Int, lazy: Int, open: Bool }
 
 // Lines end at LF, CRLF or a lone CR; NUL becomes U+FFFD, as the spec says.
 fn split_lines(src: Str) -> List<L> {
@@ -88,7 +91,7 @@ fn split_lines(src: Str) -> List<L> {
   }
   if s.contains("\r") { s = s.replace("\r\n", "\n").replace("\r", "\n"); }
   let mut out: List<L> = [];
-  for line in s.split("\n") { out.push(L { s: line, col: 0, lazy: false }); }
+  for line in s.split("\n") { out.push(L { s: line, col: 0, lazy: 0, open: false }); }
   if out[out.len() - 1].s == "" { let _ = out.pop(); }   // after the last line end
   out
 }
@@ -96,7 +99,7 @@ fn split_lines(src: Str) -> List<L> {
 // The last byte first: most lines end in text, and a deep line's indent is long.
 fn is_blank(l: L) -> Bool {
   let n = l.s.len();
-  n == 0 || (is_ws(l.s.byte_at(n - 1)) && ws_len(l.s) == n)
+  l.lazy != 2 && (n == 0 || (is_ws(l.s.byte_at(n - 1)) && ws_len(l.s) == n))
 }
 
 // Columns of leading whitespace.
@@ -166,7 +169,7 @@ fn strip_at(l: L, k: Int, c0: Int, n: Int) -> L {
       let w = 4 - c % 4;
       if c - c0 + w > n {
         let left = c - c0 + w - n;
-        return L { s: " ".repeat(left) + s.slice(i + 1, s.len()), col: c0 + n, lazy: l.lazy };
+        return L { s: " ".repeat(left) + s.slice(i + 1, s.len()), col: c0 + n, lazy: l.lazy.min(1), open: false };
       }
       c += w;
     } else {
@@ -175,7 +178,7 @@ fn strip_at(l: L, k: Int, c0: Int, n: Int) -> L {
     i += 1;
   }
   if i == 0 { return l; }
-  L { s: s.slice(i, s.len()), col: c, lazy: l.lazy }
+  L { s: s.slice(i, s.len()), col: c, lazy: l.lazy.min(1), open: false }
 }
 
 // ---------------------------------------------------------------- block starts
@@ -242,7 +245,7 @@ fn fence_close(l: L, f: Fence) -> Bool {
 }
 
 fn quote_start(l: L) -> Bool {
-  if indented(l, 4) { return false; }
+  if l.lazy == 2 || indented(l, 4) { return false; }
   let i0 = ws_len(l.s);
   i0 < l.s.len() && l.s.byte_at(i0) == 62
 }
@@ -257,7 +260,11 @@ fn strip_quote(l: L) -> L {
 // content (an `L` field would be one more object to allocate).
 struct Marker { ordered: Bool, ch: Int, start: Int, w: Int, empty: Bool, text: Str, col: Int }
 
-fn content(m: Marker) -> L { L { s: m.text, col: m.col, lazy: false } }
+fn content(m: Marker) -> L { L { s: m.text, col: m.col, lazy: 0, open: false } }
+
+// `x` (the line after a quote or list marker that `l` starts with) with `l`'s `open`: the
+// blocks `l` opens at depth d are those `x` opens at d + 1, so a paragraph is open after both.
+fn open_as(x: L, l: L) -> L { if l.open { L { open: true, ..x } } else { x } }
 
 // The byte after a list marker at the start of `l`, or -1 when there is none.
 fn marker_end(l: L) -> Int {
@@ -323,19 +330,29 @@ fn may_start(c: Int) -> Bool {
   c == 35 || c == 42 || c == 45 || c == 95 || c == 43 || c == 62 || c == 96 || c == 126 || (c >= 48 && c <= 57)
 }
 
+// The first bytes each block may start with (after the indent): a fence, a thematic break,
+// a list marker; `#` an ATX heading, `>` a quote.
+fn may_fence(c: Int) -> Bool { c == 96 || c == 126 }
+fn may_hr(c: Int) -> Bool { c == 42 || c == 45 || c == 95 }
+fn may_marker(c: Int) -> Bool { c == 45 || c == 43 || c == 42 || (c >= 48 && c <= 57) }
+
 // A line that is paragraph text wherever it is: no block can start with it.
 fn plain(l: L) -> Bool { !is_blank(l) && !indented(l, 4) && !may_start(lead(l)) }
 
 // A line that ends a paragraph in the same container.
 fn interrupts(l: L) -> Bool {
-  if !may_start(lead(l)) { return false; }
-  atx(l).is_some() || is_hr(l) || fence_open(l).is_some() || quote_start(l) || interrupting_marker(l)
+  if l.lazy == 2 { return false; }
+  let c = lead(l);
+  (c == 35 && atx(l).is_some()) || (may_hr(c) && is_hr(l)) || (may_fence(c) && fence_open(l).is_some())
+    || (c == 62 && quote_start(l)) || (may_marker(c) && interrupting_marker(l))
 }
 
 // A line that starts a block outside a container's paragraph, so it cannot be lazy.
 fn starts_block(l: L) -> Bool {
-  if !may_start(lead(l)) { return false; }
-  marker_end(l) >= 0 || atx(l).is_some() || is_hr(l) || fence_open(l).is_some() || quote_start(l)
+  if l.lazy == 2 { return false; }
+  let c = lead(l);
+  (may_marker(c) && marker_end(l) >= 0) || (c == 35 && atx(l).is_some()) || (may_hr(c) && is_hr(l))
+    || (may_fence(c) && fence_open(l).is_some()) || (c == 62 && quote_start(l))
 }
 
 // ---------------------------------------------------------------- blocks
@@ -350,7 +367,8 @@ enum Block {
 }
 
 // `gap`: a blank line between two of the blocks; `open`: the last line is in a paragraph.
-struct Parsed { blocks: List<Block>, gap: Bool, open: Bool }
+// `tail`: the last block starts at the last line (so `open` is `open_after` of that line).
+struct Parsed { blocks: List<Block>, gap: Bool, open: Bool, tail: Bool }
 
 const MAX_DEPTH: Int = 32;
 
@@ -359,6 +377,13 @@ const MAX_DEPTH: Int = 32;
 // lazy lines, and a re-read itself (`reread` false) takes none that would need another, so
 // the work stays linear in the document (at most about MAX_DEPTH * MAX_REREADS passes).
 const MAX_REREADS: Int = 4;
+
+// `m` taken as a lazy line, after the checks that it is not blank and starts no block.
+fn taken(m: L) -> L { if m.lazy == 2 { m } else { L { lazy: 2, ..m } } }
+
+// A line taken lazily outside that is not content of an item with content column `w` (at
+// least 1): it does not start with `w` columns of whitespace.
+fn taken_in(m: L, w: Int) -> Bool { m.lazy == 2 && (!is_ws(m.s.byte_at(0)) || !indented(m, w)) }
 
 // Whether a paragraph open before `x` is still open after it.
 fn continues(x: L) -> Bool { !is_blank(x) && !starts_block(x) && setext(x) == 0 }
@@ -371,52 +396,131 @@ fn join(ls: List<Str>) -> Str {
 
 fn same_list(a: Marker, b: Marker) -> Bool { a.ordered == b.ordered && a.ch == b.ch }
 
+// `parse([l], depth, false).open`, without building the containers' lines: the blocks a
+// single line opens, outermost first, end in a paragraph.
+fn open_after(line: L, depth: Int) -> Bool {
+  let mut l = line;
+  let mut d = depth;
+  loop {
+    if l.lazy == 2 || l.open { return true; }
+    if is_blank(l) || (l.lazy == 0 && indented(l, 4)) { return false; }
+    let c = lead(l);
+    if c == 62 { if d < MAX_DEPTH && quote_start(l) { l = strip_quote(l); d += 1; continue; } return true; }
+    if !may_start(c) { return true; }
+    if (may_fence(c) && fence_open(l).is_some()) || (c == 35 && atx(l).is_some()) || (may_hr(c) && is_hr(l)) { return false; }
+    if may_marker(c) && d < MAX_DEPTH {
+      if let Some(mk) = marker(l) {
+        if mk.empty { return false; }
+        l = content(mk);
+        d += 1;
+        continue;
+      }
+    }
+    return true;
+  }
+}
+
+fn parsed(b: Block, open: Bool) -> Parsed { Parsed { blocks: [b], gap: false, open: open, tail: true } }
+
+// `parse([l], depth, true)`: the blocks one line opens, without a list of lines.
+fn one_line(l: L, depth: Int) -> Parsed {
+  if is_blank(l) { return Parsed { blocks: [], gap: false, open: false, tail: true }; }
+  if l.lazy == 0 && indented(l, 4) { return parsed(Block::Code("", strip_cols(l, 4).s + "\n"), false); }
+  let c = if l.lazy == 2 { -1 } else { lead(l) };
+  if may_start(c) {
+    if may_fence(c) {
+      if let Some(f) = fence_open(l) { return parsed(Block::Code(unescape(f.info).split(" ")[0].split("\t")[0], ""), false); }
+    }
+    if c == 35 {
+      if let Some(h) = atx(l) { return parsed(Block::Heading(h.level, h.text), false); }
+    }
+    if may_hr(c) && is_hr(l) { return parsed(Block::Rule, false); }
+    if c == 62 && depth < MAX_DEPTH && quote_start(l) {
+      let p = one_line(strip_quote(l), depth + 1);
+      return parsed(Block::Quote(p.blocks), p.open);
+    }
+    if may_marker(c) && depth < MAX_DEPTH {
+      if let Some(mk) = marker(l) {
+        if mk.empty { return parsed(Block::Items(mk.ordered, mk.start, true, [[]]), false); }
+        let x = content(mk);
+        if plain(x) { return parsed(Block::Items(mk.ordered, mk.start, true, [[Block::Para(trim_ws(strip_all(x).s))]]), true); }
+        let p = one_line(x, depth + 1);
+        return parsed(Block::Items(mk.ordered, mk.start, true, [p.blocks]), p.open);
+      }
+    }
+  }
+  parsed(Block::Para(trim_ws(strip_all(l).s)), true)
+}
+
+// The blocks of `lines`, `depth` containers deep. A re-read (`reread` false) wants only `open`
+// and `tail`: it builds no blocks and reads a container's lines only when it is the last block.
 fn parse(lines: List<L>, depth: Int, reread: Bool) -> Parsed {
   let n = lines.len();
+  if n == 1 {
+    if reread { return one_line(lines[0], depth); }
+    return Parsed { blocks: [], gap: false, open: open_after(lines[0], depth), tail: true };
+  }
+  // A re-read of lines that are all in one quote: the lines inside it (as the loop below reads
+  // them), and so on while they are all in one quote there.
+  if !reread {
+    let mut g = lines;
+    let mut d = depth;
+    while d < MAX_DEPTH && g.all(|l| quote_start(l)) {
+      g = g.map(|l| open_as(strip_quote(l), l));
+      d += 1;
+    }
+    if d > depth { return Parsed { blocks: [], gap: false, open: parse(g, d, false).open, tail: false }; }
+  }
   let mut out: List<Block> = [];
   let mut gap = false;
   let mut blank = false;
   let mut open = false;
   let mut i = 0;
+  let mut last = -1;
   while i < n {
     let l = lines[i];
+    last = i;
     if is_blank(l) { blank = true; open = false; i += 1; continue; }
     if blank && out.len() > 0 { gap = true; }
     blank = false;
     open = false;
-    if indented(l, 4) && !l.lazy {
+    if l.lazy == 0 && indented(l, 4) {
       let mut body: List<Str> = [];
       let mut end = i;
       let mut j = i;
       while j < n {
         let m = lines[j];
-        if is_blank(m) { body.push(strip_cols(m, 4).s); }
-        else if indented(m, 4) { body.push(strip_cols(m, 4).s); end = j + 1; }
+        if is_blank(m) { if reread { body.push(strip_cols(m, 4).s); } }
+        else if indented(m, 4) { if reread { body.push(strip_cols(m, 4).s); } end = j + 1; }
         else { break; }
         j += 1;
       }
-      out.push(Block::Code("", join(body.slice(0, end - i))));
+      if reread { out.push(Block::Code("", join(body.slice(0, end - i)))); }
       i = end;
       continue;
     }
     // Most lines are text: only these first bytes can start another block.
-    if may_start(lead(l)) {
+    let c = if l.lazy == 2 { -1 } else { lead(l) };
+    if may_start(c) {
+    if may_fence(c) {
     if let Some(f) = fence_open(l) {
       let mut body: List<Str> = [];
       let mut j = i + 1;
       let mut closed = false;
       while j < n && !closed {
-        if fence_close(lines[j], f) { closed = true; } else { body.push(strip_cols(lines[j], f.indent).s); }
+        if fence_close(lines[j], f) { closed = true; } else if reread { body.push(strip_cols(lines[j], f.indent).s); }
         j += 1;
       }
-      let word = unescape(f.info).split(" ")[0].split("\t")[0];
-      out.push(Block::Code(word, join(body)));
+      if reread { out.push(Block::Code(unescape(f.info).split(" ")[0].split("\t")[0], join(body))); }
       i = j;
       continue;
     }
-    if let Some(h) = atx(l) { out.push(Block::Heading(h.level, h.text)); i += 1; continue; }
-    if is_hr(l) { out.push(Block::Rule); i += 1; continue; }
-    if depth < MAX_DEPTH && quote_start(l) {
+    }
+    if c == 35 {
+      if let Some(h) = atx(l) { out.push(Block::Heading(h.level, h.text)); i += 1; continue; }
+    }
+    if may_hr(c) && is_hr(l) { out.push(Block::Rule); i += 1; continue; }
+    if c == 62 && depth < MAX_DEPTH && quote_start(l) {
       let mut g: List<L> = [];
       let mut j = i;
       // `para`: the last line read is in a paragraph (so a lazy line may follow), when `known`.
@@ -425,8 +529,16 @@ fn parse(lines: List<L>, depth: Int, reread: Bool) -> Parsed {
       let mut rereads = 0;
       while j < n {
         let m = lines[j];
+        // Lines taken lazily outside, while a paragraph is open here (so `g` does not end blank).
+        if m.lazy == 2 && known && para {
+          let mut e = j + 1;
+          while e < n && lines[e].lazy == 2 { e += 1; }
+          g.extend(lines.slice(j, e));
+          j = e;
+          continue;
+        }
         if quote_start(m) {
-          let x = strip_quote(m);
+          let x = open_as(strip_quote(m), m);
           g.push(x);
           j += 1;
           if !(known && para && continues(x)) { known = false; }
@@ -436,20 +548,26 @@ fn parse(lines: List<L>, depth: Int, reread: Bool) -> Parsed {
         if !known {
           if !reread || rereads == MAX_REREADS { break; }
           rereads += 1;
-          para = parse(g, depth + 1, false).open;
+          let p = parse(g, depth + 1, false);
+          para = p.open;
+          // The last block starts at the last line: keep the answer on it for the containers inside.
+          if p.tail && para { let k = g.len() - 1; g[k] = L { open: true, ..g[k] }; }
           known = true;
         }
         if !para { break; }
-        g.push(L { lazy: true, ..m });
+        g.push(taken(m));
         j += 1;
       }
-      let p = parse(g, depth + 1, reread);
-      out.push(Block::Quote(p.blocks));
-      open = p.open;
+      // Only the open state of the last block counts in a re-read (the next line sets it again).
+      if reread || j == n {
+        let p = parse(g, depth + 1, reread);
+        out.push(Block::Quote(p.blocks));
+        open = p.open;
+      }
       i = j;
       continue;
     }
-    if depth < MAX_DEPTH {
+    if may_marker(c) && depth < MAX_DEPTH {
       if let Some(first) = marker(l) {
         let mut items: List<List<Block>> = [];
         let mut loose = false;
@@ -463,7 +581,7 @@ fn parse(lines: List<L>, depth: Int, reread: Bool) -> Parsed {
           // its blocks as the loop below and `parse` would find them, without building its lines.
           let alone = j >= n || (!is_blank(lines[j]) && !indented(lines[j], mk.w) && (mk.empty || starts_block(lines[j])));
           if alone && (mk.empty || plain(content(mk))) {
-            items.push(if mk.empty { [] } else { [Block::Para(trim_ws(strip_all(content(mk)).s))] });
+            if reread { items.push(if mk.empty { [] } else { [Block::Para(trim_ws(strip_all(content(mk)).s))] }); }
             trailing = false;
             open = !mk.empty;
             if j >= n || is_hr(lines[j]) { break; }
@@ -472,14 +590,21 @@ fn parse(lines: List<L>, depth: Int, reread: Bool) -> Parsed {
             mk = next;
             continue;
           }
-          let mut g: List<L> = [content(mk)];
+          let mut g: List<L> = [open_as(content(mk), lines[j - 1])];
           if !(mk.empty && j < n && is_blank(lines[j])) {
             let mut para = false;
             let mut known = false;
             let mut rereads = 0;
             while j < n {
               let m = lines[j];
-              if is_blank(m) { g.push(L { s: "", col: 0, lazy: false }); j += 1; continue; }
+              if known && para && taken_in(m, mk.w) && !is_blank(g[g.len() - 1]) {
+                let mut e = j + 1;
+                while e < n && taken_in(lines[e], mk.w) { e += 1; }
+                g.extend(lines.slice(j, e));
+                j = e;
+                continue;
+              }
+              if is_blank(m) { g.push(L { s: "", col: 0, lazy: 0, open: false }); j += 1; continue; }
               if indented(m, mk.w) {
                 let x = strip_cols(m, mk.w);
                 g.push(x);
@@ -491,25 +616,32 @@ fn parse(lines: List<L>, depth: Int, reread: Bool) -> Parsed {
               if !known {
                 if !reread || rereads == MAX_REREADS { break; }
                 rereads += 1;
-                para = parse(g, depth + 1, false).open;
+                let p = parse(g, depth + 1, false);
+                para = p.open;
+                // The last block starts at the last line: keep the answer on it for the containers inside.
+                if p.tail && para { let k = g.len() - 1; g[k] = L { open: true, ..g[k] }; }
                 known = true;
               }
               if !para { break; }
-              g.push(L { lazy: true, ..m });
+              g.push(taken(m));
               j += 1;
             }
           }
           let mut k = g.len();
           while k > 1 && is_blank(g[k - 1]) { k -= 1; }
           trailing = k < g.len();
-          let p = parse(if k < g.len() { g.slice(0, k) } else { g }, depth + 1, reread);
-          items.push(p.blocks);
-          if p.gap { loose = true; }
+          let mut last_open = false;
+          if reread || j >= n {
+            let p = parse(if k < g.len() { g.slice(0, k) } else { g }, depth + 1, reread);
+            items.push(p.blocks);
+            if p.gap { loose = true; }
+            last_open = p.open;
+          }
           // Blank lines an empty item left unread: the list may still go on after them.
           let mut after = j;
           while after < n && is_blank(lines[after]) { after += 1; }
           if after > j { trailing = true; }
-          open = p.open && !trailing;
+          open = last_open && !trailing;
           if after >= n || is_hr(lines[after]) { break; }
           let Some(next) = marker(lines[after]) else { break; };
           if !same_list(next, first) { break; }
@@ -525,25 +657,26 @@ fn parse(lines: List<L>, depth: Int, reread: Bool) -> Parsed {
     }
     }
     // A paragraph, or a setext heading when an underline ends it.
-    let mut ps: List<Str> = [strip_all(l).s];
+    let mut ps: List<Str> = if reread { [strip_all(l).s] } else { [] };
     let mut j = i + 1;
     let mut level = 0;
     while j < n {
       let m = lines[j];
       if is_blank(m) { break; }
-      if !m.lazy {
+      if m.lazy == 0 {
         let s = setext(m);
         if s > 0 { level = s; j += 1; break; }
       }
       if interrupts(m) { break; }
-      ps.push(strip_all(m).s);
+      if reread { ps.push(strip_all(m).s); }
       j += 1;
     }
+    if !reread { open = level == 0; i = j; continue; }
     let text = trim_ws(if ps.len() == 1 { ps[0] } else { ps.join("\n") });
     if level > 0 { out.push(Block::Heading(level, text)); } else { out.push(Block::Para(text)); open = true; }
     i = j;
   }
-  Parsed { blocks: out, gap: gap, open: open }
+  Parsed { blocks: out, gap: gap, open: open, tail: last == n - 1 }
 }
 
 // ---------------------------------------------------------------- inlines
@@ -862,8 +995,13 @@ fn inline(out: List<Str>, s: Str) -> List<Str> {
   // After a search for a closing backtick run reaches the end, `last[k]` is where the last
   // run of `k` from there on starts (-1 for none), so a later run with no closer costs
   // nothing: searching again for each run would cost the rest of the text each time.
-  let mut last: List<Int> = [];
+  let mut last = brackets;   // the same empty list until either is pushed to
   let mut searched = false;
+  // Whether a `*` (`_`) run that can open has been read, and whether a later one can close:
+  // without such a pair `emphasis` changes nothing.
+  let mut star = false;
+  let mut under = false;
+  let mut pair = false;
   let mut i = 0;
   while i < n {
     // Bytes that are never markup nor escaped, copied at once.
@@ -932,6 +1070,8 @@ fn inline(out: List<Str>, s: Str) -> List<Str> {
       let right = before != 0 && (before != 1 || after != 2);
       let can_open = if c == 42 { left } else { left && (!right || before == 1) };
       let can_close = if c == 42 { right } else { right && (!left || after == 1) };
+      if c == 42 { pair = pair || (star && can_close); star = star || can_open; }
+      else { pair = pair || (under && can_close); under = under || can_open; }
       nodes.push(Node { ch: c, count: r, orig: r, can_open: can_open, can_close: can_close, active: true, pre: "", post: "" });
       i += r;
       continue;
@@ -988,7 +1128,7 @@ fn inline(out: List<Str>, s: Str) -> List<Str> {
     i += 1;
   }
   if buf.len() > 0 { nodes.push(text_node(buf.to_str())); }
-  nodes = emphasis(nodes, 0);
+  if pair { nodes = emphasis(nodes, 0); }
   for x in nodes {
     if x.pre.len() > 0 { o.push(x.pre); }
     if x.count > 0 {
@@ -1051,15 +1191,14 @@ fn render(out: List<Str>, b: Block, tight: Bool) -> List<Str> {
     }
     Block::Items(ordered, start, tight2, items) => {
       o = cr(o);
-      let tag = if ordered { "ol" } else { "ul" };
       if ordered && start != 1 { o.push("<ol start=\"" + start.to_str() + "\">\n"); }
-      else { o.push("<" + tag + ">\n"); }
+      else { o.push(if ordered { "<ol>\n" } else { "<ul>\n" }); }
       for item in items {
         o.push("<li>");
         for x in item { o = render(o, x, tight2); }
         o.push("</li>\n");
       }
-      o.push("</" + tag + ">\n");
+      o.push(if ordered { "</ol>\n" } else { "</ul>\n" });
     }
   }
   o

@@ -230,6 +230,26 @@ fn shortcuts_render_as_the_general_path() {
   assert_eq(html("[a](/x\u{7f}y)"), "<p>[a](/x\u{7f}y)</p>\n");
   // An opener between a link's matched pair is closed with the link's text: `d_` finds none.
   assert_eq(html("[*a _b* c](/u) d_"), "<p><a href=\"/u\"><em>a _b</em> c</a> d_</p>\n");
+  // A closer that cannot open stays unmatched beside a pair (`emphasis` runs only with one).
+  assert_eq(html("*x* a* b*"), "<p><em>x</em> a* b*</p>\n");
+  // One-line documents (P25: without a list of lines).
+  assert_eq(html("- a  "), "<ul>\n<li>a</li>\n</ul>\n");
+  assert_eq(html("-"), "<ul>\n<li></li>\n</ul>\n");
+}
+
+// Lazy lines and the re-reads that decide them (P25: a re-read keeps only whether a paragraph
+// is open, lines taken lazily outside are taken at once, an answer is kept on its line).
+#[test]
+fn lazy_lines_in_nested_containers() {
+  // The last block of a re-read is a quote, a setext heading, an empty item, a heading inside.
+  assert_eq(html("> x\n> > a\nb"), "<blockquote>\n<p>x</p>\n<blockquote>\n<p>a\nb</p>\n</blockquote>\n</blockquote>\n");
+  assert_eq(html("> a\n> ---\nb"), "<blockquote>\n<h2>a</h2>\n</blockquote>\n<p>b</p>\n");
+  assert_eq(html("> -\nb"), "<blockquote>\n<ul>\n<li></li>\n</ul>\n</blockquote>\n<p>b</p>\n");
+  assert_eq(html("> > # h\nb"), "<blockquote>\n<blockquote>\n<h1>h</h1>\n</blockquote>\n</blockquote>\n<p>b</p>\n");
+  // Lazy lines, then a line of the quote again.
+  assert_eq(html("> > a\nb\nc\n> > d"), "<blockquote>\n<blockquote>\n<p>a\nb\nc\nd</p>\n</blockquote>\n</blockquote>\n");
+  // A line lazy in the quote is the item's content by its indent.
+  assert_eq(html("> - a\nb\n    - c"), "<blockquote>\n<ul>\n<li>a\nb\n<ul>\n<li>c</li>\n</ul>\n</li>\n</ul>\n</blockquote>\n");
 }
 
 // The costliest shapes found, for their fuel (README, Cost): tests.grants' --fuel holds each
@@ -262,4 +282,63 @@ fn a_32_kb_line_of_backtick_runs() {
 #[test]
 fn a_32_kb_paragraph_of_hard_breaks() {
   assert_eq(html("a  \n".repeat(8000)), "<p>" + "a<br />\n".repeat(7999) + "a</p>\n");
+}
+
+// The cost bound (README, Cost): rendering costs at most N fuel a byte of any input. A document
+// `sized` is at most 38M / N bytes, so it renders within tests.grants' 40M fuel a test (a
+// property's case) with 2M to build it and check the output, or the test fails.
+const N: Int = 40000;
+
+// `unit` repeated to at most 38M / N bytes (cut when one is longer).
+fn sized(unit: Str) -> Str {
+  let max = 38000000 / N;
+  let u = unit.to_bytes();
+  let mut out = "".to_bytes();
+  while out.len() + u.len() <= max { out.extend(u); }
+  if out.len() == 0 { out = u.slice(0, max); }
+  out.to_str()
+}
+
+// Generated token lists as text dense in nesting: quote and list markers by the run, indents,
+// tabs, lazy lines, blank lines and inline markup.
+fn nested_of(tokens: List<Int>) -> Str {
+  let pieces = [">", ">>>>>>>>", "> ", "- ", "- - - - ", "1. ", "+ ", "  ", "    ", "\t", "a", "b\n", "\n",
+    "\n\n", "*", "_", "**", "[", "](/u)", "`", "# ", "---", "```", "\\", "  \n", "<", ">>>>>>>>>>>>>>>>"];
+  let mut out = "".to_bytes();
+  for t in tokens {
+    let k = t % pieces.len();
+    out.extend(pieces[if k < 0 { k + pieces.len() } else { k }].to_bytes());
+  }
+  out.to_str()
+}
+
+#[test]
+fn cost_of_generated_documents_is_within_n(tokens: List<Int>) {
+  let unit = nested_of(tokens);
+  assume(unit != "");
+  let out = html(sized(unit));
+  assert(out == "" || out.ends_with("\n"), "every block ends a line");
+}
+
+// The costliest shapes found (README, Cost): quotes 30 deep, a line or two, then a lazy line,
+// whose re-reads go as deep again at every level; at about 30,000 fuel a byte, 1.1 KB of them
+// fit in tests.grants' 40M, and fail when a level's re-read costs a fifth more.
+#[test]
+fn a_1_kb_of_deep_quotes_with_lazy_lines() {
+  let s = ">".repeat(24) + "\t>>>>>>+ + <\n>> " + ">".repeat(17) + "\t>>>>>>\t>>>>>\t *)\nb&\n\n";
+  let one = "<blockquote>\n".repeat(30) + "<ul>\n<li>\n<ul>\n<li>&lt;\n*)\nb&amp;</li>\n</ul>\n</li>\n</ul>\n";
+  assert(html(s.repeat(14)).starts_with(one + "</blockquote>\n".repeat(30) + one), "quotes");
+}
+
+#[test]
+fn a_1_kb_of_deep_quotes_with_lazy_brackets() {
+  let s = ">".repeat(24) + "\t" + ">".repeat(7) + "a\n" + ">".repeat(32) + "a\n]]\n";
+  assert(html(s.repeat(15)).starts_with("<blockquote>\n".repeat(31)), "quotes");
+}
+
+// Lazy lines in lists 32 deep (P25: 24,000 fuel a byte before, now under 6,000).
+#[test]
+fn a_4_kb_deep_list_with_lazy_lines() {
+  let out = html("- ".repeat(32) + "a\n" + "b\n".repeat(1968));
+  assert(out.starts_with("<ul>\n<li>\n".repeat(31) + "<ul>\n<li>a\nb\nb") && out.ends_with("b</li>\n" + "</ul>\n</li>\n".repeat(31) + "</ul>\n"), "lists");
 }

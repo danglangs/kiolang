@@ -2,6 +2,12 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
+## Unreleased
+
+- libs/markdown states and tests a cost bound (P25): any input at most 40,000 fuel a byte, deeply nested quotes with lazy lines 125,279 -> 30,463; output unchanged. A server rendering untrusted Markdown sizes `--fuel` from it (or from post length).
+
+None breaking.
+
 ## 0.1.26
 
 - libs/ (LIB52): what the kio-web board hand-rolled. csrf: `same_origin_host(r, scheme)` (Origin or Referer against the request's own `Host`, for `--listen :0`), and **`submitted(r)` becomes `submitted(r, form)`**: it reads the header, else the `csrf_token` of fields the handler already parsed, and no longer parses the body itself. Change `csrf::submitted(r)` to `csrf::submitted(r, fields)` with `fields` from `router::form(r)` (`[]` for a body that is not a form); to find callers: `grep -rn 'csrf::submitted(' --include='*.kio' .`. router: `form(r)` (a urlencoded body's fields, 415 or 400), `html_error(status, title)`, `error_message(res)` and `errors_with(page)` (its errors as HTML or the app's page). template: `render_in(layout, page, data)`. url: `form_parse(body)`. Re-pin with `kio deps repin .`.

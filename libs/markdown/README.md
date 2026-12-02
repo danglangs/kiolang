@@ -59,19 +59,22 @@ Every byte of input reaches the output escaped or as part of a tag the renderer 
 
 ## Cost
 
-Fuel per input byte, 4,000 bytes of each shape (P23):
+**At most N = 40,000 fuel a byte of any input** (P25), so a request's fuel for a post of at most B bytes is 40,000 x B plus the request's own (`--listen`'s 10M a request renders any 250 bytes). The bound is that high only for containers nested deep: what a byte costs grows with nesting (up to 32 levels), and most of all where a lazy line follows lines quoted 25-32 deep, whose re-reads go as deep again at every level. Fuel per input byte, 4,000 bytes of each shape:
 
 | Input | Fuel a byte |
 |---|---|
-| prose in lines of 70 / one long line | 114 / 56 |
-| markup-dense text (headings, emphasis, code, links, lists) | 840 |
-| the CommonMark examples, each alone | 1,130 |
-| a list of one-word items (`- a`), empty items (`-`) | 1,460, 1,530 |
-| runs of `*a` / `*_` | 2,000 / 2,260 |
-| `[a](` repeated, the costliest found: each `](` reads ahead through up to 32 unclosed `(` | 3,120 |
+| prose in lines of 70 / one long line | 111 / 51 |
+| markup-dense text (headings, emphasis, code, links, lists) | 910 |
+| the CommonMark examples, each alone | 1,060 |
+| a list of one-word items (`- a`), empty items (`-`) | 1,480, 1,540 |
+| runs of `*a` / `*_`; items of emphasis `- *a` / `- - *_` | 1,990 / 2,270; 2,680 / 2,620 |
+| `[a](` repeated: each `](` reads ahead through up to 32 unclosed `(` | 3,070 |
+| lists 32 deep: `- ` x32 `a` per line / then 2,000 lazy lines | 3,360 / 5,650 |
+| quotes 32 deep, a line then a lazy line, repeated | 11,400 |
+| quotes 25-32 deep, two lines, a lazy line (and a blank line), repeated: the costliest found | 26,000-30,500 |
 
-So `--listen`'s 10M a request renders any 3 KB, about 11 KB of dense Markdown or 85 KB of prose; render once and keep the HTML. 100 nested list levels (10 KB) cost 6.8M. Every shape found is linear in the input: a closing backtick run is searched for to the end at most once per paragraph (then a table of where each run length last occurs answers), and spaces before a line end are dropped as they are read. Deciding whether a line is a lazy continuation re-reads its container at most 4 times; after that the container takes no more lazy lines. tests.grants holds each test to 40M fuel, so the tests of the costly shapes (16 KB of list, 12 KB of `*_`, 32 KB of backtick runs or hard breaks) fail if a change makes them dearer by about half or no longer linear.
+The costliest shapes come from a search over the markup alphabet (list markers and quotes at depths, tabs, `*`, `_`, `[`, `](`, backticks, blank and lazy lines), 4 KB each; the worst found is 30,500, so N leaves a quarter. Every shape found is linear in the input: a closing backtick run is searched for to the end at most once per paragraph, spaces before a line end are dropped as they are read, and deciding whether a line is a lazy continuation re-reads its container at most 4 times (after that the container takes no more lazy lines), each re-read only as deep as its last block. tests.grants holds each test to 40M fuel: a property renders generated documents dense in nesting at 38M / N bytes each (950), so any that costs more than N a byte fails `libs/check.sh` (those generated cost under 10,000); the costly-shape tests (1 KB of the deep quotes, 4 KB of a deep list's lazy lines, 16 KB of list, 12 KB of `*_`, 32 KB of backtick runs or hard breaks) fail when a change makes them dearer by a fifth to a half. Render once and keep the HTML; a server that takes untrusted Markdown sizes `--fuel` from its largest post and N.
 
 ## Tests
 
-`kio test tests.kio --grants tests.grants` (`spec` is `testdata/`, read-only): 17 tests, 4 of them properties. The spec examples; escaping; raw HTML as text; scheme safety (`javascript:`, `JavaScript:`, `data:`, `vbscript:`, a tab inside a scheme, an entity or `%3A` for the colon); attributes that cannot be broken out of (`"` in a destination, a title, an info string); a whole document; bounded nesting; emphasis that does not cross a link's bounds; cases the cheaper paths must render as the general ones; the four costly shapes above, within tests.grants' fuel. Properties: no `<` or `&` in the output that the renderer did not write and no `<a href` with an unsafe scheme, over generated token documents and over any text; every tag closed in order, over generated documents dense in emphasis and links; plain text is one escaped paragraph. [mutants](mutants): 20 wrong behaviours of the cheaper paths (a short text's markup missed, spaces before a line end kept, a code span not found after a failed search, an opener left open between a match, a one-line item's lazy line or trim, DEL in a destination, an opener inside a link closed after it), each failing a test.
+`kio test tests.kio --grants tests.grants` (`spec` is `testdata/`, read-only): 22 tests, 5 of them properties. The spec examples; escaping; raw HTML as text; scheme safety (`javascript:`, `JavaScript:`, `data:`, `vbscript:`, a tab inside a scheme, an entity or `%3A` for the colon); attributes that cannot be broken out of (`"` in a destination, a title, an info string); a whole document; bounded nesting; emphasis that does not cross a link's bounds; cases the cheaper paths must render as the general ones; lazy lines in nested containers; the costly shapes above, within tests.grants' fuel. Properties: no `<` or `&` in the output that the renderer did not write and no `<a href` with an unsafe scheme, over generated token documents and over any text; every tag closed in order, over generated documents dense in emphasis and links; plain text is one escaped paragraph; generated documents dense in nesting render within N fuel a byte. [mutants](mutants): 32 wrong behaviours of the cheaper paths (a short text's markup missed, spaces before a line end kept, a code span not found after a failed search, an opener left open between a match, a one-line item's lazy line or trim, DEL in a destination, an opener inside a link closed after it; a re-read that skips its last block, lazy lines taken past a quote line or an item's content, a wrong answer kept on a line, a one-line document's item; a shortcut of the deep re-reads or lazy lines turned off), each failing a test.

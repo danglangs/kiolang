@@ -1,6 +1,7 @@
 # Written mutants of markdown.kio (kio review's --mutations format; libs/README.md, Mutants):
 # libs/check.sh applies each to a copy and runs tests.kio, which must fail. These cover the
-# shortcuts P23 added: each must give the same output as the general path it skips.
+# shortcuts P23 and P25 added: each must give the same output as the general path it skips, or
+# cost what the costly-shape tests allow.
 markdown::is_special: `*` in a short text is not emphasis
 - c == 10 || c == 34 || c == 38 || c == 39 || c == 42
 + c == 10 || c == 34 || c == 38 || c == 39
@@ -58,8 +59,8 @@ markdown::indented: three columns count as four
 + c - l.col >= n - 1
 ---
 markdown::strip_at: a partly removed tab leaves no spaces
-- return L { s: " ".repeat(left) + s.slice(i + 1, s.len()), col: c0 + n, lazy: l.lazy };
-+ return L { s: s.slice(i + 1, s.len()), col: c0 + n, lazy: l.lazy };
+- return L { s: " ".repeat(left) + s.slice(i + 1, s.len()), col: c0 + n, lazy: l.lazy.min(1), open: false };
++ return L { s: s.slice(i + 1, s.len()), col: c0 + n, lazy: l.lazy.min(1), open: false };
 ---
 markdown::marker: content after five spaces loses one
 - let w = if n >= 5 { 1 } else { n };
@@ -80,3 +81,53 @@ markdown::cr: a line end is added after one
 markdown::emphasis: an opener inside a link's text is closed after the link (LIB53)
 - for x in openers { ns[x].active = false; }
 +
+---
+# P25: the re-reads that keep only the open state, lazy lines taken at once, one-line blocks,
+# answers kept on a line (`ends`), and the costs they cut (the 1 KB and 4 KB tests).
+markdown::parse: a re-read skips the last quote too
+- if reread || j == n {
++ if reread {
+---
+markdown::parse: a re-read skips the last list item too
+- if reread || j >= n {
++ if reread {
+---
+markdown::parse: a re-read takes a setext heading for an open paragraph
+- if !reread { open = level == 0; i = j; continue; }
++ if !reread { open = true; i = j; continue; }
+---
+markdown::parse: lines after lazy ones are taken into a quote as they are
+- while e < n && lines[e].lazy == 2 { e += 1; }
++ while e < n { e += 1; }
+---
+markdown::taken_in: a lazy line indented as an item's content is taken as text
+- m.lazy == 2 && (!is_ws(m.s.byte_at(0)) || !indented(m, w))
++ m.lazy == 2
+---
+markdown::open_after: an empty item leaves a paragraph open
+- if mk.empty { return false; }
++ if mk.empty { return true; }
+---
+markdown::open_as: the line inside a marker is taken as ending in an open paragraph
+- if l.open { L { open: true, ..x } } else { x }
++ L { open: true, ..x }
+---
+markdown::one_line: a one-line item keeps its trailing spaces
+- [[Block::Para(trim_ws(strip_all(x).s))]]
++ [[Block::Para(strip_all(x).s)]]
+---
+markdown::one_line: an empty one-line item has no item
+- true, [[]]), false)
++ true, []), false)
+---
+markdown::inline: an opener is not noticed, so no emphasis is matched
+- star = star || can_open;
++ star = star;
+---
+markdown::parse: a re-read of lines all in one quote goes level by level again (cost)
+- while d < MAX_DEPTH && g.all(|l| quote_start(l)) {
++ while false {
+---
+markdown::parse: lazy lines in an item are read one by one again (cost)
+- if known && para && taken_in(m, mk.w) && !is_blank(g[g.len() - 1]) {
++ if false {
