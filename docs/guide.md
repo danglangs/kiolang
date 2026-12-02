@@ -1038,13 +1038,13 @@ A property may not take `Http` ("a property runs many times; `api: Http` would r
 
 A generated `Str` is printable ASCII (space to `~`), with about one character in ten from `é ß λ ж 中 日 😀 🦀` and one in forty a control character, `\n`, `\r`, `\t` or `\0`; no other character. Shrinking turns a character into `a` only while the failure stays, so a minimal input keeps the control character it needs (`s = "\n"`). A property that needs control characters often (a parser's line ends) maps a printable stand-in to one (`s.replace("~", "\n")`).
 
-Map, don't assume (L48). A generated `Int` spans all of `i64`, so `assume(n >= 0 && n < 100)` discards nearly every case, and a hand mapping like `n.abs() % 100` stops the run on the smallest `Int`, which the generator includes. Map the input into the shape the test needs instead: `n.within(0, 100)` is in `0..100` for every `n` (`lo + ((n - lo) mod (hi - lo))`, any `lo < hi`, even `i64::MIN` to `i64::MAX`; an `n` already in range is kept); `s.into_alphabet("abc")` keeps `s`'s length in characters with every character from `"abc"` (a cookie value's octets, a name's characters); a list the test needs non-empty gets an element (`if xs.len() == 0 { xs = [x]; }`, with `x` another parameter). `assume` stays right where the condition is a relation between inputs that a mapping would distort, and holds for most cases (`assume(a != b)`). Shrinking moves `n` toward 0, and an `n` inside the range maps to itself, so a small failing input is shown as it is.
+Map, don't assume (L48). A generated `Int` spans all of `i64`, so `assume(n >= 0 && n < 100)` discards nearly every case, and a hand mapping like `n.abs() % 100` stops the run on the smallest `Int`, which the generator includes. Map the input into the shape the test needs instead: `n.within(0, 100)` is in `0..100` for every `n` (`lo + ((n - lo) mod (hi - lo))`, any `lo < hi`, even `i64::MIN` to `i64::MAX`; an `n` already in range is kept); `s.into_alphabet("abc")` keeps `s`'s length in characters with every character from `"abc"` (a cookie value's octets, a name's characters); a list the test needs non-empty gets an element (`if xs.is_empty() { xs = [x]; }`, with `x` another parameter). `assume` stays right where the condition is a relation between inputs that a mapping would distort, and holds for most cases (`assume(a != b)`). Shrinking moves `n` toward 0, and an `n` inside the range maps to itself, so a small failing input is shown as it is.
 
 ```
 #[test]
 fn index_round_trips(xs: List<Int>, x: Int, at: Int) {
     let mut ys = xs;
-    if ys.len() == 0 { ys = [x]; }
+    if ys.is_empty() { ys = [x]; }
     let i = at.within(0, ys.len());
     assert_eq(ys.slice(0, i).len(), i);
 }

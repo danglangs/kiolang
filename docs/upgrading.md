@@ -122,16 +122,17 @@ None breaking in the language but two: a root `fn init` and non-test code naming
 - `--log name=path:json` (H52) is a new opt-in suffix: one JSON value per line for JSON-lines readers. Plain `--log` lines are byte-for-byte unchanged.
 - Fuel is lower for programs that declare an unused module (P11, about 6k less a run) and for short `replace`, `contains`, `find` and `Map.get` calls (P12); no action, but a fuel golden may need updating.
 
-## 0.1.13
+Breaking: the items in bold above.
 
-None breaking.
+## 0.1.13
 
 - `--io` (H46): a `Dir.read` or `Kv.scan` refused before anything is read now charges 0, not up to 10 MB; a file that grows past the cap mid-read is charged the bytes read. A run near its `--io` limit can only get further. `--db` under a missing directory names it (`the directory nope does not exist`, hint `mkdir -p nope`): scripts matching `unable to open database file` change.
 - `kio check` (P7b): `send_all` reports concrete verbs in more shapes (`send_all(build())`, `reqs[i]`, `xs.map(|p| HttpRequest {..})`, `filter`/`sort_by`/`reverse` on a followed list) instead of `*`. `--http-methods` startup refusals follow the report, so a program refused under `api=GET` because of `send_all *` may now start. `kio check --base` and `kio review` lines for such programs change from `*` to verbs.
 - `--fuel-profile FILE` (P10) is a new flag on `kio run` and `kio test`.
-
 - `Dir.create_dir(path)` (H43) is a new method: one directory, the parent must exist, any existing name is `Exists`. On a `:ro` grant it is refused as `write` is. A program adding it shows `~ out: Dir (+create_dir)` in `kio check --base` (no other method covers it).
 - `kio review --json` gains fields (R1f): `tests.changed_detail`, `resources.rows[].unchanged_code`, `tests.mutants.unmutated_changed`, `identity.kio_deps`, `identity.unseen`, `identity.unseen_complete`; no field renamed or removed. A consumer that refuses unknown keys must allow these. The text page's Identity gains `old kio.deps ..`/`new kio.deps ..` and `new unseen PATH` lines: `grep -rn 'kio review' --include='*.sh' --include='*.py' .` for scripts that match Identity lines exactly.
+
+None breaking.
 
 ## 0.1.12
 
@@ -140,30 +141,38 @@ None breaking.
 - `--http-record` binds per test (T8): a grants file whose tests do not take the recorded `Http` now runs instead of being refused.
 - `kio review --json`: mutant rows gain `did_not_check_in`, `authority` gains `command_line`; existing fields unchanged. Fuel unchanged.
 
+Breaking: the items in bold above.
+
 ## 0.1.11
 
-None breaking.
-
 - Fuel is the same or lower on every program (C29: freeing a large value, up to 4% less); no action.
+
+None breaking.
 
 ## 0.1.10
 
 - **`kio review`'s page reads differently** (R1c): a caret line (unlabelled, `^` under the edited token) follows each generated survivor; Not checked grant lines lose their `(changed: f, g)` suffix, and each changed function is named once on its own line, `f, g: grant1, grant2 (changed)` (`(new entry)` for an `--entry` the base lacks); a Resources row whose test reaches no changed function ends `; unchanged code`. Scripts that parse the text page: `grep -rn 'kio review' --exclude='*.kio' .`; read `--json` instead, whose Not checked and Resources rows are unchanged (mutant rows gain `caret`).
+
+Breaking: the items in bold above.
 
 ## 0.1.9
 
 - **`kio check` refuses a literal write passed to `Db.query`** (L34): `db.query("INSERT ..")` (also `UPDATE`, `DELETE`, `REPLACE`, `CREATE`, `DROP`, `ALTER`, and `WITH .. INSERT|UPDATE|DELETE|REPLACE`) is a check error at the SQL, "`query` only reads; this statement writes". Such a call has been refused at run time since 0.1.6; it now fails before running. Find them: `grep -rnE 'query\([[:space:]]*"[[:space:]]*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|WITH)' --include='*.kio' .` (misses SQL split over lines or held in a variable, which the host still refuses at run time). Fix: `exec`, or `exec_rows` for `RETURNING`.
 - Fuel is back to 0.1.7's on most programs (C27): 0.1 to 1.1% less than 0.1.8; no action.
 
+Breaking: the items in bold above.
+
 ## 0.1.8
 
-None breaking.
-
 - Programs that do not call the new built-ins use 0.1 to 1.1% more fuel (a larger runtime). A test or a `--listen` request within 1% of its `--fuel` may stop: `grep -rn -- '--fuel' .` lists where a limit is set. The next release wins it back (C27).
+
+None breaking.
 
 ## 0.1.7
 
 - **`kio check --base` and `kio review` exit 3 when a function gains a `main` grant it did not hold** (capability groups), printed under `derived  grants unchanged; capability binding changed` as `~ f: d from y (was x)`. A change that swaps same-typed grants between functions exited 0 on 0.1.6. Scripts and CI that read the exit code: `grep -rnE 'kio (check|review)' --exclude='*.kio' .`. Fix: none needed if 3 already means "a person looks"; otherwise read the binding lines.
+
+Breaking: the items in bold above.
 
 ## 0.1.6
 
@@ -183,3 +192,5 @@ None breaking.
   ```
 
   Fix: an `Unreachable` arm wherever `Denied` meant "the peer is down" (a retry helps); `Denied` now means only the grant refused the request (a retry never helps). A fake host file answers `unreachable` to test it ([guide](guide.md#a-fake-host)).
+
+Breaking: the items in bold above.

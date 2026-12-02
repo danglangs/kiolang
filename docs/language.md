@@ -88,7 +88,7 @@ Everything else is rejected with a message that names the kio alternative, for e
 - **Generic functions.** Type parameters are uppercase names after the function's name. In the body a `T` is opaque: it can be passed, returned, held in `List<T>`, `Option<T>`, `Result` or as a `Map` value, and matched by a name or `_`; it has no methods, operators or literals, and `==` only with a bound (below), so take a function for what the code needs (`add: fn(T, T) -> T`). At a call each type parameter comes from the arguments, where it first appears (a later one must agree: "`T` is Int here but Str at argument 2"), then from the expected type; arguments that need a type (`None`, `[]`, `Map::new()`, a closure) are checked after the others, so `or(None, 5)` works. Otherwise write it: `empty::<Int>()`. A generic function used as a value needs its types fixed by `::<..>` or an expected `fn` type. A type parameter is never a capability (rule 1). Each distinct list of type arguments makes one copy of the function, named `first<Int>` (a value prints `<fn first<Int>>`); recursion that keeps changing them (`f<T>` calling `f<List<T>>`) is refused: "this generic function instantiates without end".
 
   ```
-  fn first<T>(xs: List<T>) -> Option<T> { if xs.len() == 0 { None } else { Some(xs[0]) } }
+  fn first<T>(xs: List<T>) -> Option<T> { if xs.is_empty() { None } else { Some(xs[0]) } }
   fn apply<T, U>(f: fn(T) -> U, x: T) -> U { f(x) }
   let a = first(["x"]);                       // T = Str
   let xs: List<Int> = empty();                // T from the expected type
@@ -102,7 +102,7 @@ Everything else is rejected with a message that names the kio alternative, for e
   enum Tree<T> { Leaf, Node(List<Tree<T>>, T) }
   let p = Page { items: [1, 2], next: None };     // Page<Int>
   let t: Tree<Str> = Tree::Leaf;
-  fn first<T>(p: Page<T>) -> Option<T> { if p.items.len() == 0 { None } else { Some(p.items[0]) } }
+  fn first<T>(p: Page<T>) -> Option<T> { if p.items.is_empty() { None } else { Some(p.items[0]) } }
   ```
 - **Bounds.** `T: Eq` and `T: Ord` (or `T: Eq + Ord`, the same as `Ord`) on a function's, struct's or enum's type parameter; no other bound exists (`T: Clone`: "only `Eq` and `Ord` bounds exist", kio values are always copied and displayable). In the body, `T: Eq` allows `==`, `!=` and `List<T>.contains`, also on types built from `T` (`List<T>`, `Page<T>`); `T: Ord` adds `< <= > >=` and `List<T>.sort()`. Every type argument must satisfy its bound, at a call (inferred or `::<..>`), a function value, a literal or variant, and a type written anywhere: `Eq` holds for every type `==` accepts (none holding a function); `Ord` only for `Int` and `Str` (not `Float`, IEEE; not structs or enums): "`Point` is not `Ord`: `max` needs `T: Ord`". A bounded type parameter satisfies the same bound where it is passed on (`Ord` also satisfies `Eq`); an unbounded one gets "add the bound: `U: Ord`". `Map<T, V>` and `HashMap<T, V>` still need `Int` or `Str` keys.
 
