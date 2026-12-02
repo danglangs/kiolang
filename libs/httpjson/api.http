@@ -16,6 +16,12 @@ GET /items/a%2Fb
 GET /empty
 204
 ---
+GET /text
+200
+content-type: text/plain
+
+OK
+---
 GET /blank
 200
 

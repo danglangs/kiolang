@@ -1,21 +1,26 @@
+body_bytes : none
 client : none
 cursor : none
 decode : none
+decode_raw : none
 delete : api send DELETE
 err_json : none
 err_to_str : none
 follow_cursor : api send GET
 follow_links : api send GET
 get : api send GET
+get_text : api send GET
 header : none
 link : none
 param : none
 patch : api send PATCH
 post : api send POST
+post_bytes : api send POST
 put : api send PUT
 retryable : none
 segment : none
 to_path : none
 with_bearer : none
 with_header : none
+with_headers : none
 with_timeout : none

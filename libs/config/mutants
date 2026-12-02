@@ -59,3 +59,51 @@ config::array_table: `[[a]]` appends to an implicitly made table
 config::float_text: a whole float is written without `.0`, so it reads back as an integer
 - if s.contains(".") { s } else { s + ".0" }
 + s
+---
+config::get: a step of digits does not index an array
+- Json::Arr(_) => v.at(index(k)?)?
++ Json::Arr(_) => v.get(k)?
+---
+config::index: a signed step (`+1`) indexes an array
+- if !is_digit(c) { return None; }
++ if false { return None; }
+---
+config::steps: an element of an array of tables has no index in its path
+- if g.idx >= 0 { parts.push(g.idx.to_str()); }
++
+---
+config::mark: a value is placed at its key, not at the value
+- m.insert(path, last_at); }
++ m.insert(path, first_at); }
+---
+config::mark: an enclosing table is placed at its latest mention, not its first
+- else if m.get(path).is_none() {
++ else if true {
+---
+config::mark: a key holding `.` is placed as if it were a path
+- if p[n].contains(".") { return m; }
++
+---
+config::read: table headers are not placed
+- if track { pos = mark(pos, steps(cur), i, i); }
++
+---
+config::read: a value is placed at its key's line start
+- pos = mark(pos, p, i, vs);
++ pos = mark(pos, p, i, i);
+---
+config::err_at: every lookup error is at line 1, column 1
+- at = i;
++ at = 0;
+---
+config::get_int_opt: a missing optional key is an error
+- if get(doc, path).is_none() { return Ok(None); }
++ if false { return Ok(None); }
+---
+config::get_str_opt: a missing optional key is an error
+- if get(doc, path).is_none() { return Ok(None); }
++ if false { return Ok(None); }
+---
+config::get_bool_opt: a present key reads as missing
+- if get(doc, path).is_none() { return Ok(None); }
++ if true { return Ok(None); }

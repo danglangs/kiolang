@@ -29,7 +29,7 @@ jobqueue::requeue_dead: every job is requeued, not only the dead ones
 - WHERE state = 'dead'", [SqlValue::Int(now)])
 + WHERE state = 'dead' OR 1", [SqlValue::Int(now)])
 ---
-jobqueue::enqueue: an enqueue by an existing key replaces the job, so a retried request resets it
+jobqueue::enqueue_stmt: an enqueue by an existing key replaces the job, so a retried request resets it
 - INSERT OR IGNORE
 + INSERT OR REPLACE
 ---
@@ -64,3 +64,27 @@ jobqueue::counts: the dead count is always zero
 jobqueue::row: any stored state is read as pending
 - Some(state) = parse_state(s)
 + Some(state) = parse_state("pending")
+---
+jobqueue::enqueue_stmt: a job from the statement is due at 0, not when it was enqueued
+- SqlValue::Int(now), SqlValue::Int(now)] })
++ SqlValue::Int(now), SqlValue::Int(0)] })
+---
+jobqueue::enqueue: an existing id reads as new
+- Ok(n == 1)
++ Ok(n >= 0)
+---
+jobqueue::list_before: paging newest first repeats the last job of the previous page
+- OR rowid < ?)
++ OR rowid <= ?)
+---
+jobqueue::list_before: `before` 0 is a bound, not the newest, so the first page is empty
+- (? < 1 OR
++ (? < 0 OR
+---
+jobqueue::list_before: oldest first, as `list`
+- ORDER BY rowid DESC
++ ORDER BY rowid
+---
+jobqueue::list_before: the state filter is ignored
+- (? = '' OR state = ?)
++ (? = '' OR state = ? OR 1)

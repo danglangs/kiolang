@@ -1,0 +1,14 @@
+# Written mutants of log.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail. From LIB32 on: the
+# code before it has none here yet.
+log::request_id_of: a given id is kept unchecked, so `a b` or a newline reaches the log
+- if valid_request_id(s) { return s; }
++ return s;
+---
+log::request_id_of: a drawn id is 8 hex digits, not 16
+- rng.bytes(8)
++ rng.bytes(4)
+---
+log::request_id_of: the rng is drawn from even when the given id is kept
+- if let Some(s) = given {
++ let _r = rng.bytes(8); if let Some(s) = given {

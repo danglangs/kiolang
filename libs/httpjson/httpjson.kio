@@ -11,6 +11,9 @@ pub struct Client {
 // A 2xx answer: its body as JSON (Null when empty).
 pub struct Reply { status: Int, headers: List<Str>, json: Json }
 
+// A 2xx answer as sent: `get_text`'s, for a body that need not be JSON (a health check's `OK`).
+pub struct Raw { status: Int, headers: List<Str>, body: Bytes }
+
 // A non-2xx answer; `body` is "" when it is not UTF-8.
 pub struct Failure { status: Int, headers: List<Str>, body: Str }
 
@@ -34,22 +37,34 @@ pub fn with_header(c: Client, h: Str) -> Client {
   Client { headers: hs, ..c }
 }
 
+// `with_header` for each of `hs`, in order.
+pub fn with_headers(c: Client, hs: List<Str>) -> Client {
+  let mut all = c.headers;
+  for h in hs { all.push(h); }
+  Client { headers: all, ..c }
+}
+
 pub fn with_bearer(c: Client, token: Str) -> Client { Client { bearer: token, ..c } }
 
 pub fn with_timeout(c: Client, ms: Int) -> Client { Client { timeout_ms: ms, ..c } }
 
-fn headers(c: Client, body: Bool) -> List<Str> {
+fn headers(c: Client, content_type: Str) -> List<Str> {
   let mut hs = c.headers;
-  if body { hs.push("content-type: application/json"); }
+  if content_type != "" { hs.push("content-type: " + content_type); }
   if c.bearer != "" { hs.push("authorization: Bearer " + c.bearer); }
   hs
 }
 
 // `method` is each caller's literal, so each caller's report line names its verb (P7c).
 fn send(api: Http, c: Client, method: Str, path: Str, body: Option<Json>) -> Result<Reply, Error> {
-  let bytes = match body { Some(j) => j.to_json().to_bytes(), None => "".to_bytes() };
-  decode(api.send(method, path, headers(c, body.is_some()), bytes, c.timeout_ms))
+  match body {
+    Some(j) => decode(api.send(method, path, headers(c, "application/json"), body_bytes(j), c.timeout_ms)),
+    None => decode(api.send(method, path, headers(c, ""), "".to_bytes(), c.timeout_ms)),
+  }
 }
+
+// The bytes `post`, `put` and `patch` send for `j`: sign or hash these, or send them with `post_bytes`.
+pub fn body_bytes(j: Json) -> Bytes { j.to_json().to_bytes() }
 
 pub fn get(api: Http, c: Client, path: Str) -> Result<Reply, Error> { send(api, c, "GET", path, None) }
 
@@ -61,12 +76,29 @@ pub fn put(api: Http, c: Client, path: Str, body: Json) -> Result<Reply, Error> 
 
 pub fn patch(api: Http, c: Client, path: Str, body: Json) -> Result<Reply, Error> { send(api, c, "PATCH", path, Some(body)) }
 
-// What `send` returned, as a Reply or an Error.
-pub fn decode(r: Result<HttpResponse, HttpErr>) -> Result<Reply, Error> {
+// POST exactly `body`, with `content-type: <content_type>` (none when ""): a body the caller
+// signed, or one that is not JSON. The reply is read as `post`'s.
+pub fn post_bytes(api: Http, c: Client, path: Str, content_type: Str, body: Bytes) -> Result<Reply, Error> {
+  decode(api.send("POST", path, headers(c, content_type), body, c.timeout_ms))
+}
+
+// GET whose 2xx body is returned as sent, JSON or not; a non-2xx is `Status` as for `get`.
+pub fn get_text(api: Http, c: Client, path: Str) -> Result<Raw, Error> {
+  decode_raw(api.send("GET", path, headers(c, ""), "".to_bytes(), c.timeout_ms))
+}
+
+// What `send` returned, as a Raw (any 2xx) or an Error.
+pub fn decode_raw(r: Result<HttpResponse, HttpErr>) -> Result<Raw, Error> {
   let res = match r { Ok(res) => res, Err(e) => return Err(Error::Http(e)) };
   if res.status < 200 || res.status > 299 {
     return Err(Error::Status(Failure { status: res.status, headers: res.headers, body: res.body.try_to_str().unwrap_or("") }));
   }
+  Ok(Raw { status: res.status, headers: res.headers, body: res.body })
+}
+
+// What `send` returned, as a Reply or an Error.
+pub fn decode(r: Result<HttpResponse, HttpErr>) -> Result<Reply, Error> {
+  let res = decode_raw(r)?;
   let Some(text) = res.body.try_to_str() else { return Err(Error::Decode(res.status, "body is not UTF-8")); };
   if text.trim() == "" { return Ok(Reply { status: res.status, headers: res.headers, json: Json::Null }); }
   match text.parse_json() {

@@ -1,0 +1,40 @@
+// A libs/router handler that takes its request id from the `router::Request` it is given, so the
+// id is the handler's (and its tests'), not only main's.
+//   kio run routed.kio --listen 127.0.0.1:8080 --log out=- --rng rng
+//   kio test routed.kio
+mod log;
+mod router;
+
+// The response, carrying the request id, and the access line for it.
+struct Handled { res: router::Response, line: Option<Str> }
+
+fn handle(r: router::Request, rng: Rng) -> Handled {
+  let id = log::request_id_of(router::header(r, "x-request-id"), rng);
+  let res = if r.method == "GET" && r.path == "/health" { router::text(200, "ok") } else { router::error(404, "not found") };
+  let l = log::for_request(log::logger(log::Format::Logfmt, log::Level::Info), id);
+  let line = log::line(l, log::Level::Info, "request", [log::str("method", r.method), log::str("path", r.path), log::int("status", res.status)]);
+  Handled { res: router::with_header(res, "x-request-id", id), line: line }
+}
+
+fn main(req: Incoming, res: Outgoing, out: Log, rng: Rng) -> Result<(), WebErr> {
+  let h = handle(router::request(req), rng);
+  // A full log must not fail the request.
+  if let Some(s) = h.line { let _ = out.write(s); }
+  router::send(res, h.res)
+}
+
+fn get(path: Str, headers: List<Str>, values: List<Str>) -> router::Request {
+  router::parse("GET", path, headers, values, "".to_bytes())
+}
+
+#[test]
+fn the_handler_sets_the_request_id(rng: Rng) {
+  let h = handle(get("/health", ["x-request-id"], ["abc-123"]), rng);
+  assert_eq(router::res_header(h.res, "x-request-id"), Some("abc-123"));
+  assert_eq(h.line, Some("level=info msg=request request_id=abc-123 method=GET path=/health status=200"));
+  let n = handle(get("/nope", ["x-request-id"], ["not a token"]), rng);
+  let Some(id) = router::res_header(n.res, "x-request-id") else { assert(false, "no id"); return; };
+  assert_eq(id.len(), 16);
+  assert(log::valid_request_id(id), id);
+  assert_eq(n.line, Some("level=info msg=request request_id=" + id + " method=GET path=/nope status=404"));
+}

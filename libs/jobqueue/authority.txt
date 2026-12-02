@@ -4,10 +4,12 @@ claim : db exec exec_rows query
 counts : db query
 done : db exec
 enqueue : db exec
+enqueue_stmt : none
 err_str : none
 fail : db exec
 get : db query
 list : db query
+list_before : db query
 migrations : none
 parse_state : none
 queue : none

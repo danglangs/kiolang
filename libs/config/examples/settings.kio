@@ -6,18 +6,23 @@ mod config;
 struct Settings { name: Str, host: Str, port: Int, tls: Bool, routes: List<Str> }
 
 fn load(text: Str) -> Result<Settings, Str> {
-  let doc = config::parse(text).map_err(|e| "app.toml: " + config::err_text(e))?;
-  let port = config::get_int(doc, "server.port")?;
-  if port < 1 || port > 65535 { return Err("`server.port` must be 1 to 65535, found " + port.to_str()); }
+  let d = config::parse_doc(text).map_err(|e| "app.toml: " + config::err_text(e))?;
+  load_doc(d).map_err(|e| "app.toml: " + config::err_text(e))
+}
+
+// Every error names its line: the value's, or the table's a key is missing from.
+fn load_doc(d: config::Doc) -> Result<Settings, config::ConfigErr> {
+  let port = config::doc_int(d, "server.port")?;
+  if port < 1 || port > 65535 { return Err(config::err_at(d, "server.port", "`server.port` must be 1 to 65535, found " + port.to_str())); }
   let mut routes: List<Str> = [];
-  for r in doc.get_list("route").unwrap_or([]) {
-    routes.push(config::get_str(r, "path")?);
+  for i in 0..d.json.get_list("route").unwrap_or([]).len() {
+    routes.push(config::doc_str(d, "route." + i.to_str() + ".path")?);
   }
   Ok(Settings {
-    name: config::get_str(doc, "name")?,
-    host: config::get_str(doc, "server.host")?,
+    name: config::doc_str(d, "name")?,
+    host: config::doc_str(d, "server.host")?,
     port: port,
-    tls: config::get_bool(doc, "server.tls.enabled")?,
+    tls: config::doc_bool_opt(d, "server.tls.enabled")?.unwrap_or(false),
     routes: routes,
   })
 }
@@ -37,8 +42,10 @@ fn reads_the_shipped_settings(conf: Dir) -> Result<(), Str> {
 
 #[test]
 fn each_mistake_is_named() {
-  assert_eq(load("name = \"n\"\n[server]\nhost = \"h\"\n").err(), Some("missing key `server.port`"));
-  assert_eq(load("name = \"n\"\n[server]\nhost = \"h\"\nport = \"80\"\n").err(), Some("`server.port` must be an integer, found a string"));
-  assert_eq(load("name = \"n\"\n[server]\nhost = \"h\"\nport = 99999\n").err(), Some("`server.port` must be 1 to 65535, found 99999"));
+  assert_eq(load("name = \"n\"\n[server]\nhost = \"h\"\n").err(), Some("app.toml: line 2, column 1: missing key `server.port`"));
+  assert_eq(load("name = \"n\"\n[server]\nhost = \"h\"\nport = \"80\"\n").err(), Some("app.toml: line 4, column 8: `server.port` must be an integer, found a string"));
+  assert_eq(load("name = \"n\"\n[server]\nhost = \"h\"\nport = 99999\n").err(), Some("app.toml: line 4, column 8: `server.port` must be 1 to 65535, found 99999"));
+  assert_eq(load("name = \"n\"\n[server]\nhost = \"h\"\nport = 80\n\n[[route]]\npath = \"/a\"\n[[route]]\npath = 1\n").err(), Some("app.toml: line 9, column 8: `route.1.path` must be a string, found an integer"));
+  assert_eq(load("name = \"n\"\n[server]\nhost = \"h\"\nport = 80\n").map(|s| s.tls), Ok(false));
   assert_eq(load("name = \"n\"\n[server]\nport = 80\nport = 81\n").err(), Some("app.toml: line 4, column 1: `server.port` is defined twice"));
 }

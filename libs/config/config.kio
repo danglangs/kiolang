@@ -11,11 +11,13 @@ struct Src { s: Str, b: Bytes }
 // A parsed piece and the offset after it.
 struct Tok<T> { v: T, i: Int }
 
-fn fail<T>(src: Src, at: Int, msg: Str) -> Result<T, ConfigErr> {
+fn fail<T>(src: Src, at: Int, msg: Str) -> Result<T, ConfigErr> { Err(err_of(src.b, at, msg)) }
+
+fn err_of(b: Bytes, at: Int, msg: Str) -> ConfigErr {
   let mut line = 1;
   let mut start = 0;
-  for k in 0..at.min(src.b.len()) { if src.b[k] == 10 { line += 1; start = k + 1; } }
-  Err(ConfigErr { line: line, col: at - start + 1, msg: msg })
+  for k in 0..at.min(b.len()) { if b[k] == 10 { line += 1; start = k + 1; } }
+  ConfigErr { line: line, col: at - start + 1, msg: msg }
 }
 
 fn is_digit(c: Int) -> Bool { c >= 48 && c <= 57 }
@@ -512,10 +514,28 @@ fn build_table(st: St, es: List<Entry>, first: Map<Str, Int>, pk: Str) -> Json {
   Json::Obj(m)
 }
 
-pub fn parse(text: Str) -> Result<Json, ConfigErr> {
+pub fn parse(text: Str) -> Result<Json, ConfigErr> { Ok(read(text, false)?.json) }
+
+// A parsed document that remembers where each key was written, for lookups (`doc_int`, ..) and
+// checks of your own (`err_at`) whose errors name a line and column. `at` maps a lookup path
+// (`a.b`, `targets.1.name`) to the byte offset of its value, or of its table's header; a key
+// holding `.` cannot be named by a path and is not in it. Build it with `parse_doc`.
+pub struct Doc { json: Json, text: Str, at: Map<Str, Int> }
+
+pub fn parse_doc(text: Str) -> Result<Doc, ConfigErr> { read(text, true) }
+
+// The steps of a path as `get` reads them: each key, then an element's index.
+fn steps(p: List<Seg>) -> List<Str> {
+  let mut parts: List<Str> = [];
+  for g in p { parts.push(g.key); if g.idx >= 0 { parts.push(g.idx.to_str()); } }
+  parts
+}
+
+fn read(text: Str, track: Bool) -> Result<Doc, ConfigErr> {
   let src = Src { s: text, b: text.to_bytes() };
   let mut st = empty();
   let mut cur: List<Seg> = [];
+  let mut pos: Map<Str, Int> = Map::new();
   let mut i = 0;
   // A byte order mark is not part of the document.
   if src.b.len() >= 3 && src.b[0] == 239 && src.b[1] == 187 && src.b[2] == 191 { i = 3; }
@@ -533,16 +553,36 @@ pub fn parse(text: Str) -> Result<Json, ConfigErr> {
       let w = match if double { array_table(st, k.v) } else { table(st, k.v) } { Ok(w) => w, Err(m) => return fail(src, i, m) };
       st = w.st;
       cur = w.path;
+      if track { pos = mark(pos, steps(cur), i, i); }
       i = line_end(src, if double { k.i + 2 } else { k.i + 1 }, "a table header")?;
       continue;
     }
     let k = key(src, i)?;
     if at(src, k.i) != 61 { return fail(src, k.i, "expected `=` after a key"); }
-    let v = value(src, skip_ws(src, k.i + 1), 0)?;
+    let vs = skip_ws(src, k.i + 1);
+    let v = value(src, vs, 0)?;
     st = match put(st, cur, k.v, v.v) { Ok(s) => s, Err(m) => return fail(src, i, m) };
+    if track {
+      let mut p = steps(cur);
+      for s in k.v { p.push(s); }
+      pos = mark(pos, p, i, vs);
+    }
     i = line_end(src, v.i, "a value")?;
   }
-  Ok(build(st))
+  Ok(Doc { json: build(st), text: text, at: pos })
+}
+
+// Records where each path along `p` begins: the whole path at `last_at` (a later header of the
+// same table wins), each shorter one, when first seen, at `first_at`. Stops at a key holding `.`.
+fn mark(pos: Map<Str, Int>, p: List<Str>, first_at: Int, last_at: Int) -> Map<Str, Int> {
+  let mut m = pos;
+  let mut path = "";
+  for n in 0..p.len() {
+    if p[n].contains(".") { return m; }
+    path = if n == 0 { p[n] } else { path + "." + p[n] };
+    if n == p.len() - 1 { m.insert(path, last_at); } else if m.get(path).is_none() { m.insert(path, first_at); }
+  }
+  m
 }
 
 // ---- writing ----
@@ -643,10 +683,20 @@ pub fn format(doc: Json) -> Result<Str, Str> {
 
 // ---- reading ----
 
+// The value at a dotted path; a step of digits indexes an array (`targets.1.name`).
 pub fn get(doc: Json, path: Str) -> Option<Json> {
   let mut v = doc;
-  for k in path.split(".") { v = v.get(k)?; }
+  for k in path.split(".") {
+    v = match v { Json::Arr(_) => v.at(index(k)?)?, _ => v.get(k)? };
+  }
   Some(v)
+}
+
+fn index(k: Str) -> Option<Int> {
+  let b = k.to_bytes();
+  if b.len() == 0 || b.len() > 9 { return None; }
+  for c in b { if !is_digit(c) { return None; } }
+  k.parse_int()
 }
 
 pub fn required(doc: Json, path: Str) -> Result<Json, Str> {
@@ -674,3 +724,49 @@ pub fn get_bool(doc: Json, path: Str) -> Result<Bool, Str> {
   let v = required(doc, path)?;
   v.as_bool().ok_or("`" + path + "` must be a boolean, found " + kind_name(v))
 }
+
+// Optional keys: None when nothing is at `path`, else as `get_int` (`get_int_opt(doc, p)?.unwrap_or(2000)`).
+pub fn get_int_opt(doc: Json, path: Str) -> Result<Option<Int>, Str> {
+  if get(doc, path).is_none() { return Ok(None); }
+  Ok(Some(get_int(doc, path)?))
+}
+
+pub fn get_str_opt(doc: Json, path: Str) -> Result<Option<Str>, Str> {
+  if get(doc, path).is_none() { return Ok(None); }
+  Ok(Some(get_str(doc, path)?))
+}
+
+pub fn get_bool_opt(doc: Json, path: Str) -> Result<Option<Bool>, Str> {
+  if get(doc, path).is_none() { return Ok(None); }
+  Ok(Some(get_bool(doc, path)?))
+}
+
+// ---- reading a `Doc`: errors at the line and column of the value, or of the table the key is
+// missing from (the nearest enclosing table written in the file; line 1, column 1 for the top).
+
+// `msg` at `path` in `d`, for a check of your own: `err_at(d, "targets.1.timeout_ms", "must be 1 to 10000")`.
+pub fn err_at(d: Doc, path: Str, msg: Str) -> ConfigErr {
+  let mut at = 0;
+  let mut p = "";
+  let parts = path.split(".");
+  for n in 0..parts.len() {
+    p = if n == 0 { parts[0] } else { p + "." + parts[n] };
+    let Some(i) = d.at.get(p) else { break; };
+    at = i;
+  }
+  err_of(d.text.to_bytes(), at, msg)
+}
+
+pub fn doc_required(d: Doc, path: Str) -> Result<Json, ConfigErr> { required(d.json, path).map_err(|m| err_at(d, path, m)) }
+
+pub fn doc_int(d: Doc, path: Str) -> Result<Int, ConfigErr> { get_int(d.json, path).map_err(|m| err_at(d, path, m)) }
+
+pub fn doc_str(d: Doc, path: Str) -> Result<Str, ConfigErr> { get_str(d.json, path).map_err(|m| err_at(d, path, m)) }
+
+pub fn doc_bool(d: Doc, path: Str) -> Result<Bool, ConfigErr> { get_bool(d.json, path).map_err(|m| err_at(d, path, m)) }
+
+pub fn doc_int_opt(d: Doc, path: Str) -> Result<Option<Int>, ConfigErr> { get_int_opt(d.json, path).map_err(|m| err_at(d, path, m)) }
+
+pub fn doc_str_opt(d: Doc, path: Str) -> Result<Option<Str>, ConfigErr> { get_str_opt(d.json, path).map_err(|m| err_at(d, path, m)) }
+
+pub fn doc_bool_opt(d: Doc, path: Str) -> Result<Option<Bool>, ConfigErr> { get_bool_opt(d.json, path).map_err(|m| err_at(d, path, m)) }

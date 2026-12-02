@@ -172,6 +172,23 @@ fn request_ids() {
   assert_eq(i(log::for_request(lf(), "r1"), "m", []), "level=info msg=m request_id=r1");
 }
 
+// From a header value (a router::Request's): kept when valid, else 8 bytes of rng, drawn only
+// then. `a` and `b` are kio test's default `Rng`s, the same seeded stream.
+#[test]
+fn request_id_of_draws_only_when_needed(a: Rng, b: Rng) {
+  assert_eq(log::request_id_of(Some("req-7.a:b_C"), a), "req-7.a:b_C");
+  assert_eq(log::request_id_of(Some("abc"), a), "abc");
+  let x = log::request_id_of(None, a);
+  assert_eq(x, b.bytes(8).to_hex());
+  assert_eq(x.len(), 16);
+  let y = log::request_id_of(Some("a b"), a);
+  assert_eq(y, b.bytes(8).to_hex());
+  assert(x != y, "a second id is drawn");
+  assert_eq(log::request_id_of(Some(""), a), b.bytes(8).to_hex());
+  assert_eq(log::request_id_of(Some("a".pad_start(129, "a")), a), b.bytes(8).to_hex());
+  assert_eq(log::request_id_of(Some("a".pad_start(128, "a")), a), "a".pad_start(128, "a"));
+}
+
 // Writing goes through a Log; kio test's Log is a buffer shown only on failure.
 #[test]
 fn writes_through_log(out: Log) -> Result<(), LogErr> {

@@ -16,6 +16,9 @@ pub struct Counts { pending: Int, claimed: Int, retry: Int, done: Int, dead: Int
 
 pub enum QErr { Invalid(Str), Db(DbErr) }
 
+// One statement and its parameters, for a caller's own `db.transaction`.
+pub struct Stmt { sql: Str, params: List<SqlValue> }
+
 const LOST: Str = "lease expired";
 const CANDIDATES: Int = 5;
 
@@ -102,10 +105,18 @@ pub fn backoff(q: Queue, attempts: Int) -> Int {
 // Adds a job due now: Ok(true) when new, Ok(false) when `id` exists (nothing changes). The insert is
 // one autocommitted statement, so the job is durable when this returns.
 pub fn enqueue(db: Db, q: Queue, id: Str, body: Str, now: Int) -> Result<Bool, QErr> {
-    let t = valid(q)?;
-    let n = db.exec("INSERT OR IGNORE INTO " + t + " (id, body, state, attempts, received_ms, next_ms) VALUES (?, ?, 'pending', 0, ?, ?)",
-        [SqlValue::Text(id), SqlValue::Text(body), SqlValue::Int(now), SqlValue::Int(now)]).map_err(db_err)?;
+    let s = enqueue_stmt(q, id, body, now)?;
+    let n = db.exec(s.sql, s.params).map_err(db_err)?;
     Ok(n == 1)
+}
+
+// `enqueue`'s statement, for the caller to put in its own `db.transaction` beside the change that
+// caused the job (the outbox rule): both commit or neither. It changes 1 row when `id` is new, 0
+// when `id` exists (nothing changes).
+pub fn enqueue_stmt(q: Queue, id: Str, body: Str, now: Int) -> Result<Stmt, QErr> {
+    let t = valid(q)?;
+    Ok(Stmt { sql: "INSERT OR IGNORE INTO " + t + " (id, body, state, attempts, received_ms, next_ms) VALUES (?, ?, 'pending', 0, ?, ?)",
+        params: [SqlValue::Text(id), SqlValue::Text(body), SqlValue::Int(now), SqlValue::Int(now)] })
 }
 
 // Takes job `id` if it is still due and still at `seen` attempts: one conditional UPDATE, so of two
@@ -190,6 +201,19 @@ pub fn list(db: Db, q: Queue, state: Option<State>, after: Int, limit: Int) -> R
     let s = match state { Some(st) => state_str(st), None => "" };
     let rs = db.query("SELECT " + COLUMNS + " FROM " + t + " WHERE rowid > ? AND (? = '' OR state = ?) ORDER BY rowid LIMIT ?",
         [SqlValue::Int(after), SqlValue::Text(s), SqlValue::Text(s), SqlValue::Int(limit)]).map_err(db_err)?;
+    let mut out: List<Row> = [];
+    for r in rs { out.push(row(r)?); }
+    Ok(out)
+}
+
+// Jobs before rowid `before`, newest first (from the newest when `before` is 0 or less), in `state`
+// or any, at most `limit` (1 to 10,000). The next page is before the last row's `seq`.
+pub fn list_before(db: Db, q: Queue, state: Option<State>, before: Int, limit: Int) -> Result<List<Row>, QErr> {
+    let t = valid(q)?;
+    if limit < 1 || limit > 10000 { return Err(QErr::Invalid("limit must be from 1 to 10000")); }
+    let s = match state { Some(st) => state_str(st), None => "" };
+    let rs = db.query("SELECT " + COLUMNS + " FROM " + t + " WHERE (? < 1 OR rowid < ?) AND (? = '' OR state = ?) ORDER BY rowid DESC LIMIT ?",
+        [SqlValue::Int(before), SqlValue::Int(before), SqlValue::Text(s), SqlValue::Text(s), SqlValue::Int(limit)]).map_err(db_err)?;
     let mut out: List<Row> = [];
     for r in rs { out.push(row(r)?); }
     Ok(out)

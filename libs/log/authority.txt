@@ -15,6 +15,7 @@ parse_level : none
 pick_request_id : none
 redacting : none
 request_id : req header_names header_values, rng bytes
+request_id_of : rng bytes
 sensitive : none
 str : none
 time : none

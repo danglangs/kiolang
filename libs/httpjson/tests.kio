@@ -73,6 +73,71 @@ fn bearer_and_headers_are_sent(api: Http, sent: Dir) {
 }
 
 #[test]
+fn with_headers_adds_each_in_order(api: Http, sent: Dir) {
+  let cl = httpjson::with_headers(httpjson::with_header(c(), "x-a: 1"), ["x-b: 2", "x-c: 3"]);
+  assert_eq(cl.headers, ["accept: application/json", "x-a: 1", "x-b: 2", "x-c: 3"]);
+  assert_eq(httpjson::with_headers(c(), []).headers, c().headers);
+  let _ = httpjson::get(api, cl, "/items/1");
+  assert_eq(sent_text(sent, 1), "GET /items/1\naccept: application/json\nx-a: 1\nx-b: 2\nx-c: 3\n\n");
+}
+
+// ---- text replies and exact bodies
+
+fn raw(r: Result<httpjson::Raw, httpjson::Error>) -> Str {
+  match r {
+    Ok(x) => x.status.to_str() + " " + x.body.try_to_str().unwrap_or("<binary>"),
+    Err(e) => httpjson::err_to_str(e),
+  }
+}
+
+#[test]
+fn get_text_takes_any_2xx_body(api: Http, sent: Dir) {
+  assert_eq(raw(httpjson::get_text(api, c(), "/text")), "200 OK");
+  assert_eq(sent_text(sent, 1), "GET /text\naccept: application/json\n\n");
+  let r = httpjson::get_text(api, c(), "/text").unwrap();
+  assert_eq(httpjson::header(r.headers, "content-type"), Some("text/plain"));
+  assert_eq(raw(httpjson::get_text(api, c(), "/notjson")), "200 <html>hi</html>");
+  assert_eq(raw(httpjson::get_text(api, c(), "/items/1")), "200 {\"id\":1,\"name\":\"ada\"}");
+  assert_eq(raw(httpjson::get_text(api, c(), "/empty")), "204 ");
+  assert_eq(raw(httpjson::get_text(api, c(), "/missing")), "status 404: {\"error\":\"no such item\"}");
+  assert_eq(raw(httpjson::get_text(api, c(), "/moved")), "status 301");
+  let Err(e) = httpjson::get_text(api, c(), "/broken") else { assert(false, "broken"); return; };
+  assert(httpjson::retryable(e), "500 retryable");
+  let Err(d) = httpjson::get_text(api, c(), "/down") else { assert(false, "down"); return; };
+  assert(httpjson::retryable(d), "unreachable retryable");
+}
+
+#[test]
+fn decode_raw_keeps_bytes_decode_needs_json() {
+  let bin = "ff00".from_hex().unwrap();
+  let res = HttpResponse { status: 200, headers: ["x: y"], body: bin };
+  assert_eq(httpjson::decode_raw(Ok(res)), Ok(httpjson::Raw { status: 200, headers: ["x: y"], body: bin }));
+  assert_eq(err(httpjson::decode(Ok(res))), "status 200: body is not UTF-8");
+  assert_eq(raw(httpjson::decode_raw(Ok(HttpResponse { status: 199, headers: [], body: "x".to_bytes() }))), "status 199: x");
+  assert_eq(raw(httpjson::decode_raw(Ok(HttpResponse { status: 300, headers: [], body: bin }))), "status 300");
+  assert_eq(raw(httpjson::decode_raw(Ok(HttpResponse { status: 299, headers: [], body: "z".to_bytes() }))), "299 z");
+  assert_eq(raw(httpjson::decode_raw(Err(HttpErr::Timeout))), HttpErr::Timeout.to_str());
+}
+
+#[test]
+fn post_bytes_sends_exactly_its_body(api: Http, sent: Dir) {
+  let j = Json::obj().with("msg", Json::Str("é \"q\"\n<")).with("n", Json::Num(-3));
+  let b = httpjson::body_bytes(j);
+  assert_eq(b, j.to_json().to_bytes());
+  let r = httpjson::post_bytes(api, c(), "/items", "application/json", b).unwrap();
+  assert_eq(r.status, 201);
+  assert_eq(r.json.get_int("id"), Some(2));
+  assert_eq(sent.read("api-1").unwrap(), ("POST /items\naccept: application/json\ncontent-type: application/json\n\n" + j.to_json()).to_bytes());
+  // `post` sends body_bytes: what a caller signed is what goes out.
+  let _ = httpjson::post(api, c(), "/items", j);
+  assert_eq(sent.read("api-2").unwrap(), sent.read("api-1").unwrap());
+  let _ = httpjson::post_bytes(api, httpjson::with_bearer(c(), "t"), "/items", "text/plain; charset=utf-8", "hi".to_bytes());
+  assert_eq(sent_text(sent, 3), "POST /items\naccept: application/json\ncontent-type: text/plain; charset=utf-8\nauthorization: Bearer t\n\nhi");
+  let _ = httpjson::post_bytes(api, c(), "/items", "", "x".to_bytes());
+  assert_eq(sent_text(sent, 4), "POST /items\naccept: application/json\n\nx");
+}
+
+#[test]
 fn empty_bodies_are_null(api: Http) {
   assert_eq(httpjson::get(api, c(), "/empty").map(|r| r.json), Ok(Json::Null));
   assert_eq(httpjson::get(api, c(), "/blank").map(|r| r.json), Ok(Json::Null));

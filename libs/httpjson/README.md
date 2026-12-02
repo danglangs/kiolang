@@ -30,9 +30,13 @@ httpjson  path/to/libs/httpjson/httpjson.kio
 |---|---|
 | `Client { headers, bearer, timeout_ms }` | headers sent on every request (`"name: value"`); `bearer` `""` or a token sent as `authorization: Bearer <token>`; `timeout_ms` 0 is the host's 10 s |
 | `client()` | `accept: application/json`, no bearer, timeout 0 |
-| `with_header(c, h)`, `with_bearer(c, token)`, `with_timeout(c, ms)` | a changed copy |
+| `with_header(c, h)`, `with_headers(c, hs: List<Str>)`, `with_bearer(c, token)`, `with_timeout(c, ms)` | a changed copy (`with_headers` adds each in order) |
 | `get(api, c, path)`, `delete(api, c, path)` | `-> Result<Reply, Error>` |
-| `post`, `put`, `patch` `(api, c, path, body: Json)` | the body as `to_json()` with `content-type: application/json` |
+| `post`, `put`, `patch` `(api, c, path, body: Json)` | the body as `body_bytes(body)` with `content-type: application/json` |
+| `body_bytes(j) -> Bytes` | exactly the bytes `post`, `put` and `patch` send for `j` (`j.to_json()`): what to hash or sign |
+| `post_bytes(api, c, path, content_type, body: Bytes)` | POST exactly `body` with `content-type: <content_type>` (none for `""`): a signed body, or one that is not JSON; the reply as `post`'s |
+| `get_text(api, c, path) -> Result<Raw, Error>` | GET whose 2xx body is kept as sent, JSON or not (a health check's `OK`); a non-2xx is `Status` as for `get` |
+| `Raw { status, headers, body: Bytes }`, `decode_raw(Result<HttpResponse, HttpErr>)` | `get_text`'s reply and what it does with `send`'s result |
 | `Reply { status, headers, json }` | a 2xx; an empty or blank body is `Json::Null` |
 | `decode(Result<HttpResponse, HttpErr>)` | what the verbs do with `send`'s result, for a call you make yourself (a HEAD, a `send_all`) |
 | `Error::Http(HttpErr)` | no answer (`Timeout`, `Unreachable`) or the host refused (`Denied`, `Invalid`, `TooLarge`) |
@@ -82,7 +86,9 @@ fn get_retrying(api: Http, c: httpjson::Client, path: Str, clock: Clock, rng: Rn
 
 Retry a POST only when the API makes it idempotent (an idempotency-key header): a timeout may have been applied.
 
-Not done: `Retry-After` (a `Failure` keeps its headers for it), streaming or non-JSON bodies, form bodies, response size limits below the host's 10 MB.
+**Signing a body.** Sign the bytes you send: `let b = httpjson::body_bytes(j);`, sign or hash `b`, then `post_bytes(api, c, path, "application/json", b)` sends those bytes and no re-serialization.
+
+Not done: `Retry-After` (a `Failure` keeps its headers for it), streaming, non-JSON bodies other than `get_text`'s and `post_bytes`'s, form bodies, response size limits below the host's 10 MB.
 
 ## Authority
 
@@ -93,8 +99,10 @@ delete        : api send DELETE
 follow_cursor : api send GET
 follow_links  : api send GET
 get           : api send GET
+get_text      : api send GET
 patch         : api send PATCH
 post          : api send POST
+post_bytes    : api send POST
 put           : api send PUT
 ```
 
@@ -106,4 +114,4 @@ From `kio test --verbose`: a `get` with a small JSON reply about 35,000 fuel, a 
 
 ## Tests
 
-`kio test tests.kio --grants tests.grants`: 31 tests (4 properties) against the fake [api.http](api.http), with `--http-record api=sent` to assert each request's exact bytes: every verb's method, headers and body; bearer and extra headers; empty bodies; 4xx and 5xx with their bodies, a 3xx, a 2xx that is not JSON, timeout, unreachable, the host's refusals (no entry, a negative timeout, a framing header, another host) and which are retryable; both pagination styles to the end, cut at `max_pages` with `next`, a loop, a link to another origin, an error mid-way; properties: `segment` is one segment and decodes back, `param` adds exactly one pair, `link` finds what was written, `to_path` never leaves the host. Not testable through the fake: a body that is not UTF-8 (the fake file is UTF-8).
+`kio test tests.kio --grants tests.grants`: 35 tests (4 properties) against the fake [api.http](api.http), with `--http-record api=sent` to assert each request's exact bytes: every verb's method, headers and body; bearer and extra headers (`with_headers` in order); `get_text` on text, HTML, JSON, empty, 3xx, 4xx, 5xx and no answer; `decode_raw` on bytes that are not UTF-8 and at the 2xx edges; `post_bytes` sending exactly its bytes and content type, and `post` sending `body_bytes`; empty bodies; 4xx and 5xx with their bodies, a 3xx, a 2xx that is not JSON, timeout, unreachable, the host's refusals (no entry, a negative timeout, a framing header, another host) and which are retryable; both pagination styles to the end, cut at `max_pages` with `next`, a loop, a link to another origin, an error mid-way; properties: `segment` is one segment and decodes back, `param` adds exactly one pair, `link` finds what was written, `to_path` never leaves the host. Not testable through the fake: a body that is not UTF-8 (the fake file is UTF-8; `decode_raw` and `decode` are tested on one directly). [mutants](mutants): 10 wrong behaviours in the LIB32 additions, each failing a test (the code before has none written yet).

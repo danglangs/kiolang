@@ -188,6 +188,109 @@ fn lookups() {
   assert_eq(config::get_int(doc, "name.x"), Err("missing key `name.x`"));
 }
 
+// A step of digits indexes an array; on a table it is still a key.
+#[test]
+fn paths_index_arrays() {
+  let doc = config::parse("ports = [80, 443]\n[[t]]\nname = \"a\"\n[[t]]\nname = \"b\"\nx = [[1, 2], [3]]\n[k]\n1 = \"one\"\n").unwrap();
+  assert_eq(config::get_str(doc, "t.1.name"), Ok("b"));
+  assert_eq(config::get_str(doc, "t.0.name"), Ok("a"));
+  assert_eq(config::get_int(doc, "ports.1"), Ok(443));
+  assert_eq(config::get_int(doc, "t.1.x.0.1"), Ok(2));
+  assert_eq(config::get_int(doc, "t.1.x.1.0"), Ok(3));
+  assert_eq(config::get_str(doc, "k.1"), Ok("one"));
+  assert_eq(config::get(doc, "t.2"), None);
+  assert_eq(config::get(doc, "t.2.name"), None);
+  assert_eq(config::get(doc, "t.-1.name"), None);
+  assert_eq(config::get(doc, "t.+1.name"), None);
+  assert_eq(config::get(doc, "t.name"), None);
+  assert_eq(config::get(doc, "t."), None);
+  assert_eq(config::get(doc, "ports.99999999999999999999"), None);
+  assert_eq(config::get_str(doc, "t.2.name"), Err("missing key `t.2.name`"));
+  assert_eq(config::get_int(doc, "t.0.name"), Err("`t.0.name` must be an integer, found a string"));
+}
+
+#[test]
+fn optional_lookups() {
+  let doc = config::parse("n = 3\ns = \"x\"\nb = true\n[t]\nn = \"3\"\n").unwrap();
+  assert_eq(config::get_int_opt(doc, "n"), Ok(Some(3)));
+  assert_eq(config::get_int_opt(doc, "m"), Ok(None));
+  assert_eq(config::get_int_opt(doc, "t.m"), Ok(None));
+  assert_eq(config::get_int_opt(doc, "t.n"), Err("`t.n` must be an integer, found a string"));
+  assert_eq(config::get_int_opt(doc, "m").unwrap().unwrap_or(2000), 2000);
+  assert_eq(config::get_str_opt(doc, "s"), Ok(Some("x")));
+  assert_eq(config::get_str_opt(doc, "z"), Ok(None));
+  assert_eq(config::get_str_opt(doc, "n"), Err("`n` must be a string, found an integer"));
+  assert_eq(config::get_bool_opt(doc, "b"), Ok(Some(true)));
+  assert_eq(config::get_bool_opt(doc, "c"), Ok(None));
+  assert_eq(config::get_bool_opt(doc, "s"), Err("`s` must be a boolean, found a string"));
+}
+
+fn derr<T>(r: Result<T, config::ConfigErr>) -> Str {
+  match r { Ok(_) => "ok", Err(e) => config::err_text(e) }
+}
+
+// A Doc's lookups name the line and column: of the value, or of the table a key is missing from.
+#[test]
+fn doc_lookups_name_line_and_column() {
+  let text = "title = \"up\"\n\n[[targets]]\nname = \"a\"\ntimeout_ms = 100\n\n[[targets]]\nname = \"b\"\ntimeout_ms = \"2s\"\nopts = { retry = { n = \"x\" } }\n\"opts.x\" = 1\n\n[server.tls]\non = true\n[server]\nport = 8080\nlimits.max = \"big\"\n";
+  let d = config::parse_doc(text).unwrap();
+  assert_eq(Ok(d.json), config::parse(text));
+  assert_eq(config::doc_str(d, "targets.1.name"), Ok("b"));
+  assert_eq(config::doc_int(d, "targets.0.timeout_ms"), Ok(100));
+  assert_eq(derr(config::doc_int(d, "targets.1.timeout_ms")), "line 9, column 14: `targets.1.timeout_ms` must be an integer, found a string");
+  assert_eq(derr(config::doc_str(d, "targets.1.path")), "line 7, column 1: missing key `targets.1.path`");
+  assert_eq(derr(config::doc_str(d, "targets.0.path")), "line 3, column 1: missing key `targets.0.path`");
+  assert_eq(derr(config::doc_str(d, "targets.2.name")), "line 3, column 1: missing key `targets.2.name`");
+  // Inside an inline table: the inline table's own line and column.
+  assert_eq(derr(config::doc_int(d, "targets.1.opts.retry.n")), "line 10, column 8: `targets.1.opts.retry.n` must be an integer, found a string");
+  // A key holding `.` has no path: the line of what the path does reach.
+  assert_eq(derr(config::doc_str(d, "targets.1.opts.x")), "line 10, column 8: missing key `targets.1.opts.x`");
+  // A header written after a sub-table's names the table; dotted keys name their line.
+  assert_eq(derr(config::doc_str(d, "server.host")), "line 15, column 1: missing key `server.host`");
+  assert_eq(derr(config::doc_bool(d, "server.tls.off")), "line 13, column 1: missing key `server.tls.off`");
+  assert_eq(derr(config::doc_int(d, "server.limits.max")), "line 17, column 14: `server.limits.max` must be an integer, found a string");
+  assert_eq(derr(config::doc_int(d, "server.limits.min")), "line 17, column 1: missing key `server.limits.min`");
+  assert_eq(derr(config::doc_bool(d, "server.port")), "line 16, column 8: `server.port` must be a boolean, found an integer");
+  assert_eq(derr(config::doc_required(d, "nope")), "line 1, column 1: missing key `nope`");
+  assert_eq(derr(config::doc_str(d, "title")), "ok");
+  assert_eq(config::doc_int_opt(d, "targets.1.retries"), Ok(None));
+  assert_eq(config::doc_int_opt(d, "targets.0.timeout_ms"), Ok(Some(100)));
+  assert_eq(derr(config::doc_int_opt(d, "targets.1.timeout_ms")), "line 9, column 14: `targets.1.timeout_ms` must be an integer, found a string");
+  assert_eq(config::doc_str_opt(d, "targets.1.expect"), Ok(None));
+  assert_eq(derr(config::doc_str_opt(d, "targets.0.timeout_ms")), "line 5, column 14: `targets.0.timeout_ms` must be a string, found an integer");
+  assert_eq(config::doc_bool_opt(d, "server.tls.on"), Ok(Some(true)));
+  assert_eq(derr(config::doc_bool_opt(d, "title")), "line 1, column 9: `title` must be a boolean, found a string");
+  assert_eq(config::err_text(config::err_at(d, "targets.0.timeout_ms", "`timeout_ms` must be 1 to 10000")), "line 5, column 14: `timeout_ms` must be 1 to 10000");
+  assert_eq(config::err_at(d, "", "x"), config::ConfigErr { line: 1, col: 1, msg: "x" });
+  // The empty key is a step too.
+  let e = config::parse_doc("x = 1\n[\"\"]\ny = 2\n").unwrap();
+  assert_eq(derr(config::doc_str(e, ".y")), "line 3, column 5: `.y` must be a string, found an integer");
+  assert_eq(derr(config::doc_str(e, ".z")), "line 2, column 1: missing key `.z`");
+}
+
+// Wherever an element and its bad value sit, the error names that line, and a missing key its header.
+#[test]
+fn doc_errors_follow_the_text(n: Int, bad: Int, gaps: List<Int>) {
+  let count = idx(n, 6) + 1;
+  let b = idx(bad, count);
+  let mut text = "";
+  let mut line = 1;
+  let mut header = 0;
+  let mut value = 0;
+  for k in 0..count {
+    let gap = if k < gaps.len() { idx(gaps[k], 3) } else { 0 };
+    for _g in 0..gap { text = text + "# note\n"; line += 1; }
+    if k == b { header = line; value = line + 2; }
+    text = text + "[[t]]\nname = \"e" + k.to_str() + "\"\n" + if k == b { "port = \"x\"\n" } else { "port = " + k.to_str() + "\n" };
+    line += 3;
+  }
+  let d = config::parse_doc(text).unwrap();
+  let p = "t." + b.to_str();
+  assert_eq(derr(config::doc_int(d, p + ".port")), "line " + value.to_str() + ", column 8: `" + p + ".port` must be an integer, found a string");
+  assert_eq(derr(config::doc_str(d, p + ".host")), "line " + header.to_str() + ", column 1: missing key `" + p + ".host`");
+  assert_eq(config::doc_str(d, p + ".name"), Ok("e" + b.to_str()));
+}
+
 #[test]
 fn format_writes_tables_last() {
   let doc = Json::obj().with("title", Json::Str("t \"q\"\n")).with("n", Json::Num(-3)).with("f", Json::Float(2.0))
@@ -198,6 +301,7 @@ fn format_writes_tables_last() {
   let text = config::format(doc).unwrap();
   assert_eq(text, "f = 2.0\nmixed = [1, { \"k v\" = inf }, []]\nn = -3\ntitle = \"t \\\"q\\\"\\n\"\n\n[\"\"]\n\n[[route]]\np = \"/a\"\n\n[[route]]\n\n[server]\nport = 80\n\n[server.tls]\non = true\n");
   assert_eq(config::parse(text), Ok(doc));
+  assert_eq(config::parse_doc(text).unwrap().json, doc);
   assert_eq(config::format(Json::obj().with("a", Json::Arr([Json::Null]))), Err("`a[0]` is null, which TOML cannot write"));
   assert_eq(config::format(Json::obj().with("a", Json::obj().with("b c", Json::Null))), Err("`a.\"b c\"` is null, which TOML cannot write"));
   assert_eq(config::format(Json::Num(1)), Err("a TOML document is a table: pass a JSON object"));
@@ -231,6 +335,7 @@ fn format_then_parse(leaves: List<Leaf>) {
   }
   let text = config::format(doc).unwrap();
   assert_eq(config::parse(text), Ok(doc));
+  assert_eq(config::parse_doc(text).unwrap().json, doc);
 }
 
 #[test]

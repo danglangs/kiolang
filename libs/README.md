@@ -12,16 +12,16 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [sqlmigrate](sqlmigrate) | ordered SQL migrations with a hashed `schema_migrations` table; a read-only status | `db query`; `migrate` adds `db transaction` |
 | [semver](semver) | SemVer 2.0.0 versions, npm-style ranges, `satisfies`, `max_satisfying` | none |
 | [jsonschema](jsonschema) | validate `Json` against a JSON Schema subset, errors as JSON pointers | none |
-| [httpjson](httpjson) | JSON API client: verbs, bearer, status errors with the body, `Link`/cursor pagination, `retryable` for retry | the `Http` passed in, one method per function |
-| [log](log) | structured lines (JSON or logfmt), levels, redaction, request ids | the `Log` passed to `write`; `request_id`: the request's headers and an `Rng` |
+| [httpjson](httpjson) | JSON API client: verbs, bearer, status errors with the body, `Link`/cursor pagination, `retryable` for retry; text replies (`get_text`) and exact bodies (`post_bytes`) | the `Http` passed in, one method per function |
+| [log](log) | structured lines (JSON or logfmt), levels, redaction, request ids (from `Incoming` or a header value, as for a `router::Request`) | the `Log` passed to `write`; `request_id`: the request's headers and an `Rng`; `request_id_of`: the `Rng` |
 | [encoding](encoding) | hex, base64url padded or not, RFC 3986 segment/query encoding, UTF-8 checks, constant-time compares, errors with offsets | none |
 | [cron](cron) | 5-field cron expressions, macros, `next`/`prev` fire times in UTC; tested against datetime | none |
-| [jobqueue](jobqueue) | a durable job queue in one table: enqueue by key, leased claims, retry with backoff, dead, requeue; schema steps for sqlmigrate | the `Db` passed in: `exec`, `exec_rows`, `query` (never `transaction`) |
+| [jobqueue](jobqueue) | a durable job queue in one table: enqueue by key (also as a statement for your own `transaction`), leased claims, retry with backoff, dead, requeue, paging either way; schema steps for sqlmigrate | the `Db` passed in: `exec`, `exec_rows`, `query` (never `transaction`) |
 | [uuid](uuid) | RFC 9562 v4 and v7 (ordered within a millisecond by `next_v7`), parse, format, compare, nil and max | the `Rng` (and for v7 the `Clock`) passed in |
 | [ratelimit](ratelimit) | token bucket and fixed window per key for `--listen`, exact `retry_after_ms`, atomic per key through `swap` | the `Kv` (`get swap`; `sweep`: `scan swap`) and `Clock` passed in |
 | [markdown](markdown) | CommonMark subset to HTML (479 spec examples exact), raw HTML shown as text, only http/https/mailto linked | none |
 | [jwt](jwt) | HS256 JSON Web Tokens: sign, issue with an expiry, verify `alg`, `exp`/`nbf`/`iat` with a leeway, `iss`, `aud`; the key stays in the host | the `Hmac` passed in (`sign` to issue, `verify` to check, so a checker runs on `:verify`) and the `Clock` |
-| [config](config) | TOML 1.0 to `Json` (every toml-test 1.0 case), errors at line and column, `format` back to TOML, `get_int`/`get_str`/`get_bool` naming the key | none |
+| [config](config) | TOML 1.0 to `Json` (every toml-test 1.0 case), errors at line and column, `format` back to TOML, `get_int`/`get_str`/`get_bool` (and `_opt`) naming the key, through arrays (`targets.1.name`), at its line with `parse_doc` | none |
 | [diff](diff) | Myers line and word diffs, unified output as `diff -u` writes it, a patch apply that refuses any mismatch; an edit cap bounds the work | none |
 
 ## Layout
@@ -89,7 +89,7 @@ jobqueue::done: a done update ignores the lease, so a stale worker completes a j
 + WHERE id = ? AND (lease = ? OR 1) AND state = 'claimed'
 ```
 
-check.sh applies each to a copy of the library and runs `tests.kio`; a test must fail. It fails on a survivor, naming the entry's line and the edit's: ``FAIL libs/jobqueue/mutants:56: survived: jobqueue.kio:191: jobqueue::list: `WHERE rowid > ?` -> `WHERE rowid >= ?`: "paging repeats .."; add a test that fails on it``. Also an entry whose text is missing or occurs twice in the function, a function the library lacks, and a mutant that does not check. A function runs from its `fn` line to the next line starting with `}` (one line when its `fn` line ends with `}`). The author writes both the tests and this file, so read it with the tests. `kio review` does not mutate a dependency ([FRICTION.md](FRICTION.md) 102): a program using the library gets this evidence through the pin.
+check.sh applies each to a copy of the library and runs `tests.kio`; a test must fail. It fails on a survivor, naming the entry's line and the edit's: ``FAIL libs/jobqueue/mutants:56: survived: jobqueue.kio:202: jobqueue::list: `WHERE rowid > ?` -> `WHERE rowid >= ?`: "paging repeats .."; add a test that fails on it``. Also an entry whose text is missing or occurs twice in the function, a function the library lacks, and a mutant that does not check. A function runs from its `fn` line to the next line starting with `}` (one line when its `fn` line ends with `}`). The author writes both the tests and this file, so read it with the tests. `kio review` does not mutate a dependency ([FRICTION.md](FRICTION.md) 102): a program using the library gets this evidence through the pin.
 
 ## Writing one
 

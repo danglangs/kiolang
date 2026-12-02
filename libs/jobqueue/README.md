@@ -70,12 +70,14 @@ Steps are append only: a later version of this library adds steps and never edit
 | `check(q) -> Option<Str>` | the table a plain identifier (`[A-Za-z_][A-Za-z0-9_]*`, at most 64 bytes), `lease_ms` and `max_attempts` at least 1, `0 <= backoff_ms <= max_backoff_ms` |
 | `migrations(q) -> List<List<Str>>` | the schema's steps (above) |
 | `enqueue(db, q, id, body, now) -> Result<Bool, QErr>` | adds a pending job due `now`; `false` when `id` exists (nothing changes: the id is the idempotency key) |
+| `enqueue_stmt(q, id, body, now) -> Result<Stmt, QErr>` | `enqueue`'s statement, `Stmt { sql, params }`, for your own `db.transaction` (below); no capability |
 | `claim(db, q, now) -> Result<Option<Job>, QErr>` | the next due job (by `next_ms`, then arrival), claimed |
 | `try_claim(db, q, id, seen, now) -> Result<Option<Job>, QErr>` | claims `id` only if it is due and still at `seen` attempts |
 | `done(db, q, job) -> Result<Bool, QErr>` | the attempt succeeded |
 | `fail(db, q, job, why, now) -> Result<Bool, QErr>` | the attempt failed: retry at `now + backoff(q, attempts)`, or dead at `max_attempts`; `why` becomes `last_error` |
 | `requeue(db, q, id, now)`, `requeue_dead(db, q, now)` | a dead job (every dead job) back to pending, due now, attempts 0: `Bool` / how many |
 | `get(db, q, id) -> Result<Option<Row>, QErr>`, `list(db, q, state, after, limit) -> Result<List<Row>, QErr>`, `counts(db, q) -> Result<Counts, QErr>` | reads; `list` pages by `Row.seq` (rowid) after `after`, `state` an `Option<State>`, `limit` 1-10,000 |
+| `list_before(db, q, state, before, limit) -> Result<List<Row>, QErr>` | `list` newest first: jobs before `before` (from the newest when `before` is 0 or less); the next page is before the last row's `seq` |
 | `backoff(q, attempts) -> Int` | `backoff_ms * 2^(attempts-1)`, at most `max_backoff_ms` |
 | `Job { id, body, attempts, lease }` | a claim |
 | `Row { seq, id, body, state, attempts, lease, lease_until, next_ms, received_ms, last_error }` | a job as stored |
@@ -88,6 +90,11 @@ Steps are append only: a later version of this library adds steps and never edit
 - **A claim is one conditional `UPDATE .. RETURNING`**: the job must be due and still at the attempt count the caller saw, so of two workers one gets the job and the other `None`. It adds one to `attempts` and to `lease`, and sets `lease_until = now + lease_ms`.
 - **Fencing.** `done` and `fail` change the job only `WHERE id = ? AND lease = ? AND state = 'claimed'`, so a worker whose lease expired (and was claimed again, or reaped) changes nothing and gets `false`. The lease only grows: `requeue` resets `attempts`, never `lease`, so a worker that lost the job before it died never matches a later claim (flow F1.3 found that bug when the lease was the attempt count).
 - **`last_error`** is `why` from `fail`, or `lease expired` when a claim takes over or `claim` reaps an expired lease; `done` leaves it.
+- **Outbox.** A job caused by a change commits with it: put `enqueue_stmt`'s statement in the change's `transaction` (the guide's outbox rule), and a crash loses neither or keeps both. The `transaction`'s count includes the job's row, 1 when `id` was new and 0 when it existed; that program holds `db transaction`.
+  ```rust
+  let s = jobqueue::enqueue_stmt(q(), "alert:" + id, body, now).map_err(jobqueue::err_str)?;
+  db.transaction(["UPDATE targets SET state = ? WHERE id = ?", s.sql], [[SqlValue::Text(state), SqlValue::Text(id)], s.params]).map_err(|e| e.to_str())?;
+  ```
 - **Delivery is at least once.** A worker can do the job's effect, crash before `done`, and the job runs again once its lease expires. Make the effect idempotent by the job id: send it as the `Idempotency-Key`, or insert under it, as flow does. Pick `lease_ms` above the longest attempt (an `Http` call's timeout plus margin): an attempt that outlives its lease can run twice at once.
 - **Every function `check`s `q` first** and refuses with `QErr::Invalid` before any SQL, since the table name is put into the SQL text. A row whose `state` is none of the five (written by hand) is `Invalid`, never guessed.
 - **Not done:** priorities, scheduled (future) enqueue, payload types other than `Str`, removing done jobs, a sleep between passes (kio has none: run the worker again, as flow's operator does).
@@ -104,12 +111,13 @@ enqueue : db exec
 fail : db exec
 get : db query
 list : db query
+list_before : db query
 requeue : db exec
 requeue_dead : db exec
 try_claim : db exec_rows
 ```
 
-The rest use no capability. A program that only reads (`get`, `list`, `counts`) gets `db query` and runs on `--db name=path:ro`; never `transaction` (that is `sqlmigrate::migrate`'s, in your migrate program).
+The rest use no capability. A program that only reads (`get`, `list`, `list_before`, `counts`) gets `db query` and runs on `--db name=path:ro`; the library never calls `transaction` itself (that is `sqlmigrate::migrate`'s, in your migrate program, and yours around `enqueue_stmt`).
 
 ## Cost
 
@@ -117,4 +125,4 @@ From `kio test --fuel-profile`: `enqueue` about 4,200 fuel, a `claim` that takes
 
 ## Tests
 
-`kio test tests.kio`: 23 tests, 3 properties; libs/sqlmigrate comes through [kio.deps](kio.deps) beside tests.kio. F1.2's reference model: generated enqueues, claims, claims of taken jobs at any seen count, attempts that succeed, fail or crash before recording, clock jumps and requeues; after every operation the table equals the model, attempts never pass the limit, every done job had a successful attempt; then, with the clock past every lease, nothing is stranded. Also: a stale completion changes nothing; the requeued-lease regression; due order; `last_error`; two queues in one database are independent; every `check` text and an invalid queue refused by every function; `backoff` bounded, monotone and exact under its cap; the schema's statements and hashes for table `jobs`. Sixteen written mutants in [mutants](mutants), each failing a test (libs/check.sh runs them: [libs/README.md](../README.md#mutants)): the lease following attempts, no fence on `done`, the limit off by one, an unconditional claim, requeue of any state, `requeue_dead` resetting the lease or taking every job, `INSERT OR REPLACE`, no backoff cap, reaping one attempt late, no `lease expired`, an unrecorded failure, claim order, paging off by one, a count left at zero, any stored state read as pending. They include the queue mutants kio-web flow's mutants files had before LIB25 (`kio review` does not mutate a dependency: [FRICTION.md](../FRICTION.md) 102).
+`kio test tests.kio`: 25 tests, 3 properties; libs/sqlmigrate comes through [kio.deps](kio.deps) beside tests.kio. F1.2's reference model: generated enqueues, claims, claims of taken jobs at any seen count, attempts that succeed, fail or crash before recording, clock jumps and requeues; after every operation the table equals the model, attempts never pass the limit, every done job had a successful attempt; then, with the clock past every lease, nothing is stranded. Also: `enqueue_stmt` in a caller's `transaction` commits with the change, is idempotent there, and rolls back with it; `list_before` pages newest first; a stale completion changes nothing; the requeued-lease regression; due order; `last_error`; two queues in one database are independent; every `check` text and an invalid queue refused by every function; `backoff` bounded, monotone and exact under its cap; the schema's statements and hashes for table `jobs`. Twenty-two written mutants in [mutants](mutants), each failing a test (libs/check.sh runs them: [libs/README.md](../README.md#mutants)): the lease following attempts, no fence on `done`, the limit off by one, an unconditional claim, requeue of any state, `requeue_dead` resetting the lease or taking every job, `INSERT OR REPLACE`, no backoff cap, reaping one attempt late, no `lease expired`, an unrecorded failure, claim order, paging off by one, a count left at zero, any stored state read as pending; and for LIB32's additions, a statement's job due at 0, an existing id read as new, newest-first paging off by one, `before` 0 not meaning the newest, oldest-first order, the state filter ignored. They include the queue mutants kio-web flow's mutants files had before LIB25 (`kio review` does not mutate a dependency: [FRICTION.md](../FRICTION.md) 102).

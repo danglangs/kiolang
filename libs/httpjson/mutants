@@ -1,0 +1,42 @@
+# Written mutants of httpjson.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail. From LIB32 on: the
+# code before it has none here yet.
+httpjson::with_headers: the listed headers are dropped
+- for h in hs { all.push(h); }
++
+---
+httpjson::headers: an empty content type still sends `content-type: `
+- if content_type != "" {
++ if true {
+---
+httpjson::send: a JSON body is sent empty
+- headers(c, "application/json"), body_bytes(j)
++ headers(c, "application/json"), "".to_bytes()
+---
+httpjson::body_bytes: the bytes a caller signs are not the bytes `post` sends
+- j.to_json().to_bytes()
++ (j.to_json() + "\n").to_bytes()
+---
+httpjson::post_bytes: the caller's bytes are replaced
+- content_type), body, c
++ content_type), body_bytes(Json::Null), c
+---
+httpjson::post_bytes: the content type is dropped
+- headers(c, content_type)
++ headers(c, "")
+---
+httpjson::get_text: the text is fetched with HEAD
+- api.send("GET"
++ api.send("HEAD"
+---
+httpjson::decode_raw: a 300 counts as a 2xx
+- res.status > 299
++ res.status > 300
+---
+httpjson::decode_raw: a 199 counts as a 2xx
+- res.status < 200
++ res.status < 199
+---
+httpjson::decode_raw: a 2xx body is lost
+- body: res.body })
++ body: "".to_bytes() })

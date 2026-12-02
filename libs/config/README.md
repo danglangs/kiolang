@@ -23,7 +23,7 @@ fn main(conf: Dir) -> Result<Int, Str> {
 }
 ```
 
-[examples/settings.kio](examples/settings.kio) loads [data/app.toml](examples/data/app.toml) into a struct, checking each key:
+[examples/settings.kio](examples/settings.kio) loads [data/app.toml](examples/data/app.toml) into a struct through `parse_doc`, each mistake reported at its line (``app.toml: line 9, column 8: `route.1.path` must be a string, found an integer``):
 
 ```
 $ cd examples && kio run settings.kio --dir conf=data:ro
@@ -39,9 +39,15 @@ Ok("notes on 127.0.0.1:8080, routes /notes /notes/:id")
 | `parse(text: Str) -> Result<Json, ConfigErr>` | the document as a `Json` object |
 | `struct ConfigErr { line, col, msg }`, `err_text(e)` | 1-based, the column in bytes: `line 4, column 1: `server.port` is defined twice` |
 | `format(doc: Json) -> Result<Str, Str>` | an object as TOML that `parse` reads back equal |
-| `get(doc, "a.b") -> Option<Json>` | the value at a dotted path (split on `.`; no quoting) |
+| `get(doc, "a.b") -> Option<Json>` | the value at a dotted path (split on `.`; no quoting); a step of digits indexes an array: `targets.1.name` is the second `[[targets]]`'s `name` |
 | `required(doc, path) -> Result<Json, Str>` | `missing key `a.b`` |
 | `get_int`, `get_str`, `get_bool` `(doc, path) -> Result<T, Str>` | as `required`, or ``server.port` must be an integer, found a string`` |
+| `get_int_opt`, `get_str_opt`, `get_bool_opt` `(doc, path) -> Result<Option<T>, Str>` | `None` when nothing is at `path`, else as `get_int`..; a default is `get_int_opt(doc, p)?.unwrap_or(2000)` |
+| `parse_doc(text) -> Result<Doc, ConfigErr>` | `parse`, keeping where each key was written: `struct Doc { json, text, at }` (`at`: a path to its byte offset) |
+| `doc_required`, `doc_int`, `doc_str`, `doc_bool`, `doc_int_opt`, `doc_str_opt`, `doc_bool_opt` `(d, path) -> Result<T, ConfigErr>` | the lookups above, the error at the value's line and column, or for a missing key at its table's: `line 9, column 14: `targets.1.timeout_ms` must be an integer, found a string` |
+| `err_at(d, path, msg) -> ConfigErr` | your own check's error at `path`'s place: `err_at(d, "server.port", "must be 1 to 65535")` |
+
+A `Doc`'s errors land on the value when it is written as `key = value` or in a header's table, and otherwise on the nearest thing the path reaches that is: a missing key on the header of its table (`[[targets]]` of element 1), a key inside an inline table or array on that inline value, anything else on line 1, column 1. A key holding `.` (quoted) cannot be named by a path, so it is never a lookup's place. `parse_doc` costs about 17% more than `parse` (1,000 keys: 25.2 M fuel against 21.6 M).
 
 TOML to `Json`:
 
@@ -65,4 +71,4 @@ About 1,200 fuel a byte for a typical config (examples/data/app.toml, 470 bytes:
 
 ## Tests
 
-`kio test tests.kio --grants tests.grants` (`--dir cases=testdata:ro`): 8 tests, 2 of them properties. [testdata/toml-test.json](testdata/toml-test.json) holds toml-test v1.5.0's TOML 1.0.0 cases (`files-toml-1.0.0`; built by [testdata/gen.py](testdata/gen.py), MIT licence in [testdata/LICENSE-toml-test](testdata/LICENSE-toml-test)): all 182 valid ones equal their expected JSON (date-time fractions compared without trailing zeros, as toml-test does) and all 371 invalid ones are refused, 10 of them because they are not UTF-8 ([testdata/excluded.txt](testdata/excluded.txt) lists none left out). Unit tests: each error's line, column and text; every value form; tables, arrays of tables, inline and quoted keys; the lookups; `format`'s layout. Properties: `parse(format(doc)) == doc` over generated documents (any keys and strings, nested tables, arrays of tables, mixed arrays, floats incl. infinities); an error lands on its line wherever it is. [mutants](mutants): 15 wrong behaviours, each failing a test.
+`kio test tests.kio --grants tests.grants` (`--dir cases=testdata:ro`): 12 tests, 3 of them properties. [testdata/toml-test.json](testdata/toml-test.json) holds toml-test v1.5.0's TOML 1.0.0 cases (`files-toml-1.0.0`; built by [testdata/gen.py](testdata/gen.py), MIT licence in [testdata/LICENSE-toml-test](testdata/LICENSE-toml-test)): all 182 valid ones equal their expected JSON (date-time fractions compared without trailing zeros, as toml-test does) and all 371 invalid ones are refused, 10 of them because they are not UTF-8 ([testdata/excluded.txt](testdata/excluded.txt) lists none left out). Unit tests: each error's line, column and text; every value form; tables, arrays of tables, inline and quoted keys; the lookups, paths through arrays, optional lookups, a `Doc`'s lookup errors at values, headers, inline tables and dotted keys, `err_at`; `format`'s layout. Properties: `parse(format(doc)) == doc` (and `parse_doc`'s `json`) over generated documents (any keys and strings, nested tables, arrays of tables, mixed arrays, floats incl. infinities); an error lands on its line wherever it is; a `Doc`'s lookup error names the line of a generated array element's value or header. [mutants](mutants): 27 wrong behaviours, each failing a test.
