@@ -918,7 +918,7 @@ fn methods() {
     assert_eq!(hint("fn main() { \"a\".lenn(); }"), "did you mean `len`?");
     assert_eq!(
         hint("fn main() { \"a\".zzzzzz(); }"),
-        "Str has: byte_at, chars, cmp, contains, ct_eq, ends_with, find, form_decode, from_base64, from_base64url, from_hex, into_alphabet, len, lines, pad_start, parse_float, parse_int, parse_iso_utc, parse_json, repeat, replace, rfind, sha256, slice, split, starts_with, strip_prefix, strip_suffix, to_bytes, to_lowercase, to_uppercase, trim, url_decode, url_encode"
+        "Str has: byte_at, chars, cmp, contains, ct_eq, ends_with, find, form_decode, from_base64, from_base64url, from_hex, into_alphabet, is_empty, len, lines, pad_start, parse_float, parse_int, parse_iso_utc, parse_json, repeat, replace, rfind, sha256, slice, split, starts_with, strip_prefix, strip_suffix, to_bytes, to_lowercase, to_uppercase, trim, url_decode, url_encode"
     );
     ok("fn main() { let a: List<Str> = \"a\".split(\",\"); let b: List<Str> = \"a\".lines(); let c: Str = \"a\".trim(); let d: Bool = \"a\".contains(\"a\") && \"a\".starts_with(\"a\"); let e: Option<Int> = \"1\".parse_int(); }");
     assert_eq!(reject("fn main() { \"a\".split(1); }").0, "expected Str, found Int");
@@ -1330,7 +1330,7 @@ fn builtins_l4b() {
     );
     assert_eq!(
         hint("fn main() { let mut xs = [1]; xs.zzzzzz(); }"),
-        "List<Int> has: all, any, contains, extend, filter, join, len, map, pop, push, reverse, slice, sort, sort_by, sort_by_key"
+        "List<Int> has: all, any, contains, extend, filter, is_empty, join, len, map, pop, push, reverse, slice, sort, sort_by, sort_by_key"
     );
 }
 
@@ -1429,7 +1429,7 @@ fn map_methods() {
     assert_eq!(hint(&format!("{m}m.inser(\"a\", 1); }}")), "did you mean `insert`?");
     assert_eq!(
         hint(&format!("{m}m.push(1); }}")),
-        "Map<Str, Int> has: get, insert, keys, len, remove"
+        "Map<Str, Int> has: get, insert, is_empty, keys, len, remove"
     );
     let src = format!("{m}let x: Int = m.get(\"a\"); }}");
     assert_eq!(reject(&src).0, "expected Int, found Option<Int>");
@@ -2154,7 +2154,7 @@ fn builtins_that_take_functions_reject() {
             "fn main() { [1].sum(); }".to_string(),
             "no method `sum` on List<Int>",
             "[1].sum()",
-            "List<Int> has: all, any, contains, extend, filter, join, len, map, pop, push, reverse, slice, sort, sort_by, sort_by_key",
+            "List<Int> has: all, any, contains, extend, filter, is_empty, join, len, map, pop, push, reverse, slice, sort, sort_by, sort_by_key",
         ),
     ];
     for (src, msg, at, h) in cases {

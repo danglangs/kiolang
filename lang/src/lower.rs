@@ -970,6 +970,27 @@ impl<'a> Lowerer<'a> {
                 let m = methods.iter().position(|(n, ..)| n == name).expect("checked method");
                 return ir::ExprKind::CapCall(self.cap_local(recv), m as u32, self.exprs(args));
             }
+            // L50: `is_empty()` is `len() == 0`.
+            (T::Str | T::Bytes | T::List(_) | T::Map(..) | T::HashMap(..), "is_empty") => {
+                let len = match self.checked(recv.span) {
+                    T::Str => Builtin::StrLen,
+                    T::Bytes => Builtin::BytesLen,
+                    T::List(_) => Builtin::ListLen,
+                    _ => Builtin::MapLen,
+                };
+                let int = self.ids.ty(&T::Int);
+                let len = Expr {
+                    kind: ir::ExprKind::Builtin(len, Box::new(self.expr(recv)), Vec::new()),
+                    ty: int.clone(),
+                    span: recv.span,
+                };
+                let zero = Expr {
+                    kind: ir::ExprKind::Int(0),
+                    ty: int,
+                    span: recv.span,
+                };
+                return ir::ExprKind::Binary(BinOp::Eq, Box::new(len), Box::new(zero));
+            }
             (T::Bool, "to_str") => {
                 let lit = |s: &str| Expr {
                     kind: ir::ExprKind::Str(s.into()),

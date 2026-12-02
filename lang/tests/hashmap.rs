@@ -405,7 +405,7 @@ fn methods() {
     assert_eq!(hint(&format!("{m}m.inser(\"a\", 1); }}")), "did you mean `insert`?");
     assert_eq!(
         hint(&format!("{m}m.push(1); }}")),
-        "HashMap<Str, Int> has: get, insert, keys, len, remove"
+        "HashMap<Str, Int> has: get, insert, is_empty, keys, len, remove"
     );
     let src = format!("{m}let x: Int = m.get(\"a\"); }}");
     assert_eq!(reject(&src).0, "expected Int, found Option<Int>");

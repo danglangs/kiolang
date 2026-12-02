@@ -352,7 +352,7 @@ fn steps() -> List<Str> {
 fn migrate(db: Db) -> Result<Int, DbErr> {
   db.exec("CREATE TABLE IF NOT EXISTS schema_version (n INTEGER NOT NULL)", [])?;
   let rows = db.query("SELECT n FROM schema_version", [])?;
-  let done = if rows.len() == 0 { 0 } else { rows[0][0].as_int().unwrap_or(0) };
+  let done = if rows.is_empty() { 0 } else { rows[0][0].as_int().unwrap_or(0) };
   let all = steps();
   if done == all.len() { return Ok(0); }
   let mut sqls: List<Str> = [];
