@@ -134,3 +134,37 @@ GET /ticks?after=7
 200
 
 {"after":7}
+---
+# The retrying followers: each page fails once (a 503, no answer, a 500, a 429), then answers.
+GET /flaky
+503
+---
+GET /flaky
+200
+link: </flaky?page=2>; rel="next"
+
+[{"name":"a"}]
+---
+GET /flaky?page=2
+timeout
+---
+GET /flaky?page=2
+200
+
+[{"name":"b"}]
+---
+GET /feed
+500
+---
+GET /feed
+200
+
+{"data":[1],"meta":{"next":"n2"}}
+---
+GET /feed?cursor=n2
+429
+---
+GET /feed?cursor=n2
+200
+
+{"data":[2],"meta":{"next":null}}

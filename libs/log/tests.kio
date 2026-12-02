@@ -1,5 +1,6 @@
 // kio test tests.kio
 mod log;
+mod router;
 
 fn js() -> log::Logger { log::logger(log::Format::Json, log::Level::Debug) }
 fn lf() -> log::Logger { log::logger(log::Format::Logfmt, log::Level::Debug) }
@@ -187,6 +188,33 @@ fn request_id_of_draws_only_when_needed(a: Rng, b: Rng) {
   assert_eq(log::request_id_of(Some(""), a), b.bytes(8).to_hex());
   assert_eq(log::request_id_of(Some("a".pad_start(129, "a")), a), b.bytes(8).to_hex());
   assert_eq(log::request_id_of(Some("a".pad_start(128, "a")), a), "a".pad_start(128, "a"));
+}
+
+fn req(method: Str, target: Str, names: List<Str>, values: List<Str>) -> router::Request {
+  router::parse(method, target, names, values, "".to_bytes())
+}
+
+// From a router::Request's `x-request-id` header, any case; drawn as `request_id_of` draws.
+#[test]
+fn request_id_from_a_router_request(a: Rng, b: Rng) {
+  assert_eq(log::request_id(req("GET", "/", ["X-Request-Id"], ["abc-123"]), a), "abc-123");
+  assert_eq(log::request_id(req("GET", "/", ["x-request-id"], ["a b"]), a), b.bytes(8).to_hex());
+  assert_eq(log::request_id(req("GET", "/", ["x-other"], ["abc"]), a), b.bytes(8).to_hex());
+  assert_eq(log::request_id(req("GET", "/", [], []), a).len(), 16);
+}
+
+// One line per request: level by status, the path without its query.
+#[test]
+fn request_lines() {
+  let r = req("POST", "/items/7?token=s3cret", [], []);
+  assert_eq(log::request_line(lf(), r, router::text(200, "ok")), Some("level=info msg=request method=POST path=/items/7 status=200"));
+  assert_eq(log::request_line(lf(), r, router::text(399, "")), Some("level=info msg=request method=POST path=/items/7 status=399"));
+  assert_eq(log::request_line(lf(), r, router::error(400, "bad")), Some("level=warn msg=request method=POST path=/items/7 status=400"));
+  assert_eq(log::request_line(lf(), r, router::error(499, "x")), Some("level=warn msg=request method=POST path=/items/7 status=499"));
+  assert_eq(log::request_line(lf(), r, router::error(500, "down")), Some("level=error msg=request method=POST path=/items/7 status=500"));
+  assert_eq(log::request_line(log::for_request(js(), "r1"), req("GET", "/", [], []), router::no_content()),
+            Some("{\"level\":\"info\",\"msg\":\"request\",\"request_id\":\"r1\",\"method\":\"GET\",\"path\":\"/\",\"status\":204}"));
+  assert_eq(log::request_line(log::logger(log::Format::Logfmt, log::Level::Warn), r, router::text(200, "ok")), None);
 }
 
 // Writing goes through a Log; kio test's Log is a buffer shown only on failure.

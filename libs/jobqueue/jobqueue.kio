@@ -1,6 +1,8 @@
 // A durable job queue in one SQLite table of the `Db` passed in: enqueue by an idempotency key,
 // claim with a lease that only grows, done, retry with backoff, dead at a limit, requeue.
 // From kio-web examples/flow (F1.2-F1.4). README.md has the rules and the delivery contract.
+// Its schema is libs/sqlmigrate's `Migration`: a program using jobqueue pins sqlmigrate too.
+mod sqlmigrate;
 
 pub struct Queue { table: Str, lease_ms: Int, max_attempts: Int, backoff_ms: Int, max_backoff_ms: Int }
 
@@ -68,18 +70,20 @@ pub fn err_str(e: QErr) -> Str {
     }
 }
 
-// The schema, one list of statements per step, for libs/sqlmigrate: give each step a version and a
-// name of your own, in this order. Append only: a later version of this library adds steps, never
-// edits one. Step 2 is flow's F1.4 change (a column, a backfill, an index).
-pub fn migrations(q: Queue) -> List<List<Str>> {
+// The schema as libs/sqlmigrate migrations, versions `first`, `first + 1`, .. named `<table>` and
+// `<table>_last_error`. Append only: a later version of this library adds a step at the next version,
+// never edits one. Step 2 is flow's F1.4 change (a column, a backfill, an index).
+pub fn migrations(q: Queue, first: Int) -> List<sqlmigrate::Migration> {
     let t = q.table;
     [
-        ["CREATE TABLE IF NOT EXISTS " + t + " (id TEXT PRIMARY KEY, body TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, received_ms INTEGER NOT NULL, lease INTEGER NOT NULL DEFAULT 0, lease_until INTEGER NOT NULL DEFAULT 0, next_ms INTEGER NOT NULL DEFAULT 0)"],
-        [
+        sqlmigrate::Migration { version: first, name: t, sql: [
+            "CREATE TABLE IF NOT EXISTS " + t + " (id TEXT PRIMARY KEY, body TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, received_ms INTEGER NOT NULL, lease INTEGER NOT NULL DEFAULT 0, lease_until INTEGER NOT NULL DEFAULT 0, next_ms INTEGER NOT NULL DEFAULT 0)",
+        ] },
+        sqlmigrate::Migration { version: first + 1, name: t + "_last_error", sql: [
             "ALTER TABLE " + t + " ADD COLUMN last_error TEXT NOT NULL DEFAULT ''",
             "UPDATE " + t + " SET last_error = 'not recorded (before schema 2)' WHERE state IN ('retry', 'dead')",
             "CREATE INDEX " + t + "_state ON " + t + " (state, next_ms)",
-        ],
+        ] },
     ]
 }
 

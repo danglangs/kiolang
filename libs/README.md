@@ -12,11 +12,11 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [sqlmigrate](sqlmigrate) | ordered SQL migrations with a hashed `schema_migrations` table; a read-only status | `db query`; `migrate` adds `db transaction` |
 | [semver](semver) | SemVer 2.0.0 versions, npm-style ranges, `satisfies`, `max_satisfying` | none |
 | [jsonschema](jsonschema) | validate `Json` against a JSON Schema subset (`allOf`/`anyOf`/`oneOf`/`not`, local `$ref` to `$defs`, `pattern` as a linear-time NFA, `format` date, date-time, email and uri), errors as JSON pointers | none |
-| [httpjson](httpjson) | JSON API client: verbs, bearer, status errors with the body, `Link`/cursor pagination, `retryable` for retry; text replies (`get_text`) and exact bodies (`post_bytes`) | the `Http` passed in, one method per function |
-| [log](log) | structured lines (JSON or logfmt), levels, redaction, request ids (from `Incoming` or a header value, as for a `router::Request`) | the `Log` passed to `write`; `request_id`: the request's headers and an `Rng`; `request_id_of`: the `Rng` |
+| [httpjson](httpjson) | JSON API client: verbs, bearer, status errors with the body, `Link`/cursor pagination, GETs and pages retried through retry; text replies (`get_text`) and exact bodies (`post_bytes`); uses retry | the `Http` passed in, one method per function; a retrying GET adds the `Clock` and `Rng` |
+| [log](log) | structured lines (JSON or logfmt), levels, redaction, request ids and access lines for a `router::Request`; uses router | the `Log` passed to `write`; `request_id`, `request_id_of`: the `Rng` |
 | [encoding](encoding) | hex, base64url padded or not, RFC 3986 segment/query encoding, UTF-8 checks, constant-time compares, errors with offsets | none |
 | [cron](cron) | 5-field cron expressions, macros, `next`/`prev` fire times in UTC or at a fixed offset; tested against datetime | none |
-| [jobqueue](jobqueue) | a durable job queue in one table: enqueue by key (also as a statement for your own `transaction`), leased claims, retry with backoff, dead, requeue, paging either way; schema steps for sqlmigrate | the `Db` passed in: `exec`, `exec_rows`, `query` (never `transaction`) |
+| [jobqueue](jobqueue) | a durable job queue in one table: enqueue by key (also as a statement for your own `transaction`), leased claims, retry with backoff, dead, requeue, paging either way; its schema as sqlmigrate migrations; uses sqlmigrate | the `Db` passed in: `exec`, `exec_rows`, `query` (never `transaction`) |
 | [uuid](uuid) | RFC 9562 v4 and v7 (ordered within a millisecond by `next_v7`), parse, format, compare, nil and max | the `Rng` (and for v7 the `Clock`) passed in |
 | [ratelimit](ratelimit) | token bucket and fixed window per key for `--listen`, exact `retry_after_ms`, atomic per key through `swap` | the `Kv` (`get swap`; `sweep`: `scan swap`) and `Clock` passed in |
 | [markdown](markdown) | CommonMark subset to HTML (479 spec examples exact), raw HTML shown as text, only http/https/mailto linked | none |
@@ -55,7 +55,7 @@ $ kio deps pin app.kio
 csv  none -> sha256:43e7b46f818e..
 ```
 
-and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again. A library stays one file and may declare the libraries it uses (`mod datetime;` in cron.kio); `libs/<name>/kio.deps` pins them for `kio check <name>.kio` and `kio test tests.kio` alike. Your program loads them too, pinned in your root's `kio.deps`: `kio deps pin app.kio` adds the line from beside the library, `datetime  added ../kiolang/libs/datetime/datetime.kio sha256:ad2c132f1823.. (declared by cron)` ([guide](../docs/guide.md#dependencies)).
+and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again. A library stays one file and may declare the libraries it uses (`mod datetime;` in cron.kio; log uses router, jobqueue sqlmigrate, httpjson retry, each named in its README); `libs/<name>/kio.deps` pins them for `kio check <name>.kio` and `kio test tests.kio` alike. Your program loads them too, pinned in your root's `kio.deps`: `kio deps pin app.kio` adds the line from beside the library, `datetime  added ../kiolang/libs/datetime/datetime.kio sha256:ad2c132f1823.. (declared by cron)` ([guide](../docs/guide.md#dependencies)).
 
 ## What is checked
 

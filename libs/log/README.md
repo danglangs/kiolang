@@ -4,13 +4,18 @@ Structured log lines, JSON or logfmt, with levels, a threshold, context fields, 
 
 ## Authority
 
-Only what you pass ([authority.txt](authority.txt)): `write` and `debug`/`info`/`warn`/`error` call `out write` on your `Log`; `request_id` reads your request's headers and draws from your `Rng`, `request_id_of` only draws. Everything else is pure: `line` renders the text, so tests assert lines exactly.
+Only what you pass ([authority.txt](authority.txt)): `write` and `debug`/`info`/`warn`/`error` call `out write` on your `Log`; `request_id` and `request_id_of` draw from your `Rng`. Everything else is pure: `line` and `request_line` render the text, so tests assert lines exactly.
+
+## Dependencies
+
+[libs/router](../router): requests are `router::Request`s (log.kio declares `mod router;`), so your kio.deps pins router too; `kio deps pin` adds it.
 
 ## Use it
 
 ```
 # kio.deps beside your program, then `kio deps pin app.kio`
-log  ../libs/log/log.kio
+log     ../libs/log/log.kio
+router  ../libs/router/router.kio
 ```
 
 ```
@@ -26,22 +31,21 @@ fn main(input: Dir, out: Log) -> Result<Str, IoErr> {
 
 writes, for a directory of three files, `level=info msg=listed job=import files=3 password=[REDACTED]`.
 
-[examples/server.kio](examples/server.kio) is a `--listen` handler that logs one line per request, warn for a 4xx, with the client's `x-request-id` or a fresh one:
+[examples/server.kio](examples/server.kio) is a `--listen` handler over libs/router that logs one line per request (`request_line`: warn for a 4xx), with the client's `x-request-id` or a fresh one (`request_id`), set on the response too. The handler takes the `router::Request` and the `Rng`, so its tests cover the id and the line:
 
 ```
 $ cd examples && kio run server.kio --listen 127.0.0.1:8080 --log out=- --rng rng --value level=info
-main            : req header_names header_values method target, res send, out write, rng bytes, level get
-log::request_id : req header_names header_values, rng bytes
+main            : req body header_names header_values method target, res send, out write, rng bytes, level get
+handle          : rng bytes
+log::request_id : rng bytes
 ...
 listening on http://127.0.0.1:8080
 req 1: level=info msg=request request_id=e61f1002d068a032 method=GET path=/health status=200
-req 2: level=warn msg=request request_id=abc-123 method=GET path="/missing?q=1" status=404
+req 2: level=warn msg=request request_id=abc-123 method=GET path=/missing status=404
 req 3: level=warn msg=request request_id=2c65caf3a65f13f2 method=POST path=/health status=405
 ```
 
 (`curl /health`, `curl -H 'x-request-id: abc-123' '/missing?q=1'`, `curl -X POST /health`; the host adds `req N: `.)
-
-[examples/routed.kio](examples/routed.kio) does the same over libs/router: the handler takes a `router::Request` and the `Rng`, picks the id with `request_id_of` and sets it on its `router::Response`, so its test covers the id (`handle : rng bytes`).
 
 ## API
 
@@ -60,8 +64,9 @@ req 3: level=warn msg=request request_id=2c65caf3a65f13f2 method=POST path=/heal
 | `REDACTED` | `"[REDACTED]"` |
 | `valid_request_id(s)` | 1-128 bytes of `A-Z a-z 0-9 - _ . :` |
 | `pick_request_id(given: Option<Str>, random: Bytes)` | `given` if valid, else `random` as hex |
-| `request_id(req: Incoming, rng: Rng)` | the `x-request-id` header if valid, else 8 bytes of `rng` as 16 hex digits |
-| `request_id_of(given: Option<Str>, rng: Rng)` | `request_id` from the header's value, for a handler holding a `router::Request` (or any request type): `log::request_id_of(router::header(r, "x-request-id"), rng)`; draws from `rng` only when `given` is missing or not valid |
+| `request_id(r: router::Request, rng: Rng)` | the `x-request-id` header if valid, else 8 bytes of `rng` as 16 hex digits; draws only then |
+| `request_id_of(given: Option<Str>, rng: Rng)` | `request_id` from a header's value, for a request that is not a `router::Request` |
+| `request_line(l, r: router::Request, res: router::Response) -> Option<Str>` | `line` with msg `request` and `method`, `path` (without the query, which may hold a token), `status`; warn for a 4xx, error for a 5xx, else info |
 | `for_request(l, id)` | `with(l, [str("request_id", id)])` |
 
 ## Rules
@@ -77,10 +82,10 @@ req 3: level=warn msg=request request_id=2c65caf3a65f13f2 method=POST path=/heal
 
 ```
 $ kio test tests.kio
-20 passed, 0 failed
+22 passed, 0 failed
 ```
 
-Exact lines for both formats, every value kind, quoting and escapes, key sanitizing, the threshold, repeated and reserved keys, redaction (flat, nested, context, empty list), request ids (`request_id_of` keeps a valid one and draws only otherwise, checked against a second `Rng` on the same seed); properties: no line holds a control byte or DEL, a JSON line parses back to its fields, a redacted value never appears in the line, a picked id is always valid. `kio test` gives a `Log` as a buffer shown only when a test fails, so lines are asserted through `line` (FRICTION 89); `writes_through_log` checks that writing succeeds. [mutants](mutants): 3 wrong behaviours in `request_id_of`, each failing a test (the code before LIB32 has none written yet).
+Exact lines for both formats, every value kind, quoting and escapes, key sanitizing, the threshold, repeated and reserved keys, redaction (flat, nested, context, empty list), request ids (`request_id` from a `router::Request`'s header in any case, `request_id_of` keeps a valid one and draws only otherwise, checked against a second `Rng` on the same seed), `request_line`'s level at each status edge and its path without the query; properties: no line holds a control byte or DEL, a JSON line parses back to its fields, a redacted value never appears in the line, a picked id is always valid. `kio test` gives a `Log` as a buffer shown only when a test fails, so lines are asserted through `line` (FRICTION 89); `writes_through_log` checks that writing succeeds. [mutants](mutants): 7 wrong behaviours in `request_id_of`, `request_id` and `request_line`, each failing a test (the code before LIB32 has none written yet).
 
 ## Cost
 

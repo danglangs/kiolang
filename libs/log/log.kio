@@ -1,5 +1,7 @@
 // log: structured log lines (JSON or logfmt) written to a `Log` the caller passes in.
 // Rendering is pure (`line`); only `write` and its level shorthands, and `request_id`, take a capability.
+// Requests are libs/router's: a program using log pins router in its kio.deps too.
+mod router;
 
 pub enum Level { Debug, Info, Warn, Error }
 pub enum Format { Json, Logfmt }
@@ -247,14 +249,20 @@ pub fn pick_request_id(given: Option<Str>, random: Bytes) -> Str {
 }
 
 // The client's `x-request-id` when it is a plain token, else 16 hex digits from `rng`.
-pub fn request_id(req: Incoming, rng: Rng) -> Str { request_id_of(req.header("x-request-id"), rng) }
+pub fn request_id(r: router::Request, rng: Rng) -> Str { request_id_of(router::header(r, "x-request-id"), rng) }
 
-// `request_id` from the header's value, for a handler that holds a `router::Request` or any other
-// request type: `log::request_id_of(router::header(r, "x-request-id"), rng)`. Draws from `rng`
-// only when `given` is missing or not a plain token.
+// `request_id` from the header's value, for a request that is not a `router::Request`. Draws
+// from `rng` only when `given` is missing or not a plain token.
 pub fn request_id_of(given: Option<Str>, rng: Rng) -> Str {
   if let Some(s) = given { if valid_request_id(s) { return s; } }
   rng.bytes(8).to_hex()
+}
+
+// The access line for `r` answered by `res`: msg `request`, `method`, `path` (without the query,
+// which may carry a token) and `status`; warn for a 4xx, error for a 5xx, else info.
+pub fn request_line(l: Logger, r: router::Request, res: router::Response) -> Option<Str> {
+  let level = if res.status >= 500 { Level::Error } else if res.status >= 400 { Level::Warn } else { Level::Info };
+  line(l, level, "request", [str("method", r.method), str("path", r.path), int("status", res.status)])
 }
 
 pub fn for_request(l: Logger, id: Str) -> Logger { with(l, [str("request_id", id)]) }

@@ -1,0 +1,2 @@
+# httpjson.kio declares `mod retry;` (get_retrying, follow_*_retrying); tests.kio uses retry too
+retry  ../retry/retry.kio  sha256:9ac1168ba61aebfa311ef59d8b86bfc80a37a5298a2ed0e27c9c58f911d2e7ad

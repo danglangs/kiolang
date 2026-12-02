@@ -9,10 +9,7 @@ fn q(limit: Int) -> jobqueue::Queue {
     jobqueue::Queue { lease_ms: LEASE, max_attempts: limit, ..jobqueue::queue("jobs") }
 }
 
-fn steps(qq: jobqueue::Queue) -> List<sqlmigrate::Migration> {
-    let s = jobqueue::migrations(qq);
-    [sqlmigrate::Migration { version: 1, name: qq.table, sql: s[0] }, sqlmigrate::Migration { version: 2, name: qq.table + "_last_error", sql: s[1] }]
-}
+fn steps(qq: jobqueue::Queue) -> List<sqlmigrate::Migration> { jobqueue::migrations(qq, 1) }
 
 // Every test's database is migrated, as an operator's migrate step leaves it.
 fn fresh(db: Db) {
@@ -63,13 +60,16 @@ fn ok(r: Result<Bool, jobqueue::QErr>) -> Bool { match r { Ok(b) => b, Err(_) =>
 // migrated stays current (sqlmigrate hashes the statements).
 #[test]
 fn steps_are_flows_schema_for_jobs() {
-    let s = jobqueue::migrations(q(1));
-    assert_eq(s.len(), 2);
+    let ms = jobqueue::migrations(q(1), 1);
+    assert_eq(ms.map(|m| m.version), [1, 2]);
+    assert_eq(ms.map(|m| m.name), ["jobs", "jobs_last_error"]);
+    let s = ms.map(|m| m.sql);
     assert_eq(s[0], ["CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, body TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, received_ms INTEGER NOT NULL, lease INTEGER NOT NULL DEFAULT 0, lease_until INTEGER NOT NULL DEFAULT 0, next_ms INTEGER NOT NULL DEFAULT 0)"]);
     assert_eq(s[1], ["ALTER TABLE jobs ADD COLUMN last_error TEXT NOT NULL DEFAULT ''",
         "UPDATE jobs SET last_error = 'not recorded (before schema 2)' WHERE state IN ('retry', 'dead')",
         "CREATE INDEX jobs_state ON jobs (state, next_ms)"]);
-    let flow = [sqlmigrate::Migration { version: 1, name: "jobs", sql: s[0] }, sqlmigrate::Migration { version: 2, name: "last_error", sql: s[1] }];
+    // Flow named step 2 `last_error`; it keeps that name, and so its recorded hash, by renaming.
+    let flow = [ms[0], sqlmigrate::Migration { name: "last_error", ..ms[1] }];
     assert_eq(flow.map(|m| sqlmigrate::hash(m)), ["bb540001cb5406730fc660f01232f71dfb9f40e6ef60ed2613f3e6fe05916aa9", "95aa0b19531c2b3035af19152c0abf78d631be60f8a491afeac8756fd66ecabc"]);
 }
 
@@ -408,7 +408,8 @@ fn two_queues_in_one_database_are_independent(db: Db) {
     let a = jobqueue::Queue { lease_ms: LEASE, max_attempts: 1, ..jobqueue::queue("mail") };
     let b = jobqueue::Queue { lease_ms: LEASE, max_attempts: 1, ..jobqueue::queue("hooks") };
     let mut all = steps(a);
-    for m in steps(b) { all.push(sqlmigrate::Migration { version: m.version + 2, ..m }); }
+    all.extend(jobqueue::migrations(b, 3));
+    assert_eq(all.map(|m| m.name), ["mail", "mail_last_error", "hooks", "hooks_last_error"]);
     assert_eq(sqlmigrate::migrate(db, all), Ok([1, 2, 3, 4]));
     assert_eq(jobqueue::enqueue(db, a, "x", "for mail", 0), Ok(true));
     assert_eq(jobqueue::enqueue(db, b, "x", "for hooks", 0), Ok(true));

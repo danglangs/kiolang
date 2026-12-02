@@ -2,6 +2,12 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
+## Unreleased
+
+- **libs/ use each other's types (LIB39); breaking for a program using log, jobqueue or httpjson.** Each now declares its dependency: log `mod router;`, jobqueue `mod sqlmigrate;`, httpjson `mod retry;`, so a program vendoring one vendors that one too and re-pins (`kio deps pin app.kio` adds the line). log: `request_id(r: router::Request, rng)` replaces `request_id(req: Incoming, rng)` (pass `router::request(req)`; its report loses `req header_names header_values`), `request_id_of` stays for other request types, `request_line(l, r, res)` is new; find calls: `grep -rn 'log::request_id(' --include='*.kio' .`. jobqueue: `migrations(q, first) -> List<sqlmigrate::Migration>` (versions `first`, `first + 1`, names `<table>`, `<table>_last_error`) replaces `migrations(q) -> List<List<Str>>`; a database migrated under other names keeps them by renaming (`sqlmigrate::Migration { name: "last_error", ..ms[1] }`), or sqlmigrate reports it edited: `grep -rn 'jobqueue::migrations(' --include='*.kio' .`. httpjson: `get_retrying`, `follow_links_retrying`, `follow_cursor_retrying` (a `retry::Policy`, `Clock`, `Rng`) are new; `retryable` now delegates to retry's set (unchanged answers for every `Error` httpjson returns).
+
+Breaking only for libs/ users: log's `request_id` and jobqueue's `migrations`.
+
 ## 0.1.17
 
 - Raw string literals (L44): `r".."` and `r#".."#` are a `Str`. A program that wrote an identifier `r` directly before a string (`r"a"`), refused before, now reads a raw string; `r#x` is refused as "kio has no raw identifiers". Nothing to change.

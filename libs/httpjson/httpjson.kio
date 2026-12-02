@@ -1,6 +1,7 @@
 // httpjson: a JSON API client over the Http the caller passes. Each verb passes a literal method
-// to `send`, so a program's report names it (`api send GET`). Retries are the caller's loop (libs/retry),
-// with `retryable` as its predicate.
+// to `send`, so a program's report names it (`api send GET`). GETs retry through libs/retry
+// (`get_retrying`, `follow_*_retrying`): a program using httpjson pins retry too.
+mod retry;
 
 pub struct Client {
   headers: List<Str>,  // sent with every request, "name: value"
@@ -109,12 +110,30 @@ pub fn decode(r: Result<HttpResponse, HttpErr>) -> Result<Reply, Error> {
 
 // ---- errors
 
-// Worth retrying: no answer, or 408, 429, 500, 502, 503, 504 (libs/retry's set).
+// Worth retrying: libs/retry's `retryable_http` (no answer) and `retryable_status` (408, 429, 500,
+// 502, 503, 504).
 pub fn retryable(e: Error) -> Bool {
   match e {
-    Error::Http(HttpErr::Unreachable | HttpErr::Timeout) => true,
-    Error::Status(f) => f.status == 408 || f.status == 429 || f.status == 500 || f.status == 502 || f.status == 503 || f.status == 504,
+    Error::Http(h) => retry::retryable_http(h),
+    Error::Status(f) => retry::retryable_status(f.status),
     _ => false,
+  }
+}
+
+// `get` in libs/retry's loop: a `retryable` failure is tried again after `p`'s backoff, slept on
+// `clock` with jitter from `rng`, each try's timeout (`c.timeout_ms`) cut to what is left of the
+// deadline; once `p` stops, the last error.
+pub fn get_retrying(api: Http, c: Client, path: Str, p: retry::Policy, clock: Clock, rng: Rng) -> Result<Reply, Error> {
+  let mut st = retry::start(clock);
+  loop {
+    let err = match get(api, with_timeout(c, retry::timeout_ms(p, st, c.timeout_ms, clock)), path) {
+      Ok(r) => return Ok(r),
+      Err(e) => e,
+    };
+    match retry::failed(p, st, err, retryable, clock, rng) {
+      retry::Next::Retry(next) => st = next,
+      retry::Next::Stop(_, _) => return Err(err),
+    }
   }
 }
 
@@ -250,17 +269,42 @@ pub fn cursor(j: Json, at: List<Str>) -> Option<Str> {
   }
 }
 
+// The page to fetch after `seen`: None at the end; one already fetched is `Loop`.
+fn unseen(seen: List<Str>, next: Option<Str>) -> Result<Option<Str>, Error> {
+  let Some(p) = next else { return Ok(None); };
+  if seen.contains(p) { return Err(Error::Loop(p)); }
+  Ok(Some(p))
+}
+
+fn next_link(r: Reply, origin: Str) -> Option<Str> { link(r.headers, "next").and_then(|u| to_path(u, origin)) }
+
+fn next_cursor(r: Reply, path: Str, name: Str, at: List<Str>) -> Option<Str> { cursor(r.json, at).map(|cur| param(path, name, cur)) }
+
 // GET `path`, then each `link` rel="next" (as `to_path` with `origin`), at most `max_pages` pages.
 pub fn follow_links(api: Http, c: Client, path: Str, origin: Str, max_pages: Int) -> Result<Pages, Error> {
   let mut out: List<Reply> = [];
   let mut seen: List<Str> = [];
   let mut next = Some(path);
   while out.len() < max_pages {
-    let Some(p) = next else { break; };
-    if seen.contains(p) { return Err(Error::Loop(p)); }
+    let Some(p) = unseen(seen, next)? else { break; };
     seen.push(p);
     let r = get(api, c, p)?;
-    next = link(r.headers, "next").and_then(|u| to_path(u, origin));
+    next = next_link(r, origin);
+    out.push(r);
+  }
+  Ok(Pages { replies: out, next: next })
+}
+
+// `follow_links` with each page fetched by `get_retrying`.
+pub fn follow_links_retrying(api: Http, c: Client, path: Str, origin: Str, max_pages: Int, policy: retry::Policy, clock: Clock, rng: Rng) -> Result<Pages, Error> {
+  let mut out: List<Reply> = [];
+  let mut seen: List<Str> = [];
+  let mut next = Some(path);
+  while out.len() < max_pages {
+    let Some(p) = unseen(seen, next)? else { break; };
+    seen.push(p);
+    let r = get_retrying(api, c, p, policy, clock, rng)?;
+    next = next_link(r, origin);
     out.push(r);
   }
   Ok(Pages { replies: out, next: next })
@@ -272,11 +316,25 @@ pub fn follow_cursor(api: Http, c: Client, path: Str, name: Str, at: List<Str>, 
   let mut seen: List<Str> = [];
   let mut next = Some(path);
   while out.len() < max_pages {
-    let Some(p) = next else { break; };
-    if seen.contains(p) { return Err(Error::Loop(p)); }
+    let Some(p) = unseen(seen, next)? else { break; };
     seen.push(p);
     let r = get(api, c, p)?;
-    next = cursor(r.json, at).map(|cur| param(path, name, cur));
+    next = next_cursor(r, path, name, at);
+    out.push(r);
+  }
+  Ok(Pages { replies: out, next: next })
+}
+
+// `follow_cursor` with each page fetched by `get_retrying`.
+pub fn follow_cursor_retrying(api: Http, c: Client, path: Str, name: Str, at: List<Str>, max_pages: Int, policy: retry::Policy, clock: Clock, rng: Rng) -> Result<Pages, Error> {
+  let mut out: List<Reply> = [];
+  let mut seen: List<Str> = [];
+  let mut next = Some(path);
+  while out.len() < max_pages {
+    let Some(p) = unseen(seen, next)? else { break; };
+    seen.push(p);
+    let r = get_retrying(api, c, p, policy, clock, rng)?;
+    next = next_cursor(r, path, name, at);
     out.push(r);
   }
   Ok(Pages { replies: out, next: next })

@@ -1,3 +1,3 @@
-# the log library one directory up; libs/router for routed.kio
-log  ../log.kio  sha256:7857e7cd8e367b36e1a18a8ab3321a51883e2bb54c569f0e72e73b15167606e0
+# the log library one directory up, and libs/router, which log declares
+log  ../log.kio  sha256:b33d9e691a80678efc65ed06718c22243d917c8b5471ab67677e8777eaeaf6ab
 router  ../../router/router.kio  sha256:5dcdafb3c45ff74fc0be9664a8c0af26dd54b1c59ff89455fe3bb21570b63393

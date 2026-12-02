@@ -1,5 +1,6 @@
 // kio test tests.kio --grants tests.grants: `api` answers from api.http, `sent` holds what it sent.
 mod httpjson;
+mod retry;
 
 fn c() -> httpjson::Client { httpjson::client() }
 
@@ -337,6 +338,72 @@ fn follow_cursor_stops_at_max_pages(api: Http) {
 #[test]
 fn follow_cursor_refuses_a_repeated_cursor(api: Http) {
   assert_eq(httpjson::follow_cursor(api, c(), "/ticks", "after", ["after"], 10).map(|p| p.replies.len()), Err(httpjson::Error::Loop("/ticks?after=7")));
+}
+
+// ---- retries (libs/retry)
+
+// Three tries, 100 ms then 200 ms, no jitter, so the waits are exact.
+fn pol() -> retry::Policy {
+  retry::Policy { attempts: 3, base_ms: 100, factor: 2, max_ms: 1000, jitter: retry::Jitter::None, deadline_ms: 0 }
+}
+
+#[test]
+fn get_retrying_retries_a_transient_failure(api: Http, clock: Clock, rng: Rng, sent: Dir) -> Result<(), IoErr> {
+  let t0 = clock.now_ms();
+  let r = httpjson::get_retrying(api, c(), "/flaky", pol(), clock, rng).unwrap();
+  assert_eq(names(httpjson::Pages { replies: [r], next: None }), ["a"]);
+  assert_eq(clock.now_ms() - t0, 100);
+  assert_eq(sent.list("")?.len(), 2);
+  Ok(())
+}
+
+#[test]
+fn get_retrying_stops_at_the_policy(api: Http, clock: Clock, rng: Rng, sent: Dir) -> Result<(), IoErr> {
+  let t0 = clock.now_ms();
+  assert_eq(err(httpjson::get_retrying(api, c(), "/broken", pol(), clock, rng)), "status 500: upstream down");
+  assert_eq(clock.now_ms() - t0, 300);
+  assert_eq(sent.list("")?.len(), 3);
+  Ok(())
+}
+
+#[test]
+fn get_retrying_does_not_retry_a_final_failure(api: Http, clock: Clock, rng: Rng, sent: Dir) -> Result<(), IoErr> {
+  let t0 = clock.now_ms();
+  assert_eq(err(httpjson::get_retrying(api, c(), "/missing", pol(), clock, rng)), "status 404: {\"error\":\"no such item\"}");
+  assert_eq(clock.now_ms() - t0, 0);
+  assert_eq(sent.list("")?.len(), 1);
+  Ok(())
+}
+
+#[test]
+fn follow_links_retrying_retries_each_page(api: Http, clock: Clock, rng: Rng, sent: Dir) -> Result<(), IoErr> {
+  let t0 = clock.now_ms();
+  let p = httpjson::follow_links_retrying(api, c(), "/flaky", "", 10, pol(), clock, rng).unwrap();
+  assert_eq(names(p), ["a", "b"]);
+  assert_eq(p.next, None);
+  assert_eq(clock.now_ms() - t0, 200);
+  assert_eq(sent.list("")?.len(), 4);
+  assert_eq(httpjson::follow_links_retrying(api, c(), "/cycle", "", 10, pol(), clock, rng).map(|p| p.replies.len()), Err(httpjson::Error::Loop("/cycle")));
+  Ok(())
+}
+
+#[test]
+fn follow_links_retrying_stops_at_max_pages(api: Http, clock: Clock, rng: Rng) {
+  let p = httpjson::follow_links_retrying(api, c(), "/repos", "https://api.example.com", 2, pol(), clock, rng).unwrap();
+  assert_eq(names(p), ["a", "b", "c"]);
+  assert_eq(p.next, Some("/repos?page=3"));
+}
+
+#[test]
+fn follow_cursor_retrying_retries_each_page(api: Http, clock: Clock, rng: Rng, sent: Dir) -> Result<(), IoErr> {
+  let p = httpjson::follow_cursor_retrying(api, c(), "/feed", "cursor", ["meta", "next"], 10, pol(), clock, rng).unwrap();
+  assert_eq(data(p), [1, 2]);
+  assert_eq(p.next, None);
+  assert_eq(sent.list("")?.len(), 4);
+  assert_eq(httpjson::follow_cursor_retrying(api, c(), "/ticks", "after", ["after"], 10, pol(), clock, rng).map(|p| p.replies.len()), Err(httpjson::Error::Loop("/ticks?after=7")));
+  let one = httpjson::follow_cursor_retrying(api, c(), "/events?limit=2", "cursor", ["meta", "next"], 1, pol(), clock, rng).unwrap();
+  assert_eq(one.next, Some("/events?limit=2&cursor=c2"));
+  Ok(())
 }
 
 // ---- properties

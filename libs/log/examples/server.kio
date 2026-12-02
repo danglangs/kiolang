@@ -1,54 +1,58 @@
-// A --listen handler that logs one logfmt line per request, with a request id.
+// A --listen handler over libs/router that logs one logfmt line per request, with a request id
+// it also sets on the response. The handler takes the `router::Request` and the `Rng`, so its
+// tests cover the id and the line.
 //   kio run server.kio --listen 127.0.0.1:8080 --log out=- --rng rng --value level=info
 //   kio test server.kio
 mod log;
+mod router;
 
-struct Reply { status: Int, body: Str }
+// The response, carrying the request id, and the access line for it.
+struct Handled { res: router::Response, line: Option<Str> }
 
-fn handle(method: Str, path: Str) -> Reply {
-  if method != "GET" { return Reply { status: 405, body: "method not allowed" }; }
-  match path {
-    "/health" => Reply { status: 200, body: "ok" },
-    _ => Reply { status: 404, body: "not found" },
+fn route(r: router::Request) -> router::Response {
+  if r.method != "GET" { return router::error(405, "method not allowed"); }
+  match r.path {
+    "/health" => router::text(200, "ok"),
+    _ => router::error(404, "not found"),
   }
 }
 
-// The line a request gets: warn for a 4xx, error for a 5xx.
-fn access(l: log::Logger, method: Str, target: Str, r: Reply) -> Option<Str> {
-  let level = if r.status >= 500 { log::Level::Error } else if r.status >= 400 { log::Level::Warn } else { log::Level::Info };
-  log::line(l, level, "request", [log::str("method", method), log::str("path", target), log::int("status", r.status)])
-}
-
-fn base(level: Str, id: Str) -> log::Logger {
+fn handle(r: router::Request, rng: Rng, level: Str) -> Handled {
+  let id = log::request_id(r, rng);
   let min = log::parse_level(level).unwrap_or(log::Level::Info);
-  log::for_request(log::logger(log::Format::Logfmt, min), id)
+  let l = log::for_request(log::logger(log::Format::Logfmt, min), id);
+  let res = route(r);
+  Handled { res: router::with_header(res, "x-request-id", id), line: log::request_line(l, r, res) }
 }
 
 fn main(req: Incoming, res: Outgoing, out: Log, rng: Rng, level: Value) -> Result<(), WebErr> {
-  let id = log::request_id(req, rng);
-  let l = base(level.get(), id);
-  let r = handle(req.method(), req.target().split("?")[0]);
+  let h = handle(router::request(req), rng, level.get());
   // A full log must not fail the request.
-  if let Some(s) = access(l, req.method(), req.target(), r) { let _ = out.write(s); }
-  res.send(r.status, ["content-type", "x-request-id"], ["text/plain", id], r.body.to_bytes())
+  if let Some(s) = h.line { let _ = out.write(s); }
+  router::send(res, h.res)
+}
+
+fn req(method: Str, target: Str, id: Str) -> router::Request {
+  router::parse(method, target, ["x-request-id"], [id], "".to_bytes())
 }
 
 #[test]
-fn access_lines() {
-  let l = base("info", "r1");
-  assert_eq(access(l, "GET", "/health", handle("GET", "/health")),
-            Some("level=info msg=request request_id=r1 method=GET path=/health status=200"));
-  assert_eq(access(l, "POST", "/x?a=b c", handle("POST", "/x")),
-            Some("level=warn msg=request request_id=r1 method=POST path=\"/x?a=b c\" status=405"));
-  assert_eq(access(base("warn", "r2"), "GET", "/health", handle("GET", "/health")), None);
-  assert_eq(access(base("nonsense", "r3"), "GET", "/nope", handle("GET", "/nope")),
+fn access_lines(rng: Rng) {
+  let ok = handle(req("GET", "/health", "abc-123"), rng, "info");
+  assert_eq(router::res_header(ok.res, "x-request-id"), Some("abc-123"));
+  assert_eq(ok.line, Some("level=info msg=request request_id=abc-123 method=GET path=/health status=200"));
+  assert_eq(handle(req("POST", "/x?a=b", "r1"), rng, "info").line,
+            Some("level=warn msg=request request_id=r1 method=POST path=/x status=405"));
+  assert_eq(handle(req("GET", "/health", "r2"), rng, "warn").line, None);
+  assert_eq(handle(req("GET", "/nope", "r3"), rng, "nonsense").line,
             Some("level=warn msg=request request_id=r3 method=GET path=/nope status=404"));
 }
 
 #[test]
-fn ids_from_rng(rng: Rng) {
-  let a = log::pick_request_id(None, rng.bytes(8));
-  assert_eq(a.len(), 16);
-  assert(log::valid_request_id(a), a);
-  assert_eq(log::pick_request_id(Some("abc-123"), rng.bytes(8)), "abc-123");
+fn a_bad_id_is_replaced(rng: Rng) {
+  let h = handle(req("GET", "/health", "not a token"), rng, "info");
+  let Some(id) = router::res_header(h.res, "x-request-id") else { assert(false, "no id"); return; };
+  assert_eq(id.len(), 16);
+  assert(log::valid_request_id(id), id);
+  assert_eq(h.line, Some("level=info msg=request request_id=" + id + " method=GET path=/health status=200"));
 }

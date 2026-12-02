@@ -40,3 +40,44 @@ httpjson::decode_raw: a 199 counts as a 2xx
 httpjson::decode_raw: a 2xx body is lost
 - body: res.body })
 + body: "".to_bytes() })
+---
+# LIB39: the retry path.
+httpjson::get_retrying: a retryable failure is returned, not retried
+- retry::Next::Retry(next) => st = next,
++ retry::Next::Retry(_) => return Err(err),
+---
+httpjson::get_retrying: every failure is retried, a 404 too
+- err, retryable, clock
++ err, |_e| true, clock
+---
+httpjson::get_retrying: a success is returned as an error
+- Ok(r) => return Ok(r),
++ Ok(r) => Error::Loop(path),
+---
+httpjson::follow_links_retrying: pages are not retried
+- get_retrying(api, c, p, policy, clock, rng)?
++ get(api, c, p)?
+---
+httpjson::follow_cursor_retrying: pages are not retried
+- get_retrying(api, c, p, policy, clock, rng)?
++ get(api, c, p)?
+---
+httpjson::follow_links_retrying: max_pages is ignored
+- while out.len() < max_pages {
++ while out.len() < max_pages + 1 {
+---
+httpjson::follow_cursor_retrying: max_pages is ignored
+- while out.len() < max_pages {
++ while out.len() < max_pages + 1 {
+---
+httpjson::unseen: a repeated page is fetched again
+- if seen.contains(p) { return Err(Error::Loop(p)); }
++
+---
+httpjson::retryable: a 5xx is final
+- retry::retryable_status(f.status)
++ false
+---
+httpjson::retryable: no answer is final
+- retry::retryable_http(h)
++ false

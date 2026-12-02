@@ -12,3 +12,19 @@ log::request_id_of: a drawn id is 8 hex digits, not 16
 log::request_id_of: the rng is drawn from even when the given id is kept
 - if let Some(s) = given {
 + let _r = rng.bytes(8); if let Some(s) = given {
+---
+log::request_id: the header is ignored, so every id is drawn
+- router::header(r, "x-request-id")
++ None
+---
+log::request_line: a 4xx is logged at info
+- res.status >= 400
++ res.status > 400
+---
+log::request_line: a 5xx is logged as a warning
+- res.status >= 500
++ res.status > 500
+---
+log::request_line: the query, which may hold a token, is logged
+- str("path", r.path)
++ str("path", r.path + "?" + r.query)

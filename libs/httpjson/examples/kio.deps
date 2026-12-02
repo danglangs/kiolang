@@ -1,2 +1,2 @@
-httpjson  ../httpjson.kio  sha256:f300235f3acf26cc95cc7a43ff628f10e0efc4880f18f9360b89b4be26ec4f11
+httpjson  ../httpjson.kio  sha256:160f83ff65c5ae5cc7f6c01f8e1de0d931a797d22329f8e40d0ff46c5c8be639
 retry  ../../retry/retry.kio  sha256:9ac1168ba61aebfa311ef59d8b86bfc80a37a5298a2ed0e27c9c58f911d2e7ad

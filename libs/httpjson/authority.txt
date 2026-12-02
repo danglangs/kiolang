@@ -7,8 +7,11 @@ delete : api send DELETE
 err_json : none
 err_to_str : none
 follow_cursor : api send GET
+follow_cursor_retrying : api send GET, clock now_ms sleep_ms, rng int
 follow_links : api send GET
+follow_links_retrying : api send GET, clock now_ms sleep_ms, rng int
 get : api send GET
+get_retrying : api send GET, clock now_ms sleep_ms, rng int
 get_text : api send GET
 header : none
 link : none

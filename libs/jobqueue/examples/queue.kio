@@ -4,12 +4,6 @@ pub fn q() -> jobqueue::Queue {
     jobqueue::Queue { lease_ms: 60000, max_attempts: 3, ..jobqueue::queue("emails") }
 }
 
-// jobqueue's steps under this program's versions and names; a program with tables of its own
-// lists those too, all in one append-only list.
-pub fn migrations() -> List<sqlmigrate::Migration> {
-    let s = jobqueue::migrations(q());
-    [
-        sqlmigrate::Migration { version: 1, name: "emails", sql: s[0] },
-        sqlmigrate::Migration { version: 2, name: "emails_last_error", sql: s[1] },
-    ]
-}
+// jobqueue's steps as versions 1 and 2; a program with tables of its own lists those too, all in
+// one append-only list (README, Schema).
+pub fn migrations() -> List<sqlmigrate::Migration> { jobqueue::migrations(q(), 1) }

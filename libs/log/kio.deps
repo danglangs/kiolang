@@ -1,0 +1,2 @@
+# log.kio declares `mod router;` (its request type); tests.kio uses router too
+router  ../router/router.kio  sha256:5dcdafb3c45ff74fc0be9664a8c0af26dd54b1c59ff89455fe3bb21570b63393

@@ -48,19 +48,17 @@ Ok("sent 1, failed 0")
 
 ## Schema
 
-`migrations(q)` is the table's schema as steps, one `List<Str>` of statements each, in order. Hand them to [libs/sqlmigrate](../sqlmigrate) under versions and names of your own (jobqueue does not declare `mod sqlmigrate;` itself; since L43 it could, a follow-up):
+`migrations(q, first)` is the table's schema as [libs/sqlmigrate](../sqlmigrate) migrations (jobqueue.kio declares `mod sqlmigrate;`, so your kio.deps pins sqlmigrate too), versions `first`, `first + 1`, .. named `<table>` and `<table>_last_error`. List them with your own in one list:
 
 ```rust
 fn migrations() -> List<sqlmigrate::Migration> {
-    let s = jobqueue::migrations(q());
-    [
-        sqlmigrate::Migration { version: 1, name: "emails", sql: s[0] },
-        sqlmigrate::Migration { version: 2, name: "emails_last_error", sql: s[1] },
-    ]
+    let mut all = [sqlmigrate::Migration { version: 1, name: "users", sql: ["CREATE TABLE users (id TEXT PRIMARY KEY)"] }];
+    all.extend(jobqueue::migrations(q(), 2));
+    all
 }
 ```
 
-Steps are append only: a later version of this library adds steps and never edits one, so sqlmigrate's hashes stay valid. Step 1 creates the table (`CREATE TABLE IF NOT EXISTS`), step 2 adds `last_error`, backfills it for jobs that failed before it existed, and indexes `(state, next_ms)`; for table `jobs` they are flow's F1.3 table and F1.4 migration byte for byte (a test holds the hashes). Check the schema per request with `sqlmigrate::is_current`, apply it at deploy with `sqlmigrate::migrate`.
+Steps are append only: a later version of this library adds a step at the next version and never edits one, so sqlmigrate's hashes stay valid. If one of your own migrations already holds that version, sqlmigrate's `check` refuses the list (versions must increase); give the new step a free version: `sqlmigrate::Migration { version: 9, ..jobqueue::migrations(q(), 2)[2] }`. A database migrated before LIB39 under names of your own keeps them by renaming (`sqlmigrate::Migration { name: "last_error", ..ms[1] }`, as kio-web flow does); otherwise sqlmigrate reports the step edited. Step 1 creates the table (`CREATE TABLE IF NOT EXISTS`), step 2 adds `last_error`, backfills it for jobs that failed before it existed, and indexes `(state, next_ms)`; for table `jobs` they are flow's F1.3 table and F1.4 migration byte for byte (a test holds the hashes). Check the schema per request with `sqlmigrate::is_current`, apply it at deploy with `sqlmigrate::migrate`.
 
 ## API
 
@@ -68,7 +66,7 @@ Steps are append only: a later version of this library adds steps and never edit
 |---|---|
 | `struct Queue { table, lease_ms, max_attempts, backoff_ms, max_backoff_ms }` | where the jobs live and how they are retried; `queue(table)` gives 30 s, 5, 1 s, 1 h |
 | `check(q) -> Option<Str>` | the table a plain identifier (`[A-Za-z_][A-Za-z0-9_]*`, at most 64 bytes), `lease_ms` and `max_attempts` at least 1, `0 <= backoff_ms <= max_backoff_ms` |
-| `migrations(q) -> List<List<Str>>` | the schema's steps (above) |
+| `migrations(q, first) -> List<sqlmigrate::Migration>` | the schema (above) |
 | `enqueue(db, q, id, body, now) -> Result<Bool, QErr>` | adds a pending job due `now`; `false` when `id` exists (nothing changes: the id is the idempotency key) |
 | `enqueue_stmt(q, id, body, now) -> Result<Stmt, QErr>` | `enqueue`'s statement, `Stmt { sql, params }`, for your own `db.transaction` (below); no capability |
 | `claim(db, q, now) -> Result<Option<Job>, QErr>` | the next due job (by `next_ms`, then arrival), claimed |
@@ -125,4 +123,4 @@ From `kio test --fuel-profile`: `enqueue` about 4,200 fuel, a `claim` that takes
 
 ## Tests
 
-`kio test tests.kio`: 25 tests, 3 properties; libs/sqlmigrate comes through [kio.deps](kio.deps) beside tests.kio. F1.2's reference model: generated enqueues, claims, claims of taken jobs at any seen count, attempts that succeed, fail or crash before recording, clock jumps and requeues; after every operation the table equals the model, attempts never pass the limit, every done job had a successful attempt; then, with the clock past every lease, nothing is stranded. Also: `enqueue_stmt` in a caller's `transaction` commits with the change, is idempotent there, and rolls back with it; `list_before` pages newest first; a stale completion changes nothing; the requeued-lease regression; due order; `last_error`; two queues in one database are independent; every `check` text and an invalid queue refused by every function; `backoff` bounded, monotone and exact under its cap; the schema's statements and hashes for table `jobs`. Twenty-two written mutants in [mutants](mutants), each failing a test (libs/check.sh runs them: [libs/README.md](../README.md#mutants)): the lease following attempts, no fence on `done`, the limit off by one, an unconditional claim, requeue of any state, `requeue_dead` resetting the lease or taking every job, `INSERT OR REPLACE`, no backoff cap, reaping one attempt late, no `lease expired`, an unrecorded failure, claim order, paging off by one, a count left at zero, any stored state read as pending; and for LIB32's additions, a statement's job due at 0, an existing id read as new, newest-first paging off by one, `before` 0 not meaning the newest, oldest-first order, the state filter ignored. They include the queue mutants kio-web flow's mutants files had before LIB25 (`kio review` does not mutate a dependency: [FRICTION.md](../FRICTION.md) 102).
+`kio test tests.kio`: 25 tests, 3 properties; libs/sqlmigrate comes through [kio.deps](kio.deps) beside jobqueue.kio. F1.2's reference model: generated enqueues, claims, claims of taken jobs at any seen count, attempts that succeed, fail or crash before recording, clock jumps and requeues; after every operation the table equals the model, attempts never pass the limit, every done job had a successful attempt; then, with the clock past every lease, nothing is stranded. Also: `enqueue_stmt` in a caller's `transaction` commits with the change, is idempotent there, and rolls back with it; `list_before` pages newest first; a stale completion changes nothing; the requeued-lease regression; due order; `last_error`; two queues in one database are independent; every `check` text and an invalid queue refused by every function; `backoff` bounded, monotone and exact under its cap; the schema's statements and hashes for table `jobs`. Twenty-four written mutants in [mutants](mutants), each failing a test (libs/check.sh runs them: [libs/README.md](../README.md#mutants)): the lease following attempts, no fence on `done`, the limit off by one, an unconditional claim, requeue of any state, `requeue_dead` resetting the lease or taking every job, `INSERT OR REPLACE`, no backoff cap, reaping one attempt late, no `lease expired`, an unrecorded failure, claim order, paging off by one, a count left at zero, any stored state read as pending; and for LIB32's additions, a statement's job due at 0, an existing id read as new, newest-first paging off by one, `before` 0 not meaning the newest, oldest-first order, the state filter ignored; for LIB39, step 2's version not after `first` and its name the table's. They include the queue mutants kio-web flow's mutants files had before LIB25 (`kio review` does not mutate a dependency: [FRICTION.md](../FRICTION.md) 102).
