@@ -232,12 +232,13 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | H62 | `kio run` prints `main`'s `Ok(v)` as a `main` returning `v` would: a `Str` raw (multi-line, unicode, control characters as `fn main() -> Str` prints them), `Ok(())` nothing, other values in source form, one level unwrapped (`Ok(Some(1))` prints `Some(1)`); `Err` and `--json` unchanged; library READMEs, docs and kio-web's flow test.sh updated (FRICTION 6, 32, 75) |
 | LIB44 | libs/multipart: RFC 7578 `boundary`, `parse` (one `Bytes.split` for every delimiter, headers searched only in their first 8 KB, `filename*` preferred, errors at the body's byte), `field`/`files`, `build` refusing a boundary in the data; 17 tests (3 properties: build-then-parse round trip, random and one-byte-changed bodies never trap), 44 mutants killed; a 100 KB upload parses in 3.9 M fuel (FRICTION 179) |
 | H64 | `Incoming.peer() -> Str` (caps.wit, taken on recommendation): the accepted socket's IP, no port, IPv4-mapped shown as IPv4, never a header; each audit line of a `--listen` request carries `"peer"`; libs/ratelimit `peer_key` (IPv6 by /64), its example keys anonymous callers per address (FRICTION 107, 128) |
+| LIB46 | libs/cookie `sign_until(key, name, value, expires_ms)`/`verify_at(key, name, signed, now_ms)` (expiry inside the signed text, MAC of `name@exp=value`, expired is `None`; 47 mutants); libs/config `doc_str_list`/`_opt` (a bad element's error at the element; 41 mutants); guide.md: `--listen 127.0.0.1:0` picks a free port, `listening on` goes to stderr (FRICTION 184, 186, 187) |
 
 ## Next
 
 Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", set 2026-11-21):
 
-1. The library track (product-todo LIB): LIB0-LIB44 done; kio-web flow, monitor, etl, agent-tools and shortlinks run on the libraries. Next: the frictions still open and not pinned (libs/FRICTION.md "Open") into tasks or LIB13 rows, then the next app or library they point to (what the apps still hand-roll). P20's (a') and (b') stay options if an `init` value's decode cost matters again.
+1. The library track (product-todo LIB): LIB0-LIB46 done; kio-web flow, monitor, etl, agent-tools and shortlinks run on the libraries. Next: the frictions still open and not pinned (libs/FRICTION.md "Open") into tasks or LIB13 rows, then the next app or library they point to (what the apps still hand-roll). P20's (a') and (b') stay options if an `init` value's decode cost matters again.
 2. W1 with outside developers on the sealed change set (the milestone). The participant packet is prepared outside the repo; recruiting is the maintainer's.
 
 Open, pinned: L18/L19 (concurrency stages 2 and 3, when a program needs them). Not taken: C8c9 (per-loop fuel), C8c5, C8c6. Tuples stay a hint (L20) unless an eval shows models reach for them. Instantiation trimming stays deferred (8-10 µs, under C28's bar).

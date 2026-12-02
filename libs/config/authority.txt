@@ -4,6 +4,8 @@ doc_int : none
 doc_int_opt : none
 doc_required : none
 doc_str : none
+doc_str_list : none
+doc_str_list_opt : none
 doc_str_opt : none
 err_at : none
 err_text : none

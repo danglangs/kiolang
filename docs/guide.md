@@ -412,6 +412,8 @@ $ curl http://127.0.0.1:8080/hello/kio
 {"hello": "kio"}
 ```
 
+The report and the `listening on` line go to stderr; stdout stays empty. Port 0 (`--listen 127.0.0.1:0`) binds a free port and the line names it (`listening on http://127.0.0.1:49641`), so a test script starts the server and reads the address from stderr.
+
 `req.peer()` is the client's IP address as the host accepted the socket (`203.0.113.9`, `::1`; an IPv4 client of a dual-stack bind as IPv4), no port, and each of the request's audit lines carries it (`"peer":"::1"`). It is never read from a header: behind a proxy it is the proxy's address, and `X-Forwarded-For` or `Forwarded` are headers the program reads with `req.header(..)` and trusts only when its own proxy sets them (a client can send any value). libs/ratelimit's `peer_key` keys an anonymous client by it (an IPv6 client by its /64).
 
 A WebSocket server's `main` takes `msg: WsMessage, conn: WsSend` and gets a fresh sandbox per event (open, each message, close), run in order per connection; state between events goes in a `Kv`. `msg.target()` and `msg.header(name)` give the upgrade request's path and headers on every event, to route or check a token.

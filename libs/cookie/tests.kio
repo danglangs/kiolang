@@ -6,6 +6,13 @@ const MAC_SID: Str = "lTLJ_TpuKXTZ971Nn8gWujepVJayvt65SyrBqwF6MHU";      // sid=
 const MAC_SID_EMPTY: Str = "kmovRvmc_VOgBkxcBKjhTmUD8MgTGd5MedYJloGmU7I"; // sid=
 const MAC_UID: Str = "dg2bv1cPqNUfT5k709zMFsE6b3-pw2cddTSDUJS1sok";      // uid=user-42
 const MAC_DOTTED: Str = "wNqStRMCx8mpmfWuXgSW5371th4JVPDw571UO_T5Fh4";   // sid=a.b
+// Timed: HMAC-SHA256 of `name@exp=value`, by Python's hmac.
+const EXP: Int = 1796216400000;
+const MAC_T_SID: Str = "iIFMRwK6nWYMsgkHx482gROmKxk6Njc7v5LhmjaZj58";    // sid@1796216400000=user-42
+const MAC_T_ZERO: Str = "Eh9c5AgOsSOtKPeFME4blUPwF23kZ-ruJ7nbWDfcuss";   // sid@0=
+const MAC_T_UID: Str = "pTEuoEY3qBM5DxV4LBJQI0FchCrBF_zP7Y48HvuDMfo";    // uid@1796216400000=user-42
+const MAC_T_MARKS: Str = "heOqYmNVwj2r_cjGx4p_tr3koR1lNvncWkBRpZA7qm8";  // sid@1796216400000=a~b.c
+const MAC_PLAIN_T: Str = "GCxkOFAHbg-6yyWUFV4eebYoa0p9Nj_vfx6lypOpx3I";  // sid=user-42~1796216400000
 
 fn plain() -> cookie::Attrs {
   cookie::Attrs { path: None, secure: false, http_only: false, ..cookie::attrs() }
@@ -213,6 +220,65 @@ fn verify_refuses(session: Hmac, other: Hmac) {
   assert_eq(cookie::verify(session, "sid", "a.b" + MAC_DOTTED), None);
 }
 
+#[test]
+fn sign_until_matches_an_independent_hmac(session: Hmac) -> Result<(), Str> {
+  let s = cookie::sign_until(session, "sid", "user-42", EXP).map_err(cookie::err_text)?;
+  assert_eq(s, "user-42~1796216400000." + MAC_T_SID);
+  assert_eq(cookie::sign_until(session, "sid", "", 0).map_err(cookie::err_text), Ok("~0." + MAC_T_ZERO));
+  assert_eq(cookie::sign_until(session, "uid", "user-42", EXP).map_err(cookie::err_text), Ok("user-42~1796216400000." + MAC_T_UID));
+  assert_eq(cookie::sign_until(session, "sid", "a~b.c", EXP).map_err(cookie::err_text), Ok("a~b.c~1796216400000." + MAC_T_MARKS));
+  assert_eq(cookie::sign_until(session, "sid", "x", -1).map_err(cookie::err_text), Err("expires_ms is negative"));
+  assert_eq(cookie::sign_until(session, "s d", "x", EXP).map_err(cookie::err_text), Err("cookie name has 0x20, not a token character (at byte 1)"));
+  assert_eq(cookie::sign_until(session, "sid", "a;b", EXP).map_err(cookie::err_text), Err("cookie value has `;`; encode the value (url_encode, base64url) (at byte 1)"));
+  assert_eq(set("sid", s, plain()), "sid=user-42~1796216400000." + MAC_T_SID + "; SameSite=Lax");
+  Ok(())
+}
+
+#[test]
+fn verify_at_gives_the_value_back_until_it_expires(ro: Hmac) {
+  let s = "user-42~1796216400000." + MAC_T_SID;
+  assert_eq(cookie::verify_at(ro, "sid", s, 0), Some("user-42"));
+  assert_eq(cookie::verify_at(ro, "sid", s, EXP - 1), Some("user-42"));
+  assert_eq(cookie::verify_at(ro, "sid", s, EXP), None);
+  assert_eq(cookie::verify_at(ro, "sid", s, EXP + 1), None);
+  assert_eq(cookie::verify_at(ro, "sid", "a~b.c~1796216400000." + MAC_T_MARKS, EXP - 1), Some("a~b.c"));
+  assert_eq(cookie::verify_at(ro, "sid", "~0." + MAC_T_ZERO, -1), Some(""));
+  assert_eq(cookie::verify_at(ro, "sid", "~0." + MAC_T_ZERO, 0), None);
+}
+
+#[test]
+fn verify_at_refuses(session: Hmac, other: Hmac) {
+  let good = "user-42~1796216400000." + MAC_T_SID;
+  assert_eq(cookie::verify_at(other, "sid", good, 0), None);
+  assert_eq(cookie::verify_at(session, "uid", good, 0), None);
+  assert_eq(cookie::verify_at(session, "sid", "user-42~1796216400000." + MAC_T_UID, 0), None);
+  // Another value, or a later expiry, under the same MAC.
+  assert_eq(cookie::verify_at(session, "sid", "user-43~1796216400000." + MAC_T_SID, 0), None);
+  assert_eq(cookie::verify_at(session, "sid", "user-42~1796216400001." + MAC_T_SID, 0), None);
+  assert_eq(cookie::verify_at(session, "sid", "user-42~17962164000000." + MAC_T_SID, 0), None);
+  assert_eq(cookie::verify_at(session, "sid", "user-42." + MAC_T_SID, 0), None);
+  assert_eq(cookie::verify_at(session, "sid", "user-42~." + MAC_T_SID, 0), None);
+  assert_eq(cookie::verify_at(session, "sid", "user-42~1796216400000", 0), None);
+  assert_eq(cookie::verify_at(session, "sid", good + "x", 0), None);
+  assert_eq(cookie::verify_at(session, "sid", "", 0), None);
+  // The marks split elsewhere: `a~b.c` is not `a` until `b.c`.
+  assert_eq(cookie::verify_at(session, "sid", "a~b.c1796216400000." + MAC_T_MARKS, 0), None);
+  // `sign` and `sign_until` never pass for each other.
+  assert_eq(cookie::verify(session, "sid", good), None);
+  assert_eq(cookie::verify_at(session, "sid", "user-42~1796216400000." + MAC_PLAIN_T, 0), None);
+  if let Ok(p) = cookie::sign(session, "sid", "user-42~1796216400000") {
+    assert_eq(p, "user-42~1796216400000." + MAC_PLAIN_T);
+    assert_eq(cookie::verify(session, "sid", p), Some("user-42~1796216400000"));
+  } else { assert(false, "sign"); }
+  // A name that is not a token never verifies: `sid@1=x` with `y` until 5 is the MAC input of
+  // `sid` with `x@5=y` until 1.
+  if let Ok(s) = cookie::sign_until(session, "sid", "x@5=y", 1) {
+    let mac = s.slice(s.rfind(".").unwrap_or(0), s.len());
+    assert_eq(cookie::verify_at(session, "sid", s, 0), Some("x@5=y"));
+    assert_eq(cookie::verify_at(session, "sid@1=x", "y~5" + mac, 0), None);
+  } else { assert(false, "sign_until"); }
+}
+
 // Properties.
 
 #[test]
@@ -252,5 +318,22 @@ fn a_tampered_signed_value_never_verifies(session: Hmac, raw: Str, at: Int, delt
   t.extend(b.slice(i + 1, b.len()));
   assert_eq(cookie::verify(session, "sid", t.to_str_lossy()), None);
   assert_eq(cookie::verify(session, "sjd", signed), None);
+  Ok(())
+}
+
+#[test]
+fn a_timed_value_verifies_until_its_expiry_and_never_tampered(session: Hmac, raw: Str, exp: Int, at: Int, delta: Int) -> Result<(), Str> {
+  let value = raw.url_encode();
+  let e = (exp % 4000000000000 + 4000000000000) % 4000000000000 + 1;
+  let signed = cookie::sign_until(session, "sid", value, e).map_err(cookie::err_text)?;
+  assert_eq(cookie::verify_at(session, "sid", signed, e - 1), Some(value));
+  assert_eq(cookie::verify_at(session, "sid", signed, e), None);
+  let b = signed.to_bytes();
+  let i = (at % b.len() + b.len()) % b.len();
+  let d = (delta % 255 + 255) % 255 + 1;
+  let mut t = b.slice(0, i);
+  t.push((b[i] + d) % 256);
+  t.extend(b.slice(i + 1, b.len()));
+  assert_eq(cookie::verify_at(session, "sid", t.to_str_lossy(), 0), None);
   Ok(())
 }

@@ -2,6 +2,12 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
+## Unreleased
+
+- libs/ (LIB46): APIs added, none removed. cookie gains `sign_until(key, name, value, expires_ms)` and `verify_at(key, name, signed, now_ms)` (the expiry inside the signed text, so an app no longer splits `value~exp` itself; a value from `sign` does not verify through `verify_at`, nor the reverse, so sessions issued with `sign` end when an app switches); config gains `doc_str_list` and `doc_str_list_opt`. A vendored copy is re-pinned with `kio deps repin .`.
+
+None breaking.
+
 ## 0.1.21
 
 - `Bytes.find`, `rfind` and `split` with a needle of 9 or more bytes, and `rfind` with any, cost what `Str.find` does (P21: two-way search, about 2.7 fuel a byte for `find`, was 35; `rfind` 43 to 2.5-13.5); results unchanged. New built-in `Bytes.find_from(n, at)`: `find` from offset `at` on, without copying the rest.

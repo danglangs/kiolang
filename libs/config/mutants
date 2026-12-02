@@ -143,3 +143,23 @@ config::string: a backslash escapes in a literal string too
 config::string: a multi-line string ending in its own quotes ends too early
 - return Ok(Tok { v: out.to_str(), i: j + run });
 + return Ok(Tok { v: out.to_str(), i: j + 3 });
+---
+config::doc_str_list: a bad element's error lands on the array, not the element
+- out.push(doc_str(d, path + "." + i.to_str())?);
++ out.push(doc_str(d, path + "." + i.to_str()).map_err(|e| err_at(d, path, e.msg))?);
+---
+config::doc_str_list: a value that is not an array is placed at line 1, column 1
+- return Err(err_at(d, path,
++ return Err(err_at(d, "",
+---
+config::doc_str_list: the first element is never checked or returned
+- 0..xs.len()
++ 1..xs.len()
+---
+config::doc_str_list_opt: a missing list is an error
+- if get(d.json, path).is_none() { return Ok(None); }
++
+---
+config::doc_str_list_opt: a list of the wrong type is `None`
+- Ok(Some(doc_str_list(d, path)?))
++ Ok(doc_str_list(d, path).ok())

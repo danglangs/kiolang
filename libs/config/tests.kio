@@ -371,6 +371,25 @@ fn array_elements_have_their_place() {
   assert_eq(config::err_text(config::err_at(d, "sources.0.points.1", "bad point")), "line 7, column 3: bad point");
 }
 
+// LIB46: a list of strings, a bad element's error at that element.
+#[test]
+fn doc_str_list_places_each_element() {
+  let text = "types = [\"text/plain\", \"image/png\"]\nempty = []\nname = \"x\"\n[files]\nbad = [\n  \"a\",\n  \"b\", 7,\n]\nmixed = [\"a\", [\"b\"]]\n[[t]]\nv = [\"q\"]\n";
+  let d = config::parse_doc(text).unwrap();
+  assert_eq(config::doc_str_list(d, "types"), Ok(["text/plain", "image/png"]));
+  assert_eq(config::doc_str_list(d, "empty"), Ok([]));
+  assert_eq(config::doc_str_list(d, "t.0.v"), Ok(["q"]));
+  assert_eq(derr(config::doc_str_list(d, "files.bad")), "line 7, column 8: `files.bad.2` must be a string, found an integer");
+  assert_eq(derr(config::doc_str_list(d, "files.mixed")), "line 9, column 15: `files.mixed.1` must be a string, found an array");
+  assert_eq(derr(config::doc_str_list(d, "name")), "line 3, column 8: `name` must be an array of strings, found a string");
+  assert_eq(derr(config::doc_str_list(d, "files")), "line 4, column 1: `files` must be an array of strings, found a table");
+  assert_eq(derr(config::doc_str_list(d, "files.nope")), "line 4, column 1: missing key `files.nope`");
+  assert_eq(config::doc_str_list_opt(d, "files.nope"), Ok(None));
+  assert_eq(config::doc_str_list_opt(d, "types"), Ok(Some(["text/plain", "image/png"])));
+  assert_eq(derr(config::doc_str_list_opt(d, "files.bad")), "line 7, column 8: `files.bad.2` must be a string, found an integer");
+  assert_eq(derr(config::doc_str_list_opt(d, "name")), "line 3, column 8: `name` must be an array of strings, found a string");
+}
+
 #[test]
 fn every_element_has_its_place(xs: List<Int>, deep: Bool) {
   // A value per line in a multi-line array (or inside one more level): each element's error

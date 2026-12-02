@@ -802,3 +802,17 @@ pub fn doc_int_opt(d: Doc, path: Str) -> Result<Option<Int>, ConfigErr> { get_in
 pub fn doc_str_opt(d: Doc, path: Str) -> Result<Option<Str>, ConfigErr> { get_str_opt(d.json, path).map_err(|m| err_at(d, path, m)) }
 
 pub fn doc_bool_opt(d: Doc, path: Str) -> Result<Option<Bool>, ConfigErr> { get_bool_opt(d.json, path).map_err(|m| err_at(d, path, m)) }
+
+// An array of strings at `path`; an element that is not a string is an error at that element.
+pub fn doc_str_list(d: Doc, path: Str) -> Result<List<Str>, ConfigErr> {
+  let v = doc_required(d, path)?;
+  let Some(xs) = v.as_list() else { return Err(err_at(d, path, "`" + path + "` must be an array of strings, found " + kind_name(v))); };
+  let mut out: List<Str> = [];
+  for i in 0..xs.len() { out.push(doc_str(d, path + "." + i.to_str())?); }
+  Ok(out)
+}
+
+pub fn doc_str_list_opt(d: Doc, path: Str) -> Result<Option<List<Str>>, ConfigErr> {
+  if get(d.json, path).is_none() { return Ok(None); }
+  Ok(Some(doc_str_list(d, path)?))
+}

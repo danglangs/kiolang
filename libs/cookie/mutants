@@ -147,3 +147,43 @@ cookie::verify: the value ends at the first `.`, so a value with a dot never ver
 cookie::verify: a name that is not a token is accepted, so `sid=a` verifies what `sid` signed for `a=b`
 - !is_token(name) ||
 +
+---
+cookie::sign_until: the MAC leaves out the expiry, so a later expiry passes under the same MAC
+- name + "@" + exp + "=" + value
++ name + "=" + value
+---
+cookie::sign_until: a negative expiry is signed
+- if expires_ms < 0
++ if expires_ms < -1
+---
+cookie::sign_until: a value that is not cookie-octets is signed
+- check_value(value)?;
++
+---
+cookie::sign_until: a name that is not a token is signed
+- check_name(name)?;
++
+---
+cookie::verify_at: a value verifies at its expiry instant
+- if now_ms >= e
++ if now_ms > e
+---
+cookie::verify_at: the expiry is never checked
+- if now_ms >= e { return None; }
++
+---
+cookie::verify_at: the MAC input is `sign`'s, so a plain `sign` of `value~exp` passes as timed
+- key.verify((name + "@" + exp + "=" + value).to_bytes(), mac)
++ key.verify((name + "=" + value + "~" + exp).to_bytes(), mac)
+---
+cookie::verify_at: the expiry starts at the first `~`, so a value with a `~` never verifies
+- body.rfind("~")
++ body.find("~")
+---
+cookie::verify_at: the MAC starts at the first `.`, so a value with a dot never verifies
+- signed.rfind(".")
++ signed.find(".")
+---
+cookie::verify_at: a name that is not a token is accepted, so `sid@1=x` verifies what `sid` signed for `x@5=y`
+- || !is_token(name)
++

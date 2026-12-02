@@ -196,3 +196,38 @@ pub fn verify(key: Hmac, name: Str, signed: Str) -> Option<Str> {
   if !is_token(name) || !key.verify((name + "=" + value).to_bytes(), mac) { return None; }
   Some(value)
 }
+
+// `value~exp.mac`: `exp` the decimal `expires_ms`, `mac` the HMAC-SHA256 of `name@exp=value`.
+// A name is a token (no `@`, no `=`) and `exp` is digits, so the input is read one way, and it
+// is never `sign`'s `name=value` (an `@` before the first `=`): neither verifies as the other.
+pub fn sign_until(key: Hmac, name: Str, value: Str, expires_ms: Int) -> Result<Str, Error> {
+  check_name(name)?;
+  check_value(value)?;
+  if expires_ms < 0 { return fail(-1, "expires_ms is negative"); }
+  let exp = expires_ms.to_str();
+  match key.sign((name + "@" + exp + "=" + value).to_bytes()) {
+    Ok(mac) => Ok(value + "~" + exp + "." + mac.to_base64url()),
+    Err(_) => fail(-1, "this Hmac grant may only verify (:verify)"),
+  }
+}
+
+fn digits(s: Str) -> Bool {
+  if s.len() == 0 { return false; }
+  for b in s.to_bytes() { if b < b'0' || b > b'9' { return false; } }
+  true
+}
+
+// The value `sign_until` gave `signed` for `name`, while `now_ms` is before its expiry; else `None`.
+pub fn verify_at(key: Hmac, name: Str, signed: Str, now_ms: Int) -> Option<Str> {
+  let Some(dot) = signed.rfind(".") else { return None; };
+  let body = signed.slice(0, dot);
+  let Some(tilde) = body.rfind("~") else { return None; };
+  let value = body.slice(0, tilde);
+  let exp = body.slice(tilde + 1, body.len());
+  if !digits(exp) || !is_token(name) { return None; }
+  let Some(mac) = signed.slice(dot + 1, signed.len()).from_base64url() else { return None; };
+  if !key.verify((name + "@" + exp + "=" + value).to_bytes(), mac) { return None; }
+  let Some(e) = exp.parse_int() else { return None; };
+  if now_ms >= e { return None; }
+  Some(value)
+}
