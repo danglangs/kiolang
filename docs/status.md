@@ -214,10 +214,8 @@ Releases: v0.1.0 to v0.1.14, 2026-11-12 to 2026-11-29; each release's contents i
 | W1 participants | recruit; the packet needs no further setup |
 | LIB13: language and built-in questions from the libraries (byte literals, private fields, capability-taking function values, a library using another, ...) | per row in [proposals/lib-frictions.md](proposals/lib-frictions.md) |
 | H44: ranged reads and a size query for large files (A6) | the proposal in [proposals/large-files.md](proposals/large-files.md) (caps.wit) |
-| A `--listen` startup step | the second app has arrived: LIB31's server re-parses its TOML and template on every request (~0.9M of 1.0-1.6M fuel); proposal in [proposals/listen-startup.md](proposals/listen-startup.md): an `init` entry run once under the `kio run` defaults, its value one plain parameter of `main`; per-request limits and isolation unchanged |
 | Signing the macOS binary (#232) | needs an Apple account |
 | `--log :json`'s shape (H52, open_questions 425-427) | keep: opt-in, non-JSON text as a JSON string, `{"req":N,"line":..}` under `--listen`; the default's escaping unchanged |
-| An `Http` grant for several origins (A5 #13) | the second app has arrived: LIB31's monitor needs every target on one host (libs/FRICTION.md, high); proposal in [proposals/http-origins.md](proposals/http-origins.md): `--http name=a.example,b.example`, the origin as a URL in `path`, checked against the set; no caps.wit shape change |
 
 ## Speed
 
