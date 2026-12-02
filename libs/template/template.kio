@@ -171,26 +171,46 @@ pub fn parse(src: Str) -> Result<Template, TplErr> {
   Ok(Template { nodes: stack[0].nodes })
 }
 
-// The value a name refers to: the first segment from the innermost context outward, the rest inside it.
-fn lookup(stack: List<Json>, path: List<Str>) -> Option<Json> {
+// A step that indexes a list: digits, without a leading 0 (`0` itself excepted).
+fn index(s: Str) -> Option<Int> {
+  for c in s.to_bytes() { if c < b'0' || c > b'9' { return None; } }
+  if s.len() > 1 && s.starts_with("0") { return None; }
+  s.parse_int()
+}
+
+fn tag_err(t: Tag, msg: Str) -> TplErr { TplErr { line: t.line, col: t.col, msg: msg } }
+
+// The value tag `t` names: the first segment from the innermost context outward, the rest inside
+// it, a list by index (`xs.0`; past its end is missing). A step into a list that is no index is
+// an error, not a missing value.
+fn lookup(stack: List<Json>, t: Tag) -> Result<Option<Json>, TplErr> {
+  let path = t.path;
   let top = stack.len() - 1;
-  if path[0] == "." { return Some(stack[top]); }
+  if path[0] == "." { return Ok(Some(stack[top])); }
   let mut k = top;
   while k >= 0 {
     if let Some(v) = stack[k].get(path[0]) {
       let mut cur = v;
-      for s in path.slice(1, path.len()) {
-        let Some(next) = cur.get(s) else { return None; };
-        cur = next;
+      for j in 1..path.len() {
+        let next = match cur {
+          Json::Arr(xs) => {
+            let Some(i) = index(path[j]) else {
+              let list = show(path.slice(0, j));
+              return Err(tag_err(t, "`" + list + "` is a list; step into it with an index (`" + list + ".0`) or repeat over it with `{{#" + list + "}}..{{/" + list + "}}`"));
+            };
+            if i < xs.len() { Some(xs[i]) } else { None }
+          }
+          _ => cur.get(path[j]),
+        };
+        let Some(v) = next else { return Ok(None); };
+        cur = v;
       }
-      return Some(cur);
+      return Ok(Some(cur));
     }
     k -= 1;
   }
-  None
+  Ok(None)
 }
-
-fn tag_err(t: Tag, msg: Str) -> TplErr { TplErr { line: t.line, col: t.col, msg: msg } }
 
 fn value_text(t: Tag, v: Json) -> Result<Str, TplErr> {
   match v {
@@ -205,7 +225,7 @@ fn value_text(t: Tag, v: Json) -> Result<Str, TplErr> {
 }
 
 fn var_text(t: Tag, stack: List<Json>) -> Result<Str, TplErr> {
-  let Some(v) = lookup(stack, t.path) else {
+  let Some(v) = lookup(stack, t)? else {
     return Err(tag_err(t, "`" + show(t.path) + "` is not in the data; to make it optional, wrap it: `{{#" + show(t.path) + "}}..{{/" + show(t.path) + "}}`"));
   };
   value_text(t, v)
@@ -229,14 +249,14 @@ fn render_nodes(nodes: List<Node>, stack: List<Json>) -> Result<Str, TplErr> {
       Node::Var(t) => out += escape(var_text(t, stack)?),
       Node::Raw(t) => out += var_text(t, stack)?,
       Node::Section(t, body) => {
-        for item in section_items(lookup(stack, t.path)) {
+        for item in section_items(lookup(stack, t)?) {
           let mut inner = stack;
           inner.push(item);
           out += render_nodes(body, inner)?;
         }
       }
       Node::Inverted(t, body) => {
-        if section_items(lookup(stack, t.path)).len() == 0 { out += render_nodes(body, stack)?; }
+        if section_items(lookup(stack, t)?).len() == 0 { out += render_nodes(body, stack)?; }
       }
     }
   }

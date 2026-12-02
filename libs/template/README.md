@@ -35,7 +35,7 @@ let html = template::render(t, doc)?;       // doc: Json, e.g. from parse_json()
 | `{{^name}}..{{/name}}` | the body when `{{#name}}` would render nothing |
 | `{{! text }}` | nothing |
 
-Spaces inside the braces are ignored (`{{ name }}`). A name is `.` (the current context) or dotted segments of letters, digits, `_` and `-` (`user.home.city`); its first segment is looked up from the innermost context outward, the rest inside what that found. Values: a string as is, a number by `to_str`, `true`/`false`, `null` as nothing.
+Spaces inside the braces are ignored (`{{ name }}`). A name is `.` (the current context) or dotted segments of letters, digits, `_` and `-` (`user.home.city`); its first segment is looked up from the innermost context outward, the rest inside what that found. A later segment of digits indexes a list from 0 (`rows.0.name`; no leading zero); an index past the end is missing, so `{{#xs.0}}<h2>Rejects</h2>{{/xs.0}}` shows a heading once above a non-empty list. Any other step into a list is an error (`xs.name`), not an empty section. Values: a string as is, a number by `to_str`, `true`/`false`, `null` as nothing.
 
 Strict where Mustache is lenient: a variable whose name is not in the data is an error (a typo would otherwise render as nothing); a name that may be absent goes in a section, `{{#note}}{{note}}{{/note}}`. A variable naming a list or object is an error too.
 
@@ -58,7 +58,7 @@ It does **not** make these safe; never put a value there unless you have checked
 
 ## Errors
 
-Parse errors are at the tag's `{{`: a tag never closed (`}}`, or `}}}` after `{{{`), a name that is not one (`{{}}`, `{{a b}}`, `{{&a}}`), a section never closed (at its opening tag), `{{/b}}` closing another section, a close with nothing open. Render errors are at the tag: a missing name, a list or object where text belongs.
+Parse errors are at the tag's `{{`: a tag never closed (`}}`, or `}}}` after `{{{`), a name that is not one (`{{}}`, `{{a b}}`, `{{&a}}`), a section never closed (at its opening tag), `{{/b}}` closing another section, a close with nothing open. Render errors are at the tag: a missing name (an index past the end included), a list or object where text belongs, a step into a list that is not an index.
 
 ```
 page.html:2:11: `body` is not in the data; to make it optional, wrap it: `{{#body}}..{{/body}}`
@@ -71,4 +71,4 @@ page.html:2:11: `body` is not in the data; to make it optional, wrap it: `{{#bod
 
 ## Tests
 
-`kio test tests.kio`: 20 tests, 4 of them properties: no `<` in a value reaches the output (a variable and a list section, against any `<`-free template text), `escape` round-trips and leaves none of the five characters, a reused `Template` renders the same as a fresh one, text without `{{` renders as itself.
+`kio test tests.kio`: 23 tests, 5 of them properties (an index reads the element, or is missing past the end): no `<` in a value reaches the output (a variable and a list section, against any `<`-free template text), `escape` round-trips and leaves none of the five characters, a reused `Template` renders the same as a fresh one, text without `{{` renders as itself. [mutants](mutants): 8, for list indexing, all killed.

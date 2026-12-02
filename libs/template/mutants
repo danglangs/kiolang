@@ -1,0 +1,35 @@
+# Written mutants of template.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+# LIB34: list indexing in names.
+template::index: a leading zero is an index
+- if s.len() > 1 && s.starts_with("0") { return None; }
++
+---
+template::index: a negative step is an index
+- for c in s.to_bytes() { if c < b'0' || c > b'9' { return None; } }
++
+---
+template::lookup: an index past the end stops the run instead of being missing
+- if i < xs.len() { Some(xs[i]) } else { None }
++ Some(xs[i])
+---
+template::lookup: an index reads the element after it
+- if i < xs.len() { Some(xs[i]) } else { None }
++ if i + 1 < xs.len() { Some(xs[i + 1]) } else { None }
+---
+template::lookup: a step into a list that is no index is missing, silently
+- let Some(i) = index(path[j]) else {
++ let Some(i) = Some(index(path[j]).unwrap_or(999999)) else {
+---
+template::lookup: the error names the whole path, not the list
+- let list = show(path.slice(0, j));
++ let list = show(path);
+---
+template::lookup: a step past an index is ignored
+- let Some(v) = next else { return Ok(None); };
++ let Some(v) = next else { return Ok(Some(cur)); };
+---
+template::render_nodes: a section's lookup error is skipped
+- for item in section_items(lookup(stack, t)?) {
++ for item in section_items(lookup(stack, t).unwrap_or(None)) {
+---

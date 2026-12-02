@@ -186,3 +186,45 @@ fn text_is_kept(text: Str) {
   assume(!text.contains("{{"));
   assert_eq(fill(text, Json::obj()), Ok(text));
 }
+
+// LIB34: a digit step indexes a list; a step into a list that is no index is an error.
+
+#[test]
+fn lists_by_index() {
+  let d = obj(["xs", "none", "rows"], [Json::Arr([s("a"), s("b")]), Json::Arr([]),
+    Json::Arr([obj(["name"], [s("<x>")]), obj(["name"], [s("y")])])]);
+  assert_eq(fill("{{xs.0}}{{xs.1}}", d), Ok("ab"));
+  assert_eq(fill("{{rows.1.name}} {{rows.0.name}} {{{rows.0.name}}}", d), Ok("y &lt;x&gt; <x>"));
+  // A heading once above a non-empty list.
+  assert_eq(fill("[{{#xs.0}}has {{.}}{{/xs.0}}]", d), Ok("[has a]"));
+  assert_eq(fill("[{{#none.0}}has{{/none.0}}{{^none.0}}empty{{/none.0}}]", d), Ok("[empty]"));
+  assert_eq(fill("[{{#xs.2}}x{{/xs.2}}]", d), Ok("[]"));
+  // Inside a section the first segment is found outward, the index inside it.
+  assert_eq(fill("{{#rows}}{{xs.1}}{{/rows}}", d), Ok("bb"));
+  // An object's key "0" is a key, not an index.
+  assert_eq(fill("{{m.0}}", obj(["m"], [obj(["0"], [s("zero")])])), Ok("zero"));
+}
+
+#[test]
+fn list_steps_errors() {
+  let d = obj(["xs"], [Json::Arr([s("a"), Json::Arr([s("b")])])]);
+  assert_eq(fill("{{xs.2}}", d), Err("1:1: `xs.2` is not in the data; to make it optional, wrap it: `{{#xs.2}}..{{/xs.2}}`"));
+  let bad = "`xs` is a list; step into it with an index (`xs.0`) or repeat over it with `{{#xs}}..{{/xs}}`";
+  assert_eq(fill("ab {{xs.name}}", d), Err("1:4: " + bad));
+  assert_eq(fill("{{#xs.name}}x{{/xs.name}}", d), Err("1:1: " + bad));
+  assert_eq(fill("\n{{^xs.name}}x{{/xs.name}}", d), Err("2:1: " + bad));
+  assert_eq(fill("{{{xs.01}}}", d), Err("1:1: " + bad));
+  assert_eq(fill("{{xs.-1}}", d), Err("1:1: " + bad));
+  assert_eq(fill("{{xs.1.0}}", d), Ok("b"));
+  assert_eq(fill("{{xs.1.x}}", d), Err("1:1: `xs.1` is a list; step into it with an index (`xs.1.0`) or repeat over it with `{{#xs.1}}..{{/xs.1}}`"));
+  assert_eq(fill("{{xs.1}}", d), Err("1:1: `xs.1` is a list; repeat over it with `{{#xs.1}}..{{/xs.1}}`"));
+}
+
+#[test]
+fn an_index_reads_the_element(vs: List<Str>, i: Int) {
+  assume(i >= 0 && i < 40);
+  let d = obj(["xs"], [Json::Arr(vs.map(|v| s(v)))]);
+  let want: Result<Str, Str> = if i < vs.len() { Ok(vs[i]) } else { Err("x") };
+  assert_eq(fill("{{{xs." + i.to_str() + "}}}", d).map_err(|e| "x"), want);
+  assert_eq(fill("{{#xs." + i.to_str() + "}}y{{/xs." + i.to_str() + "}}", d), Ok(if i < vs.len() && vs[i] != "" { "y" } else { "" }));
+}
