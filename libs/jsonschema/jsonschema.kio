@@ -326,7 +326,9 @@ struct Node {
   items: Int,
   format: Str,
   pattern: Str,
-  re: List<St>,
+  // The pattern's states and classes (`pack`), and its start state, -1 for none.
+  re: List<Int>,
+  re_cls: List<Int>,
   re_at: Int,
   all_of: List<Int>,
   any_of: List<Int>,
@@ -458,7 +460,7 @@ fn build(nodes: List<Node>, schema: Json, at: Str) -> Built {
     min: Json::Null, max: Json::Null, xmin: Json::Null, xmax: Json::Null,
     min_len: -1, max_len: -1, min_items: -1, max_items: -1,
     required: [], props: HashMap::new(), extra: -1, items: -1,
-    format: "", pattern: "", re: [], re_at: -1,
+    format: "", pattern: "", re: [], re_cls: [], re_at: -1,
     all_of: [], any_of: [], one_of: [], not: -1, ref_name: "", ref_at: "", target: -1,
   };
   let mut all = nodes;
@@ -488,7 +490,9 @@ fn build(nodes: List<Node>, schema: Json, at: Str) -> Built {
       let r = regex(p);
       if r.err == "" {
         n.pattern = p;
-        n.re = r.prog;
+        let k = pack(r.prog);
+        n.re = k.re;
+        n.re_cls = k.cls;
         n.re_at = r.at;
       }
     }
@@ -579,7 +583,7 @@ fn walk(nodes: List<Node>, i: Int, v: Json) -> List<Error> {
           out.push(er("", "/maxLength", "string has " + c.to_str() + " characters; maxLength is " + n.max_len.to_str()));
         }
       }
-      if n.re_at >= 0 && !re_match(n.re, n.re_at, s) {
+      if n.re_at >= 0 && !re_match(n.re, n.re_cls, n.re_at, s) {
         out.push(er("", "/pattern", cut(s) + " does not match the pattern " + n.pattern));
       }
       if n.format != "" && !format_ok(n.format, s) {
@@ -856,16 +860,17 @@ const RE_DEPTH: Int = 32;
 // Characters in any of the ranges `lo[i]..=hi[i]` (one character each), or, if `neg`, not.
 struct Cls { neg: Bool, lo: List<Str>, hi: List<Str> }
 
-enum Ast { Empty, One(Cls), Start, End, Cat(List<Ast>), Alt(List<Ast>), Rep(List<Ast>, Int, Int) }
+// `One`: a character of a class, `packed`.
+enum Ast { Empty, One(List<Int>), Start, End, Cat(List<Ast>), Alt(List<Ast>), Rep(List<Ast>, Int, Int) }
 
 // A parse step: the tree read and the next index, or `err` and the index it is at.
 struct Parsed { ast: Ast, i: Int, err: Str }
 
 struct Esc { cls: Cls, single: Bool, i: Int, err: Str }
 
-// A state: 0 a character of `cls` then `x`; 1 `x` or `y`; 2 the start, then `x`; 3 the end,
-// then `x`; 4 a match.
-struct St { op: Int, cls: Cls, x: Int, y: Int }
+// A state: 0 a character of `cls` (`packed`) then `x`; 1 `x` or `y`; 2 the start, then `x`; 3
+// the end, then `x`; 4 a match.
+struct St { op: Int, cls: List<Int>, x: Int, y: Int }
 
 struct Prog { sts: List<St>, at: Int }
 
@@ -993,7 +998,7 @@ fn class_at(cs: List<Str>, i: Int) -> Parsed {
     c.lo.push(lo);
     c.hi.push(hi);
   }
-  Parsed { ast: Ast::One(c), i: j + 1, err: "" }
+  Parsed { ast: Ast::One(packed(c)), i: j + 1, err: "" }
 }
 
 fn atom_at(cs: List<Str>, i: Int, depth: Int) -> Parsed {
@@ -1015,17 +1020,17 @@ fn atom_at(cs: List<Str>, i: Int, depth: Int) -> Parsed {
       Parsed { ast: g.ast, i: g.i + 1, err: "" }
     }
     "[" => class_at(cs, i),
-    "." => Parsed { ast: Ast::One(named(".")), i: i + 1, err: "" },
+    "." => Parsed { ast: Ast::One(packed(named("."))), i: i + 1, err: "" },
     "^" => Parsed { ast: Ast::Start, i: i + 1, err: "" },
     "$" => Parsed { ast: Ast::End, i: i + 1, err: "" },
     "\\" => {
       let e = escape_at(cs, i, false);
       if e.err != "" { return fail(e.i, e.err); }
-      Parsed { ast: Ast::One(e.cls), i: e.i, err: "" }
+      Parsed { ast: Ast::One(packed(e.cls)), i: e.i, err: "" }
     }
     "*" | "+" | "?" | "{" => fail(i, "`" + c + "` has nothing to repeat; escape it as `\\" + c + "`"),
     "]" | "}" => fail(i, "a lone `" + c + "`; escape it as `\\" + c + "`"),
-    _ => Parsed { ast: Ast::One(one(c)), i: i + 1, err: "" },
+    _ => Parsed { ast: Ast::One(packed(one(c))), i: i + 1, err: "" },
   }
 }
 
@@ -1160,11 +1165,11 @@ fn build_re(sts0: List<St>, a: Ast) -> Prog {
           res.push(sts.len() - 1);
         }
         Ast::Start => {
-          sts.push(St { op: 2, cls: no_cls(), x: next, y: -1 });
+          sts.push(St { op: 2, cls: [], x: next, y: -1 });
           res.push(sts.len() - 1);
         }
         Ast::End => {
-          sts.push(St { op: 3, cls: no_cls(), x: next, y: -1 });
+          sts.push(St { op: 3, cls: [], x: next, y: -1 });
           res.push(sts.len() - 1);
         }
         Ast::Cat(ys) => {
@@ -1182,7 +1187,7 @@ fn build_re(sts0: List<St>, a: Ast) -> Prog {
         Ast::Rep(ys, min, max) => {
           if max < 0 {
             // A loop: a split to the body or on, the body back to the split.
-            sts.push(St { op: 1, cls: no_cls(), x: -1, y: next });
+            sts.push(St { op: 1, cls: [], x: -1, y: next });
             let l = sts.len() - 1;
             tasks.push(Task::Loop(ys, l, min));
             tasks.push(Task::Gen(ys, l));
@@ -1204,7 +1209,7 @@ fn build_re(sts0: List<St>, a: Ast) -> Prog {
         let mut s = last;
         for _k in 1..n {
           let Some(r) = res.pop() else { break; };
-          sts.push(St { op: 1, cls: no_cls(), x: r, y: s });
+          sts.push(St { op: 1, cls: [], x: r, y: s });
           s = sts.len() - 1;
         }
         res.push(s);
@@ -1233,7 +1238,7 @@ fn build_re(sts0: List<St>, a: Ast) -> Prog {
       }
       Task::OptSplit(ys, k, next, min) => {
         let Some(b) = res.pop() else { break; };
-        sts.push(St { op: 1, cls: no_cls(), x: b, y: next });
+        sts.push(St { op: 1, cls: [], x: b, y: next });
         res.push(sts.len() - 1);
         tasks.push(Task::Opt(ys, k, next, min));
       }
@@ -1251,51 +1256,115 @@ fn regex(pattern: Str) -> Regex {
   if states(a.ast) > RE_STATES {
     return Regex { prog: [], at: 0, err: "the pattern needs over " + RE_STATES.to_str() + " states; lower its counts" };
   }
-  let p = build_re([St { op: 4, cls: no_cls(), x: -1, y: -1 }], a.ast);
+  let p = build_re([St { op: 4, cls: [], x: -1, y: -1 }], a.ast);
   Regex { prog: p.sts, at: p.at, err: "" }
 }
 
-fn in_cls(c: Cls, ch: Str) -> Bool {
-  let mut hit = false;
+// A class as `Int`s: 1 if negated else 0, the number of ranges, then each range's first and
+// last code point.
+fn packed(c: Cls) -> List<Int> {
+  let mut out = [if c.neg { 1 } else { 0 }, c.lo.len()];
   for k in 0..c.lo.len() {
-    if c.lo[k] <= ch && ch <= c.hi[k] {
+    out.push(code(c.lo[k]));
+    out.push(code(c.hi[k]));
+  }
+  out
+}
+
+// A pattern's states packed into one `Int` each (P20), so a compiled `Schema` is small to carry
+// through `init`: `op` in bits 0-2, `x + 1` in bits 3-16, `y + 1` in bits 17-30 (RE_STATES fits
+// 14 bits) and, for `op` 0, where its class starts in `cls` plus one from bit 31. A class is in
+// `cls` once however many states have it (`{3,64}` makes 64).
+struct Packed { re: List<Int>, cls: List<Int> }
+
+fn pack(sts: List<St>) -> Packed {
+  let mut re: List<Int> = [];
+  let mut cls: List<Int> = [];
+  let mut seen: List<List<Int>> = [];
+  let mut starts: List<Int> = [];
+  for st in sts {
+    let mut c = -1;
+    if st.op == 0 {
+      for i in 0..seen.len() {
+        if same(seen[i], st.cls) {
+          c = starts[i];
+          break;
+        }
+      }
+      if c < 0 {
+        c = cls.len();
+        seen.push(st.cls);
+        starts.push(c);
+        cls.extend(st.cls);
+      }
+    }
+    re.push(st.op + (st.x + 1).shl(3) + (st.y + 1).shl(17) + (c + 1).shl(31));
+  }
+  Packed { re: re, cls: cls }
+}
+
+// `a == b`, element by element: cheaper than `==` on a list.
+fn same(a: List<Int>, b: List<Int>) -> Bool {
+  if a.len() != b.len() { return false; }
+  for i in 0..a.len() {
+    if a[i] != b[i] { return false; }
+  }
+  true
+}
+
+// The code point of the one character `c`.
+fn code(c: Str) -> Int {
+  let b = c.to_bytes();
+  if b[0] < 128 { return b[0]; }
+  if b[0] < 224 { return (b[0] - 192) * 64 + b[1] - 128; }
+  if b[0] < 240 { return ((b[0] - 224) * 64 + b[1] - 128) * 64 + b[2] - 128; }
+  (((b[0] - 240) * 64 + b[1] - 128) * 64 + b[2] - 128) * 64 + b[3] - 128
+}
+
+// Whether code point `ch` is in the class at `cls[at]` (`packed`).
+fn in_cls(cls: List<Int>, at: Int, ch: Int) -> Bool {
+  let mut hit = false;
+  for k in 0..cls[at + 1] {
+    if cls[at + 2 + 2 * k] <= ch && ch <= cls[at + 3 + 2 * k] {
       hit = true;
       break;
     }
   }
-  hit != c.neg
+  hit != (cls[at] == 1)
 }
 
 // Whether the pattern matches somewhere in `s`: the states live after each character, the start
 // added at every position.
-fn re_match(p: List<St>, start: Int, s: Str) -> Bool {
+fn re_match(p: List<Int>, cls: List<Int>, start: Int, s: Str) -> Bool {
   let cs = s.chars();
   let n = cs.len();
   let mut mark: List<Int> = [];
   for _k in 0..p.len() { mark.push(-1); }
   // A pattern starting with `^` is tried from position 0 only.
-  let anchored = p[start].op == 2;
+  let anchored = p[start].bit_and(7) == 2;
   let mut seeds: List<Int> = [];
   let mut pos = 0;
   loop {
     if pos == 0 || !anchored { seeds.push(start); }
     if seeds.len() == 0 { return false; }
+    let ch = if pos < n { code(cs[pos]) } else { -1 };
     let mut next: List<Int> = [];
     while seeds.len() > 0 {
       let Some(k) = seeds.pop() else { break; };
       if mark[k] == pos { continue; }
       mark[k] = pos;
-      let op = p[k].op;
+      let op = p[k].bit_and(7);
+      let x = p[k].shr(3).bit_and(16383) - 1;
       if op == 4 { return true; }
       if op == 1 {
-        seeds.push(p[k].y);
-        seeds.push(p[k].x);
+        seeds.push(p[k].shr(17).bit_and(16383) - 1);
+        seeds.push(x);
       } else if op == 2 {
-        if pos == 0 { seeds.push(p[k].x); }
+        if pos == 0 { seeds.push(x); }
       } else if op == 3 {
-        if pos == n { seeds.push(p[k].x); }
-      } else if pos < n && in_cls(p[k].cls, cs[pos]) {
-        next.push(p[k].x);
+        if pos == n { seeds.push(x); }
+      } else if pos < n && in_cls(cls, p[k].shr(31) - 1, ch) {
+        next.push(x);
       }
     }
     if pos == n { return false; }

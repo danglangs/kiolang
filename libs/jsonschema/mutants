@@ -38,20 +38,20 @@ jsonschema::re_match: a pattern must match at the start, as if it began with `^`
 + if pos == 0 { seeds.push(start); }
 ---
 jsonschema::re_match: `$` matches anywhere
-- if pos == n { seeds.push(p[k].x); }
-+ seeds.push(p[k].x);
+- if pos == n { seeds.push(x); }
++ seeds.push(x);
 ---
 jsonschema::re_match: a split follows only one way
-- seeds.push(p[k].y);
+- seeds.push(p[k].shr(17).bit_and(16383) - 1);
 +
 ---
 jsonschema::in_cls: a negated class matches what it lists
-- hit != c.neg
+- hit != (cls[at] == 1)
 + hit
 ---
 jsonschema::in_cls: a range is only its ends
-- c.lo[k] <= ch && ch <= c.hi[k]
-+ (c.lo[k] == ch || ch == c.hi[k])
+- cls[at + 2 + 2 * k] <= ch && ch <= cls[at + 3 + 2 * k]
++ (cls[at + 2 + 2 * k] == ch || ch == cls[at + 3 + 2 * k])
 ---
 jsonschema::build_re: `{n,m}` allows one copy more than `m`
 - tasks.push(Task::Opt(ys, max - min, next, min));
@@ -62,8 +62,8 @@ jsonschema::build_re: a loop's mandatory copies are dropped, so `+` is `*`
 + tasks.push(Task::Loop(ys, l, 0));
 ---
 jsonschema::build_re: an alternation keeps only its last alternative
-- sts.push(St { op: 1, cls: no_cls(), x: r, y: s });
-+ sts.push(St { op: 1, cls: no_cls(), x: s, y: s });
+- sts.push(St { op: 1, cls: [], x: r, y: s });
++ sts.push(St { op: 1, cls: [], x: s, y: s });
 ---
 jsonschema::count_at: `{n,}` is read as `{n}`
 - Parsed { ast: Ast::Rep([], nums[0], cur), i: j + 1, err: "" }
@@ -90,7 +90,7 @@ jsonschema::check_keyword: an unsupported format is accepted
 + Json::Str(f) => if true { [] } else {
 ---
 jsonschema::walk: a pattern is not checked
-- if n.re_at >= 0 && !re_match(n.re, n.re_at, s) {
+- if n.re_at >= 0 && !re_match(n.re, n.re_cls, n.re_at, s) {
 + if false {
 ---
 jsonschema::format_ok: a date-time is checked as a date
@@ -181,4 +181,37 @@ jsonschema::is_uri: two `#` pass
 jsonschema::is_uri: `[` passes outside the authority
 - if i >= auth_end { return false; }
 +
+---
+# P20: a pattern's states and classes packed into `Int`s.
+jsonschema::pack: every state takes the first class
+- c = starts[i];
++ c = 0;
+---
+jsonschema::pack: a state's class is off by one
+- (c + 1).shl(31)
++ c.shl(31)
+---
+jsonschema::pack: a split's second way is lost
+- (st.y + 1).shl(17)
++ 0
+---
+jsonschema::same: classes with the same ranges but negation differ count as one
+- if a[i] != b[i] { return false; }
++ if i > 0 && a[i] != b[i] { return false; }
+---
+jsonschema::packed: a negated class is not negated
+- let mut out = [if c.neg { 1 } else { 0 }, c.lo.len()];
++ let mut out = [0, c.lo.len()];
+---
+jsonschema::code: a two-byte character loses its first byte
+- if b[0] < 224 { return (b[0] - 192) * 64 + b[1] - 128; }
++ if b[0] < 224 { return b[1] - 128; }
+---
+jsonschema::code: a three-byte character loses its first byte
+- if b[0] < 240 { return ((b[0] - 224) * 64 + b[1] - 128) * 64 + b[2] - 128; }
++ if b[0] < 240 { return (b[1] - 128) * 64 + b[2] - 128; }
+---
+jsonschema::code: a four-byte character loses its first byte
+- (((b[0] - 240) * 64 + b[1] - 128) * 64 + b[2] - 128) * 64 + b[3] - 128
++ ((b[1] - 128) * 64 + b[2] - 128) * 64 + b[3] - 128
 ---

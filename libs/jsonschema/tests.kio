@@ -312,6 +312,13 @@ fn pattern_basics() {
   assert(m("^(a*)*$", "aaaa") && m("^(a|a)*b$", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab") && !m("^(a|a)*$", "aaaaaaaaaaaaaaaaaaaaaaaaaab"), "no blow-up");
 }
 
+// The `Str` of UTF-8 bytes `bs`.
+fn utf8(bs: List<Int>) -> Str {
+  let mut b = "".to_bytes();
+  for x in bs { b.push(x); }
+  b.to_str()
+}
+
 #[test]
 fn pattern_classes_and_escapes() {
   assert(m("^[a-c]+$", "abcab") && !m("^[a-c]+$", "abd"), "range");
@@ -328,6 +335,18 @@ fn pattern_classes_and_escapes() {
   assert(m("^\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|\\^\\$\\\\\\/$", ".*+?()[]{}|^$\\/"), "escaped punctuation");
   assert(m("^\\t\\n\\r$", "\t\n\r") && m("^\\u0041\\u00e9$", "Aé"), "control escapes and \\u");
   assert(m("^[é-ü]$", "ö") && !m("^[é-ü]$", "e"), "ranges by code point");
+  // Code points of two, three and four bytes; `!m(.., "6")` and the plane-1 character would
+  // pass if a leading byte were dropped.
+  assert(!m("^[é-ü]$", "6") && m("^[一-十]$", "丁") && !m("^[一-十]$", "a"), "two and three bytes");
+  let lo = utf8([241, 144, 128, 128]);
+  let hi = utf8([241, 144, 128, 144]);
+  let mid = utf8([241, 144, 128, 133]);
+  let low = utf8([240, 144, 128, 133]);
+  let p4 = "^[" + lo + "-" + hi + "]$";
+  assert(m(p4, mid) && !m(p4, low), "four bytes");
+  // Classes kept once each: a negated one differs from its plain twin, and a repeated one keeps its own.
+  assert(m("^[a-c][^a-c]$", "ad") && !m("^[a-c][^a-c]$", "aa"), "negation");
+  assert(m("^[a-c]{2}[x-z]{2}$", "abxy") && !m("^[a-c]{2}[x-z]{2}$", "abab") && !m("^[a-c]{2}[x-z]{2}$", "xyxy"), "repeated classes");
 }
 
 #[test]

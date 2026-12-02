@@ -52,7 +52,9 @@ and on a bad one (from its tests):
 | `resolve(Json, Str) -> Option<Json>` | the value a pointer names |
 | `struct Error { path: Str, schema_path: Str, msg: Str }` | `path` into the value (`""` the whole), `schema_path` to the keyword (`/properties/port/maximum`) |
 | `struct SchemaErr { at: Str, msg: Str }` | `at` into the schema |
-| `struct Schema { root: Json, nodes: .. }` | from `compile`: the keywords read once. `Schema { root: j, nodes: [] }` skips the checks, and malformed keywords are then ignored |
+| `struct Schema { root: Json, nodes: .. }` | from `compile`: the keywords read once. `Schema { root: j, nodes: [] }` skips the checks, and malformed keywords are then ignored, and builds the nodes again on every `validate` |
+
+A compiled `Schema` can be an `init` value: a pattern's states are packed into `Int`s, so a two-property schema with `^[A-Za-z0-9_-]{3,64}$` is 4.4 KB encoded, about 105 K fuel a request to decode and free, against rebuilding its nodes in each `validate` from `Schema { root: j, nodes: [] }`.
 
 ## Rules
 
