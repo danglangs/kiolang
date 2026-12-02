@@ -4,6 +4,7 @@ What a program, a grants file or a script must change for each release, newest f
 
 ## Unreleased
 
+- `Option.or`, `Option.or_else` and `Result.or_else` (L52; each is the `match` a program would write), and a `kio.deps` line with an absolute path now says so, with the relative path as the hint (H66; exit 2 as before). Not breaking: a struct field or function named `or` or `or_else` is unaffected.
 - libs/ (LIB50): a new library, csrf: tokens bound to a session id with a maximum age (`token`, `check`, through an `Hmac` grant), an `Origin`/`Referer` check (`same_origin`), `submitted` and `hidden_input`. It uses router and url, so a program adding it pins three lines (`kio deps pin app.kio` adds the two it declares). No other library changed.
 
 None breaking.

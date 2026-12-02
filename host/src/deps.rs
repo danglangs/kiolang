@@ -58,6 +58,34 @@ pub(crate) fn via(m: &Option<String>) -> String {
     m.as_ref().map_or(String::new(), |m| format!(" (via {m})"))
 }
 
+/// A path `kio.deps` may not hold: absolute, a drive letter, or home-relative.
+fn absolute(p: &str) -> bool {
+    let b = p.as_bytes();
+    Path::new(p).is_absolute()
+        || p.starts_with('~')
+        || p.starts_with('\\')
+        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
+/// `p` relative to the directory of the file `shown`, when both exist under a common ancestor;
+/// else a generic example.
+fn relative_example(p: &str, shown: &str) -> String {
+    let base = Path::new(shown)
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if let (Ok(base), Ok(target)) = (std::fs::canonicalize(base), std::fs::canonicalize(p)) {
+        let (b, t): (Vec<_>, Vec<_>) = (base.components().collect(), target.components().collect());
+        let common = b.iter().zip(&t).take_while(|(x, y)| x == y).count();
+        if common > 1 {
+            let mut out: Vec<String> = vec!["..".into(); b.len() - common];
+            out.extend(t[common..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned()));
+            return out.join("/");
+        }
+    }
+    "../csrf/csrf.kio".into()
+}
+
 /// The dependency lines of `text`, the file `shown`: `#` comments and blank lines skipped,
 /// fields split on runs of spaces or tabs. A malformed or repeated line is an error.
 pub(crate) fn parse(text: &str, shown: &str) -> Result<Vec<Line>, String> {
@@ -74,6 +102,13 @@ pub(crate) fn parse(text: &str, shown: &str) -> Result<Vec<Line>, String> {
             ));
         }
         let f: Vec<&str> = l.split([' ', '\t']).filter(|f| !f.is_empty()).collect();
+        if let Some(p) = f.get(1).filter(|p| is_ident(f[0]) && f.len() <= 3 && absolute(p)) {
+            return Err(format!(
+                "{shown}:{i}: `{}` is absolute: kio.deps paths are relative to the kio.deps file\n  hint: write it relative, e.g. `{}`",
+                kio_host::escape_line(p),
+                relative_example(p, shown)
+            ));
+        }
         let hex = |h: &str| h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
         let hash = match f.get(2) {
             None => Some(None),

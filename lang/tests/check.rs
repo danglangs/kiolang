@@ -1658,11 +1658,11 @@ fn result_ok_err_and_option_ok_or() {
     );
     assert_eq!(
         hint("fn f(o: Option<Int>) -> Bool { o.zzzzzz() } fn main() {}"),
-        "Option<Int> has: and_then, is_none, is_some, map, ok_or, unwrap_or, unwrap_or_else"
+        "Option<Int> has: and_then, is_none, is_some, map, ok_or, or, or_else, unwrap_or, unwrap_or_else"
     );
     assert_eq!(
         hint("fn f(o: Result<Int, Str>) -> Bool { o.zzzzzz() } fn main() {}"),
-        "Result<Int, Str> has: and_then, err, is_err, is_ok, map, map_err, ok, unwrap_or, unwrap_or_else"
+        "Result<Int, Str> has: and_then, err, is_err, is_ok, map, map_err, ok, or_else, unwrap_or, unwrap_or_else"
     );
 }
 
@@ -2563,5 +2563,35 @@ fn incoming_peer_is_a_str() {
             "`peer` takes 0 arguments, found 1",
             "`Incoming.peer` is declared as `peer() -> Str`"
         )
+    );
+}
+
+#[test]
+fn or_and_or_else_l52() {
+    ok("fn main() { let a: Option<Int> = None; let b: Option<Int> = a.or(Some(1)).or_else(|| None); let r: Result<Int, Str> = Err(\"e\"); let c: Result<Int, Int> = r.or_else(|e| Err(e.len())); }");
+    let (msg, at) = reject("fn main() { let a: Option<Int> = None; a.or(1); }");
+    assert_eq!((msg.as_str(), at.as_str()), ("expected Option<Int>, found Int", "1"));
+    let src = "fn main() { let a: Option<Int> = None; a.or_else(|| 1); }";
+    assert_eq!(
+        reject(src),
+        ("expected Option<Int>, found Int".to_string(), "1".to_string())
+    );
+    let src = "fn main() { let a: Option<Int> = None; let f: fn() -> Int = || 1; a.or_else(f); }";
+    assert_eq!(
+        reject(src).0,
+        "`or_else` needs a function returning Option<Int>, found fn() -> Int"
+    );
+    assert_eq!(
+        hint(src),
+        "`Option<Int>.or_else` is declared as `or_else(fn() -> Option<Int>) -> Option<Int>`"
+    );
+    let src = "fn main() { let r: Result<Int, Str> = Ok(1); r.or_else(|e| Ok(\"s\")); }";
+    assert_eq!(
+        reject(src).0,
+        "`or_else` needs a function returning Result<Int, ..>, found fn(Str) -> Result<Str, Str>"
+    );
+    assert_eq!(
+        hint(src),
+        "`Result<Int, Str>.or_else` is declared as `or_else(fn(Str) -> Result<Int, F>) -> Result<Int, F>`"
     );
 }

@@ -704,7 +704,7 @@ impl<'a> Lowerer<'a> {
             ),
             ExprKind::Block(b) => ir::ExprKind::Block(self.block(b)),
             ExprKind::Call(callee, args) => self.call(ty, callee, args),
-            ExprKind::Method(recv, name, args) => self.method(recv, name, args),
+            ExprKind::Method(recv, name, args) => self.method(recv, name, args, ty),
             ExprKind::Field(base, name) => match self.checked(base.span) {
                 check::Ty::Group(k) => ir::ExprKind::Local(self.leaf(base, &k, name)),
                 _ => {
@@ -939,7 +939,94 @@ impl<'a> Lowerer<'a> {
         })
     }
 
-    fn method(&mut self, recv: &'a ast::Expr, name: &str, args: &'a [ast::Expr]) -> ir::ExprKind {
+    /// `o.or(x)` is `{ let a = o; let b = x; match a { None => b, _ => a } }` (`x` is evaluated
+    /// even when `o` is `Some`, as Rust's); `o.or_else(f)` is `match o { Some(v) => Some(v),
+    /// None => f() }`, and on a `Result` `match r { Ok(v) => Ok(v), Err(e) => f(e) }`, the arm
+    /// rebuilt at the result's type `out`.
+    fn or_else(&mut self, recv: &'a ast::Expr, name: &str, args: &'a [ast::Expr], out: &check::Ty) -> ir::ExprKind {
+        let rt = self.checked(recv.span);
+        let span = recv.span;
+        let mark = self.scope.len();
+        let local = |id: LocalId, ty: &Ty| Expr {
+            kind: ir::ExprKind::Local(id),
+            ty: ty.clone(),
+            span,
+        };
+        let (recv_ir, rty, oty) = (self.expr(recv), self.ids.ty(&rt), self.ids.ty(out));
+        if name == "or" {
+            let arg = self.expr(&args[0]);
+            let a = self.bind_ty("{or receiver}", rty.clone(), span);
+            let b = self.bind_ty("{or other}", rty.clone(), span);
+            let (_, none) = self.variant(&rt, "None").expect("Option's None");
+            let stmts = vec![
+                Stmt {
+                    kind: ir::StmtKind::Let(a, recv_ir),
+                    span,
+                },
+                Stmt {
+                    kind: ir::StmtKind::Let(b, arg),
+                    span,
+                },
+            ];
+            let arms = vec![
+                Arm {
+                    pat: Pat::Variant(none, Vec::new()),
+                    body: local(b, &rty),
+                },
+                Arm {
+                    pat: Pat::Wild,
+                    body: local(a, &rty),
+                },
+            ];
+            let tail = Expr {
+                kind: ir::ExprKind::Match(Box::new(local(a, &rty)), arms),
+                ty: oty,
+                span,
+            };
+            self.scope.truncate(mark);
+            return ir::ExprKind::Block(Block {
+                stmts,
+                tail: Some(Box::new(tail)),
+            });
+        }
+        let (keep, run, inner, arg_ty) = match &rt {
+            check::Ty::Option(t) => ("Some", "None", (**t).clone(), None),
+            check::Ty::Result(t, e) => ("Ok", "Err", (**t).clone(), Some((**e).clone())),
+            _ => unreachable!("checked or_else"),
+        };
+        let f = self.expr(&args[0]);
+        let (en, keep_i) = self.variant(&rt, keep).expect("checked variant");
+        let (_, run_i) = self.variant(&rt, run).expect("checked variant");
+        let v = self.bind("{or_else value}", &inner, span);
+        let vty = self.ids.held(&inner);
+        let rebuilt = Expr {
+            kind: ir::ExprKind::Variant(en, keep_i, vec![local(v, &vty)]),
+            ty: oty.clone(),
+            span,
+        };
+        let keep_arm = Arm {
+            pat: Pat::Variant(keep_i, vec![Pat::Bind(v)]),
+            body: rebuilt,
+        };
+        self.scope.truncate(mark);
+        let (pat, call_args) = match &arg_ty {
+            None => (Pat::Variant(run_i, Vec::new()), Vec::new()),
+            Some(e) => {
+                let ev = self.bind("{or_else error}", e, span);
+                let ety = self.ids.held(e);
+                self.scope.truncate(mark);
+                (Pat::Variant(run_i, vec![Pat::Bind(ev)]), vec![local(ev, &ety)])
+            }
+        };
+        let call = Expr {
+            kind: ir::ExprKind::CallValue(Box::new(f), call_args),
+            ty: oty.clone(),
+            span,
+        };
+        ir::ExprKind::Match(Box::new(recv_ir), vec![keep_arm, Arm { pat, body: call }])
+    }
+
+    fn method(&mut self, recv: &'a ast::Expr, name: &str, args: &'a [ast::Expr], out: &check::Ty) -> ir::ExprKind {
         use check::Ty as T;
         let mutation = match (&self.checked(recv.span), name) {
             // L35: the name first, then the two calls, each audited as the program wrote it.
@@ -970,6 +1057,8 @@ impl<'a> Lowerer<'a> {
                 let m = methods.iter().position(|(n, ..)| n == name).expect("checked method");
                 return ir::ExprKind::CapCall(self.cap_local(recv), m as u32, self.exprs(args));
             }
+            // L52: `or`, `or_else` are the `match` a program would write.
+            (T::Option(_) | T::Result(..), "or" | "or_else") => return self.or_else(recv, name, args, out),
             // L50: `is_empty()` is `len() == 0`.
             (T::Str | T::Bytes | T::List(_) | T::Map(..) | T::HashMap(..), "is_empty") => {
                 let len = match self.checked(recv.span) {

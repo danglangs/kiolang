@@ -360,13 +360,29 @@ fn a_dependency_that_is_not_a_regular_file_is_refused() {
     assert_eq!(kio(&dir, &["check", "../lib/fifo.kio"]), (2, "".into(), want.into()));
 }
 
-/// An absolute path, or a control character in a field, is not a dependency line; the line is
+/// An absolute path (H66) is named as such; a control character in a field is not a dependency line; the line is
 /// echoed escaped. A leading byte-order mark is skipped.
 #[test]
 fn absolute_paths_and_control_characters_are_refused() {
     let form = "\n  hint: write `NAME  PATH  sha256:HEX`: NAME a module name, PATH relative to kio.deps; `kio deps pin` writes the hash\n";
     let (_t, dir) = project(APP, "web  /etc/web.kio\n");
-    let want = format!("kio: kio.deps:1: `web  /etc/web.kio` is not a dependency line{form}");
+    let abs = "\n  hint: write it relative, e.g. `../csrf/csrf.kio`\n";
+    for p in ["/etc/web.kio", "~/web.kio", "C:\\libs\\web.kio", "\\\\host\\web.kio"] {
+        std::fs::write(dir.join("kio.deps"), format!("web  {p}  sha256:{}\n", "0".repeat(64))).unwrap();
+        let shown = p.replace('\\', "\\\\");
+        let want =
+            format!("kio: kio.deps:1: `{shown}` is absolute: kio.deps paths are relative to the kio.deps file{abs}");
+        assert_eq!(kio(&dir, &["check", "app.kio"]), (2, "".into(), want), "{p}");
+    }
+    // An absolute path to a file that exists: the hint computes the relative one.
+    let target = dir.join("../lib/web.kio").canonicalize().unwrap();
+    std::fs::write(dir.join("kio.deps"), format!("web  {}\n", target.display())).unwrap();
+    let (code, _, err) = kio(&dir, &["check", "app.kio"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("is absolute: kio.deps paths are relative to the kio.deps file\n  hint: write it relative, e.g. `../lib/web.kio`\n"), "{err}");
+    std::fs::write(dir.join("kio.deps"), "web  /etc/web.kio\n").unwrap();
+    let want =
+        format!("kio: kio.deps:1: `/etc/web.kio` is absolute: kio.deps paths are relative to the kio.deps file{abs}");
     assert_eq!(kio(&dir, &["check", "app.kio"]), (2, "".into(), want));
     std::fs::write(dir.join("kio.deps"), "web  ../lib/\x1b[2Jweb.kio\n").unwrap();
     let want = format!("kio: kio.deps:1: `web  ../lib/\\u{{1b}}[2Jweb.kio` is not a dependency line{form}");

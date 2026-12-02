@@ -1974,6 +1974,7 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
         (Ty::List(t), "pop") => Some((vec![], Ty::Option(t.clone()))),
         (Ty::Bytes, "push") => Some((vec![Ty::Int], Ty::Unit)),
         (Ty::Option(t), "unwrap_or") | (Ty::Result(t, _), "unwrap_or") => Some((vec![(**t).clone()], (**t).clone())),
+        (Ty::Option(_), "or") => Some((vec![recv.clone()], recv.clone())),
         (Ty::Option(_), "is_some" | "is_none") | (Ty::Result(..), "is_ok" | "is_err") => Some((vec![], Ty::Bool)),
         (Ty::Result(t, _), "ok") => Some((vec![], Ty::Option(t.clone()))),
         (Ty::Result(_, e), "err") => Some((vec![], Ty::Option(e.clone()))),
@@ -2101,13 +2102,15 @@ fn takes_fn(recv: &Ty, name: &str) -> bool {
                 "map" | "filter" | "any" | "all" | "sort_by" | "sort_by_key"
             )
             | (Ty::Bytes, "any" | "all")
-            | (Ty::Option(_) | Ty::Result(..), "unwrap_or_else")
+            | (Ty::Option(_) | Ty::Result(..), "unwrap_or_else" | "or_else")
     )
 }
 
 /// How a method that takes a function is declared, as a hint; `U` and `F` are the function's result.
 fn fn_declared(recv: &Ty, name: &str) -> String {
     let decl = match (recv, name) {
+        (Ty::Option(t), "or_else") => format!("or_else(fn() -> Option<{t}>) -> Option<{t}>"),
+        (Ty::Result(t, e), "or_else") => format!("or_else(fn({e}) -> Result<{t}, F>) -> Result<{t}, F>"),
         (Ty::Option(t), "unwrap_or_else") => format!("unwrap_or_else(fn() -> {t}) -> {t}"),
         (Ty::Result(t, e), "unwrap_or_else") => format!("unwrap_or_else(fn({e}) -> {t}) -> {t}"),
         (Ty::List(t), "sort_by") => format!("sort_by(fn({t}, {t}) -> Bool)"),
@@ -2202,6 +2205,8 @@ const METHODS: &[&str] = &[
     "min",
     "ok",
     "ok_or",
+    "or",
+    "or_else",
     "pad_start",
     "parse_float",
     "parse_int",
@@ -4039,8 +4044,8 @@ impl<'a> Checker<'a> {
             return Err(err(e.span, msg, Some(&decl)));
         }
         let params = match (recv_ty, name) {
-            (Ty::Option(_), "unwrap_or_else") => vec![],
-            (Ty::Result(_, err_ty), "map_err" | "unwrap_or_else") => vec![(**err_ty).clone()],
+            (Ty::Option(_), "unwrap_or_else" | "or_else") => vec![],
+            (Ty::Result(_, err_ty), "map_err" | "unwrap_or_else" | "or_else") => vec![(**err_ty).clone()],
             (Ty::List(t), "sort_by") => vec![(**t).clone(), (**t).clone()],
             (Ty::Option(t) | Ty::Result(t, _) | Ty::List(t), _) => vec![(**t).clone()],
             (Ty::Bytes, _) => vec![Ty::Int],
@@ -4050,11 +4055,13 @@ impl<'a> Checker<'a> {
         let want_ret = match (recv_ty, name) {
             (Ty::Option(t) | Ty::Result(t, _), "unwrap_or_else") => Some((**t).clone()),
             (_, "sort_by") => Some(Ty::Bool),
+            (Ty::Option(_), "or_else") => Some(recv_ty.clone()),
             _ => None,
         };
         let shape = match (recv_ty, name) {
             (Ty::Option(_), "and_then") => Some(Ty::Option(Box::new(Ty::Never))),
             (Ty::Result(_, err_ty), "and_then") => Some(Ty::Result(Box::new(Ty::Never), err_ty.clone())),
+            (Ty::Result(..), "or_else") => Some(recv_ty.clone()),
             _ => None,
         };
         let n = params.len();
@@ -4112,6 +4119,12 @@ impl<'a> Checker<'a> {
             (Ty::Option(_), "map") => Ok(Ty::Option(ret)),
             (Ty::Result(_, err_ty), "map") => Ok(Ty::Result(ret, err_ty.clone())),
             (Ty::Result(t, _), "map_err") => Ok(Ty::Result(t.clone(), ret)),
+            (Ty::Option(t), "or_else") if *ret != *recv_ty => wrong_ret(format!("Option<{t}>")),
+            (Ty::Option(_), "or_else") => Ok(recv_ty.clone()),
+            (Ty::Result(t, _), "or_else") => match &*ret {
+                Ty::Result(t2, _) if t2 == t => Ok(*ret),
+                _ => wrong_ret(format!("Result<{t}, ..>")),
+            },
             (Ty::Option(_), _) => match *ret {
                 Ty::Option(_) => Ok(*ret),
                 _ => wrong_ret("Option<..>".to_string()),
@@ -4141,6 +4154,14 @@ impl<'a> Checker<'a> {
             let err_ty = err_ty.clone();
             let t = self.expr(&args[0], None)?;
             return Ok(Ty::Result(Box::new(t), err_ty));
+        }
+        // In a closure given to `Result.or_else`, `Err(x)` takes its value type from the receiver.
+        if let ("Err", None, true, Some(Ty::Result(t, _))) = (name, expected, self.ret_open, &self.try_shape) {
+            if **t != Ty::Never {
+                let t = t.clone();
+                let f = self.expr(&args[0], None)?;
+                return Ok(Ty::Result(t, Box::new(f)));
+            }
         }
         let payload = match (name, expected) {
             ("None", Some(Ty::Option(_))) => None,
