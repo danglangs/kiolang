@@ -372,3 +372,61 @@ fn a_100_kb_body_builds() {
   let r = multipart::build([multipart::Part { data: big(), ..file }], "----WebKitFormBoundary7MA4YWxkTrZu0gW");
   assert(r.is_ok(), "build");
 }
+
+fn shown(cd: Str) -> Result<Option<Str>, Str> { Ok(multipart::display_name(one(cd)?)) }
+
+fn named(f: Str) -> Option<Str> {
+  multipart::display_name(multipart::Part { name: "f", filename: Some(f), content_type: None, headers: [], data: "".to_bytes() })
+}
+
+// WHATWG's three escapes and nothing else; a `filename*` is decoded already.
+#[test]
+fn display_name_decodes_the_three_escapes() {
+  assert_eq(named("r%22é.txt"), Some("r\"é.txt"));
+  assert_eq(named("a%0Db%0Ac"), Some("abc"));
+  assert_eq(named("%41%2f%5C%25 %22%22"), Some("%41%2f%5C%25 \"\""));
+  assert_eq(named("%250D%2522"), Some("%250D%2522"));
+  assert_eq(named("a%0db%0ac%22"), Some("a%0db%0ac\""));
+  assert_eq(named("100%"), Some("100%"));
+  assert_eq(shown("Content-Disposition: form-data; name=\"f\"; filename=\"r%22x.txt\""), Ok(Some("r\"x.txt")));
+  assert_eq(shown("Content-Disposition: form-data; name=\"f\"; filename=\"r%22x.txt\"; filename*=UTF-8''r%2522x.txt"), Ok(Some("r%22x.txt")));
+  assert_eq(shown("Content-Disposition: form-data; name=\"f\"; filename=\"a%22.txt\"; filename=\"x.txt\""), Ok(Some("a\".txt")));
+  assert_eq(shown("Content-Disposition: form-data; name=\"f\""), Ok(None));
+}
+
+#[test]
+fn display_name_keeps_the_last_path_segment() {
+  assert_eq(named("../../etc/passwd"), Some("passwd"));
+  assert_eq(named("C:\\Users\\me\\report.PDF"), Some("report.PDF"));
+  assert_eq(named("a/b\\c/d.txt"), Some("d.txt"));
+  assert_eq(named("a\\b/c\\d.txt"), Some("d.txt"));
+  assert_eq(named("dir/"), Some(""));
+  assert_eq(named("dir\\"), Some(""));
+  assert_eq(named("/x"), Some("x"));
+  assert_eq(named("\\x"), Some("x"));
+  assert_eq(named(".."), Some(".."));
+  assert_eq(named(""), Some(""));
+  assert_eq(named("é/éé"), Some("éé"));
+}
+
+#[test]
+fn display_name_drops_control_characters() {
+  assert_eq(named("a\tb\nc\rd"), Some("abcd"));
+  assert_eq(named("a" + byte(0) + "b" + byte(31) + "c" + byte(127) + "d"), Some("abcd"));
+  assert_eq(named(" " + byte(32) + "~"), Some("  ~"));
+  assert_eq(named("a/b\nc"), Some("bc"));
+  assert_eq(named("a%0A/b"), Some("b"));
+}
+
+// Whatever a client sends, the name has no separator and no control byte, and a plain name is itself.
+#[test]
+fn display_name_is_always_clean(sent: Str) {
+  let d = named(sent).unwrap_or("");
+  for b in d.to_bytes() { assert(b >= b' ' && b != 127 && b != b'/' && b != b'\\', "unclean byte in " + d); }
+  if !sent.contains("%") && !sent.contains("/") && !sent.contains("\\") && !has_c0(sent) { assert_eq(d, sent); }
+}
+
+fn has_c0(s: Str) -> Bool {
+  for b in s.to_bytes() { if b < 32 || b == 127 { return true; } }
+  false
+}

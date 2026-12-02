@@ -175,3 +175,55 @@ multipart::build: the close delimiter lacks its CRLF
 multipart::build: the filename is left out
 - cd = cd + "; filename=" +
 + cd = cd + "; file=" +
+---
+multipart::display_name: `%22` is left as sent
+- f.replace("%22", "\"").replace
++ f.replace
+---
+multipart::display_name: `%0D` is left as sent
+- .replace("%0D", "\r")
++ 
+---
+multipart::display_name: `%0A` is left as sent
+- .replace("%0A", "\n") }
++ }
+---
+multipart::display_name: the escapes are matched in lowercase too
+- .replace("%0D", "\r")
++ .replace("%0d", "\r").replace("%0D", "\r")
+---
+multipart::display_name: `\` does not end a segment
+- if b == b'/' || b == b'\\' { out
++ if b == b'/' { out
+---
+multipart::display_name: `/` does not end a segment
+- if b == b'/' || b == b'\\' { out
++ if b == b'\\' { out
+---
+multipart::display_name: the text before the last separator is kept
+- { out = "".to_bytes(); } else if
++ { out.push(b); } else if
+---
+multipart::display_name: a tab is kept
+- !(b < b' ' || b == 127)
++ !(b < b'\t' || b == 127)
+---
+multipart::display_name: DEL is kept
+- !(b < b' ' || b == 127)
++ !(b < b' ')
+---
+multipart::display_name: a space is dropped
+- !(b < b' ' || b == 127)
++ !(b <= b' ' || b == 127)
+---
+multipart::display_name: a filename* is decoded again
+- if ext_filename(p) { f }
++ if false { f }
+---
+multipart::ext_filename: the header is looked up by the wrong name
+- if h.name == "content-disposition" {
++ if h.name == "content-type" {
+---
+multipart::ext_filename: any filename parameter counts
+- param(m, "filename*").is_some()
++ param(m, "filename").is_some()

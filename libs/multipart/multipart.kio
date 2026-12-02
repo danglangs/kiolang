@@ -239,6 +239,33 @@ pub fn files(parts: List<Part>) -> List<Part> {
   parts.filter(|p| p.filename.is_some())
 }
 
+// Whether the part's first `Content-Disposition` has a `filename*`, which is percent-decoded already.
+fn ext_filename(p: Part) -> Bool {
+  for h in p.headers {
+    if h.name == "content-disposition" {
+      return match media(h.value, -1) {
+        Ok(m) => param(m, "filename*").is_some(),
+        Err(_) => false,
+      };
+    }
+  }
+  false
+}
+
+// The filename as a person reads it, `None` for a part without one: the three escapes browsers
+// write (WHATWG: `%22` for `"`, `%0D` CR, `%0A` LF, uppercase, nothing else) undone unless the name
+// came from `filename*`, then the text after the last `/` or `\`, and control characters (tab,
+// CR, LF and DEL among them) dropped. It may be `""`, `.` or `..`; it is never a safe path.
+pub fn display_name(p: Part) -> Option<Str> {
+  let Some(f) = p.filename else { return None; };
+  let s = if ext_filename(p) { f } else { f.replace("%22", "\"").replace("%0D", "\r").replace("%0A", "\n") };
+  let mut out = "".to_bytes();
+  for b in s.to_bytes() {
+    if b == b'/' || b == b'\\' { out = "".to_bytes(); } else if !(b < b' ' || b == 127) { out.push(b); }
+  }
+  Some(out.to_str())
+}
+
 // `s` as a quoted-string: `"` and `\` escaped; a control byte but tab refused.
 fn quote(what: Str, s: Str) -> Result<Str, Error> {
   let mut out = "\"".to_bytes();
