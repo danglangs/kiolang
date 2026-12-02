@@ -286,6 +286,140 @@ fn a_tool_that_cannot_be_served_stops_the_server() {
     }
 }
 
+/// Review F1: no tool may hold a grant that could change another tool's program, module,
+/// kio.deps or grants file, which would bind under that tool's grants at the next start.
+#[test]
+fn a_tool_cannot_write_another_tools_files() {
+    let writer = "fn main(args: Value, out: Dir) -> Result<(), IoErr> { out.write(args.get(), \"\".to_bytes()) }\n";
+    let cases: [(&str, &str); 5] = [
+        (
+            "--dir out=out\n",
+            "`--dir out=out` could change out/victim.kio (tool `victim`)",
+        ),
+        ("--dir out=out\n", "could change out/util.kio (tool `victim`)"),
+        (
+            "--log l=victim.grants\n",
+            "`--log l=victim.grants` could change victim.grants (tool `victim`)",
+        ),
+        (
+            "--kv k=victim.grants\n",
+            "`--kv k=victim.grants` could change victim.grants (tool `victim`)",
+        ),
+        (
+            "--dir out=out:ro\n--db d=victim.grants\n",
+            "`--db d=victim.grants` could change victim.grants",
+        ),
+    ];
+    for (i, (grants, want)) in cases.into_iter().enumerate() {
+        let t = setup();
+        let d = t.path();
+        std::fs::create_dir(d.join("out")).unwrap();
+        std::fs::create_dir(d.join("sub")).unwrap();
+        write(d, "writer.kio", writer);
+        write(d, "writer.grants", grants);
+        write(d, "victim.grants", "--dir data=data:ro\n");
+        // Case 2: the victim's program is beside tools.json, its module in `out`, pinned.
+        let util = "pub fn n() -> Int { 1 }\n";
+        if i == 1 {
+            write(d, "victim.kio", "mod util;\nfn main(data: Dir) -> Int { util::n() }\n");
+            write(&d.join("out"), "util.kio", util);
+            let sha = lang::digest::to_hex(&lang::digest::sha256(util.as_bytes()));
+            write(d, "kio.deps", &format!("util  out/util.kio  sha256:{sha}\n"));
+        } else {
+            write(&d.join("out"), "victim.kio", "fn main(data: Dir) -> Int { 1 }\n");
+        }
+        let program = if i == 1 { "victim.kio" } else { "out/victim.kio" };
+        let tools = json!([
+            { "name": "writer", "program": "writer.kio", "grants": "writer.grants", "args": "args", "description": "w" },
+            { "name": "victim", "program": program, "grants": "victim.grants", "description": "v" },
+        ]);
+        write(d, "tools.json", &tools.to_string());
+        let path = d.join("tools.json");
+        let (r, code, err) = session(&["--tools", path.to_str().unwrap()], &[]);
+        assert_eq!((code, r.len()), (1, 0), "case {i}: {err}");
+        assert!(err.contains("tool `writer`: "), "case {i}: {err}");
+        assert!(err.contains(want), "case {i}:\nwant {want}\ngot  {err}");
+    }
+}
+
+/// Review F2: a grant that does not resolve stops the server; one that stops opening later is
+/// a tool error naming no host path, whatever grants text `kio_check` was sent.
+#[test]
+fn a_grant_that_cannot_open_names_no_path() {
+    let t = setup();
+    let d = t.path();
+    write(d, "gone.grants", "--dir data=gone:ro\n");
+    let tools =
+        json!([{ "name": "g", "program": "read.kio", "grants": "gone.grants", "args": "args", "description": "d" }]);
+    write(d, "tools.json", &tools.to_string());
+    let path = d.join("tools.json");
+    let (_, code, err) = session(&["--tools", path.to_str().unwrap()], &[]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("tool `g`: `--dir data=gone:ro`: "), "{err}");
+    assert!(err.contains("relative to tools.json's directory"), "{err}");
+
+    // `data` opens at startup, then goes away.
+    let tools =
+        json!([{ "name": "r", "program": "read.kio", "grants": "read.grants", "args": "args", "description": "d" }]);
+    write(d, "tools.json", &tools.to_string());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kio"))
+        .args(["mcp", "--tools", d.join("tools.json").to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |line: String| {
+        writeln!(stdin, "{line}").unwrap();
+        let mut reply = String::new();
+        out.read_line(&mut reply).unwrap();
+        serde_json::from_str::<Value>(&reply).unwrap()
+    };
+    assert_eq!(
+        ask(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string())["result"],
+        json!({})
+    );
+    std::fs::rename(d.join("data"), d.join("moved")).unwrap();
+    let files = json!([{ "name": "a.kio", "source": "fn main(d: Dir) {}\n" }]);
+    let check = ask(call(
+        2,
+        json!({ "name": "kio_check", "arguments": { "files": files, "grants": "--dir d=gone:ro\n" } }),
+    ));
+    assert_eq!(check["result"]["isError"], false, "{check}");
+    let r = ask(call(3, json!({ "name": "r", "arguments": { "file": "a.txt" } })));
+    assert_eq!(
+        text(&r),
+        "grant: a grant of this tool could not be opened\nhint: the operator checks read.grants"
+    );
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+/// Review F3: the checker's warnings on a tool's program reach the operator at startup.
+#[test]
+fn warnings_are_shown_at_startup() {
+    let t = setup();
+    let d = t.path();
+    write(
+        d,
+        "warn.kio",
+        "fn f(d: Dir) -> Result<Bytes, IoErr> { d.read(\"a.txt\") }\nfn main(data: Dir) {\n  f(data);\n}\n",
+    );
+    let tools = json!([{ "name": "w", "program": "warn.kio", "grants": "read.grants", "description": "d" }]);
+    write(d, "tools.json", &tools.to_string());
+    let path = d.join("tools.json");
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
+    let (r, code, err) = session(&["--tools", path.to_str().unwrap()], &[ping]);
+    assert_eq!((code, r.len()), (0, 1), "{err}");
+    assert!(
+        err.starts_with("kio mcp: tool `w`: warn.kio:3:3: warning: this `Result<Bytes, IoErr>` is discarded"),
+        "{err}"
+    );
+    assert!(err.contains("  hint: handle it with `?`"), "{err}");
+}
+
 /// `--audit` without `--tools` has nothing to log: a usage error.
 #[test]
 fn audit_without_tools_is_refused() {

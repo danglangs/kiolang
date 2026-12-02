@@ -337,7 +337,15 @@ fn pinned(files: &mut [(String, String)], shown: &mut [String], text: &str) -> R
 /// `kio check --grants` does, with its `:ro` and `:verify` refusals; no path is opened or looked
 /// at. The errors, as rows.
 fn bind(program: &lang::Program, text: &str, files: &[(String, String)], shown: &[String]) -> Result<(), Vec<Value>> {
+    // `grants_flags` keeps the lines it read for the run's path errors: the agent's text is none.
+    let lines = || {
+        crate::GRANTS_LINES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let kept = std::mem::take(&mut *lines());
     let (flags, out) = captured(true, || crate::grants_flags(text, "grants", &[]));
+    *lines() = kept;
     let flags = flags.map_err(|_| vec![row("grants", &tools::first_error(&out))])?;
     let report = lang::report(program);
     let refused = |msg: String| vec![row("grants", &msg)];

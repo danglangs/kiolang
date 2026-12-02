@@ -58,12 +58,12 @@ pub(super) fn load(path: &str, audit: Option<&str>) -> Result<Vec<Tool>, String>
         .file_name()
         .map_or(path.into(), |f| f.to_string_lossy().into_owned());
     let mut tools: Vec<Tool> = Vec::new();
+    let which = |i: usize, entry: &Value| {
+        let name = entry.get("name").and_then(Value::as_str).map(kio_host::escape_line);
+        name.map_or(format!("entry {}", i + 1), |n| format!("tool `{n}`"))
+    };
     for (i, entry) in entries.iter().enumerate() {
-        let tool = bind(entry, audit.as_deref(), &file).map_err(|e| {
-            let name = entry.get("name").and_then(Value::as_str).map(kio_host::escape_line);
-            let which = name.map_or(format!("entry {}", i + 1), |n| format!("tool `{n}`"));
-            format!("{path}: {which}: {e}")
-        })?;
+        let tool = parse(entry, audit.as_deref()).map_err(|e| format!("{path}: {}: {e}", which(i, entry)))?;
         if tools.iter().any(|t| t.name == tool.name) || ["kio_primer", "kio_check"].contains(&tool.name.as_str()) {
             return Err(format!(
                 "{path}: tool `{}` is named twice\n  hint: give each tool its own name (`kio_primer` and `kio_check` are kio's)",
@@ -72,12 +72,54 @@ pub(super) fn load(path: &str, audit: Option<&str>) -> Result<Vec<Tool>, String>
         }
         tools.push(tool);
     }
+    // What the operator decided is not a call's to change for the next start: tools.json, and every
+    // tool's program files (modules and kio.deps too) and grants file, whichever tool holds the grant.
+    let mut kept: Vec<(String, Option<&str>)> = vec![(file, None)];
+    for t in &tools {
+        kept.extend((t.prog.paths.iter()).map(|p| (p.display().to_string(), Some(t.name.as_str()))));
+        kept.extend(t.grants.iter().map(|g| (g.clone(), Some(t.name.as_str()))));
+    }
+    for t in &tools {
+        for (f, owner) in &kept {
+            if let Some(w) = writer(&t.flags, f) {
+                let whose = owner.map_or(String::new(), |o| format!(" (tool `{o}`)"));
+                return Err(format!(
+                    "{path}: tool `{}`: `{w}` could change {f}{whose}, and so the tools served next\n  hint: keep tools.json and every tool's program and grants files outside every writable grant",
+                    t.name
+                ));
+            }
+        }
+    }
+    for t in &mut tools {
+        t.bind().map_err(|e| format!("{path}: tool `{}`: {e}", t.name))?;
+    }
     Ok(tools)
 }
 
-/// The tool `entry` describes, bound to its grants as `kio check --grants` binds them; `tools`
-/// is tools.json, which no grant may write.
-fn bind(entry: &Value, audit: Option<&str>, tools: &str) -> Result<Tool, String> {
+/// The first writable grant in `flags` that could change `file`: a `--dir` (not `:ro`) it is
+/// reached through, or `file` as the `--audit`, a `--log`, or a `--kv` or `--db` file or one of
+/// its side files.
+fn writer(flags: &[String], file: &str) -> Option<String> {
+    flags.chunks(2).find_map(|p| {
+        let (flag, spec) = (p[0].as_str(), p[1].as_str());
+        let target = spec.split_once('=').map_or(spec, |(_, t)| t);
+        let writes = match flag {
+            "--dir" if !kio_host::kv::split_spec(spec).1 => {
+                kio_host::path_id(target.as_ref()).is_ok_and(|id| kio_host::within(file.as_ref(), id))
+            }
+            "--audit" => crate::same_file(spec, file),
+            "--log" => crate::same_file(kio_host::log_split(target).0, file),
+            "--kv" | "--db" => {
+                (crate::store_files(flag, kio_host::kv::split_spec(target).0).iter()).any(|s| crate::same_file(s, file))
+            }
+            _ => false,
+        };
+        writes.then(|| format!("{flag} {spec}"))
+    })
+}
+
+/// The tool `entry` describes, its program read and its grants file parsed; not yet bound.
+fn parse(entry: &Value, audit: Option<&str>) -> Result<Tool, String> {
     let Some(obj) = entry.as_object() else {
         return Err("not a JSON object".into());
     };
@@ -129,47 +171,30 @@ fn bind(entry: &Value, audit: Option<&str>, tools: &str) -> Result<Tool, String>
     }
     let (flags, out) = captured(true, || with_grants(&given));
     let (flags, grants) = flags.map_err(|_| first_error(&out))?;
-    let pairs: Vec<&[String]> = flags.chunks(2).collect();
-    if let Some(p) = pairs.iter().find(|p| SERVER_FLAGS.contains(&p[0].as_str())) {
-        return Err(format!(
-            "`{}` in its grants file: a tool is one run per call, not a server\n  hint: drop it",
-            p[0]
-        ));
-    }
-    if let Some(a) = &args {
-        if pairs
-            .iter()
-            .any(|p| p[0] == "--value" && p[1].split('=').next() == Some(a.as_str()))
-        {
-            return Err(format!(
-                "its grants file gives `--value {a}`, which the call's arguments fill\n  hint: drop that line, or name another parameter in `args`"
-            ));
-        }
-    }
-    // tools.json is the operator's, as a grants file is: no call may change the next start's tools.
-    for p in &pairs {
+    for p in flags.chunks(2) {
         let (flag, spec) = (p[0].as_str(), p[1].as_str());
-        let target = spec.split_once('=').map_or(spec, |(_, t)| t);
-        let writes = match flag {
-            "--dir" if !kio_host::kv::split_spec(spec).1 => {
-                kio_host::path_id(target.as_ref()).is_ok_and(|id| kio_host::within(tools.as_ref(), id))
-            }
-            "--audit" => crate::same_file(spec, tools),
-            "--log" => crate::same_file(kio_host::log_split(target).0, tools),
-            "--kv" | "--db" => crate::same_file(kio_host::kv::split_spec(target).0, tools),
-            _ => false,
-        };
-        if writes {
+        if SERVER_FLAGS.contains(&flag) {
             return Err(format!(
-                "`{flag} {spec}` could change {tools}, and so the tools served next\n  hint: keep tools.json outside every writable grant"
+                "`{flag}` in its grants file: a tool is one run per call, not a server\n  hint: drop it"
             ));
         }
+        if flag == "--value" && args.is_some() && spec.split('=').next() == args.as_deref() {
+            return Err(format!(
+                "its grants file gives `--value {}`, which the call's arguments fill\n  hint: drop that line, or name another parameter in `args`",
+                args.as_deref().unwrap_or_default()
+            ));
+        }
+        // Every call would fail to open it, saying where kio looked: refused here, to the operator.
+        let dir = spec.split_once('=').map(|(_, d)| kio_host::kv::split_spec(d).0);
+        if let (Some(d), "--dir") = (dir, flag) {
+            if let Err(e) = kio_host::path_id(d.as_ref()) {
+                return Err(format!(
+                    "`--dir {spec}`: {e}\n  hint: a grants file's paths are relative to tools.json's directory"
+                ));
+            }
+        }
     }
-    let shown: Vec<String> = (pairs.iter())
-        .filter(|p| NAMED.iter().any(|(f, _)| *f == p[0]))
-        .map(|p| format!("{} {}", p[0], p[1]))
-        .collect();
-    let tool = Tool {
+    Ok(Tool {
         name,
         description,
         input_schema,
@@ -178,37 +203,7 @@ fn bind(entry: &Value, audit: Option<&str>, tools: &str) -> Result<Tool, String>
         flags,
         grants,
         engine: RefCell::new(None),
-    };
-    let empty = ValueText::arguments("{}".into()).expect("`{}` is a value");
-    let (code, out) = captured(true, || tool.run(empty, true));
-    if code != 0 {
-        let e = first_error(&out);
-        // A `Value` the grants do not give may be the one meant for the call's arguments.
-        return Err(match e.split_once("\n  hint: ") {
-            Some((m, _)) if tool.args.is_none() && m.contains("no grant for `") && m.ends_with(": Value`") => {
-                format!("{m}\n  hint: to give it the call's arguments, name it in the tool's `args`; else grant it in the tool's grants file")
-            }
-            _ => e,
-        });
-    }
-    let line = |entry: &str| {
-        (out.report.iter())
-            .find(|l| l.split(" :").next().map(str::trim) == Some(entry))
-            .and_then(|l| l.split_once(':'))
-            .map(|(_, a)| a.trim().to_string())
-    };
-    let authority = match (line("init"), line("main")) {
-        (Some(i), m) => format!("init: {i}; main: {}", m.unwrap_or_default()),
-        (None, m) => m.unwrap_or_default(),
-    };
-    let authority = if authority.is_empty() { "nothing" } else { &authority };
-    let granted = if shown.is_empty() {
-        "nothing else".into()
-    } else {
-        shown.join(", ")
-    };
-    let description = format!("{} Authority: {authority}; granted: {granted}.", tool.description);
-    Ok(Tool { description, ..tool })
+    })
 }
 
 /// The first error `out` holds, its hint after it, as one message.
@@ -228,6 +223,53 @@ pub(super) fn first_error(out: &JsonOut) -> String {
 }
 
 impl Tool {
+    /// Bind the tool's grants as `kio check --grants` binds them, and add its authority and
+    /// grants to its description. The checker's warnings go to stderr, as `kio check` shows them.
+    fn bind(&mut self) -> Result<(), String> {
+        let empty = ValueText::arguments("{}".into()).expect("`{}` is a value");
+        let (code, out) = captured(true, || self.run(empty, true));
+        for w in &out.warnings {
+            let at = format!("{}:{}:{}", w["file"].as_str().unwrap_or_default(), w["line"], w["col"]);
+            let message = kio_host::escape_shown(w["message"].as_str().unwrap_or_default());
+            eprintln!("kio mcp: tool `{}`: {at}: warning: {message}", self.name);
+            if let Some(h) = w["hint"].as_str() {
+                eprintln!("  hint: {}", kio_host::escape_shown(h));
+            }
+        }
+        if code != 0 {
+            let e = first_error(&out);
+            // A `Value` the grants do not give may be the one meant for the call's arguments.
+            return Err(match e.split_once("\n  hint: ") {
+                Some((m, _)) if self.args.is_none() && m.contains("no grant for `") && m.ends_with(": Value`") => {
+                    format!("{m}\n  hint: to give it the call's arguments, name it in the tool's `args`; else grant it in the tool's grants file")
+                }
+                _ => e,
+            });
+        }
+        let line = |entry: &str| {
+            (out.report.iter())
+                .find(|l| l.split(" :").next().map(str::trim) == Some(entry))
+                .and_then(|l| l.split_once(':'))
+                .map(|(_, a)| a.trim().to_string())
+        };
+        let authority = match (line("init"), line("main")) {
+            (Some(i), m) => format!("init: {i}; main: {}", m.unwrap_or_default()),
+            (None, m) => m.unwrap_or_default(),
+        };
+        let authority = if authority.is_empty() { "nothing" } else { &authority };
+        let shown: Vec<String> = (self.flags.chunks(2))
+            .filter(|p| NAMED.iter().any(|(f, _)| *f == p[0]))
+            .map(|p| format!("{} {}", p[0], p[1]))
+            .collect();
+        let granted = if shown.is_empty() {
+            "nothing else".into()
+        } else {
+            shown.join(", ")
+        };
+        self.description = format!("{} Authority: {authority}; granted: {granted}.", self.description);
+        Ok(())
+    }
+
     /// The entry `tools/list` shows.
     pub(super) fn listed(&self) -> Value {
         json!({ "name": self.name, "description": self.description, "inputSchema": self.input_schema })
@@ -300,6 +342,12 @@ impl Tool {
         let message = e["message"].as_str().unwrap_or_default();
         if kind == "err" {
             return result(message.into(), true, None);
+        }
+        // A grant that will not open is the operator's to fix; its message names host paths.
+        if kind == "grant" {
+            let file = self.grants.as_deref().unwrap_or("its grants file");
+            let text = format!("grant: a grant of this tool could not be opened\nhint: the operator checks {file}");
+            return result(text, true, None);
         }
         let at = match (e["file"].as_str(), e["line"].as_u64()) {
             (Some(f), Some(l)) => format!(" (at {f}:{l})"),
