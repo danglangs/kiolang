@@ -193,3 +193,28 @@ fn words_rebuild_both_sides(xs: List<Int>, ys: List<Int>) {
   assert_eq(side(ops, true), a);
   assert_eq(side(ops, false), b);
 }
+
+// LIB34: lines one side has more copies of are counted before the Myers pass, and refuse at once.
+
+#[test]
+fn the_cap_counts_unmatched_lines_first() {
+  // 4 lines on neither side: refused below 4 whether the count or the pass decides.
+  assert_eq(edits(diff::lines("a\nb\n", "c\nd\n", 4).unwrap()), 4);
+  assert_eq(diff::lines("a\nb\n", "c\nd\n", 3).err().map(|e| e.msg), Some("more than 3 lines differ (a: 2 lines, b: 2): raise max_edits or diff smaller pieces"));
+  // Swapped lines: no line is missing from a side, so only the pass finds the 2 edits.
+  assert_eq(edits(diff::lines("a\nb\n", "b\na\n", 2).unwrap()), 2);
+  assert_eq(diff::lines("a\nb\n", "b\na\n", 1).err().map(|e| e.msg), Some("more than 1 lines differ (a: 2 lines, b: 2): raise max_edits or diff smaller pieces"));
+  // Copies count: two `a`s against one.
+  assert_eq(edits(diff::lines("a\na\n", "a\n", 1).unwrap()), 1);
+  assert_eq(diff::words("x y", "x", 1).err().map(|e| e.msg), Some("more than 1 words differ (a: 2 words, b: 0): raise max_edits or diff smaller pieces"));
+}
+
+#[test]
+fn refused_exactly_past_the_shortest_script(xs: List<Int>, ys: List<Int>, ea: Bool, eb: Bool, cap: Int) {
+  let a = text(xs, ea);
+  let b = text(ys, eb);
+  let d = edits(diff::lines(a, b, diff::MAX_EDITS).unwrap());
+  let c = idx(cap, d + 2) + 1;
+  assert_eq(diff::lines(a, b, c).is_ok(), d <= c);
+  if d > 1 { assert(diff::lines(a, b, d - 1).is_err(), "one under the edits refuses"); }
+}

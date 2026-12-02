@@ -70,6 +70,15 @@ fn script(xs: List<Str>, ys: List<Str>, max_edits: Int, what: Str) -> Result<Lis
   let mut b: List<Int> = [];
   for i in p..n - q { a.push(id(ids, xs[i])); ids.insert(xs[i], a[a.len() - 1]); }
   for i in p..m - q { b.push(id(ids, ys[i])); ids.insert(ys[i], b[b.len() - 1]); }
+  // Every line one side has more copies of than the other is an edit: when those alone pass
+  // the cap, refuse before the Myers pass, which would run to the cap first.
+  let mut count: List<Int> = [];
+  for _k in 0..ids.len() { count.push(0); }
+  for i in a { count[i] = count[i] + 1; }
+  for i in b { count[i] = count[i] - 1; }
+  let mut lower = 0;
+  for c in count { lower += c.abs(); }
+  if lower > max_edits { return Err(too_many(a.len(), b.len(), max_edits, what)); }
   let mid = middle(a, b, max_edits, what)?;
   let mut out: List<Op> = [];
   for i in 0..p { out.push(Op::Keep(xs[i])); }
@@ -112,10 +121,7 @@ fn middle(a: List<Int>, b: List<Int>, max_edits: Int, what: Str) -> Result<List<
   let mut found = -1;
   let mut d = 0;
   while found < 0 {
-    if d > max_edits {
-      return Err(DiffErr { msg: "more than " + max_edits.to_str() + " " + what + " differ (a: "
-        + n.to_str() + " " + what + ", b: " + m.to_str() + "): raise max_edits or diff smaller pieces" });
-    }
+    if d > max_edits { return Err(too_many(n, m, max_edits, what)); }
     let mut k = -d;
     while k <= d {
       let mut x = if k == -d || (k != d && v[off + k - 1] < v[off + k + 1]) { v[off + k + 1] } else { v[off + k - 1] + 1 };
@@ -155,6 +161,11 @@ fn middle(a: List<Int>, b: List<Int>, max_edits: Int, what: Str) -> Result<List<
   }
   rev.reverse();
   Ok(rev)
+}
+
+fn too_many(n: Int, m: Int, max_edits: Int, what: Str) -> DiffErr {
+  DiffErr { msg: "more than " + max_edits.to_str() + " " + what + " differ (a: "
+    + n.to_str() + " " + what + ", b: " + m.to_str() + "): raise max_edits or diff smaller pieces" }
 }
 
 fn at(row: List<Int>, d: Int, k: Int) -> Int { row[(k + d) / 2] }

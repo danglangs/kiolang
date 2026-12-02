@@ -55,3 +55,15 @@ diff::word_text: a deleted run is not bracketed
 diff::split_words: whitespace joins the word before it
 - if is_space(b[i]) != is_space(b[i - 1]) {
 + if is_space(b[i - 1]) && !is_space(b[i]) {
+diff::script: a diff exactly at the cap is refused when the count alone reaches it
+- if lower > max_edits {
++ if lower >= max_edits {
+---
+diff::script: each distinct line counts one edit more than it costs
+- for c in count { lower += c.abs(); }
++ for c in count { lower += c.abs() + 1; }
+---
+diff::script: lines of `b` count as unmatched even when `a` has them
+- for i in b { count[i] = count[i] - 1; }
++ for i in b { count[i] = count[i] + 1; }
+---
