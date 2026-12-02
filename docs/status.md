@@ -223,6 +223,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | LIB40 | libs/url: RFC 3986 `parse`/`to_str`/`resolve` (every section 5.4 example), percent and form encoding, query parameters lenient and strict, errors at the byte; 16 tests, 31 mutants killed; `parse` ~21 K fuel a 64-byte URL, `resolve` ~27 K. router's `query` and httpjson's `to_path`/`segment`/`param` use it (router's 400 text and `to_path`'s edges changed: upgrading.md); kio-web branch `lib40` |
 | L46 | byte-level built-ins: `Bytes.utf8_valid_up_to`, `Int.to_be_bytes(n)`, `Bytes.be_int(at, n)`, `Bytes.reverse` (a new value; `b.reverse();` refused), `Str.byte_at` (as `b[i]`, 29 fuel, no copy), `Str.rfind` documented; both paths, kiogen extended; encoding, url, uuid, markdown use them (uuid v7 round trip -25% fuel, markdown -10%); FRICTION 106, 111, 166, 167 (#586-#591) |
 | LIB42 | what shortlinks hand-rolled, into the libraries: url `normalize` (RFC 3986 6.2.2) and `parse_http`, `parse` names a missing scheme first; router `redirect` and `unauthorized_because`; no encoding `random_id` (the built-in is the same line); url 48 mutants, router 12, all killed; kio-web `lib41` shortlinks on them (FRICTION 169-172) |
+| H60 | `kio check --base` prints its verdict first; when no grant line adds but functions do, `grants unchanged; new functions reach: f, g (exit 3: review these)`; exit codes unchanged by decision (function-only gains and moves into a dependency stay 3); `--json` `grants_changed` (FRICTION 79, 105; upgrading.md) |
 
 ## Next
 

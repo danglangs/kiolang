@@ -382,9 +382,49 @@ fn check_library(prog: &Program) -> i32 {
     0
 }
 
-/// The authority `path` adds over `base` and the authority it drops: exit 3 when any was added.
-/// One line per changed grant; then, with `detail` or when those lines do not show every
-/// addition, a blank line and one per changed function.
+/// Exit 3 when any line adds, and the first line, which names the verdict (H60): when no grant or
+/// binding line adds, the functions whose lines do, so a function gaining reach on a grant that
+/// already had the method still reads as the failure it is.
+fn base_verdict(diff: &lang::report::AuthorityDiff, detail: bool) -> (i32, String) {
+    let (lines, funcs) = diff.lines(detail);
+    if diff.grant_added || diff.binding_added {
+        let hint = if funcs || diff.funcs.is_empty() {
+            ""
+        } else {
+            "; --detail lists each function"
+        };
+        return (3, format!("authority added (exit 3){hint}"));
+    }
+    if diff.added {
+        // No grant or binding line adds: name the functions whose lines do.
+        let names: Vec<&str> = (diff.funcs.iter())
+            .filter_map(|l| Some(l.strip_prefix("+ ")?.split_once(": ")?.0))
+            .collect();
+        let grants = if diff.grants.is_empty() {
+            "grants unchanged"
+        } else {
+            "no grant added"
+        };
+        let names = names.join(", ");
+        return (
+            3,
+            format!("{grants}; new functions reach: {names} (exit 3: review these)"),
+        );
+    }
+    // A gain a base method covers (P6) is shown but adds nothing; judged by the lines printed.
+    let first = if lines.is_empty() {
+        "no change in authority"
+    } else if lines.iter().any(|l| l.contains(" is covered by ")) {
+        "no authority added"
+    } else {
+        "authority removed only"
+    };
+    (0, first.into())
+}
+
+/// The authority `path` adds over `base` and the authority it drops: exit 3 when any was added
+/// (`base_verdict`). The verdict; then one line per changed grant; then, with `detail` or when
+/// those lines do not show every change, a blank line and one per changed function.
 fn check_base(path: &str, base: &str, detail: bool) -> i32 {
     let (old, new) = match (read_program(base), read_program(path)) {
         (Ok(o), Ok(n)) => (o, n),
@@ -400,6 +440,7 @@ fn check_base(path: &str, base: &str, detail: bool) -> i32 {
             return print_diags(prog, diags, "check");
         }
     };
+    let (code, first) = base_verdict(&diff, detail);
     if json_out() {
         if let Ok(p) = kio_host::check_program(&new.files) {
             set_json_shown(&lang::shown(&p));
@@ -414,11 +455,13 @@ fn check_base(path: &str, base: &str, detail: bool) -> i32 {
             })
             .collect();
         let bindings = kio_host::bindings_json(&diff);
-        let d = json!({"grants": diff.grants, "funcs": diff.funcs, "bindings": bindings, "added": diff.added, "deps": deps});
+        let d = json!({"grants": diff.grants, "funcs": diff.funcs, "bindings": bindings, "added": diff.added, "grants_changed": !diff.grants.is_empty(), "deps": deps});
         set_json(|o| o.diff = Some(d));
-        return if diff.added { 3 } else { 0 };
+        return code;
     }
-    println!("{}", diff.text(detail));
+    println!("{first}");
+    let (lines, _) = diff.lines(detail);
+    lines.iter().for_each(|l| println!("{l}"));
     // A dependency's new code shows above only through the authority it reaches: name each one.
     let changed = deps::changes(&old.deps, &new.deps);
     if !changed.is_empty() {
@@ -432,11 +475,7 @@ fn check_base(path: &str, base: &str, detail: bool) -> i32 {
             (_, None) => println!("dep {name} removed{via}"),
         }
     }
-    if diff.added {
-        3
-    } else {
-        0
-    }
+    code
 }
 
 /// Every flag of `kio run`, each with one value: what a grants file may hold.

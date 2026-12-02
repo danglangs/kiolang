@@ -7,6 +7,7 @@ fn side(root: &Path, side: &str, files: &[(&str, &str)]) -> String {
     let dir = root.join(side);
     std::fs::create_dir(&dir).unwrap();
     for (name, src) in files {
+        std::fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
         std::fs::write(dir.join(name), src).unwrap();
     }
     dir.join(files[0].0).to_str().unwrap().to_string()
@@ -49,12 +50,12 @@ fn added_method_exits_3() {
         r#"links.delete("k")?;"#,
         r#"links.delete("k")?; let _k = links.keys("")?;"#,
     );
-    let want = "~ links: Kv (+keys)\nauthority added (exit 3); --detail lists each function\n";
+    let want = "authority added (exit 3); --detail lists each function\n~ links: Kv (+keys)\n";
     assert_eq!(
         diff(&[("app.kio", OLD)], &[("app.kio", &new)]),
         (3, want.into(), "".into())
     );
-    let want = "~ links: Kv (+keys)\n\n+ delete: links keys\n+ main: links keys\nauthority added (exit 3)\n";
+    let want = "authority added (exit 3)\n~ links: Kv (+keys)\n\n+ delete: links keys\n+ main: links keys\n";
     assert_eq!(
         diff_with(&[("app.kio", OLD)], &[("app.kio", &new)], &["--detail"]),
         (3, want.into(), "".into())
@@ -64,7 +65,7 @@ fn added_method_exits_3() {
 #[test]
 fn removed_method_exits_0() {
     let new = OLD.replace(r#"let _w = log.write("gone"); "#, "");
-    let want = "~ log: Log (-write)\nauthority removed only\n";
+    let want = "authority removed only\n~ log: Log (-write)\n";
     assert_eq!(
         diff(&[("app.kio", OLD)], &[("app.kio", &new)]),
         (0, want.into(), "".into())
@@ -72,13 +73,14 @@ fn removed_method_exits_0() {
 }
 
 #[test]
-fn function_lines_shown_when_no_grant_line_shows_the_addition() {
-    // `main` could already delete, so no grant changes, yet `audit` is new authority (exit 3).
+fn same_grants_new_function_exits_3_with_the_header() {
+    // `main` could already delete, so no grant changes, yet `audit` is new authority (exit 3): the
+    // first line says the grants are unchanged and names it (H60).
     let new = OLD.replace(
         "{ delete(links, log) }",
         "{ let _a = audit(links); delete(links, log) }",
     ) + "fn audit(links: Kv) -> Int { let _d = links.delete(\"x\"); 0 }";
-    let want = "+ audit: links delete\nauthority added (exit 3)\n";
+    let want = "grants unchanged; new functions reach: audit (exit 3: review these)\n+ audit: links delete\n";
     assert_eq!(
         diff(&[("app.kio", OLD)], &[("app.kio", &new)]),
         (3, want.into(), "".into())
@@ -120,7 +122,7 @@ fn a_real_call_after_a_shadowing_baseline_exits_3() {
     let shadow = r#"{ let api: Map<Str, Int> = Map::new(); let _v = api.get("x"); }"#;
     let old = format!("fn main(api: Http) {shadow}");
     let new = format!(r#"fn main(api: Http) {{ {shadow} let _r = api.get("/x"); }}"#);
-    let want = "~ api: Http (+get)\nauthority added (exit 3); --detail lists each function\n";
+    let want = "authority added (exit 3); --detail lists each function\n~ api: Http (+get)\n";
     assert_eq!(
         diff(&[("app.kio", &old)], &[("app.kio", &new)]),
         (3, want.into(), "".into())
@@ -159,7 +161,7 @@ fn links_webhook_adds_exactly_hook_send_post() {
         &[("app.kio", LINKS_OLD), ("http.kio", HTTP)],
         &[("app.kio", &new), ("http.kio", HTTP)],
     );
-    let want = "+ hook: Http (send POST)\nauthority added (exit 3); --detail lists each function\n";
+    let want = "authority added (exit 3); --detail lists each function\n+ hook: Http (send POST)\n";
     assert_eq!((code, out.as_str(), err.as_str()), (3, want, ""));
 }
 
@@ -182,11 +184,11 @@ fn main(req: Incoming, res: Outgoing, stripe: Hmac, now: Clock) -> Result<(), We
 #[test]
 fn payhook_step_2_is_two_lines() {
     let summary = "+ stripe: Hmac (verify)\n+ now: Clock (now_ms)\n";
-    let want = format!("{summary}authority added (exit 3); --detail lists each function\n");
+    let want = format!("authority added (exit 3); --detail lists each function\n{summary}");
     let (old, new) = ([("app.kio", PAY_OLD)], [("app.kio", PAY_NEW)]);
     assert_eq!(diff(&old, &new), (3, want, "".into()));
     let funcs = "+ check_signature: stripe verify\n+ handle: stripe verify, now now_ms\n+ main: stripe verify, now now_ms\n+ receive: stripe verify, now now_ms\n";
-    let want = format!("{summary}\n{funcs}authority added (exit 3)\n");
+    let want = format!("authority added (exit 3)\n{summary}\n{funcs}");
     assert_eq!(diff_with(&old, &new, &["--detail"]), (3, want, "".into()));
 }
 
@@ -200,16 +202,16 @@ fn covered_swap_exits_0() {
     let new = SAVE_OLD.replace("out.write(", "out.create(");
     let (old, new) = ([("app.kio", SAVE_OLD)], [("app.kio", new.as_str())]);
     let line = "~ out: Dir (+create -write); create is covered by write\n";
-    assert_eq!(diff(&old, &new), (0, format!("{line}no authority added\n"), "".into()));
+    assert_eq!(diff(&old, &new), (0, format!("no authority added\n{line}"), "".into()));
     let funcs = "+ main: out create; create is covered by write\n- main: out write\n+ save: out create; create is covered by write\n- save: out write\n";
-    let want = format!("{line}\n{funcs}no authority added\n");
+    let want = format!("no authority added\n{line}\n{funcs}");
     assert_eq!(diff_with(&old, &new, &["--detail"]), (0, want, "".into()));
 }
 
 #[test]
 fn covering_swap_exits_3() {
     let new = SAVE_OLD.replace("out.write(", "out.create(");
-    let want = "~ out: Dir (+write -create)\nauthority added (exit 3); --detail lists each function\n";
+    let want = "authority added (exit 3); --detail lists each function\n~ out: Dir (+write -create)\n";
     assert_eq!(
         diff(&[("app.kio", &new)], &[("app.kio", SAVE_OLD)]),
         (3, want.into(), "".into())
@@ -222,7 +224,7 @@ fn uncovered_gain_beside_a_covered_one_exits_3() {
         r#"out.write("a", "x".to_bytes())"#,
         r#"out.remove("b")?; out.create("a", "x".to_bytes())"#,
     );
-    let want = "~ out: Dir (+create +remove -write); create is covered by write\nauthority added (exit 3); --detail lists each function\n";
+    let want = "authority added (exit 3); --detail lists each function\n~ out: Dir (+create +remove -write); create is covered by write\n";
     assert_eq!(
         diff(&[("app.kio", SAVE_OLD)], &[("app.kio", &new)]),
         (3, want.into(), "".into())
@@ -232,7 +234,7 @@ fn uncovered_gain_beside_a_covered_one_exits_3() {
 #[test]
 fn uncovered_function_gain_behind_covered_grant_lines_shows_functions() {
     // The grant line's gain is covered, but `audit` gains `create` on a parameter its base only
-    // read: exit 3, with the function lines shown.
+    // read: exit 3, with the function lines shown under the header.
     let old = SAVE_OLD.replace("{ save(out) }", "{ let _a = audit(out); save(out) }")
         + "fn audit(o: Dir) -> Int { let _r = o.read(\"a\"); 0 }\n";
     let new = old
@@ -240,13 +242,16 @@ fn uncovered_function_gain_behind_covered_grant_lines_shows_functions() {
         .replace(r#"o.read("a");"#, r#"o.create("b", "y".to_bytes());"#);
     let (code, out, _) = diff(&[("app.kio", &old)], &[("app.kio", &new)]);
     assert_eq!(code, 3);
+    assert!(
+        out.starts_with("no grant added; new functions reach: audit, main, save (exit 3: review these)\n~ out: Dir"),
+        "{out}"
+    );
     assert!(out.contains("\n+ audit: o create\n- audit: o read\n"), "{out}");
-    assert!(out.ends_with("authority added (exit 3)\n"), "{out}");
 }
 
 #[test]
-fn footer_follows_the_printed_lines() {
-    // `main` reaches no `helper`, so its covered gain is not shown (P8): the footer reads as the
+fn verdict_follows_the_printed_lines() {
+    // `main` reaches no `helper`, so its covered gain is not shown (P8): the verdict reads as the
     // one grant line does.
     let old = r#"fn helper(o: Dir) { let _r = o.write("a", "x".to_bytes()); }
 fn main(out: Dir) { let _r = out.remove("a"); }
@@ -254,7 +259,7 @@ fn main(out: Dir) { let _r = out.remove("a"); }
     let new = r#"fn helper(o: Dir) { let _r = o.create("a", "x".to_bytes()); }
 fn main(out: Dir) {}
 "#;
-    let want = "~ out: Dir (-remove)\nauthority removed only\n";
+    let want = "authority removed only\n~ out: Dir (-remove)\n";
     assert_eq!(
         diff(&[("app.kio", old)], &[("app.kio", new)]),
         (0, want.into(), "".into())
@@ -271,4 +276,115 @@ fn base_with_grants_names_review() {
         "{err}"
     );
     assert!(err.contains("hint: `kio review NEW --base OLD --grants G`"), "{err}");
+}
+
+/// H60: the verdict is the first line; exit 3 whenever any line adds, the grants widened or not.
+fn sha(text: &str) -> String {
+    lang::digest::to_hex(&lang::digest::sha256(text.as_bytes()))
+}
+
+const CLAIM: &str = "pub fn claim(db: Db) -> Result<Int, DbErr> { db.exec(\"update jobs\", []) }\n";
+const CLAIM_APP: &str = "fn claim(db: Db) -> Result<Int, DbErr> { db.exec(\"update jobs\", []) }
+fn main(db: Db) -> Result<Int, DbErr> { claim(db) }
+";
+const MOVED_APP: &str = "mod jobqueue;\nfn main(db: Db) -> Result<Int, DbErr> { jobqueue::claim(db) }\n";
+
+#[test]
+fn h60_new_grant_exits_3() {
+    let new = CLAIM_APP
+        .replace("fn main(db: Db)", "fn main(db: Db, now: Clock)")
+        .replace("{ claim(db) }", "{ let _t = now.now_ms(); claim(db) }");
+    let want = "authority added (exit 3); --detail lists each function\n+ now: Clock (now_ms)\n";
+    assert_eq!(
+        diff(&[("app.kio", CLAIM_APP)], &[("app.kio", &new)]),
+        (3, want.into(), "".into())
+    );
+}
+
+#[test]
+fn h60_new_method_on_a_grant_exits_3() {
+    let new = CLAIM_APP.replace("{ claim(db) }", "{ let _r = db.query(\"select 1\", [])?; claim(db) }");
+    let (code, out, _) = diff(&[("app.kio", CLAIM_APP)], &[("app.kio", &new)]);
+    assert_eq!(code, 3, "{out}");
+    assert!(out.starts_with("authority added (exit 3)"), "{out}");
+    assert!(out.contains("~ db: Db (+query)\n"), "{out}");
+}
+
+#[test]
+fn h60_new_method_through_init_exits_3() {
+    let old = "fn init(d: Dir) -> Result<Int, IoErr> { Ok(d.read(\"a\")?.len()) }
+fn main(n: Int) -> Int { n }
+";
+    let new = old.replace("Ok(d.read(\"a\")?.len())", "d.write(\"b\", \"x\".to_bytes())?; Ok(0)");
+    let (code, out, _) = diff(&[("app.kio", old)], &[("app.kio", &new)]);
+    assert_eq!(code, 3, "{out}");
+    assert!(out.starts_with("authority added (exit 3)"), "{out}");
+    assert!(out.contains("~ d: Dir (+write -read)\n"), "{out}");
+}
+
+#[test]
+fn h60_same_grants_new_read_only_functions_exit_3_with_the_header() {
+    let old = "fn main(d: Dir) -> Result<Int, IoErr> { d.write(\"a\", \"x\".to_bytes())?; Ok(d.read(\"a\")?.len()) }\n";
+    let new = old.replace("Ok(d.read(\"a\")?.len())", "size(d)")
+        + "fn size(d: Dir) -> Result<Int, IoErr> { Ok(d.read(\"a\")?.len()) }\n";
+    let (old, new) = ([("app.kio", old)], [("app.kio", new.as_str())]);
+    let want = "grants unchanged; new functions reach: size (exit 3: review these)\n+ size: d read\n";
+    assert_eq!(diff(&old, &new), (3, want.into(), "".into()));
+    let (code, out, _) = diff_with(&old, &new, &["--json"]);
+    assert_eq!(code, 3);
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(
+        (&v["diff"]["added"], &v["diff"]["grants_changed"]),
+        (&true.into(), &false.into())
+    );
+}
+
+#[test]
+fn h60_grant_lines_only_removing_say_no_grant_added() {
+    let new = OLD.replace(r#"let _w = log.write("gone"); "#, "").replace(
+        "{ delete(links, log) }",
+        "{ let _a = audit(links); delete(links, log) }",
+    ) + "fn audit(links: Kv) -> Int { let _d = links.delete(\"x\"); 0 }";
+    let want = "no grant added; new functions reach: audit (exit 3: review these)\n~ log: Log (-write)\n\n+ audit: links delete\n- delete: log write\n- main: log write\n";
+    let (code, out, _) = diff(&[("app.kio", OLD)], &[("app.kio", &new)]);
+    assert_eq!((code, out.as_str()), (3, want), "{out}");
+    let (_, out, _) = diff_with(&[("app.kio", OLD)], &[("app.kio", &new)], &["--json"]);
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(
+        (&v["diff"]["added"], &v["diff"]["grants_changed"]),
+        (&true.into(), &true.into())
+    );
+}
+
+#[test]
+fn h60_code_moved_into_a_dependency_with_the_same_reach_exits_3_with_the_header() {
+    // A move is new function lines: exit 3 by decision (open_questions 600), named first.
+    let deps = format!("jobqueue  lib/jobqueue.kio sha256:{}\n", sha(CLAIM));
+    let new = [
+        ("app.kio", MOVED_APP),
+        ("lib/jobqueue.kio", CLAIM),
+        ("kio.deps", deps.as_str()),
+    ];
+    let want = "grants unchanged; new functions reach: jobqueue::claim (exit 3: review these)\n- claim: db exec\n+ jobqueue::claim: db exec\n\ndep jobqueue added\n";
+    assert_eq!(diff(&[("app.kio", CLAIM_APP)], &new), (3, want.into(), "".into()));
+}
+
+#[test]
+fn h60_dependency_added_that_widens_exits_3() {
+    let lib = CLAIM.replace("{ db.exec(", "{ let _r = db.query(\"select 1\", [])?; db.exec(");
+    let deps = format!("jobqueue  lib/jobqueue.kio sha256:{}\n", sha(&lib));
+    let new = [
+        ("app.kio", MOVED_APP),
+        ("lib/jobqueue.kio", lib.as_str()),
+        ("kio.deps", deps.as_str()),
+    ];
+    let want = "authority added (exit 3); --detail lists each function\n~ db: Db (+query)\n\ndep jobqueue added\n";
+    assert_eq!(diff(&[("app.kio", CLAIM_APP)], &new), (3, want.into(), "".into()));
+    let (code, out, _) = diff_with(&[("app.kio", CLAIM_APP)], &new, &["--json"]);
+    assert_eq!(code, 3);
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(
+        (&v["diff"]["added"], &v["diff"]["grants_changed"]),
+        (&true.into(), &true.into())
+    );
 }

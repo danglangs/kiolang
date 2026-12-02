@@ -57,9 +57,9 @@ fn grouping_is_no_change_and_a_new_field_is_one_line() {
             "fn main(db: Db, admin: Secret, log: Log)",
         )
         .replace("Env { db: db, admin: admin }", "Env { db: db, admin: admin, log: log }");
-    let want = "+ log: Log (write)\nauthority added (exit 3); --detail lists each function\n";
+    let want = "authority added (exit 3); --detail lists each function\n+ log: Log (write)\n";
     assert_eq!(diff(GROUPED, &with_log, &[]), (3, want.into(), "".into()));
-    let want = "+ log: Log (write)\n\n+ handle: env.log write\n+ main: log write\nauthority added (exit 3)\n";
+    let want = "authority added (exit 3)\n+ log: Log (write)\n\n+ handle: env.log write\n+ main: log write\n";
     assert_eq!(diff(GROUPED, &with_log, &["--detail"]), (3, want.into(), "".into()));
 }
 
@@ -75,7 +75,7 @@ fn main(x: Db, y: Db) -> Result<Int, DbErr> {{ {calls} }}"
         )
     };
     let (old, new) = (fg("let _ = f(x)?; g(y)"), fg("let _ = f(y)?; g(x)"));
-    let want = "derived  grants unchanged; capability binding changed: f, g\n~ f: d from y (was x)\n~ g: d from x (was y)\nauthority added (exit 3)\n";
+    let want = "authority added (exit 3)\nderived  grants unchanged; capability binding changed: f, g\n~ f: d from y (was x)\n~ g: d from x (was y)\n";
     assert_eq!(diff(&old, &new, &[]), (3, want.into(), "".into()));
     let (code, out, _) = diff(&old, &new, &["--json"]);
     assert_eq!(code, 3);

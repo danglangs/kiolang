@@ -2,12 +2,18 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
+## Unreleased
+
+- `kio check NEW --base OLD` (H60): the verdict line (`authority added (exit 3)`, `no change in authority`, ..) moves from the last line to the first; when no grant line adds but functions do (a helper reaching a method `main` already had, code moved into a dependency), it reads `grants unchanged; new functions reach: f, g (exit 3: review these)` (`no grant added; ..` when a grant line only removes). Exit codes are unchanged. `--json` `diff` gains `grants_changed` (whether a grant line printed); `added` is unchanged. A script reading the last line: `grep -rnE 'check .*--base|authority-diff|tail -1' --include='*.sh' --include='*.yml' --include='*.yaml' .`.
+
+None breaking: exit codes unchanged; a script reading the verdict from the last line reads the first (grep above).
+
 ## 0.1.19
 
 - New built-ins (L46): `Bytes.utf8_valid_up_to()`, `Int.to_be_bytes(n)`, `Bytes.be_int(at, n)`, `Bytes.reverse()` and `Str.byte_at(i)`; `Str.rfind` (there since L11) is now documented. A program defining a function of one of these names is unaffected (a method never collides with a function). `b.reverse();` on `Bytes` as a statement, which would do nothing, is a check error: `b = b.reverse();`. Hand-written versions keep working; to find them: `grep -rnE 'shr\(40 - 8|\* 256 \+|to_str_lossy\(\)\.to_bytes|rfind\("/"\.to_bytes|b: Bytes, col' --include='*.kio' .`. libs/: encoding, url, uuid and markdown use them (APIs unchanged); a vendored copy is re-pinned with `kio deps pin`.
 - libs/ (LIB42): APIs added, none removed. url gains `normalize` (RFC 3986 section 6.2.2) and `parse_http`; router gains `redirect(status, location)` and `unauthorized_because(scheme, realm, msg)`. One message changed: url's `parse` of text with no `:` now says ``expected a scheme such as `https:` ..`` at byte 0 (it said what was wrong with the text as a relative path, as ``a space is not allowed in the path``); a test matching the old text: `grep -rn 'not allowed in the path' --include='*.kio' .`. A vendored url or router is re-pinned with `kio deps pin` (with router, log and httpjson above url).
 
-Breaking only for a script matching url's `parse` error for text with no `:` (LIB42; grep above).
+Breaking for a script matching url's `parse` error for text with no `:` (LIB42; grep above), and for one reading `kio check --base`'s last line (H60; grep above).
 
 ## 0.1.18
 

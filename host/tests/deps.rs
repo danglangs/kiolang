@@ -262,7 +262,10 @@ fn base_uses_each_sides_kio_deps() {
     }
     let (code, out, err) = kio(&root, &["check", "new/app.kio", "--base", "old/app.kio"]);
     assert_eq!(code, 3, "{err}");
-    assert!(out.starts_with("~ d: Dir (+write -list)\n"), "{out}");
+    assert!(
+        out.starts_with("authority added (exit 3); --detail lists each function\n~ d: Dir (+write -list)\n"),
+        "{out}"
+    );
 
     let (code, out, err) = kio(&root, &["review", "new/app.kio", "--base", "old/app.kio"]);
     assert_eq!(code, 3, "{err}");

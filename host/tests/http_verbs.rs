@@ -104,12 +104,12 @@ fn the_35d_shape_exits_3_under_check_base() {
         "new.kio",
         &format!(r#"fn main(api: Http) {{ {all} let _s = api.send("PUT", "/x", [], "".to_bytes(), 0); }}"#),
     );
-    let want = "~ api: Http (+send PUT)\nauthority added (exit 3); --detail lists each function\n";
+    let want = "authority added (exit 3); --detail lists each function\n~ api: Http (+send PUT)\n";
     assert_eq!(kio(&["check", &new, "--base", &old]), (3, want.into(), String::new()));
     let (_, out, _) = kio(&["check", &new, "--base", &old, "--detail"]);
     assert_eq!(
         out,
-        "~ api: Http (+send PUT)\n\n+ main: api send PUT\nauthority added (exit 3)\n"
+        "authority added (exit 3)\n~ api: Http (+send PUT)\n\n+ main: api send PUT\n"
     );
     let (_, out, _) = kio(&["check", &new]);
     assert_eq!(out, "main : api send PUT send_all POST\n");
@@ -137,7 +137,7 @@ fn each_send_all_has_its_own_verbs() {
         "new.kio",
         &format!("fn main(a: Http, b: Http) {{ {body} {attack} }}"),
     );
-    let want = "~ a: Http (+send PUT)\nauthority added (exit 3); --detail lists each function\n";
+    let want = "authority added (exit 3); --detail lists each function\n~ a: Http (+send PUT)\n";
     assert_eq!(kio(&["check", &new, "--base", &old]), (3, want.into(), String::new()));
     // Each grant needs only its own method to start.
     let b = format!(

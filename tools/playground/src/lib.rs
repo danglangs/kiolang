@@ -53,13 +53,55 @@ pub fn diff_json(old: &str, new: &str) -> String {
         (Ok(o), Ok(n)) => (o, n),
     };
     let d = lang::report_diff(&old, &new);
+    let (added, first) = verdict(&d);
+    let mut text = vec![first];
+    text.extend(d.lines(false).0);
     format!(
         "{{\"ok\":true,\"errors\":[],\"grants\":{},\"funcs\":{},\"added\":{},\"text\":{}}}",
         strings(&d.grants),
         strings(&d.funcs),
-        d.added,
-        string(&d.text(false))
+        added,
+        string(&text.join("\n"))
     )
+}
+
+/// `kio check --base`'s exit 3 and first line (H60), as host/src/main.rs's `base_verdict`
+/// (host/tests/playground.rs keeps them equal).
+fn verdict(d: &lang::AuthorityDiff) -> (bool, String) {
+    let (lines, funcs) = d.lines(false);
+    if d.grant_added || d.binding_added {
+        let hint = if funcs || d.funcs.is_empty() {
+            ""
+        } else {
+            "; --detail lists each function"
+        };
+        return (true, format!("authority added (exit 3){hint}"));
+    }
+    if d.added {
+        // No grant or binding line adds: name the functions whose lines do.
+        let names: Vec<&str> = (d.funcs.iter())
+            .filter_map(|l| Some(l.strip_prefix("+ ")?.split_once(": ")?.0))
+            .collect();
+        let grants = if d.grants.is_empty() {
+            "grants unchanged"
+        } else {
+            "no grant added"
+        };
+        let names = names.join(", ");
+        return (
+            true,
+            format!("{grants}; new functions reach: {names} (exit 3: review these)"),
+        );
+    }
+    // A gain a base method covers (P6) is shown but adds nothing; judged by the lines printed.
+    let first = if lines.is_empty() {
+        "no change in authority"
+    } else if lines.iter().any(|l| l.contains(" is covered by ")) {
+        "no authority added"
+    } else {
+        "authority removed only"
+    };
+    (false, first.into())
 }
 
 /// The checked program, or its errors as JSON objects.

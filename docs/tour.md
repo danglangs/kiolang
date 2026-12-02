@@ -56,12 +56,12 @@ main      : input read, fx get, out write
 summarize : fx get
 ```
 
-In a pull request, the reviewer reads only what changed, and CI fails until someone approves it ([tools/authority-diff.sh](../tools/authority-diff.sh)):
+In a pull request, the reviewer reads only what changed, and CI fails until someone approves it ([tools/authority-diff.sh](../tools/authority-diff.sh)). `main` already reached `fx get`, so no grant line changes; the first line says so and names the function that now reaches it:
 
 ```
 $ kio check examples/fx/leak.kio --base examples/fx/report.kio
+grants unchanged; new functions reach: summarize (exit 3: review these)
 + summarize: fx get
-authority added (exit 3)
 ```
 
 Run anyway, the host refuses the call: `fx` is `api.frankfurter.dev` and nothing else. The audit log records the attempt.

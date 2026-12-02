@@ -165,6 +165,6 @@ fn create_dir_is_standalone_authority() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(3), "{stdout}");
-    assert!(stdout.starts_with("~ out: Dir (+create_dir)\n"), "{stdout}");
+    assert!(stdout.contains("\n~ out: Dir (+create_dir)\n"), "{stdout}");
     assert!(!stdout.contains("covered"), "{stdout}");
 }

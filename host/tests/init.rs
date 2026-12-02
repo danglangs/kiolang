@@ -326,6 +326,10 @@ fn check_base_shows_init_added() {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(3), "{text}");
+    assert!(
+        text.starts_with("grants unchanged; new functions reach: init (exit 3: review these)\n"),
+        "{text}"
+    );
     assert!(text.contains("+ init: conf read\n"), "{text}");
     assert!(text.contains("- main: conf read\n"), "{text}");
     assert!(!text.contains("conf: Dir"), "the grant is unchanged: {text}");

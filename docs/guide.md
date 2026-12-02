@@ -834,7 +834,7 @@ Every line is one JSON object on one line. In its strings, beyond `"` and `\` as
 | `report` | the authority report's lines: `main`'s, then each function it reaches that uses a capability (`check --all`: every function) |
 | `report_tests` | the lines of functions only a test reaches |
 | `hidden` | the functions counted without a line: `{"no_capability", "unreached", "unreached_with_capability"}`; `null` when no report was made |
-| `diff` | `check --base`: `{"grants", "funcs", "added", "deps"}`, `deps` each dependency whose pin changed, `[{"name", "old", "new"}]` (`null` where absent) |
+| `diff` | `check --base`: `{"grants", "funcs", "added", "grants_changed", "deps"}`, `added` whether any line adds (exit 3), `grants_changed` whether a grant line printed, `deps` each dependency whose pin changed, `[{"name", "old", "new"}]` (`null` where absent) |
 | `audit` | the `--audit` path (appended across runs) |
 | `used` | `run`: `{"fuel", "calls", "io", "peak_memory", "ms", "fuel_model", "wasmtime", "engine"}`; the last three are what fuel is counted under: `fuel_model` (1: Wasmtime's fuel, about one an instruction and one a byte of a bulk copy or fill; a change to what fuel counts takes the next number), the Wasmtime version, and the engine configuration's hash (target, CPU features, compiler, fuel and epoch settings; not the limits). Compare fuel only within one `fuel_model` |
 | `runtime_cache` | `run`, `test`: `{"served", "hits", "misses"}`: whether the runtime's native code came from the binary rather than being compiled with the program, and Cranelift's lookups in it (C18) |
@@ -1012,20 +1012,29 @@ The rerun line repeats the `--grants` and limit flags given (`--grants t.grants 
 
 ## Reviewing authority in a pull request
 
-`kio check NEW --base OLD` diffs the two programs' reports: what a reviewer approves. The two sides are usually one file at two commits: `--base` takes a path, not a git revision, so write the old version out first (`git show main:app.kio > /tmp/base.kio`, then `kio check app.kio --base /tmp/base.kio`), or, for a program with modules, use `tools/authority-diff.sh` below. One line per grant (`main` parameter) whose authority changed, with the methods `main` reaches on it through any function: `+` a new grant, `~` methods gained (`+m`) or lost (`-m`) on one of the same name and type, `-` a removed grant (a changed type is one removed and one added).
+`kio check NEW --base OLD` diffs the two programs' reports: what a reviewer approves. The two sides are usually one file at two commits: `--base` takes a path, not a git revision, so write the old version out first (`git show main:app.kio > /tmp/base.kio`, then `kio check app.kio --base /tmp/base.kio`), or, for a program with modules, use `tools/authority-diff.sh` below. One line per grant (`main` parameter) whose authority changed, with the methods `main` reaches on it through any function: `+` a new grant, `~` methods gained (`+m`) or lost (`-m`) on one of the same name and type, `-` a removed grant (a changed type is one removed and one added). The first line is the verdict.
 
 ```
 $ kio check app.kio --base old/app.kio
+authority added (exit 3); --detail lists each function
 ~ req: Incoming (+body)
 ~ db: Db (+query)
 + stripe: Hmac (verify)
-authority added (exit 3); --detail lists each function
 ```
 
-`--detail` adds a blank line, then each function's capability methods added (`+`) or dropped (`-`). A function on one side only counts in full, so one moved into a module shows as removed and added. The function lines are shown without `--detail` when the grant lines show no addition, as when a helper starts calling a method `main` already reached elsewhere (`+ summarize: fx get`). Only functions `main` reaches count: one no run can call (a test helper, an unused library function) adds no authority, and one `main` starts or stops reaching counts in full.
+`--detail` adds a blank line, then each function's capability methods added (`+`) or dropped (`-`). A function on one side only counts in full, so one moved into a module shows as removed and added. The function lines are shown without `--detail` when the grant lines show no addition, as when a helper starts calling a method `main` already reached elsewhere. That is still added authority (exit 3): the function now reaches a grant it did not, which is what a reviewer approves. The first line says the grants are unchanged and names the functions, as `kio review` does:
+
+```
+$ kio check app.kio --base old/app.kio
+grants unchanged; new functions reach: summarize (exit 3: review these)
++ summarize: fx get
+```
+
+(`no grant added; ..` when some grant line only removes or is covered.) Code moved into a dependency is the same: new function lines, exit 3, its `dep jobqueue added` line after. Only functions `main` reaches count: one no run can call (a test helper, an unused library function) adds no authority, and one `main` starts or stops reaching counts in full.
 
 ```
 $ kio check app.kio --base old/app.kio --detail
+authority added (exit 3)
 ~ req: Incoming (+body)
 ~ db: Db (+query)
 + stripe: Hmac (verify)
@@ -1034,15 +1043,14 @@ $ kio check app.kio --base old/app.kio --detail
 + handle: req body, db query, stripe verify
 + main: req body, db query, stripe verify
 + store: db query
-authority added (exit 3)
 ```
 
 A gained method is not new authority when a method the base reached on the same grant already covers it: `write` covers `create`; `read` covers `exists`; `send V` and `send_all V` cover each other (`send_all V`: every request that call sends is V, so a request built but never sent, or sent on another grant, covers nothing), `send *` and `send_all *` cover every method and `get`, `send GET` covers `get` (a new method is never covered by another, and `*` never by literal ones: `~ api: Http (+send PUT -send_all POST)` adds); `scan` covers `get` and `keys`; `exec` and `transaction` cover each other; `sign` covers `verify`; `WsSend`'s `text` and `binary` cover each other and `close`. The line says so and adds nothing; the other direction (`create` to `write`) is added. A function line applies the rule against that function's base methods on the same parameter (same name and type). A function new to the diff counts in full, so a covered method moved into a new helper shows on that helper's line as added. A base `send *` that becomes a literal (a method now traced through a helper, P7c) shows as covered and adds nothing: the method set narrowed.
 
 ```
 $ kio check app.kio --base old/app.kio
-~ out: Dir (+create -write); create is covered by write
 no authority added
+~ out: Dir (+create -write); create is covered by write
 ```
 
 A function's line names each capability it holds by its path: a parameter `db`, or a field `env.db` of a [capability struct](language.md#rules-the-checker-enforces) parameter. Between the base and the new program a function's leaves are matched by path, then, among those still unmatched, by short name and type when that pair is unique on each side: so `db: Db` becoming `env.db: Db` is one leaf (a pure grouping refactor, or a group parameter renamed, is `no change in authority`), while `a_db, b_db` becoming `a.db, b.db` is a removed and an added leaf, as a parameter rename is today.
@@ -1051,15 +1059,15 @@ The diff also follows each leaf back to the `main` grants bound to it on some pa
 
 ```
 $ kio check app.kio --base old/app.kio
+authority added (exit 3)
 derived  grants unchanged; capability binding changed: f, g
 ~ f: d from y (was x)
 ~ g: d from x (was y)
-authority added (exit 3)
 ```
 
 `--json`'s `diff` gains `bindings`: `{function, leaf, from: [grants], was: [grants] | null}` per leaf whose origins changed or that is new in this version (`was` null).
 
-Exit 0: no authority added (`no change in authority`, `authority removed only`, or `no authority added` when every gain is covered). Exit 3: some added. Exit 1: a side does not check (the message names `base` or `new`). Exit 2: a file is missing.
+The first line is the verdict. Exit 0: no authority added (`no change in authority`, `authority removed only`, or `no authority added` when every gain is covered). Exit 3: some added (`authority added (exit 3)`, or `grants unchanged; new functions reach: .. (exit 3: review these)` when only function lines add). Exit 1: a side does not check (the message names `base` or `new`). Exit 2: a file is missing.
 
 Each side's `mod NAME;` lines resolve to `NAME.kio` beside that side's entry (or where that side's `kio.deps` says), so an `old/app.kio` copied alone fails with `mod web: cannot read old/web.kio`: copy its modules beside it, or let `tools/authority-diff.sh` check the whole base out.
 
