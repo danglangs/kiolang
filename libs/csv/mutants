@@ -13,9 +13,45 @@ csv::table: a short row's error points at column 0
 - if f.field < 0 { 1 }
 + if f.field < 0 { 0 }
 ---
-csv::fault: a row shorter than the header is accepted
-- if k != header.len() {
-+ if k > header.len() {
+csv::ragged: a row shorter than the header is accepted
+- if k == want { return None; }
++ if k <= want { return None; }
+---
+csv::fault: only the first row is checked
+- if let Some(f) = ragged(i + 1, header.len(), rows[i].len()) { return Some(f); }
++ if let Some(f) = ragged(i + 1, header.len(), rows[0].len()) { return Some(f); }
+---
+csv::err_from: an error after a record's first line counts its column from the record's start
+- start = i + 1;
++ start = start;
+---
+csv::parse_rows: a column named twice is accepted
+- if let Some(f) = fault(header, []) { return Err(fault_err(text, recs[0], f)); }
++
+---
+csv::parse_rows: a ragged record is a row, missing columns and all
+- continue;
++
+---
+csv::parse_rows: a row's line is the header's
+- rows.push(Ok(Row { line: r.line, fields: m }));
++ rows.push(Ok(Row { line: recs[0].line, fields: m }));
+---
+csv::special: a short field with a quote is not quoted
+- c == b',' || c == b'"' || c == b'\n'
++ c == b',' || c == b'\n'
+---
+csv::special: a long field with a line end is not quoted
+- s.contains("\n") ||
++
+---
+csv::record: a record of one empty field is written as a blank line
+- if fields.len() == 1 && fields[0] == "" { return "\"\""; }
++
+---
+csv::write_lf: a record with no fields is a blank line, so it is lost
+- if r.len() == 0 { "\"\"\n" }
++ if r.len() == 0 { "\n" }
 ---
 csv::fault: a column named twice is accepted, so one hides the other in every row
 - if seen.get(header[j]).is_some() {
@@ -25,6 +61,6 @@ csv::keyed: every column of a row holds its first field
 - m.insert(header[j], r[j]);
 + m.insert(header[j], r[0]);
 ---
-csv::parse_table: an extra field's error points at the record's start
+csv::fault_err: an extra field's error points at the record's start
 - if f.field < 0 { r.start } else { r.starts[f.field] }
 + r.start

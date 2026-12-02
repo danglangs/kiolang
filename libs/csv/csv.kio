@@ -6,6 +6,12 @@ pub struct CsvErr { line: Int, col: Int, msg: Str }
 // One record and the line it starts on.
 pub struct Record { line: Int, fields: List<Str> }
 
+// One row of `parse_rows`: the line its record starts on, its fields keyed by the header's names.
+pub struct Row { line: Int, fields: Map<Str, Str> }
+
+// The header and, per record under it, its row or why it is none (a record of another length).
+pub struct Rows { header: List<Str>, rows: List<Result<Row, CsvErr>> }
+
 // A header row and the rows under it, each keyed by the header's names. Built only by
 // `parse_table` and `table`, so the header names no column twice and every row has every column.
 pub struct Table { priv header: List<Str>, priv rows: List<Map<Str, Str>> }
@@ -21,11 +27,14 @@ pub fn err_to_str(e: CsvErr) -> Str {
 }
 
 // The line and column of byte offset `at`; CRLF, LF and a lone CR each end a line.
-fn err_at(text: Str, at: Int, msg: Str) -> CsvErr {
+fn err_at(text: Str, at: Int, msg: Str) -> CsvErr { err_from(text, 1, 0, at, msg) }
+
+// As `err_at`, counting from byte `from`, the start of line `line0`.
+fn err_from(text: Str, line0: Int, from: Int, at: Int, msg: Str) -> CsvErr {
   let b = text.to_bytes();
-  let mut line = 1;
-  let mut start = 0;
-  let mut i = 0;
+  let mut line = line0;
+  let mut start = from;
+  let mut i = from;
   while i < at {
     if b[i] == b'\n' || (b[i] == b'\r' && !(i + 1 < b.len() && b[i + 1] == b'\n')) {
       line += 1;
@@ -134,13 +143,21 @@ fn fault(header: List<Str>, rows: List<List<Str>>) -> Option<Fault> {
     seen.insert(header[j], j);
   }
   for i in 0..rows.len() {
-    let k = rows[i].len();
-    if k != header.len() {
-      let field = if k > header.len() { header.len() } else { -1 };
-      return Some(Fault { rec: i + 1, field: field, msg: "record has " + k.to_str() + " fields; the header has " + header.len().to_str() });
-    }
+    if let Some(f) = ragged(i + 1, header.len(), rows[i].len()) { return Some(f); }
   }
   None
+}
+
+// Record `rec` of `k` fields under a header of `want`: at its first extra field, or its start.
+fn ragged(rec: Int, want: Int, k: Int) -> Option<Fault> {
+  if k == want { return None; }
+  let field = if k > want { want } else { -1 };
+  Some(Fault { rec: rec, field: field, msg: "record has " + k.to_str() + " fields; the header has " + want.to_str() })
+}
+
+// A fault of scanned record `r` as an error in `text`.
+fn fault_err(text: Str, r: Scanned, f: Fault) -> CsvErr {
+  err_from(text, r.line, r.start, if f.field < 0 { r.start } else { r.starts[f.field] }, f.msg)
 }
 
 // Each row keyed by the header's names, once `fault` found nothing.
@@ -162,10 +179,33 @@ pub fn parse_table(text: Str) -> Result<Table, CsvErr> {
   }
   let rows = recs.slice(1, recs.len()).map(|r| r.fields);
   if let Some(f) = fault(recs[0].fields, rows) {
-    let r = recs[f.rec];
-    return Err(err_at(text, if f.field < 0 { r.start } else { r.starts[f.field] }, f.msg));
+    return Err(fault_err(text, recs[f.rec], f));
   }
   Ok(keyed(recs[0].fields, rows))
+}
+
+// As `parse_table`, but a record of another length is its own row's error, so one ragged record
+// rejects that row, not the file. Text that does not parse, no header, or a column named twice is
+// still the whole text's error.
+pub fn parse_rows(text: Str) -> Result<Rows, CsvErr> {
+  let recs = scan(text)?;
+  if recs.len() == 0 {
+    return Err(CsvErr { line: 1, col: 1, msg: "no header row; the first record names the columns" });
+  }
+  let header = recs[0].fields;
+  if let Some(f) = fault(header, []) { return Err(fault_err(text, recs[0], f)); }
+  let mut rows: List<Result<Row, CsvErr>> = [];
+  for i in 1..recs.len() {
+    let r = recs[i];
+    if let Some(f) = ragged(i, header.len(), r.fields.len()) {
+      rows.push(Err(fault_err(text, r, f)));
+      continue;
+    }
+    let mut m: Map<Str, Str> = Map::new();
+    for j in 0..header.len() { m.insert(header[j], r.fields[j]); }
+    rows.push(Ok(Row { line: r.line, fields: m }));
+  }
+  Ok(Rows { header: header, rows: rows })
 }
 
 // A table from a header and rows, checked as `parse_table` checks text. An error's line is the
@@ -180,23 +220,37 @@ pub fn table(header: List<Str>, rows: List<List<Str>>) -> Result<Table, CsvErr> 
 
 // One field as written: quoted when it holds `,`, `"`, CR or LF, with `"` doubled.
 pub fn field(s: Str) -> Str {
-  if s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r") {
-    "\"" + s.replace("\"", "\"\"") + "\""
-  } else {
-    s
-  }
+  if special(s) { "\"" + s.replace("\"", "\"\"") + "\"" } else { s }
 }
 
-// One record and its CRLF. A record of one empty field is written `""`, so it is not a blank line.
-pub fn write_row(fields: List<Str>) -> Str {
-  if fields.len() == 1 && fields[0] == "" { return "\"\"\r\n"; }
-  fields.map(field).join(",") + "\r\n"
+// Whether `s` holds `,`, `"`, CR or LF. Up to 24 bytes a byte loop (about 30 fuel a byte) costs
+// less than four `contains` (about 200 each, whatever the length); past that, the four.
+fn special(s: Str) -> Bool {
+  if s.len() > 24 { return s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r"); }
+  for c in s.to_bytes() {
+    if c == b',' || c == b'"' || c == b'\n' || c == b'\r' { return true; }
+  }
+  false
 }
+
+// One record without its line end. A record of one empty field is `""`, so it is not a blank line.
+pub fn record(fields: List<Str>) -> Str {
+  if fields.len() == 1 && fields[0] == "" { return "\"\""; }
+  fields.map(field).join(",")
+}
+
+// One record and its CRLF.
+pub fn write_row(fields: List<Str>) -> Str { record(fields) + "\r\n" }
 
 // Records as RFC 4180 text, each ending in CRLF. A record with no fields cannot be written:
 // it is written as one empty field.
 pub fn write(rows: List<List<Str>>) -> Str {
   rows.map(|r| if r.len() == 0 { write_row([""]) } else { write_row(r) }).join("")
+}
+
+// As `write`, each record ending in LF; a line end inside a field stays as it is, quoted.
+pub fn write_lf(rows: List<List<Str>>) -> Str {
+  rows.map(|r| if r.len() == 0 { "\"\"\n" } else { record(r) + "\n" }).join("")
 }
 
 // The header, then each row's values in the header's order.
