@@ -83,6 +83,13 @@ rebuild() { echo "$KIO ($("$KIO" --version)) predates this checkout's compiler: 
 
 if [ $# -gt 0 ]; then libs="$*"; else libs=$(ls -d */ 2>/dev/null | tr -d /); fi
 [ -n "$libs" ] || echo "no libraries"
+# Every kio.deps under libs/ current first (H63), in one line.
+"$KIO" deps repin . --check > "$tmp/pins" 2>&1
+case $? in
+  0) ;;
+  1) no "stale pins in $(sed -n 's|^\./\([^:]*\): .*|libs/\1|p' "$tmp/pins" | sort -u | tr '\n' ' '); review the changes, then: $KIO deps repin libs" ;;
+  *) cat "$tmp/pins" >&2; no "$KIO deps repin libs --check" ;;
+esac
 for name in $libs; do
   echo "== $name"
   [ -f "$name/$name.kio" ] || { no "$name: no $name.kio"; continue; }
@@ -113,7 +120,7 @@ for name in $libs; do
       no "$name: kio check $ex"
       # The library changed since the example pinned it: say how to re-pin.
       grep -q "does not match kio.deps" "$tmp/err" &&
-        echo "  re-pin after reviewing the change: (cd libs/$name/examples && $KIO deps pin $(basename "$ex"))"
+        echo "  re-pin after reviewing the change: $KIO deps repin libs"
     else
       cat "$tmp/err" >&2
     fi

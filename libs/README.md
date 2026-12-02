@@ -73,10 +73,10 @@ KIO=target/release/kio libs/check.sh          # every library
 KIO=target/release/kio libs/check.sh csv      # one
 ```
 
-After editing `<name>.kio`, every example's pin is stale: `kio check` refuses it ("does not match kio.deps"), and check.sh prints the `kio deps pin` command for each. Review the change, then re-pin every example in one go:
+After editing `<name>.kio`, every pin of it is stale: in each example, and in each library that declares it and the ones above. check.sh first runs `kio deps repin . --check` and names the stale files in one line; `kio check` refuses each example ("does not match kio.deps"). Review the change, then re-pin the tree in one go, libraries before their users:
 
 ```
-for f in libs/*/examples/*.kio; do (cd "$(dirname "$f")" && kio deps pin "$(basename "$f")"); done
+kio deps repin libs
 ```
 
 If `authority.txt` differs, check.sh prints the command that regenerates it; the diff is the authority change a reviewer approves. When `$KIO` was built from a commit whose compiler (`lang`, `host`, `runtime`, `codegen`, `caps.wit`) differs from the checkout's (`kio --version`'s commit), it says to rebuild kio instead.

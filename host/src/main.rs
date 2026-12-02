@@ -130,9 +130,11 @@ fn command(args: &[String]) -> i32 {
             fail("`--json` reports one run or check; `kio mcp` serves many\n  hint: drop --json".into())
         }
         ["mcp", ref flags @ ..] => mcp::command(flags),
-        ["deps", ..] if json_out() => fail("`kio deps pin` prints the lines it changed\n  hint: drop --json".into()),
+        ["deps", ..] if json_out() => fail("`kio deps` prints the lines it changed\n  hint: drop --json".into()),
         ["deps", "pin"] => deps::pin(None),
         ["deps", "pin", root] => deps::pin(Some(root)),
+        ["deps", "repin", dir] => deps::repin(dir, false),
+        ["deps", "repin", dir, "--check"] => deps::repin(dir, true),
         ["--version"] => {
             println!("kio {} ({})", env!("CARGO_PKG_VERSION"), env!("KIO_COMMIT"));
             0
@@ -151,7 +153,7 @@ fn command(args: &[String]) -> i32 {
 }
 
 /// The commands, `{USAGE}` standing for `kio run`'s flags.
-const HELP: &str = "kio --version\n       kio deps pin [<prog.kio>]\n       kio check <prog.kio> [--all | --base <old.kio> [--detail]]\n       kio check <prog.kio> --grants <file> [flags]\n       kio mcp [--tools tools.json [--audit log]]\n       kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--json]\n       kio run <prog.kio> {USAGE}\n       kio test <prog.kio> {TEST_USAGE}";
+const HELP: &str = "kio --version\n       kio deps pin [<prog.kio>]\n       kio deps repin <dir> [--check]\n       kio check <prog.kio> [--all | --base <old.kio> [--detail]]\n       kio check <prog.kio> --grants <file> [flags]\n       kio mcp [--tools tools.json [--audit log]]\n       kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--json]\n       kio run <prog.kio> {USAGE}\n       kio test <prog.kio> {TEST_USAGE}";
 
 /// A program as read: its `(name, source)` files, root first, named as `lang` takes them
 /// (`web.kio` for `mod web;`); the path each was read from and its identity, then `kio.deps`'s

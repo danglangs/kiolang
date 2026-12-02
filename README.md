@@ -197,7 +197,7 @@ main : input read, out write
 dep csv ../csv.kio sha256:43e7b46f818e...
 ```
 
-An edited library is refused by `kio check`, `test`, `run` and `review` until it is re-pinned (`kio deps pin`), so a dependency change is a reviewed change. There is no registry yet; copy or check out the file.
+An edited library is refused by `kio check`, `test`, `run` and `review` until it is re-pinned (`kio deps pin`, or a whole tree with `kio deps repin DIR`), so a dependency change is a reviewed change. There is no registry yet; copy or check out the file.
 
 ## Why a new language?
 

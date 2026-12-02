@@ -210,16 +210,78 @@ pub(crate) fn pin(root: Option<&str>) -> i32 {
         Ok((t, _)) => t,
         Err(e) => return fail(format!("{shown}: cannot read: {e}\n  hint: create it beside the root, a line `NAME  PATH` per module; `kio deps pin` adds the hashes")),
     };
-    let lines = match parse(&text, &shown) {
-        Ok(l) => l,
+    let p = match plan(dir, &text, root, &Scope::default()) {
+        Ok(p) => p,
         Err(e) => return fail(e),
     };
-    let (mut out, mut changed, mut pinned) = (String::new(), Vec::new(), HashMap::new());
+    if p.changed.is_empty() {
+        p.notes.iter().for_each(|n| println!("{n}"));
+        println!("nothing changed");
+        return 0;
+    }
+    if let Err(e) = std::fs::write(&path, &p.text) {
+        return fail(format!("{shown}: cannot write: {e}"));
+    }
+    (p.changed.iter().map(|(n, c)| format!("{n}  {c}")))
+        .chain(p.notes.iter().cloned())
+        .for_each(|c| println!("{c}"));
+    0
+}
+
+/// Where `plan` may read. `inside`: the directory every path it follows must stay in, canonical
+/// and as shown (`repin`'s DIR); a path leaving it is reported, not read. `overlay`: `kio.deps`
+/// texts by file identity, read in place of the files (`repin`'s pending writes).
+#[derive(Default)]
+struct Scope {
+    inside: Option<(PathBuf, String)>,
+    overlay: HashMap<FileId, String>,
+}
+
+impl Scope {
+    /// Whether `path` stays inside, symlinks followed (a path that does not exist, by its parent).
+    fn follows(&self, path: &Path) -> bool {
+        let Some((root, _)) = &self.inside else { return true };
+        let real = std::fs::canonicalize(path)
+            .or_else(|_| std::fs::canonicalize(path.parent().unwrap_or("".as_ref())).map(|d| d.join("x")));
+        real.map_or(true, |p| p.starts_with(root))
+    }
+
+    /// The `kio.deps` at `path`: the overlay's text, else the file's (`None` when there is none).
+    fn deps_text(&self, path: &Path) -> Result<Option<String>, String> {
+        let pending = kio_host::path_id(path).ok().and_then(|id| self.overlay.get(&id));
+        match pending {
+            Some(t) => Ok(Some(t.clone())),
+            None => Ok(read_if(path)?.map(|(t, _)| t)),
+        }
+    }
+}
+
+/// `kio.deps` re-pinned for a root (`pin`'s work, nothing written): its new text, each line
+/// changed or added (the name, then `OLD -> NEW` or `added ..`), each note, and each line whose
+/// path leaves the scope (kept as it is).
+#[derive(Default)]
+struct Plan {
+    text: String,
+    changed: Vec<(String, String)>,
+    notes: Vec<String>,
+    outside: Vec<String>,
+}
+
+/// `pin`'s work on `text`, the `kio.deps` in `dir`, for `root`, reading only what `scope` allows.
+fn plan(dir: &Path, text: &str, root: Option<&str>, scope: &Scope) -> Result<Plan, String> {
+    let shown = dir.join("kio.deps").display().to_string();
+    let lines = parse(text, &shown)?;
+    let (mut out, mut changed, mut pinned, mut outside) = (String::new(), Vec::new(), HashMap::new(), Vec::new());
     for (i, raw) in text.split_inclusive('\n').enumerate() {
         let Some(l) = lines.iter().find(|l| l.at == i + 1) else {
             out.push_str(raw);
             continue;
         };
+        if let (false, Some((_, d))) = (scope.follows(&dir.join(&l.path)), &scope.inside) {
+            outside.push(format!("{shown}:{}: {} leaves {d}; not followed", l.at, l.path));
+            out.push_str(raw);
+            continue;
+        }
         // Read as `load` reads it: a file it would refuse is refused here.
         let (src, found) = match kio_host::read_source(&dir.join(&l.path)) {
             Ok((src, _)) => {
@@ -227,12 +289,12 @@ pub(crate) fn pin(root: Option<&str>) -> i32 {
                 (src, h)
             }
             Err(e) if e.kind() == NotFound => {
-                return fail(format!(
+                return Err(format!(
                 "{shown}:{}: {} does not exist\n  hint: a path in kio.deps is relative to the directory kio.deps is in",
                 l.at, l.path
             ))
             }
-            Err(e) => return fail(format!("{shown}:{}: {}", l.at, cannot_read(&l.path, &e))),
+            Err(e) => return Err(format!("{shown}:{}: {}", l.at, cannot_read(&l.path, &e))),
         };
         pinned.insert(l.name.clone(), (src, found.clone()));
         if l.hash.as_ref() == Some(&found) {
@@ -246,11 +308,11 @@ pub(crate) fn pin(root: Option<&str>) -> i32 {
         }
         out.push_str(&raw[body.len()..]);
         let old = l.hash.as_deref().map_or("none".into(), short);
-        changed.push(format!("{}  {old} -> {}", l.name, short(&found)));
+        changed.push((l.name.clone(), format!("{old} -> {}", short(&found))));
     }
-    let (added, notes) = match root.map(|r| closure(r, dir, &lines, &pinned)).transpose() {
-        Ok(c) => c.unwrap_or_default(),
-        Err(e) => return fail(e),
+    let (added, notes) = match root {
+        Some(r) => closure(r, dir, &lines, &pinned, scope)?,
+        None => Default::default(),
     };
     // Lines end as the file's do.
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
@@ -262,24 +324,213 @@ pub(crate) fn pin(root: Option<&str>) -> i32 {
             out.push_str(&format!("# {}: declared by {}{nl}", a.name, a.by));
         }
         out.push_str(&format!("{}  {}  sha256:{}{nl}", a.name, a.path, a.hash));
-        changed.push(format!(
-            "{}  added {} {} (declared by {})",
-            a.name,
-            a.path,
-            short(&a.hash),
-            a.by
+        let what = format!("added {} {} (declared by {})", a.path, short(&a.hash), a.by);
+        changed.push((a.name.clone(), what));
+    }
+    Ok(Plan {
+        text: out,
+        changed,
+        notes,
+        outside,
+    })
+}
+
+/// A `kio.deps` `repin` found: its directory as shown and canonical, its identity, its text as read.
+type Found = (PathBuf, PathBuf, FileId, String);
+
+/// `kio deps repin DIR [--check]` (H63): every `kio.deps` under DIR re-pinned as `kio deps pin`
+/// pins it for each `.kio` beside it, a library's before any file that pins it; a second pass
+/// must change nothing. Prints `DIR/kio.deps: NAME OLD -> NEW` per change, then writes them
+/// (`--check`: exit 1 instead). Writes only those files, and only once every one re-pinned.
+pub(crate) fn repin(top: &str, check: bool) -> i32 {
+    let root = match std::fs::canonicalize(top) {
+        Ok(r) if r.is_dir() => r,
+        Ok(_) => {
+            return fail(format!(
+                "{top} is not a directory\n  hint: `kio deps repin DIR` takes the directory to search"
+            ))
+        }
+        Err(e) => return fail(format!("{top}: cannot read: {e}")),
+    };
+    let mut dirs = Vec::new();
+    if let Err(e) = walk(Path::new(top), &mut dirs) {
+        return fail(e);
+    }
+    let mut scope = Scope {
+        inside: Some((root, top.to_string())),
+        overlay: HashMap::new(),
+    };
+    let mut files: Vec<Found> = Vec::new();
+    for d in dirs {
+        let path = d.join("kio.deps");
+        let (text, id) = match kio_host::read_source(&path) {
+            Ok(r) => r,
+            Err(e) => return fail(cannot_read(&path.display().to_string(), &e)),
+        };
+        let real = std::fs::canonicalize(&d).unwrap_or_else(|_| d.clone());
+        scope.overlay.insert(id, text.clone());
+        files.push((d, real, id, text));
+    }
+    let shown = |i: usize| files[i].0.join("kio.deps").display().to_string();
+    // `needs[i]`: each other kio.deps whose directory holds a file that file i pins.
+    let mut needs = vec![Vec::new(); files.len()];
+    for (i, (d, _, _, text)) in files.iter().enumerate() {
+        let lines = match parse(text, &shown(i)) {
+            Ok(l) => l,
+            Err(e) => return fail(e),
+        };
+        for l in lines.iter().filter(|l| scope.follows(&d.join(&l.path))) {
+            let parent = d.join(&l.path).parent().and_then(|p| std::fs::canonicalize(p).ok());
+            if let Some(j) = files
+                .iter()
+                .position(|f| Some(&f.1) == parent.as_ref())
+                .filter(|j| *j != i)
+            {
+                needs[i].push(j);
+            }
+        }
+    }
+    let (order, cycles) = order(&needs);
+    let cycle = |c: &Vec<usize>| {
+        let names: Vec<String> = c.iter().chain(&c[..1]).map(|i| shown(*i)).collect();
+        names.join(" -> ")
+    };
+    for c in &cycles {
+        eprintln!("kio: note: {} pin each other; re-pinned in path order", cycle(c));
+    }
+    let first = match pass(&files, &order, &mut scope) {
+        Ok(p) => p,
+        Err(e) => return fail(e),
+    };
+    // The proof it is stable: a second pass over the new texts changes nothing.
+    let second = match pass(&files, &order, &mut scope) {
+        Ok(p) => p,
+        Err(e) => return fail(e),
+    };
+    if let Some((i, p)) = second.iter().find(|(_, p)| !p.changed.is_empty()) {
+        let (name, what) = &p.changed[0];
+        let hint = match cycles.iter().find(|c| c.contains(i)) {
+            Some(c) => format!(
+                "it is in the cycle {}; break the cycle, or pin it with `kio deps pin`",
+                cycle(c)
+            ),
+            None => "the kio.deps it reads pin conflicting lines; pin it with `kio deps pin`, then repin".into(),
+        };
+        return fail(format!(
+            "{}: a second pass still changes {name} {what}; nothing written\n  hint: {hint}",
+            shown(*i)
         ));
     }
-    if changed.is_empty() {
-        notes.iter().for_each(|n| println!("{n}"));
-        println!("nothing changed");
-        return 0;
+    let mut stale = false;
+    for (i, p) in &first {
+        p.outside.iter().for_each(|o| eprintln!("kio: warning: {o}"));
+        for (name, what) in &p.changed {
+            println!("{}: {name} {what}", shown(*i));
+            stale = true;
+        }
+        p.notes.iter().for_each(|n| println!("{}: {n}", shown(*i)));
     }
-    if let Err(e) = std::fs::write(&path, out) {
-        return fail(format!("{shown}: cannot write: {e}"));
+    if check {
+        return stale as i32;
     }
-    changed.iter().chain(&notes).for_each(|c| println!("{c}"));
+    for (i, p) in first.iter().filter(|(_, p)| !p.changed.is_empty()) {
+        if let Err(e) = std::fs::write(files[*i].0.join("kio.deps"), &p.text) {
+            return fail(format!("{}: cannot write: {e}", shown(*i)));
+        }
+    }
     0
+}
+
+/// Each directory under `dir` (itself included) holding a regular `kio.deps`, in path order;
+/// symlinks, `target/` and dot-directories are skipped.
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("{}: cannot read: {e}", dir.display());
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .map_err(err)?
+        .collect::<Result<_, _>>()
+        .map_err(err)?;
+    entries.sort_by_key(|e| e.file_name());
+    let mut subdirs = Vec::new();
+    for e in entries {
+        let (name, kind) = (e.file_name(), e.file_type().map_err(err)?);
+        let name = name.to_string_lossy();
+        if kind.is_file() && name == "kio.deps" {
+            out.push(dir.to_path_buf());
+        } else if kind.is_dir() && !name.starts_with('.') && name != "target" {
+            subdirs.push(e.path());
+        }
+    }
+    subdirs.iter().try_for_each(|d| walk(d, out))
+}
+
+/// File indices ordered so each comes after those it `needs`, ties in path order; and each cycle
+/// met, from its first file in path order, whose files are then placed in path order.
+fn order(needs: &[Vec<usize>]) -> (Vec<usize>, Vec<Vec<usize>>) {
+    let (mut done, mut order, mut cycles) = (vec![false; needs.len()], Vec::new(), Vec::new());
+    while order.len() < needs.len() {
+        let ready = (0..needs.len()).find(|&i| !done[i] && needs[i].iter().all(|&j| done[j]));
+        let next = ready.unwrap_or_else(|| {
+            // Every file left waits on another left: follow the waits from the first to a repeat.
+            let mut path = vec![(0..needs.len()).find(|&i| !done[i]).unwrap()];
+            loop {
+                let j = *needs[*path.last().unwrap()].iter().find(|&&j| !done[j]).unwrap();
+                if let Some(k) = path.iter().position(|&p| p == j) {
+                    let mut c = path.split_off(k);
+                    let least = (0..c.len()).min_by_key(|&x| c[x]).unwrap();
+                    c.rotate_left(least);
+                    let first = c[0];
+                    cycles.push(c);
+                    return first;
+                }
+                path.push(j);
+            }
+        });
+        done[next] = true;
+        order.push(next);
+    }
+    (order, cycles)
+}
+
+/// One pass of `repin` in `order`: each file's text from the overlay, planned for each `.kio`
+/// beside it in turn (rehashed only when there is none), its new text put back in the overlay.
+fn pass(files: &[Found], order: &[usize], scope: &mut Scope) -> Result<Vec<(usize, Plan)>, String> {
+    let mut plans = Vec::new();
+    for &i in order {
+        let (dir, _, id, _) = &files[i];
+        let mut roots: Vec<String> = (std::fs::read_dir(dir)
+            .map_err(|e| format!("{}: cannot read: {e}", dir.display()))?)
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && e.file_name().to_string_lossy().ends_with(".kio"))
+        .map(|e| dir.join(e.file_name()).display().to_string())
+        .collect();
+        roots.sort();
+        let roots: Vec<Option<&str>> = match roots.is_empty() {
+            true => vec![None],
+            false => roots.iter().map(|r| Some(r.as_str())).collect(),
+        };
+        let mut all = Plan {
+            text: scope.overlay[id].clone(),
+            ..Plan::default()
+        };
+        for root in roots {
+            let p = plan(dir, &all.text, root, scope)?;
+            all.text = p.text;
+            all.changed.extend(p.changed);
+            for n in p.notes {
+                if !all.notes.contains(&n) {
+                    all.notes.push(n);
+                }
+            }
+            for o in p.outside {
+                if !all.outside.contains(&o) {
+                    all.outside.push(o);
+                }
+            }
+        }
+        scope.overlay.insert(*id, all.text.clone());
+        plans.push((i, all));
+    }
+    Ok(plans)
 }
 
 /// A line `pin` adds (L43): the name, its path relative to the root's `kio.deps`, its sha256, and
@@ -303,6 +554,7 @@ fn closure(
     dir: &Path,
     lines: &[Line],
     pinned: &HashMap<String, (String, String)>,
+    scope: &Scope,
 ) -> Result<(Vec<Added>, Vec<String>), String> {
     let (src, _) = kio_host::read_source(root.as_ref()).map_err(|e| cannot_read(root, &e))?;
     let root_names: Vec<String> = mod_lines(&src).into_iter().map(|(x, _)| x).collect();
@@ -317,20 +569,28 @@ fn closure(
             // What the declaring module's side would load, for a module outside the root's
             // directory; for a note only, a side that cannot be read is not compared.
             let outside = by.is_some() && !rel.as_os_str().is_empty();
-            let side_note = || outside.then(|| beside(&dir.join(&rel), &x).ok().flatten()).flatten();
+            let side_note = || {
+                outside
+                    .then(|| beside(&dir.join(&rel), &x, scope).ok().flatten())
+                    .flatten()
+            };
             if let Some(h) = kept.get(&x) {
                 notes.extend(note(&x, h, by.as_deref(), &side_note()));
                 continue;
             }
             let line = lang::line_col(&src, span.0).0;
             let (src, hash, at) = if let Some(l) = lines.iter().find(|l| l.name == x) {
-                let (src, hash) = pinned[&x].clone();
+                let Some((src, hash)) = pinned.get(&x).cloned() else {
+                    // A path leaving `scope`: kept as pinned, not followed.
+                    kept.insert(x.clone(), l.hash.clone().unwrap_or_default());
+                    continue;
+                };
                 (src, hash, PathBuf::from(&l.path))
             } else if let Some(r) = read_if(&dir.join(format!("{x}.kio")))? {
                 (r.0, r.1, PathBuf::from(format!("{x}.kio")))
             } else if let Some(m) = &by {
                 let mdir = dir.join(&rel);
-                let side = if outside { beside(&mdir, &x)? } else { None };
+                let side = if outside { beside(&mdir, &x, scope)? } else { None };
                 let Some((p, _)) = side else {
                     return Err(format!(
                         "cannot resolve `{x}`, declared by {}:{line}: no {} and no line in {}\n  hint: add `{x}  PATH` to kio.deps, then pin",
@@ -347,6 +607,9 @@ fn closure(
                 else {
                     return Err(format!("{shown}: the path cannot be written in kio.deps\n  hint: add `{x}  PATH` to kio.deps by hand, then pin"));
                 };
+                if let (false, Some((_, d))) = (scope.follows(&dir.join(&p)), &scope.inside) {
+                    return Err(format!("{shown} leaves {d}; not followed (declared by {m} as `mod {x};`)\n  hint: add `{x}  PATH` to kio.deps by hand, then pin"));
+                }
                 let Some((src, hash)) = read_if(&dir.join(&p))? else {
                     return Err(format!("{shown} does not exist (declared by {m} as `mod {x};`)\n  hint: add `{x}  PATH` to kio.deps, then pin"));
                 };
@@ -383,13 +646,14 @@ fn closure(
 
 /// Where module directory `mdir` would find `x`: its `kio.deps` line (path relative to `mdir`,
 /// the hash pinned there), else `x.kio` beside it (its hash). `None` when neither.
-fn beside(mdir: &Path, x: &str) -> Result<Option<(PathBuf, String)>, String> {
+fn beside(mdir: &Path, x: &str, scope: &Scope) -> Result<Option<(PathBuf, String)>, String> {
     let deps = mdir.join("kio.deps");
-    if let Some((text, _)) = read_if(&deps)? {
+    if let Some(text) = scope.deps_text(&deps)? {
         let lines = parse(&text, &deps.display().to_string())?;
         if let Some(l) = lines.iter().find(|l| l.name == x) {
             let hash = match &l.hash {
                 Some(h) => h.clone(),
+                None if !scope.follows(&mdir.join(&l.path)) => String::new(),
                 None => read_if(&mdir.join(&l.path))?.map_or(String::new(), |(_, h)| h),
             };
             return Ok(Some((PathBuf::from(&l.path), hash)));
@@ -402,7 +666,8 @@ fn beside(mdir: &Path, x: &str) -> Result<Option<(PathBuf, String)>, String> {
 /// The note when module `by`'s side pins `x` otherwise than the program keeps (`kept`).
 fn note(x: &str, kept: &str, by: Option<&str>, side: &Option<(PathBuf, String)>) -> Option<String> {
     let (by, (_, h)) = (by?, side.as_ref()?);
-    (h != kept && !h.is_empty()).then(|| format!("{x}: kio.deps keeps {}; {by} pins {}", short(kept), short(h)))
+    (h != kept && !h.is_empty() && !kept.is_empty())
+        .then(|| format!("{x}: kio.deps keeps {}; {by} pins {}", short(kept), short(h)))
 }
 
 /// The source at `path` and its sha256, read as `load` reads it; `None` when there is no file.
