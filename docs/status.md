@@ -214,6 +214,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | LIB36 | config `parse_doc` reads each value once (elements and inline keys placed while parsing, not re-read): a 1,000-string array 9.2 M -> 6.8 M fuel, 1,000 `[[t]]` tables 85.0 M -> 79.1 M, the monitor checker pass 1.21 M -> 1.16 M; results, errors and places equal the old code's on toml-test and its prefixes; 36 mutants killed (#539) |
 | LIB31, LIB33, LIB35 | apps built from the libraries in kio-web: monitor (95b16f1: 466 app lines over 12 libraries' 3,259, 13 frictions; on H57 and `init` 5a53ae1; on LIB32's APIs b27ad75, FRICTION rows 2-8 closed), etl (3b1d6a5: a nightly CSV import, 526 lines over 8 libraries, replays byte for byte under a fixed `--clock`, 16 frictions); no library bug found |
 | P19 | `Str` map keys share the `Str` object (a counted reference, no copy) and cache bytes 8..12 as a second prefix; a new key's `insert` searches once. New-key insert at 1,000 keys 2,452 -> 1,490 fuel (short keys), 5,761 -> 1,624 (keys sharing 8 bytes), whose `get` 2,254 -> 1,144; `m.keys()` 1,344 -> 872; config `parse_doc` of 1,000 tables 76.4 M -> 51.8 M; monitor checker pass -4%; bench map_insert -37%, json fuel -3% (peak +7.4%, waived), json_builtin +2.3% (waived). Reviewed; #529-#533 |
+| L44 | raw strings `r".."`, `r#".."#` (any `#`s), a `Str` token so compiled agrees by construction; unterminated names its closing, `r#x` is refused as a raw identifier (FRICTION 158) |
 
 ## Next
 

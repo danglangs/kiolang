@@ -211,6 +211,12 @@ fn byte_lit(src: &str, start: usize) -> Result<(i64, usize), Diag> {
 }
 
 /// The index after the run of digits at `i`.
+/// L44: the number of `#` in the raw string opening `r#..#"` at `i`, if one is there.
+fn raw_hashes(bytes: &[u8], i: usize) -> Option<usize> {
+    let hashes = bytes[i + 1..].iter().take_while(|&&c| c == b'#').count();
+    (bytes.get(i + 1 + hashes) == Some(&b'"')).then_some(hashes)
+}
+
 fn digits(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len() && bytes[i].is_ascii_digit() {
         i += 1;
@@ -374,6 +380,25 @@ pub fn lex_all(src: &str, errs: &mut Vec<Diag>) -> Result<Vec<Token>, Diag> {
                 let (n, end) = byte_lit(src, i)?;
                 i = end;
                 Kind::Int(n)
+            }
+            // L44: a raw string `r"..."` or `r#"..."#` (any number of `#`): no escapes; it ends at
+            // the first `"` followed by as many `#` as it opened with.
+            b'r' if raw_hashes(bytes, i).is_some() => {
+                let hashes = raw_hashes(bytes, i).unwrap_or(0);
+                let body = i + 2 + hashes;
+                let close = format!("\"{}", "#".repeat(hashes));
+                let Some(n) = src[body..].find(&close) else {
+                    let hint = format!("add a closing `{close}`");
+                    return Err(err(start, src.len(), "unterminated raw string", Some(&hint)));
+                };
+                i = body + n + close.len();
+                Kind::Str(src[body..body + n].to_string())
+            }
+            b'r' if bytes.get(i + 1) == Some(&b'#')
+                && bytes.get(i + 2).is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_') =>
+            {
+                let hint = "rename it; `r#` starts a raw string only as `r#\"..\"#`";
+                return Err(err(start, i + 2, "kio has no raw identifiers", Some(hint)));
             }
             b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {

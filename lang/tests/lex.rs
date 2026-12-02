@@ -416,3 +416,45 @@ fn rejects_other_character() {
     rejects("a @ b", (2, 3), "unexpected character `@`", hint);
     rejects("a é", (2, 4), "unexpected character `é`", hint);
 }
+
+fn str_kind(s: &str) -> Kind {
+    Kind::Str(s.to_string())
+}
+
+/// L44: `r"..."` and `r#"..."#` are a `Str` with no escapes, over lines, spanning the literal.
+#[test]
+fn raw_strings() {
+    assert_eq!(kinds(r#"r"a""#), [str_kind("a")]);
+    assert_eq!(kinds(r#"r"""#), [str_kind("")]);
+    assert_eq!(kinds(r#"r"\n\q\""#), [str_kind(r"\n\q\")]);
+    assert_eq!(kinds(r###"r#"{"a": "b"}"#"###), [str_kind(r#"{"a": "b"}"#)]);
+    assert_eq!(kinds(r###"r##"a "# b"##"###), [str_kind(r##"a "# b"##)]);
+    assert_eq!(kinds("r\"x\ny\""), [str_kind("x\ny")]);
+    assert_eq!(kinds("r\"é\""), [str_kind("é")]);
+    // It ends at the first `"` with its `#`s; `r`, `rx` and `br` stay identifiers.
+    assert_eq!(kinds(r#"r"a" + "b""#), [str_kind("a"), Kind::Sym("+"), str_kind("b")]);
+    assert_eq!(kinds("r + rx"), [ident("r"), Kind::Sym("+"), ident("rx")]);
+    assert_eq!(kinds(r#"br"a""#), [ident("br"), str_kind("a")]);
+    assert_eq!(kinds("x[r]"), [ident("x"), Kind::Sym("["), ident("r"), Kind::Sym("]")]);
+    let toks = lex(r##"x(r#"é"#)"##).unwrap();
+    assert_eq!(
+        toks[2].span,
+        Span {
+            start: 2,
+            end: 9,
+            file: 0
+        }
+    );
+    assert_eq!(toks[3].kind, Kind::Sym(")"));
+}
+
+/// L44: an unterminated raw string names its closing; `r#x` is not a raw identifier.
+#[test]
+fn rejects_raw_string() {
+    let msg = "unterminated raw string";
+    rejects(r#"x = r"abc"#, (4, 9), msg, Some("add a closing `\"`"));
+    rejects(r##"r#"a" b"##, (0, 7), msg, Some("add a closing `\"#`"));
+    rejects(r###"r##"a"# b"###, (0, 9), msg, Some("add a closing `\"##`"));
+    let hint = "rename it; `r#` starts a raw string only as `r#\"..\"#`";
+    rejects("let r#fn = 1;", (4, 6), "kio has no raw identifiers", Some(hint));
+}

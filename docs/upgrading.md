@@ -2,6 +2,12 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
+## Unreleased
+
+- Raw string literals (L44): `r".."` and `r#".."#` are a `Str`. A program that wrote an identifier `r` directly before a string (`r"a"`), refused before, now reads a raw string; `r#x` is refused as "kio has no raw identifiers". Nothing to change.
+
+None breaking.
+
 ## 0.1.16
 
 - A property's case and `init`'s value are decoded by the runtime (P18): a case's fuel and a request's under `init` fall (the monitor's value 331 K to 141 K); decoding no longer uses Wasm stack in proportion to the value's depth (a value 998 levels deep reaches `main` at `--stack 96`); `--fuel-profile` shows one `Str.decode_data` row where it showed `case#rd` and `case#decN`. What fuel counts is unchanged; a script matching those rows: `grep -rn 'case#' --include='*.sh' --include='*.py' .`.

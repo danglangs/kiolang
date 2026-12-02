@@ -294,6 +294,14 @@ fn strings_and_bytes_values_and_builtins() {
     );
 }
 
+/// L44: a raw string is a `Str` token, so both paths see the same value.
+#[test]
+fn raw_strings_agree() {
+    let src = "fn main() -> Str { r#\"{\"a\": \"b\\n\"}\"# + r\"\\\" + r\"x\ny\" }";
+    assert_eq!(value(src), "{\"a\": \"b\\n\"}\\x\ny");
+    assert_eq!(value("fn main() -> Bool { r\"a\\tb\" == \"a\\\\tb\" }"), "true");
+}
+
 /// P9: `chars()` shares a pinned `Str` per ASCII character, `==` on `Str` has its own path
 /// (inline against a one-byte literal), and an `Int`-keyed `insert` searches once.
 #[test]

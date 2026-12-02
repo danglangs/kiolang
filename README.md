@@ -213,7 +213,7 @@ v0, working end to end.
 
 | | |
 |---|---|
-| Language | structs (with `priv` fields), enums, generics, closures, `match` with nested and `\|` patterns, `let`-else, constants, byte literals (`b'a'`), `Float`, `HashMap`, built-in JSON, SHA-256 |
+| Language | structs (with `priv` fields), enums, generics, closures, `match` with nested and `\|` patterns, `let`-else, constants, byte literals (`b'a'`), raw strings (`r#".."#`), `Float`, `HashMap`, built-in JSON, SHA-256 |
 | Resources, each a grant | files (`Dir`: whole, or in ranges with `read_range` and `stat` for files past 10 MB), a key-value store (`Kv`), SQLite (`Db`), an HTTP client (`Http`: one host or a fixed set of origins, any granted method, headers, parallel `send_all`), `Rng`, `Clock`, `Log`, `Hmac` (sign and verify under a key the program never holds), `Secret` (a value the program can compare, never read), `Value` (a setting the operator gives on the command line); serving HTTP and WebSockets, with an `init` run once before the socket listens (settings parsed once, not per request) |
 | Safety | the authority report before a run; a Wasm sandbox with fuel, memory, time, call and I/O limits; an audit log |
 | Review | `kio review`: a change's authority diff, tests on both sides, fuel and memory per test, mutants of the changed code (generated, or written by the reviewer) and the tests that caught them, and what no check covers, on one page; dependencies listed in `kio.deps`, pinned by sha256 |
