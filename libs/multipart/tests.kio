@@ -1,0 +1,374 @@
+mod multipart;
+
+// Lines joined with CRLF, as a body.
+fn crlf(lines: List<Str>) -> Bytes { lines.join("\r\n").to_bytes() }
+
+fn ok(body: Bytes, b: Str) -> List<multipart::Part> {
+  match multipart::parse(body, b) {
+    Ok(ps) => ps,
+    Err(e) => { assert(false, multipart::err_text(e)); [] },
+  }
+}
+
+// `parse`'s error, as err_text.
+fn bad(body: Bytes, b: Str) -> Str {
+  match multipart::parse(body, b) {
+    Ok(ps) => "parsed " + ps.len().to_str() + " parts",
+    Err(e) => multipart::err_text(e),
+  }
+}
+
+fn bnd(ct: Str) -> Result<Str, Str> { multipart::boundary(ct).map_err(multipart::err_text) }
+
+fn hdr(n: Str, v: Str) -> multipart::Header { multipart::Header { name: n, value: v } }
+
+fn text(p: multipart::Part) -> Str { p.data.try_to_str().unwrap_or("<not UTF-8>") }
+
+fn byte(b: Int) -> Str {
+  let mut x = "".to_bytes();
+  x.push(b);
+  x.to_str()
+}
+
+fn field_part(name: Str, data: Str) -> multipart::Part {
+  multipart::Part { name: name, filename: None, content_type: None, headers: [], data: data.to_bytes() }
+}
+
+#[test]
+fn boundary_of_content_types() {
+  assert_eq(bnd("multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW"), Ok("----WebKitFormBoundary7MA4YWxkTrZu0gW"));
+  assert_eq(bnd("Multipart/Form-Data;BOUNDARY=AaB03x"), Ok("AaB03x"));
+  assert_eq(bnd("multipart/form-data; charset=utf-8; boundary=\"a b:c=d?\" ; x=y"), Ok("a b:c=d?"));
+  assert_eq(bnd("multipart/form-data; boundary=\"a\\\"b\""), Err("boundary has `\"`; RFC 2046 allows letters, digits, space and '()+_,-./:=? (at byte 1)"));
+  assert_eq(bnd("multipart/form-data; boundary=" + "x".repeat(70)), Ok("x".repeat(70)));
+  assert_eq(bnd("multipart/form-data; boundary=" + "x".repeat(71)), Err("boundary is 71 bytes; RFC 2046 allows 1 to 70"));
+  assert_eq(bnd("multipart/form-data; boundary=\"\""), Err("boundary is 0 bytes; RFC 2046 allows 1 to 70"));
+  assert_eq(bnd("multipart/form-data; boundary=\"ab \""), Err("boundary ends with a space (at byte 2)"));
+  assert_eq(bnd("multipart/form-data; boundary=a;b"), Err("parameter `b` has no `=`"));
+  assert_eq(bnd("multipart/form-data; boundary=\"ab"), Err("parameter `boundary` opens a `\"` it does not close"));
+  assert_eq(bnd("multipart/form-data; boundary=\"ab\"c"), Err("parameter `boundary` has `c` after its closing `\"`"));
+  assert_eq(bnd("multipart/mixed; boundary=ab"), Err("content type is `multipart/mixed`, not multipart/form-data"));
+  assert_eq(bnd("multipart/form-data"), Err("multipart/form-data without a boundary parameter"));
+  // Every bchar, and the first parameter of a name wins.
+  assert_eq(bnd("multipart/form-data; boundary=\"09AZaz'()+_,-./:=? x\"; boundary=no"), Ok("09AZaz'()+_,-./:=? x"));
+  assert_eq(bnd("multipart/form-data; boundary=\"[b\""), Err("boundary has `[`; RFC 2046 allows letters, digits, space and '()+_,-./:=? (at byte 0)"));
+  assert_eq(bnd("multipart/form-data; boundary=a@b"),Err("boundary has `@`; RFC 2046 allows letters, digits, space and '()+_,-./:=? (at byte 1)"));
+}
+
+// RFC 7578 section 4.5's example, which stops at a delimiter: with a close delimiter added.
+#[test]
+fn rfc7578_section_4_5() {
+  let lines = ["--AaB03x", "content-disposition: form-data; name=\"field1\"", "content-type: text/plain;charset=UTF-8",
+               "content-transfer-encoding: quoted-printable", "", "Joe owes =E2=82=AC100.", "--AaB03x"];
+  let printed = crlf(lines);
+  assert_eq(bad(printed, "AaB03x"), "the body ends after a delimiter, without the close delimiter (`--` after the boundary) (at byte 176)");
+  assert_eq(printed.len(), 176);
+  let mut closed = lines.slice(0, 6);
+  closed.push("--AaB03x--");
+  let ps = ok(crlf(closed), "AaB03x");
+  assert_eq(ps.len(), 1);
+  assert_eq(ps[0].name, "field1");
+  assert_eq(ps[0].filename, None);
+  assert_eq(ps[0].content_type, Some("text/plain;charset=UTF-8"));
+  assert_eq(ps[0].headers, [hdr("content-disposition", "form-data; name=\"field1\""), hdr("content-type", "text/plain;charset=UTF-8"),
+                            hdr("content-transfer-encoding", "quoted-printable")]);
+  assert_eq(text(ps[0]), "Joe owes =E2=82=AC100.");
+}
+
+// Section 4.6's example as printed closes after its first part (`--AaB03x--`), so that part is
+// all there is; the rest is epilogue.
+#[test]
+fn rfc7578_section_4_6_as_printed() {
+  let body = crlf(["--AaB03x", "content-disposition: form-data; name=\"_charset_\"", "", "iso-8859-1", "--AaB03x--",
+                   "content-disposition: form-data; name=\"field1\"", "", "...text encoded in iso-8859-1 ...", "AaB03x--"]);
+  let ps = ok(body, "AaB03x");
+  assert_eq(ps.len(), 1);
+  assert_eq(multipart::field(ps, "_charset_"), Some("iso-8859-1"));
+  assert_eq(multipart::field(ps, "field1"), None);
+}
+
+// A 1x1 PNG: NULs, CR LF, `--`, high bytes.
+fn png() -> Bytes {
+  "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcff9fa10e00056c022d2d0d0a9a3d0000000049454e44ae426082".from_hex().unwrap_or("".to_bytes())
+}
+
+// What Chrome sends for a form with a text field and a file input.
+fn chrome() -> Bytes {
+  let b = "------WebKitFormBoundary7MA4YWxkTrZu0gW";
+  let mut body = crlf([b, "Content-Disposition: form-data; name=\"title\"", "", "Holiday 🏖", b,
+                       "Content-Disposition: form-data; name=\"photo\"; filename=\"pixel.png\"", "Content-Type: image/png", "", ""]);
+  body.extend(png());
+  body.extend(("\r\n" + b + "--\r\n").to_bytes());
+  body
+}
+
+#[test]
+fn a_browsers_text_field_and_file() {
+  let ct = "multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW";
+  let Ok(b) = multipart::boundary(ct) else { assert(false, "boundary"); return; };
+  let ps = ok(chrome(), b);
+  assert_eq(ps.len(), 2);
+  assert_eq(multipart::field(ps, "title"), Some("Holiday 🏖"));
+  assert_eq(multipart::field(ps, "photo"), None);
+  let fs = multipart::files(ps);
+  assert_eq(fs.len(), 1);
+  assert_eq(fs[0].name, "photo");
+  assert_eq(fs[0].filename, Some("pixel.png"));
+  assert_eq(fs[0].content_type, Some("image/png"));
+  assert_eq(fs[0].data, png());
+  assert_eq(fs[0].data.len(), 71);
+}
+
+// What Firefox sends: a text field and two files, each file ending in a newline of its own.
+#[test]
+fn firefox_two_files() {
+  let b = "---------------------------9051914041544843365972754266";
+  let d = "--" + b;
+  let body = crlf([d, "Content-Disposition: form-data; name=\"text\"", "", "text default", d,
+                   "Content-Disposition: form-data; name=\"file1\"; filename=\"a.txt\"", "Content-Type: text/plain", "", "Content of a.txt.\n", d,
+                   "Content-Disposition: form-data; name=\"file2\"; filename=\"a.html\"", "Content-Type: text/html", "", "<!DOCTYPE html><title>Content of a.html.</title>\n", d + "--", ""]);
+  let ps = ok(body, b);
+  assert_eq(ps.map(|p| p.name), ["text", "file1", "file2"]);
+  assert_eq(multipart::field(ps, "text"), Some("text default"));
+  let fs = multipart::files(ps);
+  assert_eq(fs.map(|p| p.filename.unwrap_or("")), ["a.txt", "a.html"]);
+  assert_eq(text(fs[0]), "Content of a.txt.\n");
+  assert_eq(text(fs[1]), "<!DOCTYPE html><title>Content of a.html.</title>\n");
+}
+
+#[test]
+fn preamble_padding_and_epilogue() {
+  // `x--b` is not a delimiter: one follows a CRLF or starts the body.
+  let body = crlf(["x--b preamble", "--b \t", "Content-Disposition: form-data; name=a", "", "1", "--b--  epilogue", "--b", "junk"]);
+  let ps = ok(body, "b");
+  assert_eq(ps.len(), 1);
+  assert_eq(multipart::field(ps, "a"), Some("1"));
+  // Empty data, no headers but the disposition, an empty name, repeats kept in order.
+  let ps2 = ok(crlf(["--b", "content-disposition: form-data; name=\"\"", "", "", "--b", "Content-Disposition: form-data; name=a", "", "2", "--b--"]), "b");
+  assert_eq(ps2.map(|p| p.name), ["", "a"]);
+  assert_eq(ps2[0].data.len(), 0);
+  let ps3 = ok(crlf(["--b", "Content-Disposition: form-data; name=a", "", "first", "--b", "Content-Disposition: form-data; name=a", "", "second", "--b--"]), "b");
+  assert_eq(multipart::field(ps3, "a"), Some("first"));
+  // Data holding CRLF, `--`, and the boundary without its leading CRLF-dash-dash.
+  let ps4 = ok(crlf(["--b", "Content-Disposition: form-data; name=a", "", "x", "-b", "--", "b\r\n-b--", "--b--"]), "b");
+  assert_eq(text(ps4[0]), "x\r\n-b\r\n--\r\nb\r\n-b--");
+}
+
+fn one(cd: Str) -> Result<multipart::Part, Str> {
+  let ps = multipart::parse(crlf(["--b", cd, "", "d", "--b--"]), "b").map_err(multipart::err_text)?;
+  Ok(ps[0])
+}
+
+fn fname(cd: Str) -> Result<Option<Str>, Str> { Ok(one(cd)?.filename) }
+
+#[test]
+fn disposition_parameters() {
+  assert_eq(fname("Content-Disposition: form-data; name=\"f\"; filename=\"a\\\"b\\\\c.txt\""), Ok(Some("a\"b\\c.txt")));
+  assert_eq(fname("content-disposition: FORM-DATA; NAME=f; FILENAME = \"a; b.txt\" "), Ok(Some("a; b.txt")));
+  assert_eq(fname("Content-Disposition: form-data; name=f; filename=\"résumé.pdf\""), Ok(Some("résumé.pdf")));
+  assert_eq(fname("Content-Disposition: form-data; name=f; filename=\"euro.txt\"; filename*=UTF-8''%E2%82%AC%20rates.txt"), Ok(Some("€ rates.txt")));
+  assert_eq(fname("Content-Disposition: form-data; name=f; filename*=utf-8'en'a%2Fb"), Ok(Some("a/b")));
+  assert_eq(fname("Content-Disposition: form-data; name=f; filename*=iso-8859-1''abc"), Err("filename* is not `UTF-8''` and percent-encoded UTF-8 (at byte 26)"));
+  assert_eq(fname("Content-Disposition: form-data; name=f; filename*=UTF-8''%E9"), Err("filename* is not `UTF-8''` and percent-encoded UTF-8 (at byte 26)"));
+  assert_eq(fname("Content-Disposition: form-data; name=f; filename*=UTF-8'%41"), Err("filename* is not `UTF-8''` and percent-encoded UTF-8 (at byte 26)"));
+  assert_eq(fname("Content-Disposition: form-data; name=f; filename*=%41"), Err("filename* is not `UTF-8''` and percent-encoded UTF-8 (at byte 26)"));
+  assert_eq(fname("Content-Disposition: form-data; name=f; filename=\"\""), Ok(Some("")));
+  assert_eq(fname("Content-Disposition: form-data; name=f"), Ok(None));
+  let Ok(p) = one("Content-Disposition: form-data; name=\"a \\\"q\\\"\"") else { assert(false, "parse"); return; };
+  assert_eq(p.name, "a \"q\"");
+  // The first Content-Disposition and Content-Type count.
+  let ps = ok(crlf(["--b", "Content-Type: text/plain", "Content-Disposition: form-data; name=a", "content-type: x/y",
+                    "Content-Disposition: form-data; name=z", "", "d", "--b--"]), "b");
+  assert_eq(ps[0].name, "a");
+  assert_eq(ps[0].content_type, Some("text/plain"));
+  assert_eq(ps[0].headers.len(), 4);
+  // Header values lose the spaces and tabs around them.
+  let Ok(q) = one("Content-Disposition:form-data; name=a\r\nX-A: \t y z \t") else { assert(false, "parse"); return; };
+  assert_eq(q.headers[1], hdr("x-a", "y z"));
+  // An unquoted parameter value too.
+  assert_eq(bnd("multipart/form-data; boundary=AaB03x ; charset=utf-8"), Ok("AaB03x"));
+}
+
+#[test]
+fn errors_name_the_byte() {
+  let cd = "Content-Disposition: form-data; name=a";
+  // A wrong boundary, a missing close delimiter, a body ending at a delimiter.
+  assert_eq(bad(crlf(["--b", cd, "", "d", "--b--"]), "c"), "no delimiter `--c` in the body (the wrong boundary?)");
+  assert_eq(bad(crlf(["--b", cd, "", "d"]), "b"), "no close delimiter `--b--` (at byte 48)");
+  assert_eq(bad(crlf(["--b", cd, "", "d", "--b"]), "b"), "the body ends after a delimiter, without the close delimiter (`--` after the boundary) (at byte 53)");
+  assert_eq(bad(crlf(["--b", cd, "", "d", "--b-"]), "b"), "a delimiter goes on with `-` (the boundary occurs in a part's data, or is the wrong one) (at byte 53)");
+  assert_eq(bad(crlf(["--bc", cd, "", "d", "--b--"]), "b"), "a delimiter goes on with `c` (the boundary occurs in a part's data, or is the wrong one) (at byte 3)");
+  assert_eq(bad("--b\r".to_bytes(), "b"), "a delimiter goes on with 0x0d (the boundary occurs in a part's data, or is the wrong one) (at byte 3)");
+  // Headers.
+  assert_eq(bad(crlf(["--b", cd, "d", "--b--"]), "b"), "part headers do not end with an empty line (at byte 5)");
+  assert_eq(bad(crlf(["--b", "", "d", "--b--"]), "b"), "a part without Content-Disposition (RFC 7578: `form-data; name=\"..\"`) (at byte 5)");
+  assert_eq(bad(crlf(["--b", "X: y", "", "d", "--b--"]), "b"), "a part without Content-Disposition (RFC 7578: `form-data; name=\"..\"`) (at byte 5)");
+  assert_eq(bad(crlf(["--b", "Content-Disposition: form-data; filename=x", "", "d", "--b--"]), "b"), "a part without a name (`form-data; name=\"..\"`) (at byte 26)");
+  assert_eq(bad(crlf(["--b", "Content-Disposition: attachment; name=a", "", "d", "--b--"]), "b"), "Content-Disposition is `attachment`, not form-data (at byte 26)");
+  assert_eq(bad(crlf(["--b", "Content-Disposition: form-data; name=\"a", "", "d", "--b--"]), "b"), "parameter `name` opens a `\"` it does not close (at byte 42)");
+  assert_eq(bad(crlf(["--b", "Content-Disposition: form-data; name", "", "d", "--b--"]), "b"), "parameter `name` has no `=` (at byte 36)");
+  assert_eq(bad(crlf(["--b", cd, "no colon", "", "d", "--b--"]), "b"), "a part header line without `:` (at byte 45)");
+  assert_eq(bad(crlf(["--b", cd, " folded: x", "", "d", "--b--"]), "b"), "part header name ` folded` is not a token (folded lines are not supported) (at byte 45)");
+  assert_eq(bad(crlf(["--b", cd, "X: a" + byte(0) + "b", "", "d", "--b--"]), "b"), "part header `X` has 0x00 (at byte 49)");
+  assert_eq(bad(crlf(["--b", cd, "X: a\nb", "", "d", "--b--"]), "b"), "part header `X` has 0x0a (at byte 49)");
+  let mut latin = crlf(["--b", cd, "X: caf"]);
+  latin.push(233);
+  latin.extend(crlf(["", "", "d", "--b--"]));
+  assert_eq(bad(latin, "b"), "a part header is not UTF-8 (at byte 51)");
+  // A bad boundary is refused before the body is read.
+  assert_eq(bad(crlf(["--b"]), "b;"), "boundary has `;`; RFC 2046 allows letters, digits, space and '()+_,-./:=? (at byte 1)");
+}
+
+fn pad(n: Int) -> Str { "X: " + "v".repeat(n) }
+
+// Headers of exactly MAX_HEADERS bytes (from the first header's first byte to the last one's
+// last) are read; one more byte is refused, and the search stops there.
+#[test]
+fn headers_up_to_8_kb() {
+  let cd = "Content-Disposition: form-data; name=a";
+  // cd, CRLF, the padding header: 38 + 2 + 3 + n bytes.
+  let fits = crlf(["--b", cd, pad(multipart::MAX_HEADERS - 43), "", "d".repeat(20000), "--b--"]);
+  let ps = ok(fits, "b");
+  assert_eq(ps[0].headers[1].value.len(), 8149);
+  assert_eq(ps[0].data.len(), 20000);
+  let over = crlf(["--b", cd, pad(multipart::MAX_HEADERS - 42), "", "d", "--b--"]);
+  assert_eq(bad(over, "b"), "part headers are over 8192 bytes (at byte 5)");
+  // At the end of the body the search ends too, without a blank line: not "over".
+  assert_eq(bad(crlf(["--b", cd, pad(multipart::MAX_HEADERS - 43)]), "b"), "part headers do not end with an empty line (at byte 5)");
+}
+
+#[test]
+fn field_and_files() {
+  let mut bin = field_part("n", "");
+  bin.data.push(255);
+  let file = multipart::Part { filename: Some("f.txt"), ..field_part("a", "file") };
+  let ps = [file, field_part("a", "text"), bin, field_part("a", "later")];
+  assert_eq(multipart::field(ps, "a"), Some("text"));
+  assert_eq(multipart::field(ps, "n"), None);
+  assert_eq(multipart::field(ps, "missing"), None);
+  assert_eq(multipart::files(ps), [file]);
+  assert_eq(multipart::files([]), []);
+}
+
+#[test]
+fn build_writes_what_browsers_send() {
+  let parts = [field_part("title", "Hi"),
+               multipart::Part { name: "photo", filename: Some("a \"b\".png"), content_type: Some("image/png"),
+                                 headers: [hdr("Content-Type", "ignored"), hdr("x-note", "kept"), hdr("content-disposition", "ignored")], data: png() }];
+  let Ok(body) = multipart::build(parts, "XyZ") else { assert(false, "build"); return; };
+  let mut want = crlf(["--XyZ", "Content-Disposition: form-data; name=\"title\"", "", "Hi", "--XyZ",
+                       "Content-Disposition: form-data; name=\"photo\"; filename=\"a \\\"b\\\".png\"", "Content-Type: image/png", "x-note: kept", "", ""]);
+  want.extend(png());
+  want.extend("\r\n--XyZ--\r\n".to_bytes());
+  assert_eq(body, want);
+  let back = ok(body, "XyZ");
+  assert_eq(back[1].filename, Some("a \"b\".png"));
+  assert_eq(back[1].data, png());
+  assert_eq(multipart::build([], "XyZ").map_err(multipart::err_text), Ok("--XyZ--\r\n".to_bytes()));
+  // A UTF-8 filename goes in the quotes.
+  let Ok(u) = multipart::build([multipart::Part { filename: Some("€.txt"), ..field_part("f", "") }], "b") else { assert(false, "build"); return; };
+  assert(u.to_str().contains("filename=\"€.txt\"\r\n"), u.to_str());
+}
+
+fn berr(ps: List<multipart::Part>, b: Str) -> Str {
+  match multipart::build(ps, b) { Ok(_) => "built", Err(x) => multipart::err_text(x) }
+}
+
+#[test]
+fn build_refuses() {
+  assert_eq(berr([field_part("a", "x--XyZ")], "XyZ"), "part `a`: its data holds `--XyZ`; pick another boundary");
+  assert_eq(berr([field_part("a", "--XyZ")], "XyZ"), "part `a`: its data holds `--XyZ`; pick another boundary");
+  assert_eq(berr([field_part("a", "-XyZ --Xy")], "XyZ"), "built");
+  assert_eq(berr([field_part("a\nb", "")], "XyZ"), "a part name has 0x0a");
+  assert_eq(berr([field_part("a\tb", "")], "XyZ"), "built");
+  assert_eq(berr([multipart::Part { filename: Some("x\ry"), ..field_part("a", "") }], "XyZ"), "part `a`'s filename has 0x0d");
+  assert_eq(berr([multipart::Part { content_type: Some("text/plain\r\nX: y"), ..field_part("a", "") }], "XyZ"), "part `a`'s content_type has 0x0d");
+  assert_eq(berr([multipart::Part { headers: [hdr("x y", "1")], ..field_part("a", "") }], "XyZ"), "part `a`: header name `x y` is not a token");
+  assert_eq(berr([multipart::Part { headers: [hdr("x", "1" + byte(127))], ..field_part("a", "") }], "XyZ"), "part `a`'s header `x` has 0x7f");
+  assert_eq(berr([], "a b "), "boundary ends with a space (at byte 3)");
+}
+
+fn has_ctl(s: Str) -> Bool {
+  for b in s.to_bytes() { if (b < 32 && b != 9) || b == 127 { return true; } }
+  false
+}
+
+// Parts whose data avoids the boundary come back as they were built.
+#[test]
+fn build_then_parse_round_trips(names: List<Str>, datas: List<Bytes>, file: Bool, note: Str) {
+  let mut parts: List<multipart::Part> = [];
+  let mut i = 0;
+  while i < names.len() && i < datas.len() {
+    let f = if file { Some(names[i] + ".bin") } else { None };
+    parts.push(multipart::Part { name: names[i], filename: f, content_type: Some("application/octet-stream"),
+                                 headers: [hdr("x-note", note.trim())], data: datas[i] });
+    i += 1;
+  }
+  match multipart::build(parts, "=_kio boundary") {
+    Err(e) => assert(has_ctl(note) || names.any(has_ctl), multipart::err_text(e)),
+    Ok(body) => {
+      let back = ok(body, "=_kio boundary");
+      assert_eq(back.len(), parts.len());
+      let mut j = 0;
+      while j < parts.len() {
+        assert_eq(back[j].name, parts[j].name);
+        assert_eq(back[j].filename, parts[j].filename);
+        assert_eq(back[j].content_type, parts[j].content_type);
+        assert_eq(back[j].data, parts[j].data);
+        assert_eq(back[j].headers[back[j].headers.len() - 1].value, note.trim());
+        j += 1;
+      }
+    },
+  }
+}
+
+// Any bytes, alone or after a delimiter line, parse or fail with an error; never a trap.
+#[test]
+fn parse_never_traps(junk: Bytes, s: Str) {
+  let _ = multipart::parse(junk, "b");
+  let mut after = "--b\r\n".to_bytes();
+  after.extend(junk);
+  let _ = multipart::parse(after, "b");
+  let mut cd = crlf(["--b", "Content-Disposition: form-data; name=" + s, ""]);
+  cd.extend(junk);
+  cd.extend("\r\n--b--".to_bytes());
+  let _ = multipart::parse(cd, "b");
+  let _ = multipart::boundary("multipart/form-data; boundary=" + s);
+}
+
+// One byte of a browser's body changed: it parses or fails, never traps.
+#[test]
+fn a_changed_byte_never_traps(at: Int, to: Int) {
+  let body = chrome();
+  let i = (at % body.len()).abs();
+  let mut b = body.slice(0, i);
+  b.push((to % 256).abs());
+  b.extend(body.slice(i + 1, body.len()));
+  let _ = multipart::parse(b, "----WebKitFormBoundary7MA4YWxkTrZu0gW");
+}
+
+// A 100 KB upload, for its fuel (README, Cost).
+fn big() -> Bytes {
+  let p = png();
+  let mut data = "".to_bytes();
+  while data.len() < 100000 { data.extend(p); }
+  data
+}
+
+#[test]
+fn a_100_kb_upload_parses() {
+  let data = big();
+  let mut body = crlf(["------WebKitFormBoundary7MA4YWxkTrZu0gW", "Content-Disposition: form-data; name=\"file\"; filename=\"big.bin\"",
+                       "Content-Type: application/octet-stream", "", ""]);
+  body.extend(data);
+  body.extend("\r\n------WebKitFormBoundary7MA4YWxkTrZu0gW--\r\n".to_bytes());
+  let ps = ok(body, "----WebKitFormBoundary7MA4YWxkTrZu0gW");
+  assert_eq(multipart::files(ps)[0].data, data);
+}
+
+#[test]
+fn a_100_kb_body_builds() {
+  let file = multipart::Part { filename: Some("big.bin"), content_type: Some("application/octet-stream"), ..field_part("file", "") };
+  let r = multipart::build([multipart::Part { data: big(), ..file }], "----WebKitFormBoundary7MA4YWxkTrZu0gW");
+  assert(r.is_ok(), "build");
+}

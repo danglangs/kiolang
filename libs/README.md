@@ -25,6 +25,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [diff](diff) | Myers line and word diffs, unified output as `diff -u` writes it, a patch apply that refuses any mismatch; an edit cap bounds the work | none |
 | [url](url) | RFC 3986 parse, format and `resolve` (every section 5.4 example), `normalize` (section 6.2.2), `parse_http` (http(s), a host, no user info), percent and form encoding, query parameters in order with repeats; errors at the byte | none |
 | [cookie](cookie) | RFC 6265 `Cookie` headers parsed, `Set-Cookie` values built with the `__Host-`/`__Secure-` prefix and SameSite rules checked, IMF-fixdate `Expires` (uses datetime), values signed and verified through an `Hmac` | the `Hmac` passed to `sign` (`sign`) or `verify` (`verify`, so a reader runs on `:verify`) |
+| [multipart](multipart) | RFC 7578 `multipart/form-data`: the boundary of a `Content-Type`, parts (name, filename with `filename*`, content type, headers, exact bytes) parsed linearly with errors at the byte, `field`/`files`, `build` for a client refusing a boundary found in the data | none |
 
 ## Layout
 

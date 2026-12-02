@@ -1,0 +1,286 @@
+// multipart: multipart/form-data (RFC 7578): the boundary of a `Content-Type`, the parts of a
+// body (HTML forms, file uploads), and a body built from parts for a client.
+
+// A part header: the name lowercased, the value without the spaces and tabs around it.
+pub struct Header { name: Str, value: Str }
+
+// `name` and `filename` from the part's `Content-Disposition`, `content_type` its
+// `Content-Type`; `headers` every header of the part, in order.
+pub struct Part { name: Str, filename: Option<Str>, content_type: Option<Str>, headers: List<Header>, data: Bytes }
+
+// `at`: the byte offset in the body (`parse`) or in the boundary; -1 when not at a byte.
+pub struct Error { at: Int, msg: Str }
+
+pub fn err_text(e: Error) -> Str {
+  if e.at < 0 { e.msg } else { e.msg + " (at byte " + e.at.to_str() + ")" }
+}
+
+// The most bytes of headers a part may have.
+pub const MAX_HEADERS: Int = 8192;
+
+fn fail<T>(at: Int, msg: Str) -> Result<T, Error> { Err(Error { at: at, msg: msg }) }
+
+fn show(b: Int) -> Str {
+  let mut x = "".to_bytes();
+  x.push(b);
+  if b > b' ' && b < 127 { "`" + x.to_str() + "`" } else { "0x" + x.to_hex() }
+}
+
+// RFC 2046 bchars: letters, digits, space and '()+_,-./:=?
+fn bchar(b: Int) -> Bool {
+  (b >= b'0' && b <= b'9') || (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z')
+    || b == b'\'' || b == b'(' || b == b')' || b == b'+' || b == b'_' || b == b',' || b == b'-'
+    || b == b'.' || b == b'/' || b == b':' || b == b'=' || b == b'?' || b == b' '
+}
+
+fn check_boundary(s: Str) -> Result<(), Error> {
+  if s.len() < 1 || s.len() > 70 { return fail(-1, "boundary is " + s.len().to_str() + " bytes; RFC 2046 allows 1 to 70"); }
+  let b = s.to_bytes();
+  let mut i = 0;
+  while i < b.len() {
+    if !bchar(b[i]) { return fail(i, "boundary has " + show(b[i]) + "; RFC 2046 allows letters, digits, space and '()+_,-./:=?"); }
+    i += 1;
+  }
+  if b[b.len() - 1] == b' ' { return fail(b.len() - 1, "boundary ends with a space"); }
+  Ok(())
+}
+
+// RFC 9110 token: visible ASCII but the separators "(),/:;<=>?@[\]{}.
+fn token_byte(b: Int) -> Bool {
+  b > b' ' && b < 127 && b != b'"' && b != b'(' && b != b')' && b != b',' && b != b'/'
+    && !(b >= b':' && b <= b'@') && !(b >= b'[' && b <= b']') && b != b'{' && b != b'}'
+}
+
+fn is_token(s: Str) -> Bool {
+  if s.len() == 0 { return false; }
+  for b in s.to_bytes() { if !token_byte(b) { return false; } }
+  true
+}
+
+// A control byte but tab: not in a header value.
+fn ctl(b: Int) -> Bool { (b < b' ' && b != b'\t') || b == 127 }
+
+fn ows(b: Int) -> Bool { b == b' ' || b == b'\t' }
+
+struct Param { name: Str, value: Str }
+
+// A header value `kind; a=b; c="d"`: `kind` and parameter names lowercased.
+struct Media { kind: Str, params: List<Param> }
+
+// `s` as a `Media`; a quoted value loses its quotes and backslashes. Errors are at `at` plus the
+// byte in `s` (-1 when `at` is).
+fn media(s: Str, at: Int) -> Result<Media, Error> {
+  let b = s.to_bytes();
+  let n = b.len();
+  let mut i = 0;
+  while i < n && b[i] != b';' { i += 1; }
+  let kind = s.slice(0, i).trim().to_lowercase();
+  let mut ps: List<Param> = [];
+  while i < n {
+    i += 1;
+    let start = i;
+    while i < n && b[i] != b'=' && b[i] != b';' { i += 1; }
+    let name = s.slice(start, i).trim().to_lowercase();
+    if i == n || b[i] == b';' {
+      if name.len() > 0 { return fail(off(at, start), "parameter `" + name + "` has no `=`"); }
+      continue;
+    }
+    i += 1;
+    while i < n && ows(b[i]) { i += 1; }
+    if i < n && b[i] == b'"' {
+      let q = i;
+      let mut v = "".to_bytes();
+      let mut closed = false;
+      i += 1;
+      while i < n && !closed {
+        if b[i] == b'\\' && i + 1 < n {
+          v.push(b[i + 1]);
+          i += 2;
+        } else if b[i] == b'"' {
+          closed = true;
+          i += 1;
+        } else {
+          v.push(b[i]);
+          i += 1;
+        }
+      }
+      if !closed { return fail(off(at, q), "parameter `" + name + "` opens a `\"` it does not close"); }
+      while i < n && ows(b[i]) { i += 1; }
+      if i < n && b[i] != b';' { return fail(off(at, i), "parameter `" + name + "` has " + show(b[i]) + " after its closing `\"`"); }
+      ps.push(Param { name: name, value: v.to_str() });
+    } else {
+      let vs = i;
+      while i < n && b[i] != b';' { i += 1; }
+      ps.push(Param { name: name, value: s.slice(vs, i).trim() });
+    }
+  }
+  Ok(Media { kind: kind, params: ps })
+}
+
+fn off(at: Int, i: Int) -> Int { if at < 0 { -1 } else { at + i } }
+
+fn param(m: Media, name: Str) -> Option<Str> {
+  for p in m.params { if p.name == name { return Some(p.value); } }
+  None
+}
+
+// The boundary of a `multipart/form-data` content type, quoted or not.
+pub fn boundary(content_type: Str) -> Result<Str, Error> {
+  let m = media(content_type, -1)?;
+  if m.kind != "multipart/form-data" { return fail(-1, "content type is `" + m.kind + "`, not multipart/form-data"); }
+  let Some(b) = param(m, "boundary") else { return fail(-1, "multipart/form-data without a boundary parameter"); };
+  check_boundary(b)?;
+  Ok(b)
+}
+
+// One header line, and the body offset of its value.
+struct Line { h: Header, vat: Int }
+
+// `line` at body offset `at`.
+fn header(line: Bytes, at: Int) -> Result<Line, Error> {
+  let Some(s) = line.try_to_str() else { return fail(at + line.utf8_valid_up_to(), "a part header is not UTF-8"); };
+  let Some(colon) = s.find(":") else { return fail(at, "a part header line without `:`"); };
+  let name = s.slice(0, colon);
+  if !is_token(name) { return fail(at, "part header name `" + name + "` is not a token (folded lines are not supported)"); }
+  let mut i = colon + 1;
+  while i < line.len() {
+    if ctl(line[i]) { return fail(at + i, "part header `" + name + "` has " + show(line[i])); }
+    i += 1;
+  }
+  let mut v = colon + 1;
+  let mut e = line.len();
+  while v < e && ows(line[v]) { v += 1; }
+  while e > v && ows(line[e - 1]) { e -= 1; }
+  Ok(Line { h: Header { name: name.to_lowercase(), value: s.slice(v, e) }, vat: at + v })
+}
+
+// RFC 5987 `UTF-8'lang'percent-encoded`.
+fn ext_value(v: Str) -> Option<Str> {
+  let Some(q1) = v.find("'") else { return None; };
+  if v.slice(0, q1).to_lowercase() != "utf-8" { return None; }
+  let rest = v.slice(q1 + 1, v.len());
+  let Some(q2) = rest.find("'") else { return None; };
+  rest.slice(q2 + 1, rest.len()).url_decode()
+}
+
+// One part: `c` is what follows a delimiter, at body offset `at`.
+fn part(c: Bytes, at: Int) -> Result<Part, Error> {
+  let mut h = 0;
+  while h < c.len() && ows(c[h]) { h += 1; }
+  if h >= c.len() { return fail(at + h, "the body ends after a delimiter, without the close delimiter (`--` after the boundary)"); }
+  if c[h] != b'\r' || h + 1 >= c.len() || c[h + 1] != b'\n' {
+    return fail(at + h, "a delimiter goes on with " + show(c[h]) + " (the boundary occurs in a part's data, or is the wrong one)");
+  }
+  // Only the first MAX_HEADERS bytes (and the CRLFs around them) are searched for the blank line.
+  let start = h + 2;
+  let end = (start + MAX_HEADERS + 4).min(c.len());
+  let Some(k) = c.slice(h, end).find("\r\n\r\n".to_bytes()) else {
+    if end < c.len() { return fail(at + start, "part headers are over 8192 bytes"); }
+    return fail(at + start, "part headers do not end with an empty line");
+  };
+  let mut headers: List<Header> = [];
+  let mut cd: Option<Line> = None;
+  let mut ct: Option<Str> = None;
+  if k > 0 {
+    let mut o = at + start;
+    for l in c.slice(start, h + k).split("\r\n".to_bytes()) {
+      let line = header(l, o)?;
+      if line.h.name == "content-disposition" && cd.is_none() { cd = Some(line); }
+      if line.h.name == "content-type" && ct.is_none() { ct = Some(line.h.value); }
+      headers.push(line.h);
+      o += l.len() + 2;
+    }
+  }
+  let Some(d) = cd else { return fail(at + start, "a part without Content-Disposition (RFC 7578: `form-data; name=\"..\"`)"); };
+  let m = media(d.h.value, d.vat)?;
+  if m.kind != "form-data" { return fail(d.vat, "Content-Disposition is `" + m.kind + "`, not form-data"); }
+  let Some(name) = param(m, "name") else { return fail(d.vat, "a part without a name (`form-data; name=\"..\"`)"); };
+  let mut filename = param(m, "filename");
+  if let Some(x) = param(m, "filename*") {
+    let Some(f) = ext_value(x) else { return fail(d.vat, "filename* is not `UTF-8''` and percent-encoded UTF-8"); };
+    filename = Some(f);
+  }
+  Ok(Part { name: name, filename: filename, content_type: ct, headers: headers, data: c.slice(h + k + 4, c.len()) })
+}
+
+// The parts of a multipart/form-data body, in order; the preamble and the epilogue are dropped.
+pub fn parse(body: Bytes, boundary: Str) -> Result<List<Part>, Error> {
+  check_boundary(boundary)?;
+  // Each delimiter is CRLF `--boundary`; with a CRLF in front, one at byte 0 is too, and one
+  // split finds every delimiter.
+  let delim = ("\r\n--" + boundary).to_bytes();
+  let mut buf = "\r\n".to_bytes();
+  buf.extend(body);
+  let mut parts: List<Part> = [];
+  let mut pos = -2;
+  let mut n = 0;
+  for c in buf.split(delim) {
+    if n > 0 {
+      if c.len() >= 2 && c[0] == b'-' && c[1] == b'-' { return Ok(parts); }
+      parts.push(part(c, pos)?);
+    }
+    pos += c.len() + delim.len();
+    n += 1;
+  }
+  if n == 1 { return fail(-1, "no delimiter `--" + boundary + "` in the body (the wrong boundary?)"); }
+  fail(body.len(), "no close delimiter `--" + boundary + "--`")
+}
+
+// The first part named `name` that is not a file, its data as UTF-8 (`None` when it is not).
+pub fn field(parts: List<Part>, name: Str) -> Option<Str> {
+  for p in parts {
+    if p.name == name && p.filename.is_none() { return p.data.try_to_str(); }
+  }
+  None
+}
+
+// The parts with a filename.
+pub fn files(parts: List<Part>) -> List<Part> {
+  parts.filter(|p| p.filename.is_some())
+}
+
+// `s` as a quoted-string: `"` and `\` escaped; a control byte but tab refused.
+fn quote(what: Str, s: Str) -> Result<Str, Error> {
+  let mut out = "\"".to_bytes();
+  for b in s.to_bytes() {
+    if ctl(b) { return fail(-1, what + " has " + show(b)); }
+    if b == b'"' || b == b'\\' { out.push(b'\\'); }
+    out.push(b);
+  }
+  out.push(b'"');
+  Ok(out.to_str())
+}
+
+fn plain(what: Str, s: Str) -> Result<Str, Error> {
+  for b in s.to_bytes() { if ctl(b) { return fail(-1, what + " has " + show(b)); } }
+  Ok(s)
+}
+
+// A multipart/form-data body of `parts`, sent as `content-type: multipart/form-data;
+// boundary=<boundary>`: each part's `Content-Disposition` from its name and filename (UTF-8 in
+// the quotes, as browsers send it: RFC 7578 forbids `filename*`), its `Content-Type`, then its
+// other headers.
+pub fn build(parts: List<Part>, boundary: Str) -> Result<Bytes, Error> {
+  check_boundary(boundary)?;
+  let dash = ("--" + boundary).to_bytes();
+  let mut out = "".to_bytes();
+  for p in parts {
+    let what = "part `" + p.name + "`";
+    if p.data.find(dash).is_some() { return fail(-1, what + ": its data holds `--" + boundary + "`; pick another boundary"); }
+    let mut cd = "--" + boundary + "\r\nContent-Disposition: form-data; name=" + quote("a part name", p.name)?;
+    if let Some(f) = p.filename { cd = cd + "; filename=" + quote(what + "'s filename", f)?; }
+    out.extend((cd + "\r\n").to_bytes());
+    if let Some(t) = p.content_type { out.extend(("Content-Type: " + plain(what + "'s content_type", t)? + "\r\n").to_bytes()); }
+    for h in p.headers {
+      let n = h.name.to_lowercase();
+      if n == "content-disposition" || n == "content-type" { continue; }
+      if !is_token(h.name) { return fail(-1, what + ": header name `" + h.name + "` is not a token"); }
+      out.extend((h.name + ": " + plain(what + "'s header `" + h.name + "`", h.value)? + "\r\n").to_bytes());
+    }
+    out.extend("\r\n".to_bytes());
+    out.extend(p.data);
+    out.extend("\r\n".to_bytes());
+  }
+  out.extend(("--" + boundary + "--\r\n").to_bytes());
+  Ok(out)
+}

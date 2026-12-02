@@ -1,0 +1,177 @@
+# Written mutants of multipart.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+multipart::err_text: an error at byte 0 loses its offset
+- if e.at < 0 {
++ if e.at < 1 {
+---
+multipart::bchar: `?` is not a bchar
+- || b == b'=' || b == b'?' || b == b' '
++ || b == b'=' || b == b' '
+---
+multipart::bchar: `:;<=>?@` pass as digits
+- (b >= b'0' && b <= b'9')
++ (b >= b'0' && b <= b'@')
+---
+multipart::check_boundary: a 71-byte boundary passes
+- s.len() > 70
++ s.len() > 71
+---
+multipart::check_boundary: a boundary may end with a space
+- if b[b.len() - 1] == b' ' {
++ if false {
+---
+multipart::check_boundary: the error names the byte after the bad one
+- return fail(i, "boundary has "
++ return fail(i + 1, "boundary has "
+---
+multipart::token_byte: a space passes as a token character
+- b > b' ' && b < 127
++ b >= b' ' && b < 127
+---
+multipart::ctl: a tab is refused in a header value
+- (b < b' ' && b != b'\t')
++ (b < b' ')
+---
+multipart::ctl: DEL passes in a header value
+- || b == 127
++
+---
+multipart::media: the kind keeps its case, so `Multipart/Form-Data` is refused
+- let kind = s.slice(0, i).trim().to_lowercase();
++ let kind = s.slice(0, i).trim();
+---
+multipart::media: parameter names keep their case, so `NAME=` is not a name
+- let name = s.slice(start, i).trim().to_lowercase();
++ let name = s.slice(start, i).trim();
+---
+multipart::media: a parameter without `=` is skipped
+- if name.len() > 0 { return fail(
++ if false { return fail(
+---
+multipart::media: a backslash in quotes is kept, so `\"` ends the value
+- if b[i] == b'\\' && i + 1 < n {
++ if false {
+---
+multipart::media: an unclosed quote is accepted
+- if !closed { return
++ if false { return
+---
+multipart::media: text after a closing quote is accepted
+- if i < n && b[i] != b';' { return
++ if false { return
+---
+multipart::media: an unquoted value keeps its trailing spaces
+- value: s.slice(vs, i).trim() }
++ value: s.slice(vs, i) }
+---
+multipart::off: an error of `boundary` names a byte of no input
+- if at < 0 { -1 } else
++ if at < -1 { -1 } else
+---
+multipart::boundary: any content type's boundary is taken
+- if m.kind != "multipart/form-data" {
++ if false {
+---
+multipart::header: header names keep their case, so `Content-Disposition` is not found
+- name: name.to_lowercase()
++ name: name
+---
+multipart::header: a control byte passes in a header value
+- if ctl(line[i]) { return
++ if false { return
+---
+multipart::header: a value keeps its trailing spaces and tabs
+- while e > v && ows(line[e - 1]) { e -= 1; }
++
+---
+multipart::header: errors in a Content-Disposition name the colon, not the value
+- vat: at + v
++ vat: at + colon
+---
+multipart::ext_value: any charset is read as UTF-8
+- if v.slice(0, q1).to_lowercase() != "utf-8" { return None; }
++
+---
+multipart::part: transport padding after a delimiter is refused
+- while h < c.len() && ows(c[h]) { h += 1; }
++
+---
+multipart::part: headers of exactly MAX_HEADERS bytes are refused
+- (start + MAX_HEADERS + 4)
++ (start + MAX_HEADERS + 3)
+---
+multipart::part: headers past the cap are reported as missing their blank line
+- if end < c.len() { return fail(at + start, "part headers are over
++ if false { return fail(at + start, "part headers are over
+---
+multipart::part: the last Content-Disposition wins
+- && cd.is_none() { cd = Some(line); }
++ { cd = Some(line); }
+---
+multipart::part: the last Content-Type wins
+- && ct.is_none() { ct = Some(line.h.value); }
++ { ct = Some(line.h.value); }
+---
+multipart::part: a disposition other than form-data is accepted
+- if m.kind != "form-data" {
++ if false {
+---
+multipart::part: filename* is ignored
+- filename = Some(f);
++
+---
+multipart::part: the data keeps the blank line's CRLF
+- c.slice(h + k + 4, c.len())
++ c.slice(h + k + 2, c.len())
+---
+multipart::part: the error offsets name the delimiter line, not the header
+- let mut o = at + start;
++ let mut o = at;
+---
+multipart::parse: the close delimiter is not recognized
+- c[1] == b'-' { return Ok(parts); }
++ c[1] == b'+' { return Ok(parts); }
+---
+multipart::parse: offsets start at the CRLF added in front
+- let mut pos = -2;
++ let mut pos = 0;
+---
+multipart::parse: a delimiter at byte 0 is not found
+- let mut buf = "\r\n".to_bytes();
++ let mut buf = "".to_bytes();
+---
+multipart::field: a file counts as a field
+- if p.name == name && p.filename.is_none() {
++ if p.name == name {
+---
+multipart::files: the fields are returned
+- p.filename.is_some()
++ p.filename.is_none()
+---
+multipart::quote: `"` is not escaped
+- if b == b'"' || b == b'\\' { out.push(b'\\'); }
++ if b == b'\\' { out.push(b'\\'); }
+---
+multipart::quote: a control byte passes into a name or filename
+- if ctl(b) { return
++ if false { return
+---
+multipart::build: data holding the boundary is sent
+- if p.data.find(dash).is_some() {
++ if false {
+---
+multipart::build: a Content-Type in `headers` is sent twice
+- if n == "content-disposition" || n == "content-type" { continue; }
++ if n == "content-disposition" { continue; }
+---
+multipart::build: a header name that is not a token is sent
+- if !is_token(h.name) { return
++ if false { return
+---
+multipart::build: the close delimiter lacks its CRLF
+- out.extend(("--" + boundary + "--\r\n").to_bytes());
++ out.extend(("--" + boundary + "--").to_bytes());
+---
+multipart::build: the filename is left out
+- cd = cd + "; filename=" +
++ cd = cd + "; file=" +

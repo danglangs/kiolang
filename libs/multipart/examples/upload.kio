@@ -1,0 +1,89 @@
+// An upload form under --listen: GET / shows it, POST / saves each file into `uploads` and
+// answers with the title field and the names it saved them under.
+//   mkdir -p uploads && kio run upload.kio --listen 127.0.0.1:8080 --dir uploads=uploads
+//   curl -F title=holiday -F photo=@pixel.png http://127.0.0.1:8080/
+mod multipart;
+
+const FORM: Str = "<form method=post enctype=multipart/form-data><input name=title><input type=file name=photo multiple><button>Upload</button></form>";
+
+// The name a file is stored under: its SHA-256's first 16 hex digits, and the browser's
+// extension when it is 1 to 8 letters and digits. The browser's filename is never a path here.
+fn stored_name(f: multipart::Part) -> Str {
+  let id = f.data.sha256().to_hex().slice(0, 16);
+  let name = f.filename.unwrap_or("");
+  let Some(dot) = name.rfind(".") else { return id; };
+  let ext = name.slice(dot + 1, name.len()).to_lowercase();
+  if ext.len() < 1 || ext.len() > 8 { return id; }
+  for b in ext.to_bytes() {
+    if !((b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9')) { return id; }
+  }
+  id + "." + ext
+}
+
+// The reply to a POST: the title and the stored names, or a 400 naming what is wrong.
+fn upload(content_type: Str, body: Bytes, uploads: Dir) -> Result<Str, Str> {
+  let b = multipart::boundary(content_type).map_err(multipart::err_text)?;
+  let parts = multipart::parse(body, b).map_err(multipart::err_text)?;
+  let title = multipart::field(parts, "title").unwrap_or("untitled");
+  let mut saved: List<Str> = [];
+  for f in multipart::files(parts) {
+    // A file input left empty is sent as a part with an empty filename and no data.
+    if f.filename == Some("") && f.data.len() == 0 { continue; }
+    let name = stored_name(f);
+    if uploads.write(name, f.data).is_err() { return Err("could not save " + name); }
+    saved.push(name);
+  }
+  Ok(title + ": " + saved.join(", "))
+}
+
+fn main(req: Incoming, res: Outgoing, uploads: Dir) -> Result<(), WebErr> {
+  let m = req.method();
+  if m == "GET" { return res.send(200, ["content-type"], ["text/html; charset=utf-8"], FORM.to_bytes()); }
+  if m != "POST" { return res.send(405, ["allow"], ["GET, POST"], "".to_bytes()); }
+  match upload(req.header("content-type").unwrap_or(""), req.body(), uploads) {
+    Ok(t) => res.send(200, ["content-type"], ["text/plain; charset=utf-8"], t.to_bytes()),
+    Err(e) => res.send(400, ["content-type"], ["text/plain; charset=utf-8"], e.to_bytes()),
+  }
+}
+
+const CT: Str = "multipart/form-data; boundary=----WebKitFormBoundaryx8XkO3bXqzT0yYxa";
+
+// What a browser sends for the form with one file chosen.
+fn form(title: Str, filename: Str, data: Bytes) -> Bytes {
+  let d = "------WebKitFormBoundaryx8XkO3bXqzT0yYxa\r\n";
+  let mut body = (d + "Content-Disposition: form-data; name=\"title\"\r\n\r\n" + title + "\r\n" + d
+                  + "Content-Disposition: form-data; name=\"photo\"; filename=\"" + filename + "\"\r\nContent-Type: image/png\r\n\r\n").to_bytes();
+  body.extend(data);
+  body.extend("\r\n------WebKitFormBoundaryx8XkO3bXqzT0yYxa--\r\n".to_bytes());
+  body
+}
+
+#[test]
+fn saves_the_file(uploads: Dir) -> Result<(), Str> {
+  let png = "89504e470d0a1a0a".from_hex().unwrap_or("".to_bytes());
+  let name = png.sha256().to_hex().slice(0, 16) + ".png";
+  assert_eq(upload(CT, form("holiday", "Beach.PNG", png), uploads), Ok("holiday: " + name));
+  assert_eq(uploads.read(name), Ok(png));
+  Ok(())
+}
+
+#[test]
+fn a_filename_is_not_a_path(uploads: Dir) {
+  let r = upload(CT, form("x", "../../etc/passwd", "root".to_bytes()), uploads);
+  assert_eq(r, Ok("x: " + "root".to_bytes().sha256().to_hex().slice(0, 16)));
+}
+
+#[test]
+fn an_empty_file_input_is_skipped(uploads: Dir) {
+  assert_eq(upload(CT, form("t", "", "".to_bytes()), uploads), Ok("t: "));
+  assert_eq(uploads.list(""), Ok([]));
+}
+
+#[test]
+fn bad_requests_say_why(uploads: Dir) {
+  assert_eq(upload("application/json", "{}".to_bytes(), uploads), Err("content type is `application/json`, not multipart/form-data"));
+  let mut cut = form("t", "a.png", "x".to_bytes());
+  // Cut short: the close delimiter is missing.
+  cut = cut.slice(0, cut.len() - 46);
+  assert_eq(upload(CT, cut, uploads), Err("no close delimiter `------WebKitFormBoundaryx8XkO3bXqzT0yYxa--` (at byte 227)"));
+}

@@ -11,6 +11,7 @@ What a program, a grants file or a script must change for each release, newest f
 - libs/ (LIB43): new library cookie (`Cookie` headers, `Set-Cookie` values, signed values over an `Hmac`); it declares `mod datetime;`, so a program using it pins both (`kio deps pin app.kio` adds datetime). Nothing else changes. libs/check.sh names the count (`occurs 0 times`) when a mutant's text is not in its function.
 - `kio run` (H62): a `main` returning `Result` prints its `Ok` payload as a `main` returning the payload's type would: `Ok("a\nb")` now prints `a`, then `b` (raw, two lines), `Ok(42)` prints `42`, `Ok(Some(1))` prints `Some(1)`. `Err` (stderr, exit 1) and `--json`'s `value` are unchanged. A script unwrapping `Ok("..")` from stdout: `grep -rn 'Ok(' --include='*.sh' --include='*.py' --include='*.md' .`.
 - `kio deps repin DIR [--check]` (H63): re-pins every `kio.deps` under DIR, libraries before their users, one line per change; `--check` exits 1 when a pin is stale. libs/check.sh runs it first. `kio deps pin` is unchanged. Re-pinning a vendored copy is now `kio deps repin .` at the top of the tree.
+- libs/ (LIB44): new library multipart (`multipart/form-data` bodies parsed and built: uploads under `--listen`, files posted by a client); it uses no other library. Nothing else changes.
 
 Breaking for a script reading `kio check --base`'s last line (H60; exit codes unchanged), one matching `assert_eq`'s old one-line text (L47), a fake body that is literally `base64:` (H61), or one matching `Ok(` in `kio run`'s output (H62); greps above.
 
