@@ -170,6 +170,7 @@ Still for a reader: the SQL text (the report says `db exec`, not which rows) and
 | [etl](https://github.com/danglangs/kio-web/tree/main/examples/etl) | a nightly CSV import on 8 libraries: each row checked against a JSON Schema, one transaction per table, a report of what changed since the last night; a fixed `--clock` replays a night |
 | [agent-tools](https://github.com/danglangs/kio-web/tree/main/examples/agent-tools) | five MCP tools an agent calls through `kio mcp --tools` (a CSV query, JSON Schema validation, Markdown, file diffs, cron times), each one kio program under its own grants file, its authority in the tool's description; no wrapper server |
 | [shortlinks](https://github.com/danglangs/kio-web/tree/main/examples/shortlinks) | a link shortener on 9 libraries: URLs normalized and checked (libs/url), bodies against a JSON Schema read once in `init`, deletes only with an admin's JWT over an `Hmac` that can verify, never sign, a rate limit per client, an access line per request |
+| [filedrop](https://github.com/danglangs/kio-web/tree/main/examples/filedrop) | file uploads on 8 libraries: a login token traded for a signed `__Host-` session cookie (libs/cookie), `multipart/form-data` (libs/multipart) stored under its SHA-256 in a granted `Dir`, never under the client's name, entries in SQLite, a rate limit per owner |
 
 Two further held-out agent-built apps, built from the public docs alone, are local and unpublished; what they hit became diagnostics, review and docs fixes.
 
@@ -218,10 +219,10 @@ v0, working end to end.
 | | |
 |---|---|
 | Language | structs (with `priv` fields), enums, generics, closures, `match` with nested and `\|` patterns, `let`-else, constants, byte literals (`b'a'`), raw strings (`r#".."#`), modules that declare the modules they use, `Float`, `HashMap`, built-in JSON (objects keep insertion order), byte-level built-ins (UTF-8 validity, big-endian integers), SHA-256 |
-| Resources, each a grant | files (`Dir`: whole, or in ranges with `read_range` and `stat` for files past 10 MB), a key-value store (`Kv`), SQLite (`Db`), an HTTP client (`Http`: one host or a fixed set of origins, any granted method, headers, parallel `send_all`), `Rng`, `Clock`, `Log`, `Hmac` (sign and verify under a key the program never holds), `Secret` (a value the program can compare, never read), `Value` (a setting the operator gives on the command line); serving HTTP and WebSockets, with an `init` run once before the socket listens (settings parsed once, not per request) |
+| Resources, each a grant | files (`Dir`: whole, written atomically by `write` and `create`, or in ranges with `read_range` and `stat` for files past 10 MB), a key-value store (`Kv`), SQLite (`Db`), an HTTP client (`Http`: one host or a fixed set of origins, any granted method, headers, parallel `send_all`), `Rng`, `Clock`, `Log`, `Hmac` (sign and verify under a key the program never holds), `Secret` (a value the program can compare, never read), `Value` (a setting the operator gives on the command line); serving HTTP (the client's IP from the socket, never a header) and WebSockets, with an `init` run once before the socket listens (settings parsed once, not per request) |
 | Agents | `kio mcp`: `kio_check` for an agent writing kio; `--tools` serves the operator's kio programs as MCP tools, each under its own grants file, every call audited |
 | Safety | the authority report before a run; a Wasm sandbox with fuel, memory, time, call and I/O limits; an audit log |
-| Review | `kio check --base`: the authority diff, verdict on the first line (exit 3 when authority is added); `kio review`: a change's authority diff, tests on both sides, fuel and memory per test, mutants of the changed code (generated, or written by the reviewer) and the tests that caught them, and what no check covers, on one page; dependencies listed in `kio.deps`, pinned by sha256 |
+| Review | `kio check --base`: the authority diff, verdict on the first line (exit 3 when authority is added); `kio review`: a change's authority diff, tests on both sides, fuel and memory per test, mutants of the changed code (generated, or written by the reviewer) and the tests that caught them, and what no check covers, on one page; dependencies listed in `kio.deps`, pinned by sha256 (`kio deps repin DIR` re-pins a tree) |
 | Tests | `#[test]` functions with `assert`/`assert_eq`; `kio test` runs each compiled, with throwaway grants (a temp dir, in-memory stores, a fixed clock, a seeded random source). A test with data parameters is a property: 100 generated inputs, a failure shrunk to a minimal input. An `Http` grant can be answered from a file (a fake host, text or base64 bodies) |
 
 ## Maturity and limits
@@ -264,7 +265,7 @@ Compiled to native code through Wasm, steady execution runs at 1.1-2x Rust on mo
 
 - **Available today:** everything under [What works](#what-works), in the [latest release](https://github.com/danglangs/kiolang/releases/latest).
 - **Being evaluated:** outside developers reviewing real changes (W1 in [product-todo](docs/product-todo.md)); a deterministic gate with generator and reviewer agents, simulated against Python at equal evidence ([G3](docs/proposals/g3-hybrid.md): 0 incorrect changes accepted in either arm; the gate alone accepted none).
-- **Next:** apps built from the [libraries](libs/README.md) (kio-web flow, monitor, etl, agent-tools, shortlinks) and what they surface: the open [frictions](libs/FRICTION.md) and the language questions still open (LIB13).
+- **Next:** apps built from the [libraries](libs/README.md) (kio-web flow, monitor, etl, agent-tools, shortlinks, filedrop) and what they surface: the open [frictions](libs/FRICTION.md), the language questions still open (LIB13) and a host-side `sha256` for large uploads (P22b).
 
 Where work stands: [docs/status.md](docs/status.md).
 
