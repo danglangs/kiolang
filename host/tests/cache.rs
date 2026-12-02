@@ -71,7 +71,7 @@ fn a_planted_entry_is_never_loaded_or_touched() {
     w("src/bytes", &native);
     let over = format!("d={}", xdg.display());
     let (code, out, err) = kio_run(&xdg, &[prog, "--dir", &over, "--dir", &src]);
-    assert_eq!((code, out.as_str()), (0, "Ok(1)\n"), "{err}");
+    assert_eq!((code, out.as_str()), (0, "1\n"), "{err}");
     assert_eq!(std::fs::read(&entry).unwrap(), native, "planted");
     let modified = std::fs::metadata(&entry).unwrap().modified().unwrap();
 
@@ -79,7 +79,7 @@ fn a_planted_entry_is_never_loaded_or_touched() {
     let ordinary = format!("d={}", t.path().join("d").display());
     for _ in 0..2 {
         let (code, out, err) = kio_run(&xdg, &[prog, "--dir", &ordinary, "--dir", &src]);
-        assert_eq!((code, out.as_str()), (0, "Ok(1)\n"), "{err}");
+        assert_eq!((code, out.as_str()), (0, "1\n"), "{err}");
     }
     assert_eq!(std::fs::read(&entry).unwrap(), native, "left as it was");
     assert_eq!(std::fs::metadata(&entry).unwrap().modified().unwrap(), modified);

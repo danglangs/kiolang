@@ -36,14 +36,14 @@ $ cd examples
 $ kio run migrate.kio --db db=/tmp/emails.db
 main                   : db query transaction
 ..
-Ok("applied 1, 2")
+applied 1, 2
 $ kio run work.kio --db db=/tmp/emails.db --clock now --value "cmd=add w1 welcome, ada"
 main                : db exec exec_rows query, now now_ms, cmd get
 ..
-Ok("queued w1")
+queued w1
 $ kio run work.kio --db db=/tmp/emails.db --clock now --value cmd=work
 ..
-Ok("sent 1, failed 0")
+sent 1, failed 0
 ```
 
 ## Schema

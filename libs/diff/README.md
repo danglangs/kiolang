@@ -29,7 +29,16 @@ fn main(input: Dir) -> Result<Str, Str> {
 $ cd examples && kio run review.kio --dir input=data:ro
 main : input read
 ...
-Ok("--- old/app.toml\n+++ new/app.toml\n@@ -1,4 +1,5 @@\n name = \"app\"\n-port = 8080\n+port = 9090\n workers = 4\n-log = \"info\"\n+log = \"debug\"\n+debug = true\n")
+--- old/app.toml
++++ new/app.toml
+@@ -1,4 +1,5 @@
+ name = "app"
+-port = 8080
++port = 9090
+ workers = 4
+-log = "info"
++log = "debug"
++debug = true
 ```
 
 ## API

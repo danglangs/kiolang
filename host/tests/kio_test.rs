@@ -446,6 +446,45 @@ fn run_errors_are_escaped_in_text() {
     assert!(err.contains("unexpected character `\\u{1b}`"), "{err:?}");
 }
 
+/// H62: `main`'s `Ok(v)` prints as a `main` returning `v` would: a `Str` raw on stdout (unicode,
+/// newlines and an ESC byte as they are, as `fn main() -> Str` prints them), other values in
+/// source form, `Ok(())` nothing, one level unwrapped. `--json`'s `value` is unchanged. The
+/// interpreter's value text is the compiled one's, so the host prints the same from either.
+#[test]
+fn main_ok_prints_its_payload() {
+    let make = r#"let mut b = "".to_bytes(); b.push(27); let s = "a\né\t\"q\" \\ " + b.to_str() + "[2J";"#;
+    let raw = "a\n\u{e9}\t\"q\" \\ \u{1b}[2J\n";
+    let c = Case::new(&format!("fn main() -> Result<Str, Str> {{ {make} Ok(s) }}\n"));
+    let tmp = c.dir.path().join("tmp");
+    let run = |f: &str| kio_in(&tmp, &["run", f]);
+    let ok = |out: &str| (0, out.to_string(), String::new());
+    let plain = c.file("plain.kio", &format!("fn main() -> Str {{ {make} s }}\n"));
+    assert_eq!(run(&plain), ok(raw));
+    assert_eq!(run(&c.app), ok(raw));
+    let (_, out, _) = kio_in(&tmp, &["run", "--json", &c.app]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["value"], raw.trim_end_matches('\n'));
+
+    for (ty, val, want) in [
+        ("Int", "42", "42\n"),
+        ("()", "()", ""),
+        ("Option<Str>", r#"Some("x")"#, "Some(\"x\")\n"),
+        ("Result<(), Int>", "Err(3)", "Err(3)\n"),
+        ("List<Str>", r#"["a"]"#, "[\"a\"]\n"),
+    ] {
+        let f = c.file("v.kio", &format!("fn main() -> Result<{ty}, Str> {{ Ok({val}) }}\n"));
+        assert_eq!(run(&f), ok(want), "{ty}");
+    }
+    let f = c.file("e.kio", "fn main() -> Result<Int, Str> { Err(\"no\") }\n");
+    assert_eq!(run(&f), (1, String::new(), "error: no\n".to_string()));
+
+    let src = std::fs::read_to_string(&c.app).unwrap();
+    let limits = kio_host::Limits::default;
+    let compiled = kio_host::Kio::new(limits()).unwrap().run(&src, vec![]);
+    let interp = kio_host::Interp::new(limits()).unwrap().run(&src, vec![]);
+    assert_eq!(compiled.unwrap().unwrap().value, interp.unwrap().unwrap().value);
+}
+
 /// L47 (b): compiled, an `assert_eq` failure shows `left:` and `right:` on lines of their own,
 /// the values unquoted and escaped; an `assert` message shaped like one stays one line.
 #[test]

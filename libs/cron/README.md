@@ -27,7 +27,11 @@ fn due(now: Clock, last_run: Int) -> Result<Bool, Str> {
 $ cd examples && kio run schedule.kio --clock now=fixed:2026-11-27T17:50:00Z --value schedule='*/15 9-17 * * MON-FRI'
 main : now now_ms, schedule get
 ...
-Ok("now      2026-11-27T17:50:00Z Friday\nlast     2026-11-27T17:45:00Z Friday\nnext     2026-11-30T09:00:00Z Monday\nnext     2026-11-30T09:15:00Z Monday\nnext     2026-11-30T09:30:00Z Monday")
+now      2026-11-27T17:50:00Z Friday
+last     2026-11-27T17:45:00Z Friday
+next     2026-11-30T09:00:00Z Monday
+next     2026-11-30T09:15:00Z Monday
+next     2026-11-30T09:30:00Z Monday
 ```
 
 ## API

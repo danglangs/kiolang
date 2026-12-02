@@ -17,7 +17,7 @@ let html = markdown::to_html("# Notes\n\nSome *emphasis* and a [link](https://ex
 $ cd examples && kio run site.kio --dir input=data:ro --dir out=/tmp/site
 main : input list read, out write
 ...
-Ok("notes.html")
+notes.html
 ```
 
 ## API

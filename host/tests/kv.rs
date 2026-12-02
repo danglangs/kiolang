@@ -176,11 +176,11 @@ fn memory_is_lost_and_file_persists_across_runs() {
     let prog = write(t.path(), "count.kio", COUNTER);
     let db = t.path().join("s.kv");
     let file = format!("store={}", db.display());
-    for want in ["Ok(0)\n", "Ok(1)\n", "Ok(2)\n"] {
+    for want in ["0\n", "1\n", "2\n"] {
         assert_eq!(kio(&["run", &prog, "--kv", &file]).1, want);
     }
     for _ in 0..2 {
-        assert_eq!(kio(&["run", &prog, "--kv", "store=:memory:"]).1, "Ok(0)\n");
+        assert_eq!(kio(&["run", &prog, "--kv", "store=:memory:"]).1, "0\n");
     }
 }
 
@@ -510,7 +510,7 @@ fn fifty_concurrent_swap_increments_end_at_fifty() {
         "{err}"
     );
     drop(server);
-    assert_eq!(kio(&["run", &count, "--kv", &flag]).1, "Ok(50)\n");
+    assert_eq!(kio(&["run", &count, "--kv", &flag]).1, "50\n");
 }
 
 #[test]

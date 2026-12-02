@@ -239,7 +239,7 @@ fn a_file_grant_touches_only_its_own_files() {
     }"#,
     );
     let (code, out, err) = kio(&["run", &main, "--db", &format!("db={}", db.display())]);
-    assert_eq!((code, out.as_str()), (0, "Ok(1)\n"), "{err}");
+    assert_eq!((code, out.as_str()), (0, "1\n"), "{err}");
     let mut names: Vec<String> = std::fs::read_dir(t.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -481,9 +481,9 @@ fn fifty_concurrent_requests_insert_fifty_rows() {
         "fn main(db: Db) -> Result<List<List<SqlValue>>, DbErr> { db.query(\"SELECT count(*) FROM hits\", []) }",
     );
     let (code, out, err) = kio(&["run", &count, "--db", &format!("{}:ro", flag)]);
-    assert_eq!((code, out.as_str()), (0, "Ok([[SqlValue::Int(50)]])\n"), "{err}");
+    assert_eq!((code, out.as_str()), (0, "[[SqlValue::Int(50)]]\n"), "{err}");
     drop(server);
-    assert_eq!(kio(&["run", &count, "--db", &flag]).1, "Ok([[SqlValue::Int(50)]])\n");
+    assert_eq!(kio(&["run", &count, "--db", &flag]).1, "[[SqlValue::Int(50)]]\n");
 }
 
 /// A statement runs until its own run's deadline, which may be far later than another run's. A
@@ -811,7 +811,7 @@ fn read_only_grant_refusals() {
       db.exec("INSERT INTO t VALUES ('v1')", [])
     }"#,
     );
-    assert_eq!(kio(&["run", &writer, "--db", &rw]).1, "Ok(1)\n");
+    assert_eq!(kio(&["run", &writer, "--db", &rw]).1, "1\n");
     assert_eq!(kio(&["run", &reader, "--db", &ro]).1, "'v1'\n");
     let sneaky = write(
         t.path(),
@@ -975,8 +975,8 @@ fn path_rules_and_grant_errors() {
     assert!(err.contains("the same file as --db a"), "{err}");
     // A good run, and a `:memory:` one.
     let (code, out, err) = kio(&["run", &prog, "--dir", &dir, "--db", &outside]);
-    assert_eq!((code, out.as_str()), (0, "Ok(0)\n"), "{err}");
-    assert_eq!(kio(&["run", &prog, "--dir", &dir, "--db", "db=:memory:"]).1, "Ok(0)\n");
+    assert_eq!((code, out.as_str()), (0, "0\n"), "{err}");
+    assert_eq!(kio(&["run", &prog, "--dir", &dir, "--db", "db=:memory:"]).1, "0\n");
 }
 
 /// A grant naming another grant's `-wal`, `-shm` or `-journal` (either way round) is refused:
@@ -1007,7 +1007,7 @@ fn a_grant_on_another_databases_wal_is_refused() {
     assert!(!t.path().join("x.db").exists());
     let y = t.path().join("y.db").display().to_string();
     let (code, out, err) = kio(&["run", &two, "--db", &format!("a={x}"), "--db", &format!("b={y}")]);
-    assert_eq!((code, out.as_str()), (0, "Ok(0)\n"), "{err}");
+    assert_eq!((code, out.as_str()), (0, "0\n"), "{err}");
 }
 
 /// `--db-mb` caps the database (a host-set `max_page_count` the program cannot change): a write

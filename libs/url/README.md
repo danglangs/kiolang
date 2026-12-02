@@ -27,7 +27,10 @@ fn next_page(page: Str, href: Str) -> Result<Str, url::Error> {
 $ cd examples && kio run links.kio --dir input=data:ro
 main : input read
 ...
-Ok("here https://docs.example.com/guide/api/client.html\nhere https://docs.example.com/guide/start/faq.html?q=a+b\n..\nskip bad link.html: a space is not allowed in the path: expected a letter, a digit, one of `-._~!$&'()*+,;=:@/` or `%XX` (at byte 3)")
+here https://docs.example.com/guide/api/client.html
+here https://docs.example.com/guide/start/faq.html?q=a+b
+..
+skip bad link.html: a space is not allowed in the path: expected a letter, a digit, one of `-._~!$&'()*+,;=:@/` or `%XX` (at byte 3)
 ```
 
 httpjson (`to_path`, `segment`, `param`) and router (`query`) use url: a program using either pins url too (`kio deps pin` adds the line).

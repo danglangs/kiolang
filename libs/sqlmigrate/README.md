@@ -28,10 +28,10 @@ $ cd examples
 $ kio run migrate.kio --db db=/tmp/notes.db
 main                : db query transaction
 ...
-Ok("applied 1, 2, 3")
+applied 1, 2, 3
 $ kio run migrate.kio --db db=/tmp/notes.db
 ...
-Ok("up to date")
+up to date
 $ kio run status.kio --db db=/tmp/notes.db:ro
 main                : db query
 ...

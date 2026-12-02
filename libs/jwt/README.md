@@ -36,7 +36,7 @@ fn main(key: Hmac, clock: Clock, token: Value) -> Result<Str, Str> {
 $ cd examples && KEY=your-256-bit-secret kio run session.kio --hmac key=env:KEY --clock clock --value token=
 main           : key sign verify, clock now_ms, token get
 ...
-Ok("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJhcGkiLCJleHAiOjE3OTU5NTQ1MDAsImlhdCI6MTc5NTk1MzYwMCwiaXNzIjoiYXV0aC5leGFtcGxlIiwic3ViIjoiZGVtbyJ9.Zdy..")
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJhcGkiLCJleHAiOjE3OTU5NTQ1MDAsImlhdCI6MTc5NTk1MzYwMCwiaXNzIjoiYXV0aC5leGFtcGxlIiwic3ViIjoiZGVtbyJ9.Zdy..
 ```
 
 The key is the variable's text as given (guide, Hmac), so it must be UTF-8: a key shared as raw random bytes (a JWK `k`) cannot be granted as is ([FRICTION.md](../FRICTION.md) 113).

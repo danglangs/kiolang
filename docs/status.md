@@ -227,6 +227,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | L47 | diagnostics the libraries tripped on: a private type in a module's `pub fn` signature warns ("`mk` is pub but returns private `Q`"); `assert_eq` prints `left:`/`right:` lines unquoted (both paths); `map_err(E::V)` names the closure; a refused constant's uses are not reported again; the capture hint names a capability struct (FRICTION 7, 12, 109, 173, 175) |
 | H61 | fake host bodies as bytes: a body after a `base64:` line (padding optional, whitespace ignored; a bad character or length names its line); `kio test` warns when the grants file's system `--clock` is read by a test to run (hint: a tests grants file with `fixed:`); libs/httpjson tests its not-UTF-8 paths through the fake (FRICTION 86, 160) |
 | LIB43 | libs/cookie: `Cookie` header `parse`/`get`, `set` refusing what browsers drop (token names, cookie-octet values at the byte, `SameSite=None` without `Secure`, `__Host-`/`__Secure-` in any case, 4096 bytes), IMF-fixdate `Expires` via datetime, `clear`, `sign`/`verify` over an `Hmac` (MAC of `name=value`); 18 tests (3 properties), 37 mutants killed; parse ~20 K fuel, set ~19 K, sign ~13 K, verify ~10 K (FRICTION 176-178) |
+| H62 | `kio run` prints `main`'s `Ok(v)` as a `main` returning `v` would: a `Str` raw (multi-line, unicode, control characters as `fn main() -> Str` prints them), `Ok(())` nothing, other values in source form, one level unwrapped (`Ok(Some(1))` prints `Some(1)`); `Err` and `--json` unchanged; library READMEs, docs and kio-web's flow test.sh updated (FRICTION 6, 32, 75) |
 
 ## Next
 
@@ -244,7 +245,7 @@ Releases: v0.1.0 to v0.1.19, 2026-11-12 to 2026-12-02; each release's contents i
 | Item | Recommendation |
 |---|---|
 | W1 participants | recruit; the packet needs no further setup |
-| LIB13: the language questions left from the libraries (byte literals, `priv` fields, small built-ins, test-only `unwrap`, `List.extend`, `mod` in any file, raw strings and `Json` key order are done: L37-L39, L41-L45; `main`'s `Ok` printed raw is pinned as H62): function values taking capabilities (retry and middleware combinators), range-constrained property inputs, `seed:` stream stability, a type containing itself through `Option`, `transaction` caps | per row in [proposals/lib-frictions.md](proposals/lib-frictions.md) |
+| LIB13: the language questions left from the libraries (byte literals, `priv` fields, small built-ins, test-only `unwrap`, `List.extend`, `mod` in any file, raw strings, `Json` key order and `main`'s `Ok` printed raw are done or in flight: L37-L39, L41-L45, H62): function values taking capabilities (retry and middleware combinators), range-constrained property inputs, `seed:` stream stability, a type containing itself through `Option`, `transaction` caps | per row in [proposals/lib-frictions.md](proposals/lib-frictions.md) |
 | Signing the macOS binary (#232) | needs an Apple account |
 | `--log :json`'s shape (H52, open_questions 425-427) | keep: opt-in, non-JSON text as a JSON string, `{"req":N,"line":..}` under `--listen`; the default's escaping unchanged |
 

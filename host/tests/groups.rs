@@ -180,7 +180,7 @@ fn main(input: Dir, now: Clock) -> Result<Int, IoErr> { stamp(Env { d: input, c:
         "--audit",
         &audit,
     ]);
-    assert_eq!((code, out.as_str()), (0, "Ok(4)\n"), "{err}");
+    assert_eq!((code, out.as_str()), (0, "4\n"), "{err}");
     let (_, report, _) = kio(&["check", &c.app]);
     assert_eq!(
         report,

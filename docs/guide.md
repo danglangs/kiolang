@@ -15,7 +15,7 @@ kio deps pin [<prog.kio>]        rewrite the hashes in kio.deps beside prog (def
 kio mcp [--tools tools.json [--audit log]]   the MCP server; --tools serves the operator's programs (MCP, below)
 ```
 
-`kio run` prints the authority report, then `main`'s value. The report shows `main` and each function it reaches that uses a capability, then under `reached only from tests:` those only a `#[test]` reaches, then a count of the rest ([language.md](language.md#authority-report)); `kio check --all` lists every function. A file with a `pub fn` and no `main` is a library: `kio check lib.kio` prints the line of each `pub fn` in it (its private helpers' authority shows through the `pub fn`s that call them; `--json` puts the lines in `report`), exit 0; `kio run` still needs `main`. `kio check`, `kio run` and `kio test` warn on stderr (`file:line:col: warning: ..`) about a `Result` discarded as a statement: `save(d, x);` gets "this `Result<(), IoErr>` is discarded, so an `Err` here goes unnoticed", hint "handle it with `?` or `match`, or write `let _ = ..;` to discard it on purpose"; a warning never changes the exit code. The host holds a run to `main`'s line, the same in every form. An `Err` from `main` exits 1. Every parameter of `main` is a capability, and each needs its grant: the flag's `name` is the parameter's name.
+`kio run` prints the authority report, then `main`'s value. The report shows `main` and each function it reaches that uses a capability, then under `reached only from tests:` those only a `#[test]` reaches, then a count of the rest ([language.md](language.md#authority-report)); `kio check --all` lists every function. A file with a `pub fn` and no `main` is a library: `kio check lib.kio` prints the line of each `pub fn` in it (its private helpers' authority shows through the `pub fn`s that call them; `--json` puts the lines in `report`), exit 0; `kio run` still needs `main`. `kio check`, `kio run` and `kio test` warn on stderr (`file:line:col: warning: ..`) about a `Result` discarded as a statement: `save(d, x);` gets "this `Result<(), IoErr>` is discarded, so an `Err` here goes unnoticed", hint "handle it with `?` or `match`, or write `let _ = ..;` to discard it on purpose"; a warning never changes the exit code. The host holds a run to `main`'s line, the same in every form. `main`'s value goes to stdout: a `Str` as it is (newlines and all), `()` nothing, any other value in source form (`["a", "b"]`, `Some(3)`); for a `Result`, `Ok(v)` prints as `v` would (`Ok("a\nb")` prints two lines, `Ok(())` nothing), and an `Err` prints `error: ..` on stderr and exits 1. Every parameter of `main` is a capability, and each needs its grant: the flag's `name` is the parameter's name.
 
 ```
 $ kio run examples/fx/report.kio --dir input=examples/in --dir out=examples/tour/out
@@ -171,7 +171,7 @@ $ kio run examples/fx/report.kio --dir input=examples/in --http fx=api.frankfurt
 main : input read, fx get, out write
 
 1 more uses no capability; --all lists every function
-Ok(["acme 102 EUR", "globex 38 EUR", "initech 256 EUR"])
+["acme 102 EUR", "globex 38 EUR", "initech 256 EUR"]
 ```
 
 ### Kv
@@ -186,7 +186,7 @@ main : input read, totals add scan
 load : totals scan
 
 1 more uses no capability; --all lists every function
-Ok(["initech 300", "acme 120", "globex 45"])
+["initech 300", "acme 120", "globex 45"]
 $ kio run examples/ledger.kio --dir input=examples/in --kv totals=/tmp/ledger.kv:ro
 kio: `totals` is granted read-only but `main` can call `totals add`
   hint: drop `:ro` or remove the writes
@@ -209,7 +209,7 @@ None of the three is reachable without its grant, so a run with fixed values rep
 ```
 $ kio run examples/raffle.kio --dir input=examples/in --rng r=seed:1 --clock now=fixed:2026-11-09T12:00:00Z --log log=/tmp/raffle.log
 main : input read, r int, now now_ms, log write
-Ok("globex wins at 1794225600000")
+globex wins at 1794225600000
 ```
 
 **What a log line holds.** The text of the `write`, each character below replaced and every other kept, then a newline. A program cannot make one `write` look like two lines, move the terminal, or reorder how the line displays (Trojan source).
@@ -276,7 +276,7 @@ fn main(input: Dir, hours: Value) -> Result<Int, Str> {
 ```
 $ kio run cutoff.kio --dir input=examples/in:ro --value hours=24
 main : input read, hours get
-Ok(1440)
+1440
 ```
 
 The alternative without a grant, a settings file in a `:ro` dir, is a `Dir` the program can list and read in full; a `Value` is one string the command line shows.
@@ -296,10 +296,10 @@ $ kio run examples/totals.kio --dir input=examples/in --db totals=/tmp/totals.db
 main : input read, totals exec query transaction
 
 3 more use no capability; --all lists every function
-Ok(["initech 300", "acme 120", "globex 45"])
+["initech 300", "acme 120", "globex 45"]
 $ kio run examples/totals.kio --dir input=examples/in --db totals=/tmp/totals.db
 ..
-Ok(["initech 600", "acme 240", "globex 90"])
+["initech 600", "acme 240", "globex 90"]
 $ kio run examples/totals.kio --dir input=examples/in --db totals=/tmp/totals.db:ro
 kio: `totals` is granted read-only but `main` can call `totals exec`
   hint: drop `:ro` or remove the writes
@@ -362,13 +362,13 @@ main    : db exec exec_rows query transaction transaction_rows
 migrate : db exec query transaction
 
 1 more uses no capability; --all lists every function
-Ok("ran 3; columns id,guest,nights; booking 1; 1 bookings, 4 nights")
+ran 3; columns id,guest,nights; booking 1; 1 bookings, 4 nights
 $ kio run bookings.kio --db db=/tmp/bookings.db
 main    : db exec exec_rows query transaction transaction_rows
 migrate : db exec query transaction
 
 1 more uses no capability; --all lists every function
-Ok("ran 0; columns id,guest,nights; booking 2; 2 bookings, 8 nights")
+ran 0; columns id,guest,nights; booking 2; 2 bookings, 8 nights
 ```
 
 A fourth step appended later runs once on each file: `ran 1`.

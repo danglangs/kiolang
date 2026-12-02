@@ -88,7 +88,8 @@ $ kio run push.kio --grants app.grants
 main : orders read, api send POST, out write
 
 2 more use no capability; --all lists every function
-Ok("sent 3 orders, 46550 cents\nbad row: 1003,initech,oops")
+sent 3 orders, 46550 cents
+bad row: 1003,initech,oops
 $ cat out/summary.txt
 sent 3 orders, 46550 cents
 bad row: 1003,initech,oops

@@ -28,7 +28,8 @@ fn link(name: Str, sum: Bytes) -> Str {
 $ cd examples && kio run manifest.kio --dir input=data:ro
 main : input list read
 ...
-Ok("/files/latin1.txt  sha256:9e4efed0..  etag:nk7-0P8dvPNy  not utf-8 at byte 3\n/files/read%20me.txt  sha256:5891b5b5..  etag:WJG1tSLV3wht  utf-8")
+/files/latin1.txt  sha256:9e4efed0..  etag:nk7-0P8dvPNy  not utf-8 at byte 3
+/files/read%20me.txt  sha256:5891b5b5..  etag:WJG1tSLV3wht  utf-8
 ```
 
 ## API

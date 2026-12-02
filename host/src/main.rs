@@ -1732,7 +1732,7 @@ fn run_program(
         Ok(Ok(out)) if json_out() => {
             match out.failed {
                 true => push_error("err", &out.value, None, None),
-                false => set_json(|o| o.value = json_value(&out.value, checked.main_ret())),
+                false => set_json(|o| o.value = main_value(&out.value, checked.main_ret())),
             }
             i32::from(out.failed)
         }
@@ -1740,16 +1740,17 @@ fn run_program(
             if !params.is_empty() {
                 eprintln!("{printed}");
             }
-            // Like Rust's `main`: `()` and `Ok(())` print nothing, `Err(e)` goes to stderr and fails the run.
-            // A bare `Str` is the program's text, escaped to one line; other values print quoted.
+            // Like Rust's `main`: `()` and `Ok(())` print nothing, `Err(e)` goes to stderr, escaped
+            // to one line, and fails the run. `Ok(v)` prints `v` as a `main` returning it would
+            // (H62): a `Str` raw on stdout, the program's output channel; other values in source form.
             use lang::check::Ty;
             let str_err = matches!(checked.main_ret(), Some(Ty::Result(_, e)) if **e == Ty::Str);
             if out.failed && str_err {
                 eprintln!("error: {}", kio_host::escape_line(&out.value));
             } else if out.failed {
                 eprintln!("error: {}", out.value);
-            } else if out.value != "()" && out.value != "Ok(())" {
-                println!("{}", out.value);
+            } else if let Some(v) = main_value(&out.value, checked.main_ret()) {
+                println!("{v}");
             }
             i32::from(out.failed)
         }
@@ -3733,9 +3734,10 @@ fn json_path(prog: &Program, i: usize) -> String {
     prog.paths[i].display().to_string()
 }
 
-/// `main`'s value as `--json` shows it (D2): `printed` as `kio run` prints it, but `null` for
-/// `()`, and for a `Result` its `Ok` payload alone, a `Str` payload unquoted.
-fn json_value(printed: &str, ret: Option<&lang::check::Ty>) -> Option<String> {
+/// `main`'s value as `kio run` prints it and `--json` shows it (D2, H62): `printed`, the value's
+/// display, but `None` for `()`, and for a `Result` its `Ok` payload alone, a `Str` payload
+/// unquoted. One level: `Ok(Some(x))` is `Some(x)`, `Ok(Ok(()))` is `Ok(())`.
+fn main_value(printed: &str, ret: Option<&lang::check::Ty>) -> Option<String> {
     use lang::check::Ty;
     let Some(Ty::Result(ok, _)) = ret else {
         return (ret != Some(&Ty::Unit)).then(|| printed.to_string());

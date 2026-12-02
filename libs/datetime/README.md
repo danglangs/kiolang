@@ -30,7 +30,10 @@ fn main(now: Clock) -> Str {
 ```
 $ cd examples && kio run deadline.kio --clock now=fixed:2026-01-31T09:30:00Z --value deadline=2026-02-14T17:00:00-05:00
 main : now now_ms, deadline get
-Ok("now      2026-01-31T09:30:00Z (Saturday)\ndeadline 2026-02-14T17:00:00.000-05:00 = 2026-02-14T22:00:00.000Z\nleft     P14DT12H30M\nbilling  2026-02-28 (Saturday)")
+now      2026-01-31T09:30:00Z (Saturday)
+deadline 2026-02-14T17:00:00.000-05:00 = 2026-02-14T22:00:00.000Z
+left     P14DT12H30M
+billing  2026-02-28 (Saturday)
 ```
 
 ## API

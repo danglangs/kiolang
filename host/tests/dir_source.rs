@@ -135,7 +135,7 @@ fn a_dir_beside_the_program_and_a_read_only_one_containing_it_run() {
     .unwrap();
     let ro = format!("d={}:ro", s(&app));
     let (code, out, err) = kio(t, &["run", &s(&reader), "--dir", &ro]);
-    assert_eq!((code, out), (0, format!("Ok({})\n", SELF_WRITER.len())), "{err}");
+    assert_eq!((code, out), (0, format!("{}\n", SELF_WRITER.len())), "{err}");
 }
 
 #[test]

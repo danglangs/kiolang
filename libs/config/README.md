@@ -29,7 +29,7 @@ fn main(conf: Dir) -> Result<Int, Str> {
 $ cd examples && kio run settings.kio --dir conf=data:ro
 main : conf read
 ...
-Ok("notes on 127.0.0.1:8080, routes /notes /notes/:id")
+notes on 127.0.0.1:8080, routes /notes /notes/:id
 ```
 
 ## API

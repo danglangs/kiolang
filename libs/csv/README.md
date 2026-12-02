@@ -40,7 +40,7 @@ customer,item,cents
 ...
 $ cd examples && kio run totals.kio --dir input=data:ro --dir out=/tmp/totals
 main : input read, out write
-Ok("2 customers from 4 orders")
+2 customers from 4 orders
 ```
 
 ## Cost

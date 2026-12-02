@@ -26,7 +26,7 @@ $ cd examples && kio run config.kio --dir input=data:ro
 main      : input read
 read_json : input read
 ...
-Ok("config.json is valid: 2 services")
+config.json is valid: 2 services
 ```
 
 and on a bad one (from its tests):

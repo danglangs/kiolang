@@ -32,7 +32,7 @@ main      : input read, fx get, out write
 summarize : none
 $ kio run examples/fx/report.kio --dir input=examples/in --http fx=api.frankfurter.dev --dir out=examples/tour/out
 ...
-Ok(["acme 102 EUR", "globex 38 EUR", "initech 256 EUR"])
+["acme 102 EUR", "globex 38 EUR", "initech 256 EUR"]
 ```
 
 `summarize : none` is a proof, not a hint: a function with no capability parameter cannot do I/O. There is no `import`, no `std::net`, no global; the only way to the network is a parameter.
@@ -82,10 +82,10 @@ Time and randomness are grants too, so fixing them makes a run reproducible:
 ```
 $ kio run examples/raffle.kio --dir input=examples/in --rng r=seed:1 --clock now=fixed:2026-11-09T12:00:00Z --log log=/tmp/raffle.log --audit /tmp/raffle.jsonl
 main : input read, r int, now now_ms, log write
-Ok("globex wins at 1794225600000")
+globex wins at 1794225600000
 $ kio run examples/raffle.kio --dir input=examples/in --rng r=seed:1 --clock now=fixed:2026-11-09T12:00:00Z --log log=/tmp/raffle.log --audit /tmp/raffle.jsonl
 main : input read, r int, now now_ms, log write
-Ok("globex wins at 1794225600000")
+globex wins at 1794225600000
 $ grep '"call"' /tmp/raffle.jsonl | head -4
 {"event":"call","seq":1,"cap":"input","kind":"Dir","method":"read","arg":"invoices.csv","bytes":31,"result":"ok","ms":0.7}
 {"event":"call","seq":2,"cap":"r","kind":"Rng","method":"int","arg":"int","bytes":0,"result":"ok","lo":0,"hi":3,"ms":0.0}

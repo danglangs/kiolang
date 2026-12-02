@@ -18,7 +18,10 @@ $ cd examples && kio run outdated.kio --dir input=data:ro
 main : input read
 text : input read
 ...
-Ok("left-pad ^1.1 -> 1.3.0\nkio-web ~0.4.2 -> 0.4.7  (latest release 0.5.0 is outside the range)\nchrono >=0.4.20 <0.5 -> 0.4.38\nserde 1.x || >=2.0.0-rc.1 -> 2.0.0-rc.2")
+left-pad ^1.1 -> 1.3.0
+kio-web ~0.4.2 -> 0.4.7  (latest release 0.5.0 is outside the range)
+chrono >=0.4.20 <0.5 -> 0.4.38
+serde 1.x || >=2.0.0-rc.1 -> 2.0.0-rc.2
 ```
 
 ## API
