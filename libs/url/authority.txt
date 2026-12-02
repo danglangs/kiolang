@@ -3,7 +3,9 @@ encode_component : none
 err_text : none
 form_decode : none
 form_encode : none
+normalize : none
 parse : none
+parse_http : none
 query_build : none
 query_get : none
 query_parse : none

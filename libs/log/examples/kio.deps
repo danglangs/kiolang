@@ -1,5 +1,5 @@
 # the log library one directory up, and libs/router, which log declares
 log  ../log.kio  sha256:b33d9e691a80678efc65ed06718c22243d917c8b5471ab67677e8777eaeaf6ab
-router  ../../router/router.kio  sha256:fc6b967504a78cfd8a15190ae0fa597b8d3b946db0ebe9196782f550136f6b8c
+router  ../../router/router.kio  sha256:75456787628da6e28a5262b37ed8b5724e21f3f47e78cec6e392898214f64dbb
 # url: declared by router
-url  ../../url/url.kio  sha256:d0820100dd82b20a7462cefe7df3e5d79c370edd0efe1ad1c1774502a9f0603c
+url  ../../url/url.kio  sha256:5b6d8943ccb9ee24e6dcd009c40f183da12dfb03347978fe54982d157442f4ca

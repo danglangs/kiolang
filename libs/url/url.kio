@@ -196,9 +196,12 @@ fn ipv4(s: Str) -> Bool {
 
 // An absolute URL: `scheme:` then the generic syntax.
 pub fn parse(s: Str) -> Result<Url, Error> {
-  let u = parse_ref(s)?;
-  if u.scheme == "" { return fail(0, "expected a scheme such as `https:`; a relative reference needs a base: `resolve(base, ref)`"); }
-  Ok(u)
+  // Text with no `:` has no scheme: say that first, not what is wrong with it as a relative path.
+  if s.contains(":") {
+    let u = parse_ref(s)?;
+    if u.scheme != "" { return Ok(u); }
+  }
+  fail(0, "expected a scheme such as `https:`; a relative reference needs a base: `resolve(base, ref)`")
 }
 
 pub fn to_str(u: Url) -> Str {
@@ -404,4 +407,68 @@ pub fn query_get(q: List<Param>, name: Str) -> Option<Str> {
 // `name=value` pairs joined by `&`, each side `form_encode`d (URLSearchParams' serialization).
 pub fn query_build(params: List<Param>) -> Str {
   params.map(|p| form_encode(p.name) + "=" + form_encode(p.value)).join("&")
+}
+
+// ---- normalize (RFC 3986 section 6.2.2) and http(s) URLs
+
+// `%xx` uppercased, or decoded when it encodes an unreserved byte; with `lower`, letters
+// lowercased too (a host).
+fn norm_pct(s: Str, lower: Bool) -> Str {
+  if !s.contains("%") { return if lower { s.to_lowercase() } else { s }; }
+  let hex = HEX_UPPER.to_bytes();
+  let b = s.to_bytes();
+  let mut out = "".to_bytes();
+  let mut i = 0;
+  while i < b.len() {
+    let mut c = b[i];
+    i += 1;
+    if c == b'%' && i + 1 < b.len() && is_hex(b[i]) && is_hex(b[i + 1]) {
+      c = hex_val(b[i]) * 16 + hex_val(b[i + 1]);
+      i += 2;
+      if !unreserved(c) {
+        out.push(b'%');
+        out.push(hex[c / 16]);
+        out.push(hex[c % 16]);
+        continue;
+      }
+    }
+    out.push(if lower && c >= 65 && c <= 90 { c + 32 } else { c });
+  }
+  out.to_str()
+}
+
+fn default_port(scheme: Str) -> Option<Int> {
+  match scheme { "http" | "ws" => Some(80), "https" | "wss" => Some(443), _ => None }
+}
+
+// Section 6.2.2, and 6.2.3 for http, https, ws and wss: scheme and host lowercased, `%xx`
+// uppercased and unreserved ones decoded in every part, dot segments removed, the scheme's
+// default port dropped, an empty path with a host written `/`. Idempotent, also through
+// `to_str` and `parse`.
+pub fn normalize(u: Url) -> Url {
+  let scheme = u.scheme.to_lowercase();
+  let default = default_port(scheme);
+  let mut path = remove_dots(norm_pct(u.path, false));
+  if default.is_some() && u.host.is_some() && path == "" { path = "/"; }
+  Url {
+    scheme: scheme,
+    user: norm_pct(u.user, false),
+    host: u.host.map(|h| norm_pct(h, true)),
+    port: if u.port == default { None } else { u.port },
+    path: path,
+    query: u.query.map(|q| norm_pct(q, false)),
+    fragment: u.fragment.map(|f| norm_pct(f, false)),
+  }
+}
+
+// `parse`, then an http or https URL with a non-empty host and no user info, refused at the
+// byte naming which (`ftp://a`, `http:a`, `http:///a`, `https://bank.example@evil.example/`).
+pub fn parse_http(s: Str) -> Result<Url, Error> {
+  let u = parse(s)?;
+  let n = u.scheme.len();
+  if u.scheme != "http" && u.scheme != "https" { return fail(0, "the scheme `" + u.scheme + "` is not http or https"); }
+  let Some(h) = u.host else { return fail(n + 1, "expected `//` and a host after `" + u.scheme + ":`"); };
+  if u.user != "" { return fail(n + 3, "user info (`" + u.user + "@`) is refused: it hides which host the URL reaches"); }
+  if h == "" { return fail(n + 3, "expected a host after `//`"); }
+  Ok(u)
 }

@@ -28,6 +28,7 @@ put : none
 query : none
 query_int : none
 query_int_within : none
+redirect : none
 request : req body header_names header_values method target
 require_json : none
 res_header : none
@@ -41,4 +42,5 @@ str_field : none
 text : none
 trim_slash : none
 unauthorized : none
+unauthorized_because : none
 with_header : none

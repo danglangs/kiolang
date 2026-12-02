@@ -7,7 +7,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [csv](csv) | RFC 4180 parse and write, header rows to `Map<Str, Str>` | none |
 | [datetime](datetime) | civil dates, ISO 8601 with offsets, durations | none |
 | [retry](retry) | backoff, jitter, try limit, deadline | the `Clock` and `Rng` passed in |
-| [router](router) | routes, 404/405/400, query, JSON, middleware for `--listen`; uses url | the `Incoming`/`Response` passed to `request`/`send` |
+| [router](router) | routes, 404/405/400, query, JSON, redirects, 401 challenges with a reason, middleware for `--listen`; uses url | the `Incoming`/`Response` passed to `request`/`send` |
 | [template](template) | HTML templates (a Mustache subset), escaped by default | none |
 | [sqlmigrate](sqlmigrate) | ordered SQL migrations with a hashed `schema_migrations` table; a read-only status | `db query`; `migrate` adds `db transaction` |
 | [semver](semver) | SemVer 2.0.0 versions, npm-style ranges, `satisfies`, `max_satisfying` | none |
@@ -23,7 +23,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [jwt](jwt) | HS256 JSON Web Tokens: sign, issue with an expiry, verify `alg`, `exp`/`nbf`/`iat` with a leeway, `iss`, `aud`; the key stays in the host | the `Hmac` passed in (`sign` to issue, `verify` to check, so a checker runs on `:verify`) and the `Clock` |
 | [config](config) | TOML 1.0 to `Json` (every toml-test 1.0 case), errors at line and column, `format` back to TOML, `get_int`/`get_str`/`get_bool` (and `_opt`) naming the key, through arrays (`targets.1.name`), at its line and column with `parse_doc`, array elements included | none |
 | [diff](diff) | Myers line and word diffs, unified output as `diff -u` writes it, a patch apply that refuses any mismatch; an edit cap bounds the work | none |
-| [url](url) | RFC 3986 parse, format and `resolve` (every section 5.4 example), percent and form encoding, query parameters in order with repeats; errors at the byte | none |
+| [url](url) | RFC 3986 parse, format and `resolve` (every section 5.4 example), `normalize` (section 6.2.2), `parse_http` (http(s), a host, no user info), percent and form encoding, query parameters in order with repeats; errors at the byte | none |
 
 ## Layout
 

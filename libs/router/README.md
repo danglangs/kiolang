@@ -66,6 +66,8 @@ A handler's line is its own: `show : jobs get`, `list : jobs scan`. Routes, midd
 | `header(r, name)`, `res_header(res, name)` | first value of a request's or a response's header, any case |
 | `bearer(r)` | the token of `authorization: Bearer <t>` (scheme any case, trimmed), `None` if absent, empty or another scheme |
 | `unauthorized(realm)` | 401 `{"error": "a valid bearer token is required"}` with `www-authenticate: Bearer` (plus `realm=".."` unless `""`) |
+| `unauthorized_because(scheme, realm, msg)` | 401 `{"error": msg}` with `www-authenticate: <scheme> realm="..", error_description=".."` (each omitted when `""`), RFC 9110 quoted-strings: `"` and `\` escaped, a control character other than tab a space. For a presented credential refused (`token refused: token expired`) |
+| `redirect(status, location)` | 301, 302, 303, 307 or 308 with `location` and the text body `redirecting to <location>`; any other status is a 500 naming it, which the caller's test sees. A `location` with CR or LF is refused by the host at `send` |
 | `json_body(r)`, `str_field(j, k)`, `int_field(j, k)` | body as `Json`, fields, or a 400 saying why |
 | `json`, `text`, `respond`, `error(status, msg)`, `no_content()`, `with_header` | responses; `error` is `{"error": msg}` |
 | `stack()`, `before(s, f)`, `after(s, f)`, `run_before(s, r)`, `run_after(s, r, res)` | middleware |

@@ -359,6 +359,44 @@ fn unauthorized_is_401_with_a_challenge() {
     assert_eq(router::res_header(router::unauthorized("a\"b\\c"), "WWW-Authenticate"), Some("Bearer realm=\"a\\\"b\\\\c\""));
 }
 
+fn challenge(res: router::Response) -> Str { router::res_header(res, "www-authenticate").unwrap_or("none") }
+
+#[test]
+fn unauthorized_because_says_why() {
+    let res = router::unauthorized_because("Bearer", "api", "token refused: expired");
+    assert_eq(res.status, 401);
+    assert_eq(res.headers, [router::Header { name: "content-type", value: "application/json" },
+        router::Header { name: "www-authenticate", value: "Bearer realm=\"api\", error_description=\"token refused: expired\"" }]);
+    assert_eq(body_str(res), "{\"error\":\"token refused: expired\"}");
+    assert_eq(challenge(router::unauthorized_because("Basic", "", "")), "Basic");
+    assert_eq(body_str(router::unauthorized_because("Basic", "", "")), "{\"error\":\"credentials are required\"}");
+    assert_eq(challenge(router::unauthorized_because("Basic", "a b", "")), "Basic realm=\"a b\"");
+    assert_eq(challenge(router::unauthorized_because("Bearer", "", "no")), "Bearer error_description=\"no\"");
+    // `"` and `\` are escaped; a control character, which no header may hold, is a space; a tab and UTF-8 stay.
+    let mut why = "x\r\ny\tz".to_bytes();
+    why.push(127);
+    why.extend("é".to_bytes());
+    assert_eq(challenge(router::unauthorized_because("Bearer", "a\"b\\c", why.to_str())),
+        "Bearer realm=\"a\\\"b\\\\c\", error_description=\"x  y\tz é\"");
+}
+
+#[test]
+fn redirects() {
+    for s in [301, 302, 303, 307, 308] {
+        let res = router::redirect(s, "https://example.com/a?b=1");
+        assert_eq(res.status, s);
+        assert_eq(res.headers, [router::Header { name: "content-type", value: "text/plain; charset=utf-8" },
+            router::Header { name: "location", value: "https://example.com/a?b=1" }]);
+        assert_eq(body_str(res), "redirecting to https://example.com/a?b=1");
+    }
+    for s in [200, 300, 304, 305, 306, 309, 404] {
+        let res = router::redirect(s, "/x");
+        assert_eq(res.status, 500);
+        assert_eq(router::res_header(res, "location"), None);
+        assert_eq(body_str(res), "{\"error\":\"redirect status " + s.to_str() + " is not 301, 302, 303, 307 or 308\"}");
+    }
+}
+
 #[test]
 fn res_header_any_case() {
     let res = router::Response { status: 200, headers: [router::Header { name: "X-Mixed", value: "1" }], body: "".to_bytes() };

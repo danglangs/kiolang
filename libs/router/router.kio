@@ -255,6 +255,40 @@ pub fn unauthorized(realm: Str) -> Response {
     with_header(error(401, "a valid bearer token is required"), "www-authenticate", challenge)
 }
 
+// An RFC 9110 quoted-string: `"` and `\` escaped; a control character other than a tab, which
+// no header value may hold, a space.
+fn quoted(s: Str) -> Str {
+    let mut out = "\"".to_bytes();
+    for c in s.to_bytes() {
+        if c == b'"' || c == b'\\' { out.push(b'\\'); }
+        out.push(if (c < 32 && c != 9) || c == 127 { 32 } else { c });
+    }
+    out.push(b'"');
+    out.to_str()
+}
+
+// 401 `{"error": msg}` with `www-authenticate: <scheme>`, then `realm="<realm>"` unless `realm`
+// is "" and `error_description="<msg>"` unless `msg` is "", each a quoted-string: why a
+// presented credential was refused (`unauthorized` is the answer for a missing one).
+pub fn unauthorized_because(scheme: Str, realm: Str, msg: Str) -> Response {
+    let mut params: List<Str> = [];
+    if realm != "" { params.push("realm=" + quoted(realm)); }
+    if msg != "" { params.push("error_description=" + quoted(msg)); }
+    let challenge = if params.len() == 0 { scheme } else { scheme + " " + params.join(", ") };
+    let body = if msg == "" { "credentials are required" } else { msg };
+    with_header(error(401, body), "www-authenticate", challenge)
+}
+
+// A redirect: 301, 302, 303, 307 or 308 with `location` and a one-line text body. Any other
+// status is a 500 naming it, a programming error the caller's tests catch. The host refuses a
+// `location` holding CR or LF (`send` returns `Invalid`).
+pub fn redirect(status: Int, location: Str) -> Response {
+    if status != 301 && status != 302 && status != 303 && status != 307 && status != 308 {
+        return error(500, "redirect status " + status.to_str() + " is not 301, 302, 303, 307 or 308");
+    }
+    with_header(text(status, "redirecting to " + location), "location", location)
+}
+
 // The body as JSON, or a 400 saying why not.
 pub fn json_body(r: Request) -> Result<Json, Response> {
     let Some(s) = r.body.try_to_str() else { return Err(error(400, "body is not UTF-8")); };

@@ -56,6 +56,7 @@ Ok("/files/latin1.txt  sha256:9e4efed0..  etag:nk7-0P8dvPNy  not utf-8 at byte 3
 - `decode` and `parse_query` report a `%` without two hex digits at the `%`, and bytes that are not UTF-8 at the input byte the first bad byte came from (`%41%42%C3%28` at byte 6).
 - `check_utf8` refuses what Rust's `str::from_utf8` refuses: stray continuation bytes, overlong forms (`C0 80`, `E0 80 80`), surrogates (`ED A0 80`), code points past U+10FFFF (`F4 90 80 80`, `F5`..`FF`).
 - The compare in `ct_eq_hex`/`ct_eq_base64url` takes the same time wherever the bytes differ; decoding and the length check take time by length, which is not secret for a MAC or a token hash.
+- A short random URL-safe id (a slug, a nonce) is the built-ins, `rng.bytes(n).to_base64url()`: `ceil(4n/3)` characters of `A-Z a-z 0-9 - _`, no padding, `8n` bits. With `k` ids issued, a new one collides with probability about `k / 2^(8n)` (6 bytes, 8 characters: one in 28 billion after 10,000); a guesser needs about `2^(8n) / k` tries per hit. encoding has no `random_id`: it would be the same one line, and an `Rng` parameter would give encoding an authority it does not need.
 
 ## Tests
 

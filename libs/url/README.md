@@ -1,6 +1,6 @@
 # url
 
-RFC 3986 URLs: `parse` an absolute URL into its parts, `to_str` it back, `resolve` a reference against a base (section 5, dot segments removed), percent-encoding of a component, `application/x-www-form-urlencoded` encoding, and query parameters in order with repeats kept. Errors name the byte and what was expected. One file, `url.kio`.
+RFC 3986 URLs: `parse` an absolute URL into its parts, `to_str` it back, `resolve` a reference against a base (section 5, dot segments removed), `normalize` it (section 6.2.2), `parse_http` for http(s) URLs with a host and no user info, percent-encoding of a component, `application/x-www-form-urlencoded` encoding, and query parameters in order with repeats kept. Errors name the byte and what was expected. One file, `url.kio`.
 
 **Authority: none.** No function takes a capability ([authority.txt](authority.txt)).
 
@@ -39,6 +39,8 @@ httpjson (`to_path`, `segment`, `param`) and router (`query`) use url: a program
 | `Url { scheme, user: Str, host: Option<Str>, port: Option<Int>, path, query: Option<Str>, fragment: Option<Str> }` | `host` is `None` without a `//` authority (`mailto:a@b`); `user` is `""` without `user@`; the rest as written (still percent-encoded) |
 | `Error { at, msg }`, `err_text(e)` | `at` is the byte offset in the input; `"<msg> (at byte N)"` |
 | `parse(Str) -> Result<Url, Error>` | an absolute URL (below) |
+| `parse_http(Str) -> Result<Url, Error>` | `parse`, then refused at the byte unless `http` or `https` with a non-empty host and no user info: ``the scheme `ftp` is not http or https``, ``expected `//` and a host after `http:` ``, ``expected a host after `//` ``, ``user info (`bank.example@`) is refused: it hides which host the URL reaches`` |
+| `normalize(Url) -> Url` | RFC 3986 section 6.2.2 (and 6.2.3 for http, https, ws, wss): below. Idempotent, also through `to_str` and `parse` |
 | `to_str(Url) -> Str` | `parse`'s inverse: `parse(to_str(u)) == Ok(u)` for every parsed `u` |
 | `target(Url) -> Str` | the request target: the path (`/` when empty) and `?query`, no fragment |
 | `resolve(base: Url, ref: Str) -> Result<Url, Error>` | RFC 3986 section 5.2.2 (strict); `ref` may be relative or absolute; errors at bytes of `ref` |
@@ -54,7 +56,9 @@ httpjson (`to_path`, `segment`, `param`) and router (`query`) use url: a program
 
 ## Rules
 
-**`parse`** reads RFC 3986's generic syntax and refuses at the byte: no scheme (a relative reference: use `resolve`), a character a part does not allow (the message lists what it does: a space, `<`, `"`, a second `#`, a second `@`), a `%` without two hex digits, a non-ASCII character (percent-encode it), a port past 65535 or not digits, and a bracketed host that is not an IPv6 address (hex groups, at most one `::`, an IPv4 tail). The scheme and host are lowercased; an empty port (`a:`) and empty user info (`@a`) read as none, the only text `to_str` does not give back. Nothing else is normalized: `%7e` stays (not `~`), `:443` on `https` stays (an origin compare sees a different port), dot segments in a parsed path stay (`resolve` removes them from what it builds).
+**`parse`** reads RFC 3986's generic syntax and refuses at the byte: no scheme (a relative reference: use `resolve`), a character a part does not allow (the message lists what it does: a space, `<`, `"`, a second `#`, a second `@`), a `%` without two hex digits, a non-ASCII character (percent-encode it), a port past 65535 or not digits, and a bracketed host that is not an IPv6 address (hex groups, at most one `::`, an IPv4 tail). Text with no `:` is refused as missing its scheme first, whatever else is wrong with it (`not a url`). The scheme and host are lowercased; an empty port (`a:`) and empty user info (`@a`) read as none, the only text `to_str` does not give back. Nothing else is normalized by `parse`: `%7e` stays (not `~`), `:443` on `https` stays (an origin compare sees a different port), dot segments in a parsed path stay (`resolve` removes them from what it builds).
+
+**`normalize`** is for comparing or storing a URL (a cache key, an allow list, a link): scheme and host lowercased, every `%xx` uppercased and those encoding an unreserved byte (`A-Z a-z 0-9 - . _ ~`) decoded, in every part; dot segments removed from the path (after decoding, so `%2E%2E` is `..`); for http, https, ws and wss the default port (80, 443) dropped and an empty path with a host written `/`. Nothing else changes: `+` and `%2F` stay, a query's parameter order stays, an IPv6 address is not compressed, no IDNA mapping, no trailing-slash or `www.` guesses. An http(s) caller writes `url::normalize(url::parse_http(s)?)`.
 
 **`resolve`** is section 5.2.2's strict algorithm with section 5.2.4's dot-segment removal: `http:g` against an `http` base is `http:g`, and `../` above the root stops there (`../../../g` against `http://a/b/c/d;p` is `http://a/g`). Every normal and abnormal example of section 5.4 passes. Without an authority a result path starting `//` is written `/.//` by `to_str` (section 5.3's ambiguity), so it parses back with that `/.`.
 
@@ -74,11 +78,11 @@ httpjson (`to_path`, `segment`, `param`) and router (`query`) use url: a program
 
 ```
 $ kio test tests.kio
-16 passed, 0 failed
+20 passed, 0 failed
 ```
 
-Every RFC 3986 section 5.4 normal and abnormal example; resolution against an empty path, a base without an authority, absolute and network-path references; parts, case and `to_str` of URLs with user, port, IPv6 (8 valid and 16 invalid forms), `mailto:`, `urn:`, `file:///`; every error with its byte; components, forms and query parameters lenient and strict. Properties: `decode_component(encode_component(s)) == Ok(s)`, the same for forms, `query_parse(query_build(ps)) == ps`, `parse(to_str(u)) == Ok(u)` for whatever parses, a resolved path holds no dot segment and parses back. [mutants](mutants): 31 wrong behaviours, each failing a test.
+Every RFC 3986 section 5.4 normal and abnormal example; resolution against an empty path, a base without an authority, absolute and network-path references; parts, case and `to_str` of URLs with user, port, IPv6 (8 valid and 16 invalid forms), `mailto:`, `urn:`, `file:///`; every error with its byte; components, forms and query parameters lenient and strict; `normalize` on each part, each default port and a hand-built `Url`; each `parse_http` refusal with its message. Properties: `decode_component(encode_component(s)) == Ok(s)`, the same for forms, `query_parse(query_build(ps)) == ps`, `parse(to_str(u)) == Ok(u)` for whatever parses, a resolved path holds no dot segment and parses back, `normalize` of URLs built from escapes in either case, dot segments and ports is idempotent (also through `to_str`) with none of them left, whatever `parse_http` accepts is http(s) with a host and no user info. [mutants](mutants): 48 wrong behaviours, each failing a test.
 
 ## Cost
 
-From `kio test --verbose`: `parse` of a 64-byte URL with port, query and fragment about 21,000 fuel (about 330 a byte: each byte's class is a call); `parse` of `http://a/b/c/d;p?q` about 12,000; `resolve` of `../../g?y#s` against it about 27,000; `query_parse` of four parameters about 16,000. A `--listen` request's 10 M fuel parses some 30,000 bytes of URLs.
+From `kio test --verbose`: `parse` of a 64-byte URL with port, query and fragment about 21,000 fuel (about 330 a byte: each byte's class is a call); `parse` of `http://a/b/c/d;p?q` about 12,000; `resolve` of `../../g?y#s` against it about 27,000; `query_parse` of four parameters about 16,000. `parse_http` costs `parse` and about 500 more. `normalize` of a URL with nothing to change (no `%`, no `.` in the path) about 3,000; of `https://Example.COM:443/a/./b/../%7euser/c?x=%3d1&y=2#Frag` about 30,000 (a byte loop over each part holding a `%`, and the dot-segment pass). A `--listen` request's 10 M fuel parses some 30,000 bytes of URLs.

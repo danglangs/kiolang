@@ -222,13 +222,14 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | L45 | `Json` objects keep insertion order (breaking; upgrading.md has the grep): every `Map<Str, Json>` is an insertion-ordered `HashMap` underneath, `==` order-free; small maps (≤8 keys) unhashed. 4-key `get` 333 → 373 fuel, 1,000-key insert+remove 3,212 → 1,144; libs tests re-expected, jsonschema `enum`/`const` fixed for any key order; kio-web `l45-json` green (FRICTION 149, 162) |
 | LIB40 | libs/url: RFC 3986 `parse`/`to_str`/`resolve` (every section 5.4 example), percent and form encoding, query parameters lenient and strict, errors at the byte; 16 tests, 31 mutants killed; `parse` ~21 K fuel a 64-byte URL, `resolve` ~27 K. router's `query` and httpjson's `to_path`/`segment`/`param` use it (router's 400 text and `to_path`'s edges changed: upgrading.md); kio-web branch `lib40` |
 | L46 | byte-level built-ins: `Bytes.utf8_valid_up_to`, `Int.to_be_bytes(n)`, `Bytes.be_int(at, n)`, `Bytes.reverse` (a new value; `b.reverse();` refused), `Str.byte_at` (as `b[i]`, 29 fuel, no copy), `Str.rfind` documented; both paths, kiogen extended; encoding, url, uuid, markdown use them (uuid v7 round trip -25% fuel, markdown -10%); FRICTION 106, 111, 166, 167 (#586-#591) |
+| LIB42 | what shortlinks hand-rolled, into the libraries: url `normalize` (RFC 3986 6.2.2) and `parse_http`, `parse` names a missing scheme first; router `redirect` and `unauthorized_because`; no encoding `random_id` (the built-in is the same line); url 48 mutants, router 12, all killed; kio-web `lib41` shortlinks on them (FRICTION 169-172) |
 
 ## Next
 
 Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", set 2026-11-21):
 
 1. The unpinned frictions (libs/FRICTION.md "Open") into tasks; next library candidates from what the apps hand-roll.
-2. The library track (product-todo LIB): LIB0-LIB40 done; kio-web flow, monitor, etl and agent-tools run on the libraries. Next: the frictions still open (libs/FRICTION.md "Open") into tasks or LIB13 rows, then the next app or library they point to.
+2. The library track (product-todo LIB): LIB0-LIB42 done; kio-web flow, monitor, etl and agent-tools run on the libraries. Next: the frictions still open (libs/FRICTION.md "Open") into tasks or LIB13 rows, then the next app or library they point to.
 3. W1 with outside developers on the sealed change set (the milestone). The participant packet is prepared outside the repo; recruiting is the maintainer's.
 
 Open, pinned: L18/L19 (concurrency stages 2 and 3, when a program needs them). Not taken: C8c9 (per-loop fuel), C8c5, C8c6. Tuples stay a hint (L20) unless an eval shows models reach for them. Instantiation trimming stays deferred (8-10 µs, under C28's bar).

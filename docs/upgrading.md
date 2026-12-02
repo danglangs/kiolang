@@ -5,8 +5,9 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - New built-ins (L46): `Bytes.utf8_valid_up_to()`, `Int.to_be_bytes(n)`, `Bytes.be_int(at, n)`, `Bytes.reverse()` and `Str.byte_at(i)`; `Str.rfind` (there since L11) is now documented. A program defining a function of one of these names is unaffected (a method never collides with a function). `b.reverse();` on `Bytes` as a statement, which would do nothing, is a check error: `b = b.reverse();`. Hand-written versions keep working; to find them: `grep -rnE 'shr\(40 - 8|\* 256 \+|to_str_lossy\(\)\.to_bytes|rfind\("/"\.to_bytes|b: Bytes, col' --include='*.kio' .`. libs/: encoding, url, uuid and markdown use them (APIs unchanged); a vendored copy is re-pinned with `kio deps pin`.
+- libs/ (LIB42): APIs added, none removed. url gains `normalize` (RFC 3986 section 6.2.2) and `parse_http`; router gains `redirect(status, location)` and `unauthorized_because(scheme, realm, msg)`. One message changed: url's `parse` of text with no `:` now says ``expected a scheme such as `https:` ..`` at byte 0 (it said what was wrong with the text as a relative path, as ``a space is not allowed in the path``); a test matching the old text: `grep -rn 'not allowed in the path' --include='*.kio' .`. A vendored url or router is re-pinned with `kio deps pin` (with router, log and httpjson above url).
 
-None breaking.
+Breaking only for a script matching url's `parse` error for text with no `:` (LIB42; grep above).
 
 ## 0.1.18
 

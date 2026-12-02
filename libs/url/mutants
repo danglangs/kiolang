@@ -29,8 +29,8 @@ url::parse_ref: the fragment is not checked
 +
 ---
 url::parse: a relative reference parses, with an empty scheme
-- if u.scheme == "" { return fail(
-+ if false { return fail(
+- if u.scheme != "" { return Ok(u); }
++ return Ok(u);
 ---
 url::port: 65536 is a port
 - if v > 65535 {
@@ -123,3 +123,71 @@ url::query_parse_strict: offsets after the first part are one short
 url::query_get: the last value, not the first
 - for p in q { if p.name == name { return Some(p.value); } }
 + let mut v: Option<Str> = None; for p in q { if p.name == name { v = Some(p.value); } } return v;
+---
+url::parse: text with no `:` is read as a relative path, so `not a url` gets a path complaint
+- if s.contains(":") {
++ if true {
+---
+url::norm_pct: an escaped unreserved byte stays escaped, so `%7e` and `~` differ
+- if !unreserved(c) {
++ if true {
+---
+url::norm_pct: escapes are written in lowercase
+- let hex = HEX_UPPER.to_bytes();
++ let hex = "0123456789abcdef".to_bytes();
+---
+url::norm_pct: a decoded host letter keeps its case
+- out.push(if lower && c >= 65
++ out.push(if false && c >= 65
+---
+url::norm_pct: a host without escapes keeps its case
+- return if lower { s.to_lowercase() } else { s };
++ return s;
+---
+url::norm_pct: a `%` and one hex digit at the end is read past
+- i + 1 < b.len()
++ i + 1 <= b.len()
+---
+url::normalize: dot segments stay in the path
+- let mut path = remove_dots(norm_pct(u.path, false));
++ let mut path = norm_pct(u.path, false);
+---
+url::normalize: the default port stays
+- port: if u.port == default { None } else { u.port },
++ port: u.port,
+---
+url::normalize: an empty path stays empty
+- if default.is_some() && u.host.is_some() && path == "" {
++ if false {
+---
+url::normalize: an empty path without a host becomes `/`
+- && u.host.is_some() &&
++ &&
+---
+url::normalize: the query's escapes are left as written
+- query: u.query.map(|q| norm_pct(q, false)),
++ query: u.query,
+---
+url::normalize: the fragment's escapes are left as written
+- fragment: u.fragment.map(|f| norm_pct(f, false)),
++ fragment: u.fragment,
+---
+url::normalize: user info's escapes are left as written
+- user: norm_pct(u.user, false),
++ user: u.user,
+---
+url::default_port: wss keeps `:443`
+- "https" | "wss" => Some(443)
++ "https" => Some(443)
+---
+url::parse_http: any scheme is accepted
+- if u.scheme != "http" && u.scheme != "https" {
++ if false {
+---
+url::parse_http: user info is accepted, so `https://bank.example@evil.example/` passes
+- if u.user != "" {
++ if false {
+---
+url::parse_http: an empty host is accepted
+- if h == "" {
++ if false {

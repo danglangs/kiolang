@@ -146,6 +146,60 @@ fn parse_errors_name_the_byte() {
   assert_eq(err("http://a/café"), "a non-ASCII character in the path: percent-encode it (encode_component) (at byte 12)");
   assert_eq(err("http://xn--bcher-kva.example/caf%C3%A9"), "ok http://xn--bcher-kva.example/caf%C3%A9");
   assert_eq(err("1http://a"), "a `:` in the first segment of a relative path reads as a scheme: write `./` before it, or start a scheme with a letter (at byte 5)");
+  // Text with no `:` is missing its scheme first, whatever else is wrong with it.
+  assert_eq(err("not a url"), "expected a scheme such as `https:`; a relative reference needs a base: `resolve(base, ref)` (at byte 0)");
+  assert_eq(err("./a:b"), "expected a scheme such as `https:`; a relative reference needs a base: `resolve(base, ref)` (at byte 0)");
+  assert_eq(err("a%zz"),"expected a scheme such as `https:`; a relative reference needs a base: `resolve(base, ref)` (at byte 0)");
+}
+
+// ---- normalize and parse_http
+
+fn nz(s: Str) -> Str { url::to_str(url::normalize(u(s))) }
+
+fn ph(s: Str) -> Str {
+  match url::parse_http(s) { Ok(x) => "ok " + url::to_str(x), Err(e) => url::err_text(e) }
+}
+
+#[test]
+fn normalize_rfc3986_6_2() {
+  assert_eq(nz("HTTP://Us%7er%3a@Example.COM:80/%7euser/./a/../b%2f?%3d%7E#%7e%c3%a9"), "http://Us~r%3A@example.com/~user/b%2F?%3D~#~%C3%A9");
+  assert_eq(nz("http://%41%c3%bc.EXAMPLE/%2E%2E/%2e/b"), "http://a%C3%BC.example/b");
+  // A `%` without two hex digits (in a hand-built Url) stays as it is.
+  assert_eq(url::normalize(url::Url { path: "/%zz%4%4", ..u("http://a") }).path, "/%zz%4%4");
+  assert_eq(nz("http://a/x%41"), "http://a/xA");
+  // The default port of http, https, ws and wss is dropped; only theirs, and an empty path is `/`.
+  assert_eq(nz("https://a:443"), "https://a/");
+  assert_eq(nz("https://a:80"), "https://a:80/");
+  assert_eq(nz("http://a:443/"), "http://a:443/");
+  assert_eq(nz("ws://a:80/x"), "ws://a/x");
+  assert_eq(nz("wss://a:443"), "wss://a/");
+  assert_eq(nz("http://a?#"), "http://a/?#");
+  assert_eq(nz("http://[2001:DB8::1]:80"), "http://[2001:db8::1]/");
+  assert_eq(nz("ftp://a:21"), "ftp://a:21");
+  assert_eq(nz("http:"), "http:");
+  // Without an authority only escapes and dot segments change.
+  assert_eq(nz("mailto:Joe@Example.COM?x=%7e"), "mailto:Joe@Example.COM?x=~");
+  assert_eq(url::normalize(u("x:/.//g")).path, "//g");
+  assert_eq(nz("x:/.//g"), "x:/.//g");
+  // A hand-built Url too.
+  let x = url::Url { scheme: "HTTPS", user: "", host: Some("Ex.COM"), port: Some(443), path: "", query: None, fragment: None };
+  assert_eq(url::normalize(x), url::Url { scheme: "https", user: "", host: Some("ex.com"), port: None, path: "/", query: None, fragment: None });
+}
+
+#[test]
+fn parse_http_refuses_each_case() {
+  assert_eq(ph("https://Example.com:8443/a?b#c"), "ok https://example.com:8443/a?b#c");
+  assert_eq(ph("http://a"), "ok http://a");
+  assert_eq(ph("ftp://a/"), "the scheme `ftp` is not http or https (at byte 0)");
+  assert_eq(ph("JavaScript:alert(1)"), "the scheme `javascript` is not http or https (at byte 0)");
+  assert_eq(ph("http:a"), "expected `//` and a host after `http:` (at byte 5)");
+  assert_eq(ph("https:/a"), "expected `//` and a host after `https:` (at byte 6)");
+  assert_eq(ph("http:///a"), "expected a host after `//` (at byte 7)");
+  assert_eq(ph("https://:443/"), "expected a host after `//` (at byte 8)");
+  assert_eq(ph("https://bank.example@evil.example/"), "user info (`bank.example@`) is refused: it hides which host the URL reaches (at byte 8)");
+  assert_eq(ph("http://u:p@/"), "user info (`u:p@`) is refused: it hides which host the URL reaches (at byte 7)");
+  assert_eq(ph("not a url"), "expected a scheme such as `https:`; a relative reference needs a base: `resolve(base, ref)` (at byte 0)");
+  assert_eq(ph("http://a b/"), "a space is not allowed in the host: expected a letter, a digit, one of `-._~!$&'()*+,;=` or `%XX` (at byte 8)");
 }
 
 #[test]
@@ -242,5 +296,38 @@ fn resolved_paths_have_no_dot_segments(r: Str, segs: List<Bool>) {
     assert(!p.contains("/./") && !p.contains("/../"), url::to_str(t));
     // A path starting `//` without an authority is written `/.//` (to_str_edges).
     if t.host.is_some() || !t.path.starts_with("//") { assert_eq(url::parse(url::to_str(t)), Ok(t)); }
+  }
+}
+
+fn pick(n: Int, k: Int) -> Int { if n < 0 { 0 - (n % k) } else { n % k } }
+
+// A URL built of escapes in either case, dot segments and ports normalizes to one with none of
+// them, which normalizes to itself, also written out and parsed back.
+#[test]
+fn normalize_is_idempotent(segs: List<Int>, port: Int, s: Str) {
+  let parts = ["a", ".", "..", "%2e", "%2E%2e", "%7e", "%c3%A9", "B", ""];
+  let mut path = "";
+  for g in segs { path = path + "/" + parts[pick(g, 9)]; }
+  let e = url::encode_component(s).to_lowercase();
+  let x = u("HTTP://Ex.%41%7e" + [":80", ":443", ":8080", ""][pick(port, 4)] + path + "?" + e + "#" + e);
+  let n = url::normalize(x);
+  assert_eq(url::normalize(n), n);
+  assert_eq(url::parse(url::to_str(n)).map(url::normalize), Ok(n));
+  assert_eq([n.scheme, n.host.unwrap_or("")], ["http", "ex.a~"]);
+  assert(n.port != Some(80) && n.path.starts_with("/"), url::to_str(n));
+  let p = n.path + "/";
+  assert(!p.contains("/./") && !p.contains("/../") && !p.contains("%2E") && !p.contains("%7E"), url::to_str(n));
+  let clean = url::encode_component(url::decode_component(e).unwrap());
+  assert_eq([n.query, n.fragment], [Some(clean), Some(clean)]);
+}
+
+// Whatever parse_http accepts is http(s) with a host and no user info.
+#[test]
+fn parse_http_accepts_only_http(s: Str) {
+  for t in [s, "http://" + s, "https:" + s] {
+    if let Ok(x) = url::parse_http(t) {
+      assert(x.scheme == "http" || x.scheme == "https", t);
+      assert(x.user == "" && x.host.unwrap_or("") != "", t);
+    }
   }
 }

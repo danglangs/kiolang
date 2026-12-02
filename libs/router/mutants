@@ -1,0 +1,49 @@
+# Wrong behaviours tests.kio must catch (libs/README.md, Mutants).
+
+router::quoted: `"` is not escaped, so a realm can end the quoted-string early
+- if c == b'"' || c == b'\\' {
++ if c == b'\\' {
+---
+router::quoted: `\` is not escaped
+- if c == b'"' || c == b'\\' {
++ if c == b'"' {
+---
+router::quoted: a CR or LF stays, and `send` refuses the response
+- out.push(if (c < 32 && c != 9) || c == 127 { 32 } else { c });
++ out.push(c);
+---
+router::quoted: a tab becomes a space
+- (c < 32 && c != 9)
++ (c < 32)
+---
+router::quoted: DEL stays
+- || c == 127 { 32 }
++ || false { 32 }
+---
+router::unauthorized_because: an empty realm is written `realm=""`
+- if realm != "" { params.push(
++ { params.push(
+---
+router::unauthorized_because: the reason is not in the challenge
+- if msg != "" { params.push("error_description=" + quoted(msg)); }
++
+---
+router::unauthorized_because: parameters are not separated by a comma
+- params.join(", ")
++ params.join(" ")
+---
+router::unauthorized_because: the body keeps a fixed message
+- let body = if msg == "" { "credentials are required" } else { msg };
++ let body = "credentials are required";
+---
+router::redirect: 307 is refused
+- && status != 307 &&
++ &&
+---
+router::redirect: 300 is accepted
+- if status != 301 &&
++ if status != 300 && status != 301 &&
+---
+router::redirect: no location header
+- with_header(text(status, "redirecting to " + location), "location", location)
++ text(status, "redirecting to " + location)
