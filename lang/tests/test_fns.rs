@@ -451,3 +451,32 @@ fn unwrap_err_in_tests() {
     let (msg, _, _) = reject("#[test]\nfn t() { let o: Option<Int> = None; let _ = o.unwrap_err(); }\nfn main() {}");
     assert_eq!(msg, "no method `unwrap_err` on Option<Int>");
 }
+
+/// L40: `mod tests` may `unwrap`, so only tests reach into it: `main`, a helper, a closure and
+/// a function value outside tests are refused at the path; a test (and its closure) is not.
+#[test]
+fn only_tests_use_mod_tests() {
+    let helper = "pub fn th(r: Result<Int, Str>) -> Int { r.unwrap() }";
+    let caps = common::caps();
+    let refused = [
+        "fn main() -> Int { tests::th(Ok(1)) }",
+        "fn h() -> Int { tests::th(Ok(1)) }\nfn main() {}",
+        "fn main() { let f = || tests::th(Ok(1)); let _ = f(); }",
+        "fn main() { let f: fn(Result<Int, Str>) -> Int = tests::th; let _ = f(Ok(1)); }",
+    ];
+    for body in refused {
+        let app = format!("mod tests;\n{body}");
+        let d = check_files(&[("app", &app), ("tests", helper)], &caps).expect_err(body);
+        assert_eq!(
+            (d[0].msg.as_str(), d[0].hint.as_deref()),
+            (
+                "`tests::th` is in `mod tests`; only tests may use it",
+                Some("move what non-test code needs out of `mod tests` into another module")
+            ),
+            "{body}"
+        );
+        assert_eq!(&app[d[0].span.start..d[0].span.end], "tests::th", "{body}");
+    }
+    let app = "mod tests;\nfn main() {}\n#[test]\nfn t() { let f = |r: Result<Int, Str>| tests::th(r); assert_eq(f(Ok(2)), 2); }";
+    check_files(&[("app", app), ("tests", helper)], &caps).unwrap_or_else(|d| panic!("{d:?}"));
+}

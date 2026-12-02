@@ -15,6 +15,8 @@ What a program, a grants file or a script must change for each release, newest f
 - **`init` is an entry** (L36, H58): a function named `init` in the root file now runs once before `main` (under `--listen`, before the socket listens), so it must take capabilities only and return `Result<T, E>`, and its `Err` stops the program. A root `init` that was a plain helper is refused or, if it fits, runs once more at start: rename it (`setup`). A module's `init` is unaffected. Find them: `grep -rnE '^\s*(pub )?fn init\b' --include='*.kio' .`. `kio check`'s report shows its line first (`init : ..`), and `--base` diffs it. A `main` parameter that is not a capability, refused before, is now `init`'s value: the error's hint changed. The audit log of a program with `init` gains its lines (`"req":0`) and an `init` field on the start line.
 
 None breaking in the language but one: a root `fn init` (above); a program using libs/csv or libs/datetime: the `priv` line above.
+- Non-test code can no longer call or name a function of `mod tests` (L40): "`tests::f` is in `mod tests`; only tests may use it". Move what `main` needs into another module: `grep -rn 'tests::' --include='*.kio' .`.
+None breaking in the language beyond the `mod tests` line; a program using libs/csv or libs/datetime: the `priv` line above.
 
 ## 0.1.14
 

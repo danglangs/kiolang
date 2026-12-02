@@ -5109,6 +5109,12 @@ impl<'a> Checker<'a> {
         if sig.test {
             return Err(test_called(span, &k));
         }
+        // `mod tests` may `unwrap` (L29), so only tests may reach into it (L40).
+        if module_of(&k) == "tests" && !self.in_tests() {
+            let msg = format!("`{k}` is in `mod tests`; only tests may use it");
+            let hint = "move what non-test code needs out of `mod tests` into another module";
+            return Err(err(span, msg, Some(hint)));
+        }
         Ok((k, sig))
     }
 
