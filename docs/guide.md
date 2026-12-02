@@ -399,6 +399,42 @@ ran 0; columns id,guest,nights; booking 2; 2 bookings, 8 nights
 
 A fourth step appended later runs once on each file: `ran 1`.
 
+**A parent and its child in one transaction.** The child needs the parent's new id, and `transaction_rows` returns only the last statement's rows, so the child's statement reads it with SQLite's `last_insert_rowid()` (the rowid of the connection's most recent insert; deterministic, so allowed). `RETURNING` on the last statement gives the ids back; for a lone insert `exec_rows(.. RETURNING id)` does. If any statement fails the whole transaction rolls back, the parent too:
+
+```
+fn main(db: Db) -> Result<Str, DbErr> {
+  db.exec("CREATE TABLE IF NOT EXISTS thread (id INTEGER PRIMARY KEY, title TEXT NOT NULL)", [])?;
+  db.exec("CREATE TABLE IF NOT EXISTS post (id INTEGER PRIMARY KEY, thread INTEGER NOT NULL REFERENCES thread(id), body TEXT NOT NULL)", [])?;
+  // The child's statement runs right after the parent's, so last_insert_rowid() is the parent's id.
+  let rows = db.transaction_rows(
+    ["INSERT INTO thread (title) VALUES (?)",
+     "INSERT INTO post (thread, body) VALUES (last_insert_rowid(), ?) RETURNING thread, id"],
+    [[SqlValue::Text("hello")], [SqlValue::Text("first post")]])?;
+  let thread = rows[0][0].as_int().unwrap_or(0);
+  let post = rows[0][1].as_int().unwrap_or(0);
+  // The parent's id on its own: RETURNING.
+  let t = db.exec_rows("INSERT INTO thread (title) VALUES (?) RETURNING id", [SqlValue::Text("again")])?;
+  // A failing second statement undoes the first.
+  let bad = db.transaction(
+    ["INSERT INTO thread (title) VALUES (?)", "INSERT INTO post (thread, body) VALUES (last_insert_rowid(), NULL)"],
+    [[SqlValue::Text("lost")], []]);
+  let n = db.query("SELECT count(*) FROM thread", [])?;
+  Ok("thread " + thread.to_str() + ", post " + post.to_str() + "; next thread " + t[0][0].as_int().unwrap_or(0).to_str()
+     + "; failed: " + bad.is_err().to_str() + "; threads " + n[0][0].as_int().unwrap_or(0).to_str())
+}
+```
+
+```
+$ kio run threads.kio --db db=/tmp/threads.db
+main : db exec exec_rows query transaction transaction_rows
+thread 1, post 1; next thread 2; failed: true; threads 2
+$ kio run threads.kio --db db=/tmp/threads.db
+main : db exec exec_rows query transaction transaction_rows
+thread 3, post 2; next thread 4; failed: true; threads 4
+```
+
+`failed: true` and `threads 2` after the first run: the `lost` thread was inserted, then its post violated `NOT NULL`, and nothing stayed. The pitfall: `last_insert_rowid()` is the last insert on the connection, not "the parent's id", so the child's statement must follow the parent's directly. A second child in the same transaction gets the first child's id, and an `UPDATE` does not change it. For several children, read the parent's id with `exec_rows(.. RETURNING id)` and pass it as a `?` (a separate step: not atomic with the parent).
+
 **Migrating a server's file.** Run the migration as a job before starting or restarting the server, `kio run migrate.kio --db db=app.db`, with `migrate` as above; a second run finds nothing to do (`ran 0`). The server then assumes the schema; with migrations kept in their own program, the server's grant can be the same file with no `CREATE` or `ALTER` in its code. A server's [`init`](#startup-init) could migrate, but only with a writable grant for the server's whole life (`init`'s grants are `main`'s too), which a server that only reads (`:ro`) refuses: keep the migration its own program.
 
 **A server and a job on one file.** A `--listen` server and a `kio run` job may grant the same database: SQLite takes one write at a time across processes (WAL: reads go on during a write), and a statement that waits over 2 s is `Busy`, so keep each `transaction` short and retry a `Busy`. Grant a process that only reads with `:ro`. A job that makes many calls (an `Http` request per row) raises `--timeout` (10 s) and `--calls` (10,000) to fit ([Limits](#limits)).

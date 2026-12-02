@@ -55,6 +55,28 @@ fn db_migration_runs_as_shown() {
     }
 }
 
+#[test]
+fn db_parent_and_child_runs_as_shown() {
+    let guide = doc("guide.md");
+    let db = section(&guide, "### Db");
+    let start = db.find("**A parent and its child in one transaction.**").unwrap();
+    let b = blocks(&db[start..]);
+    let (program, session) = (b[0], b[1]);
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("threads.kio");
+    std::fs::write(&app, program).unwrap();
+    let grant = format!("db={}", dir.path().join("threads.db").display());
+    let runs: Vec<&str> = session
+        .split("$ kio run threads.kio --db db=/tmp/threads.db\n")
+        .skip(1)
+        .collect();
+    assert_eq!(runs.len(), 2, "{session}");
+    for want in runs {
+        let (code, out, err) = kio(&["run", app.to_str().unwrap(), "--db", &grant]);
+        assert_eq!((code, err + &out), (0, want.to_string()));
+    }
+}
+
 /// `1234567` as `"1.2M"`, as primer.md writes fuel.
 fn millions(n: u64) -> String {
     format!("{:.1}M", n as f64 / 1e6)
