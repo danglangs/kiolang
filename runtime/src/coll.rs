@@ -61,24 +61,25 @@ unsafe fn kv(t: &Table, p: *mut Header) -> (u32, u32, bool) {
     }
 }
 
-/// The `Key` for slot value `v` of key type `key`; a `Str` is read, not consumed.
+/// The `Key` for slot value `v` of key type `key`; a `Str` gains a reference, which the key
+/// holds, or is copied when it has spare room (`Key::shared`).
 unsafe fn key_of(key: u32, v: u64) -> Key {
     match key {
         desc::INT => Key::Int(v as i64),
         // SAFETY: `v` is a live `Str`.
-        desc::STR => Key::Str(unsafe { bytes(from_slot(v)) }.into()),
+        desc::STR => unsafe { Key::shared(from_slot(v)) },
         k => panic!("descriptor {k} is not a key type"),
     }
 }
 
-/// `key_of` without the copy: a probe borrowing a `Str`'s bytes, for a lookup only.
+/// `key_of` without the reference: a probe borrowing a `Str`, for a lookup only.
 ///
 /// # Safety
 /// `v` is a live key of type `key` and outlives the probe.
 unsafe fn probe(key: u32, v: u64) -> ManuallyDrop<Key> {
     match key {
         // SAFETY: the caller's guarantee.
-        desc::STR => unsafe { Key::probe(bytes(from_slot(v))) },
+        desc::STR => unsafe { Key::probe(from_slot(v)) },
         _ => ManuallyDrop::new(unsafe { key_of(key, v) }),
     }
 }
@@ -190,14 +191,18 @@ pub unsafe fn map_len(t: &Table, p: *mut Header) -> i64 {
 }
 
 /// `m.keys()` as a `List` of descriptor `list_desc`, in key order (a `Map`) or insertion order
-/// (a `HashMap`). `Str` keys are rebuilt as new `Str` objects.
+/// (a `HashMap`). A `Str` key's object is shared, not copied (P19).
 ///
 /// # Safety
 /// `p` is a map, and `list_desc` is the list of its key type.
 pub unsafe fn map_keys(t: &Table, p: *mut Header, list_desc: u32) -> *mut Header {
     let slot = |k: &Key| match k {
         Key::Int(n) => *n as u64,
-        Key::Str(s) => to_slot(obj::new_bytes(desc::STR, s)),
+        Key::Str(s) => {
+            // SAFETY: the map keeps the object alive; the list holds a new reference.
+            unsafe { obj::inc(s.object()) };
+            to_slot(s.object())
+        }
     };
     // SAFETY: the caller's guarantee.
     let keys = unsafe {
@@ -431,11 +436,10 @@ pub unsafe fn map_insert(t: &Table, p: *mut Header, k: u64, v: u64) {
     // SAFETY: the caller's guarantee.
     unsafe {
         let (key, value, hashed) = kv(t, p);
-        // A key already present is found without copying it, and kept.
-        let probe = probe(key, k);
         if hashed {
-            // One search; the entry the last `get` found first (hmap.rs).
-            if let Some(old) = hash_map(p).insert_with(&probe, || key_of(key, k), v) {
+            // One search; the entry the last `get` found first (hmap.rs). A key already present
+            // is found by a probe and kept.
+            if let Some(old) = hash_map(p).insert_with(&probe(key, k), || key_of(key, k), v) {
                 release(t, value, old);
             }
             return;
@@ -445,23 +449,16 @@ pub unsafe fn map_insert(t: &Table, p: *mut Header, k: u64, v: u64) {
         // into `b.map`, and replacing a value through its `Cell` changes nothing else, so it
         // stays set.
         if let Some((lk, lv)) = b.last {
-            if *lk.as_ref() == *probe {
+            if *lk.as_ref() == *probe(key, k) {
                 release(t, value, lv.as_ref().replace(v));
                 return;
             }
         }
         b.last = None;
-        // An `Int` key costs nothing to make, so one search inserts it (P9). A `Str` key is
-        // copied only when absent, so it is looked up first.
-        if key == desc::INT {
-            if let Some(old) = b.map.insert(Key::Int(k as i64), Cell::new(v)) {
-                release(t, value, old.into_inner());
-            }
-            return;
-        }
-        match b.map.get(&probe) {
-            Some(slot) => release(t, value, slot.replace(v)),
-            None => drop(b.map.insert(key_of(key, k), Cell::new(v))),
+        // One search (P9, P19): a key costs no copy to make (a `Str` key is a reference), so it
+        // is made first; a key already present keeps its own, and the new one is dropped.
+        if let Some(old) = b.map.insert(key_of(key, k), Cell::new(v)) {
+            release(t, value, old.into_inner());
         }
     }
 }

@@ -1043,6 +1043,7 @@ fn slice_cases() {
 /// word and differing at every position.
 #[test]
 fn word_compare_matches_bytes() {
+    let _l = crate::tests::lock();
     let mut xs: Vec<Vec<u8>> = Vec::new();
     for len in 0..19 {
         for fill in [0u8, b'a', 0xff] {
@@ -1077,6 +1078,7 @@ fn word_compare_matches_bytes() {
 /// Map keys order as a derived `Ord` would: `Int` before `Str`, `Str`s by bytes.
 #[test]
 fn keys_order_as_bytes() {
+    let _l = crate::tests::lock();
     use crate::obj::Key;
     let k = |s: &[u8]| Key::Str(s.into());
     assert!(Key::Int(5) < k(b""));
@@ -1093,9 +1095,24 @@ fn keys_order_as_bytes() {
     assert!(k(b"a\0") < k(b"a\0\0"));
     assert!(k(b"abcdefgh") < k(b"abcdefgh\0"));
     assert_ne!(k(b"a"), k(b"a\0"));
+    // Equal first 12 bytes (both prefixes): the bytes after 12, or the lengths (P19).
+    assert!(k(b"abcdefghijklm") < k(b"abcdefghijkln"));
+    assert!(k(b"abcdefghijkl") < k(b"abcdefghijkl\0"));
+    assert!(k(b"abcdefghijklz") < k(b"abcdefghijkl\xff\x00"));
+    assert_eq!(k(b"abcdefghijklmn"), k(b"abcdefghijklmn"));
+    assert_ne!(k(b"abcdefghijklmn"), k(b"abcdefghijklmo"));
+    assert!(k(b"abcdefghi") < k(b"abcdefghij") && k(b"abcdefgh\0") > k(b"abcdefgh"));
     // A probe compares as an owned key.
-    // SAFETY: the bytes outlive the probe, which is only compared.
-    assert_eq!(*unsafe { Key::probe(b"abcdefghij") }, k(b"abcdefghij"));
+    let o = crate::obj::new_bytes(crate::desc::STR, b"abcdefghij");
+    // SAFETY: `o` outlives the probe, which is only compared, and is then dropped.
+    unsafe {
+        assert_eq!(*Key::probe(o), k(b"abcdefghij"));
+        crate::obj::dec_bytes(o);
+        let o = crate::obj::new_bytes(crate::desc::STR, b"abcdefghijklmn");
+        assert_eq!(*Key::probe(o), k(b"abcdefghijklmn"));
+        assert!(*Key::probe(o) < k(b"abcdefghijklmo"));
+        crate::obj::dec_bytes(o);
+    }
 }
 
 /// P14: case mapping matches Rust's on every ASCII byte at each position of strings of 0 to 24

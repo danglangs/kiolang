@@ -310,28 +310,36 @@ fn many_dying_children_are_freed() {
     }
 }
 
-/// `Key`'s order and equality on `Str`s are the bytes' (prefix, then the lengths or the bytes
-/// after 8, P12), on byte strings of up to 20 bytes over `a`, `b` and NUL, so equal prefixes,
-/// zero padding and keys longer than a word all occur; a probe compares as an owned key.
+/// `Key`'s order and equality on `Str`s are the bytes' (prefixes of 8 and 4 bytes, then the lengths or
+/// the bytes after 12, P12, P19), on byte strings of up to 25 bytes over `a`, `b` and NUL, so
+/// equal prefixes, zero padding and keys longer than both prefixes all occur; a probe compares as
+/// an owned key.
 #[test]
 fn str_keys_order_as_bytes() {
+    let _l = lock();
     let mut x = 5u64;
     let mut next = |k: usize| {
         x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (x >> 33) as usize % k
     };
+    // Half start with the same 12 bytes, so keys equal through both prefixes occur.
     let mut pick = || -> Vec<u8> {
-        let n = next(21);
-        (0..n).map(|_| b"ab\0"[next(3)]).collect()
+        let stem: &[u8] = if next(2) == 0 { b"ab\0ab\0ab\0ab\0" } else { b"" };
+        let n = next(14);
+        stem.iter().copied().chain((0..n).map(|_| b"ab\0"[next(3)])).collect()
     };
     for _ in 0..if cfg!(miri) { 300 } else { 50_000 } {
         let (a, b) = (pick(), pick());
         let (ka, kb) = (Key::Str(a.as_slice().into()), Key::Str(b.as_slice().into()));
         assert_eq!(ka.cmp(&kb), a.cmp(&b), "{a:?} {b:?}");
         assert_eq!(ka == kb, a == b, "{a:?} {b:?}");
-        // SAFETY: `b` outlives the probe.
-        let probe = unsafe { Key::probe(&b) };
-        assert_eq!(ka.cmp(&probe), a.cmp(&b), "{a:?} probe {b:?}");
-        assert_eq!(ka == *probe, a == b, "{a:?} probe {b:?}");
+        let o = obj::new_bytes(desc::STR, &b);
+        // SAFETY: `o` outlives the probe, and is then dropped.
+        unsafe {
+            let probe = Key::probe(o);
+            assert_eq!(ka.cmp(&probe), a.cmp(&b), "{a:?} probe {b:?}");
+            assert_eq!(ka == *probe, a == b, "{a:?} probe {b:?}");
+            obj::dec_bytes(o);
+        }
     }
 }

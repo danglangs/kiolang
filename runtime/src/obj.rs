@@ -29,7 +29,6 @@ use crate::desc::{self, Desc, Kind, Plan, Slice, Table};
 use crate::heap;
 use crate::hmap::{self, HashKey};
 use alloc::alloc::{handle_alloc_error, Layout};
-use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -44,9 +43,10 @@ pub struct Header {
     pub desc: u32,
 }
 
-/// A `Map` key, as the interpreter's. `Str` keys are copied out of their objects, so they
-/// order by bytes and are not counted. Ordered as a derived `Ord` would (`Int` before `Str`),
-/// with `Str`s compared by their 8-byte prefixes, then 8 bytes at a time.
+/// A `Map` key, as the interpreter's. A `Str` key holds a counted reference to a `Str` object,
+/// which a count above one keeps from changing (P19). Ordered as a derived `Ord` would (`Int`
+/// before `Str`), with `Str`s compared by their bytes: the prefixes of bytes 0..8 and 8..12
+/// first, then 8 bytes at a time.
 #[derive(Debug, Clone)]
 pub enum Key {
     Int(i64),
@@ -54,27 +54,75 @@ pub enum Key {
 }
 
 impl Key {
-    /// A key that borrows `b` for a lookup (C8b4), so a `get`, a `remove` or an `insert` of a
-    /// key already present copies nothing.
+    /// A key that borrows `Str` object `s` for a lookup (C8b4): a `get` or a `remove` counts
+    /// and copies nothing.
     ///
     /// # Safety
-    /// `b` outlives the probe, and the probe is only compared with, never put in a map: the
-    /// `ManuallyDrop` keeps it from freeing bytes it does not own.
-    pub unsafe fn probe(b: &[u8]) -> ManuallyDrop<Key> {
-        ManuallyDrop::new(Key::Str(StrKey {
-            pre: prefix(b),
-            bytes: NonNull::from(b),
-        }))
+    /// `s` is a live `Str` that outlives the probe, and the probe is only compared with, never
+    /// put in a map: the `ManuallyDrop` keeps it from dropping a reference it does not hold.
+    pub unsafe fn probe(s: *mut Header) -> ManuallyDrop<Key> {
+        // SAFETY: the caller's guarantee.
+        ManuallyDrop::new(Key::Str(unsafe { StrKey::of(s) }))
+    }
+
+    /// The key for `Str` object `s`, holding a new reference to it: no bytes are copied. A `Str`
+    /// with spare room past 8 bytes (one built by appends) is copied instead, so a map does not
+    /// keep that room alive.
+    ///
+    /// # Safety
+    /// `s` is a live `Str`.
+    pub unsafe fn shared(s: *mut Header) -> Key {
+        // SAFETY: the caller's guarantee; a `Str`'s `len` and `cap` are at 8 and 12.
+        unsafe {
+            if *field::<u32>(s, 12) - *field::<u32>(s, 8) > 8 {
+                return Key::Str(StrKey::from(bytes(s)));
+            }
+            inc(s);
+            Key::Str(StrKey::of(s))
+        }
     }
 }
 
-/// A `Str` key's bytes: a `Box<[u8]>` held as a raw pointer and freed on drop, or, inside
-/// `Key::probe`'s `ManuallyDrop`, borrowed bytes. A raw pointer, not a `Box`, so a probe makes
-/// no claim of owning them. `pre` is `prefix(bytes)`: most comparisons in a map's search end
-/// there, without reading the bytes (C8b5).
+/// A `Str` key: its object `s`, whose reference the key holds (`Key::shared`, `From`, `Clone`)
+/// and drops, or, inside `Key::probe`'s `ManuallyDrop`, borrows. A counted `Str` is never
+/// changed in place (every in-place change needs a count of one), so the bytes, and the key's
+/// place in its map, stay fixed while the key lives. `pre` is `prefix` of bytes 0..8 and `pre2`
+/// of bytes 8..12, its top half (a `u32`, so a `Key` stays 16 bytes on wasm32, as before P19): most
+/// comparisons in a map's search end there, without reading the object (C8b5, P19).
+#[cfg(target_arch = "wasm32")]
+const _: () = assert!(size_of::<Key>() == 16);
+
 pub struct StrKey {
     pre: u64,
-    bytes: NonNull<[u8]>,
+    pre2: u32,
+    s: NonNull<Header>,
+}
+
+impl StrKey {
+    /// The key of `s`, holding no reference of its own.
+    ///
+    /// # Safety
+    /// `s` is a live `Str`.
+    unsafe fn of(s: *mut Header) -> StrKey {
+        // SAFETY: the caller's guarantee; a live object is not null.
+        unsafe {
+            let b = bytes(s);
+            StrKey {
+                pre: prefix(b),
+                pre2: match b.get(8..12) {
+                    Some(w) => u32::from_be_bytes([w[0], w[1], w[2], w[3]]),
+                    None if b.len() > 8 => (prefix(&b[8..]) >> 32) as u32,
+                    None => 0,
+                },
+                s: NonNull::new_unchecked(s),
+            }
+        }
+    }
+
+    /// The `Str` object, which the key keeps alive.
+    pub fn object(&self) -> *mut Header {
+        self.s.as_ptr()
+    }
 }
 
 /// The first 8 bytes of `b` (zero-padded) as a big-endian number. Keys whose prefixes differ
@@ -94,39 +142,39 @@ fn prefix(b: &[u8]) -> u64 {
     p
 }
 
+/// A key holding a new `Str` object of bytes `b`.
 impl From<&[u8]> for StrKey {
     fn from(b: &[u8]) -> StrKey {
-        StrKey {
-            pre: prefix(b),
-            bytes: NonNull::from(Box::leak(Box::<[u8]>::from(b))),
-        }
+        // SAFETY: a new `Str`, whose one reference the key takes.
+        unsafe { StrKey::of(new_bytes(desc::STR, b)) }
     }
 }
 
 impl core::ops::Deref for StrKey {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        // SAFETY: owned bytes live as long as `self`; a probe's outlive it (`Key::probe`).
-        unsafe { self.bytes.as_ref() }
+        // SAFETY: the object is live while the key is (`StrKey`).
+        unsafe { bytes(self.s.as_ptr()) }
     }
 }
 
 impl Drop for StrKey {
     fn drop(&mut self) {
-        // The `Box`'s free, through `heap::dealloc` rather than the global allocator's symbol,
-        // which LLVM may leave uninlined (C27). An empty `Box<[u8]>` holds no allocation.
-        let n = self.bytes.len();
-        if n != 0 {
-            // SAFETY: a `StrKey` that drops was made by `from`, from a `Box<[u8]>` of `n` bytes,
-            // whose layout this is; a probe never drops.
-            unsafe { heap::dealloc(self.bytes.as_ptr().cast(), Layout::from_size_align_unchecked(n, 1)) };
-        }
+        // `dec` for an object holding no pointers, which needs no `Table`.
+        // SAFETY: the key holds a reference to a live `Str` (a probe never drops).
+        unsafe { dec_bytes(self.s.as_ptr()) }
     }
 }
 
 impl Clone for StrKey {
     fn clone(&self) -> StrKey {
-        StrKey::from(&**self)
+        // SAFETY: the object is live while the key is, and the clone holds a new reference.
+        unsafe { inc(self.s.as_ptr()) };
+        StrKey {
+            pre: self.pre,
+            pre2: self.pre2,
+            s: self.s,
+        }
     }
 }
 
@@ -141,20 +189,24 @@ impl Ord for Key {
     fn cmp(&self, other: &Key) -> core::cmp::Ordering {
         match (self, other) {
             (Key::Int(a), Key::Int(b)) => a.cmp(b),
-            (Key::Str(a), Key::Str(b)) => a.pre.cmp(&b.pre).then_with(|| after_prefix(a, b)),
+            // Branches, not `then`: most comparisons end at `pre`, with nothing else read.
+            (Key::Str(a), Key::Str(b)) if a.pre != b.pre => a.pre.cmp(&b.pre),
+            (Key::Str(a), Key::Str(b)) if a.pre2 != b.pre2 => a.pre2.cmp(&b.pre2),
+            (Key::Str(a), Key::Str(b)) => after_prefixes(a, b),
             (Key::Int(_), Key::Str(_)) => core::cmp::Ordering::Less,
             (Key::Str(_), Key::Int(_)) => core::cmp::Ordering::Greater,
         }
     }
 }
 
-/// The order of two keys with equal prefixes: their first 8 bytes, or all of the shorter, are
-/// equal, so a key of at most 8 bytes is a prefix of the other and the lengths decide (P12).
+/// The order of two keys with equal prefixes: their first 12 bytes, or all of the shorter, are
+/// equal (`prefix`'s argument, for each prefix), so a key of at most 12 bytes is a prefix of
+/// the other and the lengths decide (P12, P19).
 #[inline(always)]
-fn after_prefix(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
-    match a.len().min(b.len()) <= 8 {
+fn after_prefixes(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
+    match a.len().min(b.len()) <= 12 {
         true => a.len().cmp(&b.len()),
-        false => crate::text::bytes_cmp(&a[8..], &b[8..]),
+        false => crate::text::bytes_cmp(&a[12..], &b[12..]),
     }
 }
 
@@ -169,7 +221,10 @@ impl PartialEq for Key {
         match (self, other) {
             (Key::Int(a), Key::Int(b)) => a == b,
             (Key::Str(a), Key::Str(b)) => {
-                a.pre == b.pre && a.len() == b.len() && (a.len() <= 8 || crate::text::bytes_eq(&a[8..], &b[8..]))
+                a.pre == b.pre
+                    && a.pre2 == b.pre2
+                    && a.len() == b.len()
+                    && (a.len() <= 12 || crate::text::bytes_eq(&a[12..], &b[12..]))
             }
             _ => false,
         }
@@ -586,6 +641,20 @@ pub unsafe fn dec(t: &Table, p: *mut Header) {
             }
         }
         free(t, p);
+    }
+}
+
+/// `dec` of a `Str` or `Bytes`, which needs no `Table`: a `Map`'s `Str` key drops its object
+/// here (`StrKey`).
+///
+/// # Safety
+/// `p` is a live `Str` or `Bytes` whose reference the caller holds.
+pub(crate) unsafe fn dec_bytes(p: *mut Header) {
+    // SAFETY: the caller's guarantee; the layout as `dec`'s `Kind::Bytes`.
+    unsafe {
+        if release(p) {
+            free_memory(p, BYTES_DATA + *field::<u32>(p, 12) as usize);
+        }
     }
 }
 

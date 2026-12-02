@@ -386,10 +386,11 @@ fn each_dec_takes_what_it_frees_off_the_live_count() {
                 core::cell::Cell::new(to_slot(pair(str(v), 4))),
             );
         }
-        values.push((obj::new_map(MAP, m), 5, 48 + 2 * (24 + 24)));
+        // Each `Str` key is an object too (P19), freed by `dec_bytes`, which lists nothing.
+        values.push((obj::new_map(MAP, m), 7, 48 + 2 * (24 + 24)));
         let mut h = obj::HashMap::new();
         h.insert(Key::Str(b"k".as_slice().into()), 7);
-        values.push((obj::new_hash_map(HMAP_INT, h), 1, 128));
+        values.push((obj::new_hash_map(HMAP_INT, h), 2, 128));
         let mut h = obj::HashMap::new();
         h.insert(Key::Int(1), to_slot(str("v")));
         h.insert(Key::Int(2), to_slot(share()));

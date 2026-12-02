@@ -56,6 +56,8 @@ pub unsafe fn parse(t: &Table, result: u32, s: *mut Header) -> *mut Header {
         list: payload_desc(t, json, ARR),
         map: payload_desc(t, json, OBJ),
         scratch: Vec::new(),
+        keys: Vec::new(),
+        made: 0,
     };
     let (v, slot) = match p.document() {
         Ok(j) => (0, j),
@@ -77,6 +79,12 @@ struct Parser<'a, 't> {
     map: u32,
     /// A string with escapes, decoded.
     scratch: Vec<u8>,
+    /// Keys made so far, by `key_slot` (64 slots, from the 17th key on, so a small document
+    /// pays nothing): an object key equal to one here shares its `Str` (P19), so the field
+    /// names of a list of records are one object each.
+    keys: Vec<Option<StrKey>>,
+    /// Keys made before `keys` has its slots.
+    made: u32,
 }
 
 /// Where a parsed string's bytes are: `b[a..e]` if it had no escapes, else `scratch`.
@@ -109,6 +117,17 @@ impl Drop for Fields<'_, '_> {
             // SAFETY: each is an owned `Json`.
             unsafe { obj::dec(self.t, from_slot(x.get())) };
         }
+    }
+}
+
+/// `Parser::keys`'s slot for key bytes `b`: from the length and the first and last bytes.
+fn key_slot(b: &[u8]) -> usize {
+    match (b.first(), b.last()) {
+        (Some(&f), Some(&l)) => {
+            let x = (b.len() as u32) << 16 | u32::from(f) << 8 | u32::from(l);
+            (x.wrapping_mul(0x9E37_79B1) >> 26) as usize
+        }
+        _ => 0,
     }
 }
 
@@ -245,6 +264,28 @@ impl Parser<'_, '_> {
         }
     }
 
+    /// The key of text `k`: the `keys` entry of its slot if it has these bytes, else a new one,
+    /// which takes the slot.
+    fn key(&mut self, k: Text) -> StrKey {
+        if self.keys.is_empty() {
+            self.made += 1;
+            if self.made <= 16 {
+                return StrKey::from(self.text(k));
+            }
+            self.keys.resize_with(64, || None);
+        }
+        let b = self.text(k);
+        let slot = key_slot(b);
+        if let Some(s) = &self.keys[slot] {
+            if crate::text::bytes_eq(s, b) {
+                return s.clone();
+            }
+        }
+        let s = StrKey::from(b);
+        self.keys[slot] = Some(s.clone());
+        s
+    }
+
     /// The string whose opening quote is at `i`, and the offset after its closing quote.
     fn string(&mut self, i: usize) -> Result<(Text, usize), Error> {
         let mut j = plain(self.b, i + 1);
@@ -353,7 +394,7 @@ impl Parser<'_, '_> {
                     return Err(("expected a string key", j));
                 }
                 let (k, after) = self.string(j)?;
-                let key = Key::Str(StrKey::from(self.text(k)));
+                let key = Key::Str(self.key(k));
                 j = self.ws(after);
                 if self.byte(j) != Some(b':') {
                     return Err(("expected ':'", j));
@@ -558,7 +599,7 @@ pub unsafe fn get_opt(v: u32, x: u64, k: *mut Header) -> Option<u64> {
     unsafe {
         let found = match v {
             OBJ => (*obj::field::<Map>(from_slot(x), obj::HEADER))
-                .get(&*Key::probe(obj::bytes(k)))
+                .get(&*Key::probe(k))
                 .map(Cell::get),
             _ => None,
         };
@@ -624,7 +665,7 @@ pub unsafe fn get_as_opt(v: u32, x: u64, k: *mut Header, want: u32) -> Option<u6
     // SAFETY: the caller's guarantee; `k` outlives the probe, and the value found outlives
     // this call.
     unsafe {
-        let found = (*obj::field::<Map>(from_slot(x), obj::HEADER)).get(&*Key::probe(obj::bytes(k)))?;
+        let found = (*obj::field::<Map>(from_slot(x), obj::HEADER)).get(&*Key::probe(k))?;
         let (fv, fx) = parts(from_slot(found.get()));
         as_variant_opt(fv, fx, want)
     }

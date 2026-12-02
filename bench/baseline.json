@@ -1,5 +1,5 @@
 {
-  "kio": "kio 0.1.13 (60503c4)",
+  "kio": "kio 0.1.15 (ec33c16)",
   "fuel_model": 1,
   "wasmtime": "50.0.1",
   "engine": "c8730b254c66fadf",
@@ -26,17 +26,17 @@
     },
     "list": {
       "value": "1577147139",
-      "fuel": 958727619,
+      "fuel": 958449769,
       "peak_memory": 18415616
     },
     "map": {
       "value": "4770177159354",
-      "fuel": 302685368,
-      "peak_memory": 4784128
+      "fuel": 296393871,
+      "peak_memory": 4849664
     },
     "hashmap": {
       "value": "4770177159354",
-      "fuel": 210297680,
+      "fuel": 209135271,
       "peak_memory": 5439488
     },
     "tree": {
@@ -56,28 +56,28 @@
     },
     "json": {
       "value": "1048619",
-      "fuel": 607301062,
-      "peak_memory": 15007744
+      "fuel": 588902639,
+      "peak_memory": 16121856
     },
     "json_builtin": {
       "value": "1048619",
-      "fuel": 176857839,
-      "peak_memory": 16384000
+      "fuel": 180957335,
+      "peak_memory": 15859712
     },
     "csv": {
       "value": "657846262417",
-      "fuel": 164358190,
+      "fuel": 163778177,
       "peak_memory": 8388608
     },
     "logscan": {
       "value": "476232435",
-      "fuel": 249968434,
+      "fuel": 248845028,
       "peak_memory": 3932160
     },
     "records": {
       "value": "4374326005253",
-      "fuel": 161253865,
-      "peak_memory": 12189696
+      "fuel": 161725977,
+      "peak_memory": 11599872
     },
     "chars": {
       "value": "10",
@@ -86,7 +86,7 @@
     },
     "map_insert": {
       "value": "1000",
-      "fuel": 2722618,
+      "fuel": 1720369,
       "peak_memory": 1310720
     }
   }

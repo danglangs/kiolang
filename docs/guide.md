@@ -729,7 +729,7 @@ fn main(input: Dir) -> Result<Int, IoErr> { Ok(fast(input.read("orders.json")?.t
 `HashMap` when key order does not matter (500 distinct paths):
 
 ```
-// The number of distinct paths. Fuel: slow 16,192,282; fast 8,719,301.
+// The number of distinct paths. Fuel: slow 11,551,124; fast 8,719,301.
 fn slow(text: Str) -> Int {
   let mut hits: Map<Str, Int> = Map::new();
   for line in text.lines() { let p = line.split(" ")[2]; hits.insert(p, hits.get(p).unwrap_or(0) + 1); }
@@ -786,8 +786,11 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `"short-value".slice(2, 7)` | 280 |
 | `"hello".to_lowercase()`, already lowercase (gives back the receiver); `"Hello".to_lowercase()`; non-ASCII `"Ärger"` (P14) | 150; 370; 1,050 |
 | `xs.contains(s)` on 4 short words, `List<Str>`, a match; none; `List<Int>` (P14) | 200; 240; 170 |
-| `m.get("email")` on a 4-key `Map<Str, Int>`; `j.get("email")` on a 4-key `Json` object | 370; 350 |
-| `m.keys()` on a 4-key `Map<Str, Int>` (a new `Str` per key, and the list freed) | 1,320 |
+| `m.get("email")` on a 4-key `Map<Str, Int>`; `j.get("email")` on a 4-key `Json` object (P19) | 370; 375 |
+| `m.keys()` on a 4-key `Map<Str, Int>` (the keys' own `Str`s, shared; the list freed) (P19) | 850 |
+| `m.insert(k, v)` of a new `Str` key into a `Map` of 10; 1,000; 10,000 short keys (`"k123"`) (P19) | 770; 1,490; 1,800 |
+| the same with keys sharing their first 8 bytes (`"targets.123.url"`); `m.get(k)` there (P19) | 840; 1,620; 1,970; 700; 1,140; 1,380 |
+| `m.insert(k, v)` of a key already present (no `get` before it), 4-key `Map<Str, Int>` (P19) | 450 |
 | a function returning a 3-`Int` struct, or an `Option<Int>` (unboxed) | 16; 18 |
 | a function returning `Result<V, Str>` holding a 3-`Int` struct (boxed), matched | 190 |
 | a list literal of three `Option<Int>`, or of three `Str` literals, freed | 700; 470 |

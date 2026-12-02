@@ -241,7 +241,7 @@ impl<'t> Reader<'_, 't> {
                 let p = coll::map_new(t, o.d);
                 for kv in parts.as_chunks::<2>().0 {
                     // SAFETY: `p` is the new map of `o.d`, so unique; `kv[0]` is a key of its key
-                    // type, which `map_insert` reads and the map copies; it takes `kv[1]`.
+                    // type, which `map_insert` reads and the map shares; it takes `kv[1]`.
                     unsafe {
                         coll::map_insert(t, p, kv[0], kv[1]);
                         if t.is_ptr(key) {
