@@ -1,0 +1,78 @@
+# Written mutants of markdown.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail. These cover the
+# shortcuts P23 added: each must give the same output as the general path it skips.
+markdown::is_special: `*` in a short text is not emphasis
+- c == 10 || c == 34 || c == 38 || c == 39 || c == 42
++ c == 10 || c == 34 || c == 38 || c == 39
+---
+markdown::next_special: a run longer than 8 bytes is not searched past
+- match b.find_any(SPECIAL.to_bytes(), e) { Some(x) => x, None => n }
++ n
+---
+markdown::inline: spaces before a line end are kept
+- if next < n && b[next] == 10 { while e > i && b[e - 1] == 32 { e -= 1; } }
++
+---
+markdown::inline: one space before a line end is a hard break
+- if spaces >= 2 { buf.extend
++ if spaces >= 1 { buf.extend
+---
+markdown::inline: a code span after a run with no closer is not found
+- if !searched || (r < last.len() && last[r] > i) {
++ if !searched {
+---
+markdown::inline: the last run of a length is not recorded
+- last[k] = j;
++
+---
+markdown::emphasis: openers between a match stay open
+- ns[openers[openers.len() - 1]].active = false;
++
+---
+markdown::emphasis: a used-up opener stays on the stack
+- if xcount <= k { let _ = openers.pop(); }
++
+---
+markdown::emphasis: a closer that cannot open is kept as an opener
+- if can_open { openers.push(cur); } else { ns[cur].active = false; }
++ openers.push(cur);
+---
+markdown::parse: a lazy line after a one-line item is left out of it
+- (mk.empty || starts_block(lines[j]))
++ true
+---
+markdown::parse: an empty item takes no indented line
+- let alone = j >= n || (!is_blank(lines[j]) && !indented(lines[j], mk.w)
++ let alone = j >= n || (!is_blank(lines[j])
+---
+markdown::parse: a one-line item's text is not trimmed
+- items.push(if mk.empty { [] } else { [Block::Para(trim_ws(strip_all(content(mk)).s))] });
++ items.push(if mk.empty { [] } else { [Block::Para(content(mk).s)] });
+---
+markdown::is_blank: a line ending in a space is blank
+- n == 0 || (is_ws(l.s.byte_at(n - 1)) && ws_len(l.s) == n)
++ n == 0 || is_ws(l.s.byte_at(n - 1))
+---
+markdown::indented: three columns count as four
+- c - l.col >= n
++ c - l.col >= n - 1
+---
+markdown::strip_at: a partly removed tab leaves no spaces
+- return L { s: " ".repeat(left) + s.slice(i + 1, s.len()), col: c0 + n, lazy: l.lazy };
++ return L { s: s.slice(i + 1, s.len()), col: c0 + n, lazy: l.lazy };
+---
+markdown::marker: content after five spaces loses one
+- let w = if n >= 5 { 1 } else { n };
++ let w = if n >= 5 { 2 } else { n };
+---
+markdown::link_tail: a destination keeps its angle brackets
+- Some(Tail { dest: unescape(b.slice(dest, dest_end).to_str()), title: title, end: e + 1 })
++ Some(Tail { dest: unescape(b.slice(dest, q).to_str()), title: title, end: e + 1 })
+---
+markdown::link_tail: DEL is part of a destination
+- if c > 41 && c != 92 && c != 127 { q += 1; continue; }
++ if c > 41 && c != 92 { q += 1; continue; }
+---
+markdown::cr: a line end is added after one
+- if last.byte_at(last.len() - 1) != 10 { o.push("\n"); }
++ o.push("\n");

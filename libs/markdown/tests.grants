@@ -1,2 +1,4 @@
 # kio test tests.kio --grants tests.grants, from libs/markdown/
 --dir spec=testdata:ro
+# each test within 40M fuel: the costliest shapes (tests.kio, the `_kb_` tests) stay linear and cheap
+--fuel 40000000

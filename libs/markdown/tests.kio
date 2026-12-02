@@ -162,3 +162,45 @@ fn plain_text_is_one_paragraph(s: Str) {
   assume(text != "");
   assert_eq(html(text), "<p>" + text + "</p>\n");
 }
+
+// Cases the cheaper paths (P23) must render as the general ones do.
+#[test]
+fn shortcuts_render_as_the_general_path() {
+  // A one-line item's text is trimmed; DEL ends a destination.
+  assert_eq(html("- a  \n- b"), "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n");
+  assert_eq(html("[a](/x\u{7f}y)"), "<p>[a](/x\u{7f}y)</p>\n");
+  // An opener between a link's matched pair is closed with the link's text: `d_` finds none.
+  assert_eq(html("[*a _b* c](/u) d_"), "<p><a href=\"/u\"><em>a _b</em> c</a> d_</p>\n");
+}
+
+// The costliest shapes found, for their fuel (README, Cost): tests.grants' --fuel holds each
+// test to 40M, so a list item, a `*` or `_` run or a line end costing as much as before P23
+// fails here, as does a code span or hard break search that grows with the text again.
+#[test]
+fn a_16_kb_list_of_words() {
+  assert_eq(html("- a\n".repeat(4000)), "<ul>\n" + "<li>a</li>\n".repeat(4000) + "</ul>\n");
+}
+
+#[test]
+fn a_12_kb_run_of_star_underscore() {
+  let out = html("*_".repeat(6000));
+  assert(out.starts_with("<p><em>_</em><em>*</em><em>_</em>") && out.ends_with("</p>\n"), "emphasis");
+}
+
+#[test]
+fn a_32_kb_line_of_backtick_runs() {
+  let mut t = "".to_bytes();
+  let mut k = 1;
+  while t.len() < 32000 {
+    for _ in 0..k { t.push(96); }
+    t.push(32);
+    k += 1;
+  }
+  let s = t.to_str().trim();
+  assert_eq(html(s), "<p>" + s + "</p>\n");
+}
+
+#[test]
+fn a_32_kb_paragraph_of_hard_breaks() {
+  assert_eq(html("a  \n".repeat(8000)), "<p>" + "a<br />\n".repeat(7999) + "a</p>\n");
+}

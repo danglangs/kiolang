@@ -59,8 +59,19 @@ Every byte of input reaches the output escaped or as part of a tag the renderer 
 
 ## Cost
 
-About 1,300 fuel an input byte for markup-dense text (9.6 KB of headings, emphasis, code, links and lists: 12.3M) and 220 for prose (9.9 KB: 2.2M), so `--listen`'s 10M a request renders about 7 KB of dense Markdown or 45 KB of prose; render once and keep the HTML. Deep nesting costs more per byte (100 nested list levels: 27M for 10 KB). Deciding whether a line is a lazy continuation re-reads its container at most 4 times; after that the container takes no more lazy lines, so work stays linear in the input.
+Fuel per input byte, 4,000 bytes of each shape (P23):
+
+| Input | Fuel a byte |
+|---|---|
+| prose in lines of 70 / one long line | 114 / 56 |
+| markup-dense text (headings, emphasis, code, links, lists) | 840 |
+| the CommonMark examples, each alone | 1,130 |
+| a list of one-word items (`- a`), empty items (`-`) | 1,460, 1,530 |
+| runs of `*a` / `*_` | 2,000 / 2,260 |
+| `[a](` repeated, the costliest found: each `](` reads ahead through up to 32 unclosed `(` | 3,120 |
+
+So `--listen`'s 10M a request renders any 3 KB, about 11 KB of dense Markdown or 85 KB of prose; render once and keep the HTML. 100 nested list levels (10 KB) cost 6.8M. Every shape found is linear in the input: a closing backtick run is searched for to the end at most once per paragraph (then a table of where each run length last occurs answers), and spaces before a line end are dropped as they are read. Deciding whether a line is a lazy continuation re-reads its container at most 4 times; after that the container takes no more lazy lines. tests.grants holds each test to 40M fuel, so the tests of the costly shapes (16 KB of list, 12 KB of `*_`, 32 KB of backtick runs or hard breaks) fail if a change makes them dearer by about half or no longer linear.
 
 ## Tests
 
-`kio test tests.kio --grants tests.grants` (`spec` is `testdata/`, read-only): 10 tests, 3 of them properties. The spec examples; escaping; raw HTML as text; scheme safety (`javascript:`, `JavaScript:`, `data:`, `vbscript:`, a tab inside a scheme, an entity or `%3A` for the colon); attributes that cannot be broken out of (`"` in a destination, a title, an info string); a whole document; bounded nesting. Properties: no `<` or `&` in the output that the renderer did not write and no `<a href` with an unsafe scheme, over generated token documents and over any text; plain text is one escaped paragraph.
+`kio test tests.kio --grants tests.grants` (`spec` is `testdata/`, read-only): 15 tests, 3 of them properties. The spec examples; escaping; raw HTML as text; scheme safety (`javascript:`, `JavaScript:`, `data:`, `vbscript:`, a tab inside a scheme, an entity or `%3A` for the colon); attributes that cannot be broken out of (`"` in a destination, a title, an info string); a whole document; bounded nesting; cases the cheaper paths must render as the general ones; the four costly shapes above, within tests.grants' fuel. Properties: no `<` or `&` in the output that the renderer did not write and no `<a href` with an unsafe scheme, over generated token documents and over any text; plain text is one escaped paragraph. [mutants](mutants): 19 wrong behaviours of the cheaper paths (a short text's markup missed, spaces before a line end kept, a code span not found after a failed search, an opener left open between a match, a one-line item's lazy line or trim, DEL in a destination), each failing a test.
