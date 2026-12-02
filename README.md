@@ -72,7 +72,9 @@ fn refunds_count_against_the_total() {
 $ kio review c2/tally.kio --base v1/tally.kio --requirements README.md
 ...
   error        FAIL refunds_count_against_the_total
-                 c2/tally.kio:47:3: assert_eq failed: left `100`, right `70`
+                 c2/tally.kio:47:3: assert_eq failed
+                   left: 100
+                  right: 70
 ...
 $ echo $?
 1

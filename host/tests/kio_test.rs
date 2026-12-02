@@ -86,7 +86,9 @@ fn passing_and_failing_tests_in_text() {
     let want = format!(
         "ok   adds
 FAIL adds_wrong
-  {app}:7:19: assert_eq failed: left `3`, right `4`
+  {app}:7:19: assert_eq failed
+    left: 3
+   right: 4
 FAIL asserts
   {app}:10:16: assertion failed: one and one
 FAIL errs
@@ -125,7 +127,7 @@ fn json_results() {
     assert!(t["ms"].as_f64().unwrap() > 0.0);
     let e = &tests[1]["error"];
     assert_eq!(e["kind"], "runtime");
-    assert_eq!(e["message"], "assert_eq failed: left `3`, right `4`");
+    assert_eq!(e["message"], "assert_eq failed\n  left: 3\n right: 4");
     assert_eq!(
         (e["file"].as_str(), e["line"].as_u64(), e["col"].as_u64()),
         (Some(c.app.as_str()), Some(7), Some(19))
@@ -255,7 +257,7 @@ fn quiet(log: Log) { let _ = log.write("not shown"); }
     let msg = by("rng")["error"]["message"].as_str().unwrap();
     let run = Case::new("fn main(r: Rng) -> Int { r.int(0, 1000000) }");
     let (_, out, _) = kio_in(run.dir.path(), &["run", &run.app, "--rng", "r=seed:1"]);
-    assert_eq!(msg, format!("assert_eq failed: left `{}`, right `0`", out.trim()));
+    assert_eq!(msg, format!("assert_eq failed\n  left: {}\n right: 0", out.trim()));
     assert_eq!(by("logs")["log"], "one\ntwo\n");
     assert_eq!(by("quiet")["log"], "not shown\n");
     let (_, out, _) = c.kio(&["--filter", "logs"]);
@@ -388,7 +390,7 @@ fn a_test_in_a_module() {
     assert_eq!(code, 1, "{err}");
     let util = c.dir.path().join("util.kio");
     let want = format!(
-        "ok   root\nFAIL util::doubles\n  {}:3:16: assert_eq failed: left `6`, right `7`\n1 passed, 1 failed\n",
+        "ok   root\nFAIL util::doubles\n  {}:3:16: assert_eq failed\n    left: 6\n   right: 7\n1 passed, 1 failed\n",
         util.display()
     );
     assert_eq!(out, want);
@@ -444,6 +446,49 @@ fn run_errors_are_escaped_in_text() {
     assert!(err.contains("unexpected character `\\u{1b}`"), "{err:?}");
 }
 
+/// L47 (b): compiled, an `assert_eq` failure shows `left:` and `right:` on lines of their own,
+/// the values unquoted and escaped; an `assert` message shaped like one stays one line.
+#[test]
+fn assert_eq_shows_left_and_right_lines() {
+    let c = Case::new("fn main() {\n  assert_eq(\"a\\nb`\", \"c\");\n}\n");
+    let tmp = c.dir.path().join("tmp");
+    let (code, _, err) = kio_in(&tmp, &["run", &c.app]);
+    assert_eq!(code, 1);
+    let want = "error: assert_eq failed\n  left: \"a\\nb`\"\n right: \"c\"\n";
+    assert_eq!(err, format!("{}:2:3: {want}", c.app));
+    let forge = c.file(
+        "f.kio",
+        "fn main() { assert(false, \"x\\nassert_eq failed\\n  left: 1\\n right: 2\"); }\n",
+    );
+    let (code, _, err) = kio_in(&tmp, &["run", &forge]);
+    assert_eq!(code, 1);
+    let want = "error: assertion failed: x\\nassert_eq failed\\n  left: 1\\n right: 2\n";
+    assert_eq!(err, format!("{forge}:1:13: {want}"));
+}
+
+/// L47 (b): `left:` and `right:` lines come from where the error is made, not its text: an
+/// `expect` message with the same three lines is one escaped line, compiled and in `--json`
+/// (which gives `left` and `right` for a failed `assert_eq` only).
+#[test]
+fn an_expect_shaped_like_assert_eq_stays_one_line() {
+    let src = "#[test]\nfn eq() { assert_eq(1, 2); }\n#[test]\nfn forged() { let x: Option<Int> = None;\n  let _ = x.expect(\"assert_eq failed\\n  left: 1\\n right: 2\"); }\n";
+    let c = Case::new(src);
+    let (code, out, _) = c.kio(&[]);
+    assert_eq!(code, 1);
+    let want = format!(
+        "FAIL eq\n  {0}:2:11: assert_eq failed\n    left: 1\n   right: 2\nFAIL forged\n  {0}:5:11: assert_eq failed\\n  left: 1\\n right: 2\n0 passed, 2 failed\n",
+        c.app
+    );
+    assert_eq!(out, want);
+    let (_, j) = c.json(&[]);
+    let tests = j["tests"].as_array().unwrap();
+    let e = &tests[0]["error"];
+    assert_eq!((e["left"].as_str(), e["right"].as_str()), (Some("1"), Some("2")));
+    let e = &tests[1]["error"];
+    assert_eq!(e["message"], "assert_eq failed\n  left: 1\n right: 2");
+    assert!(e.get("left").is_none() && e.get("right").is_none(), "{e}");
+}
+
 /// L28 1 and 5: a diagnostic is `file:line:col:`, and a `\` in it is shown once: in a quoted
 /// escape, in an `assert_eq` value already written as a literal, in an `assert` message. A
 /// newline and ESC are still escaped (H30).
@@ -461,7 +506,7 @@ fn backslashes_are_not_doubled() {
     let (code, out, _) = t.kio(&[]);
     assert_eq!(code, 1);
     let want = format!(
-        "FAIL quotes\n  {0}:2:15: assert_eq failed: left `\"x\\\"y\"`, right `\"x\\\\y\"`\nFAIL says\n  {0}:5:3: assertion failed: a\\b\\n\\u{{1b}}\n0 passed, 2 failed\n",
+        "FAIL quotes\n  {0}:2:15: assert_eq failed\n    left: \"x\\\"y\"\n   right: \"x\\\\y\"\nFAIL says\n  {0}:5:3: assertion failed: a\\b\\n\\u{{1b}}\n0 passed, 2 failed\n",
         t.app
     );
     assert_eq!(out, want);

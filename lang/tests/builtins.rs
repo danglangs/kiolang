@@ -21,7 +21,7 @@ fn exec(src: &'static str) -> Result<String, (String, String)> {
     let p = check(src, &CapTable::v0()).unwrap_or_else(|d| panic!("{d:?}"));
     common::big_stack(move || match run(&p, &mut NoCaps) {
         Ok(v) => Ok(p.display(&v)),
-        Err(RunErr { span, msg }) => Err((msg, src[span.start..span.end].to_string())),
+        Err(RunErr { span, msg, .. }) => Err((msg, src[span.start..span.end].to_string())),
     })
 }
 

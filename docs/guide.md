@@ -829,7 +829,7 @@ Every line is one JSON object on one line. In its strings, beyond `"` and `\` as
 |---|---|
 | `ok` | no errors |
 | `value` | `run`: `main`'s value as text; for a `Result`, the `Ok` payload alone, a `Str` unquoted (return `Ok(j.to_json())` to hand back JSON); `null` for `()` and failures |
-| `errors` | `[{"kind", "message", "hint", "file", "line", "col"}]`; `file`, `line`, `col` (1-based, in characters) are `null` without a place |
+| `errors` | `[{"kind", "message", "hint", "file", "line", "col"}]`; `file`, `line`, `col` (1-based, in characters) are `null` without a place; a failed `assert_eq` adds `"left"` and `"right"`, its two values as shown (L47) |
 | `warnings` | `check`, `run` (and `kio test --json`): `[{"message", "hint", "file", "line", "col"}]`, the checker's warnings; they never set `ok` |
 | `report` | the authority report's lines: `main`'s, then each function it reaches that uses a capability (`check --all`: every function) |
 | `report_tests` | the lines of functions only a test reaches |
@@ -907,13 +907,15 @@ With `--audit log` (or the grants file's own `--audit`), each call is a run in t
 | `Http`, `Hmac`, `Secret`, `Value` | none (an `Http` can be a [fake](#a-fake-host)): the test fails with "test `t` needs `api: Http`", hint "name it in a --grants file: `--http api=..`" (with a grants file: "add `--http api=..` to t.grants") |
 | `Incoming`, `Outgoing`, `WsMessage`, `WsSend` | never (a grants file's `--listen` is refused): "test `t` needs `req: Incoming`", hint "only `kio run --listen` grants a server's capabilities; test the handler's logic in a function" |
 
-A test fails on a failed `assert` or `assert_eq`, an `Err` return (shown as `Err("..")`), a runtime error, a limit or a refused grant. Exit 0 when every test passes (a file with no tests prints `0 passed, 0 failed`), 1 when any fails, 2 for a check error or a usage error: a bad limit, or a `--filter` no test name contains ("no test matches `x`"). A failure's message and hint are printed with control characters escaped as `Log` lines are (`\n`, `\u{1b}`); `--json` carries them as they are. `--audit`, `--listen`, `--ws-origin` and `--host` are refused, and grants go in the file, not on the command line.
+A test fails on a failed `assert` or `assert_eq`, an `Err` return (shown as `Err("..")`), a runtime error, a limit or a refused grant. Exit 0 when every test passes (a file with no tests prints `0 passed, 0 failed`), 1 when any fails, 2 for a check error or a usage error: a bad limit, or a `--filter` no test name contains ("no test matches `x`"). A failure's message and hint are printed with control characters escaped as `Log` lines are (`\n`, `\u{1b}`), each on one line but for a failed `assert_eq`'s `left:` and `right:` lines (only an `assert_eq` gets them: an `expect` text with the same lines stays one line); `--json` carries them as they are. `--audit`, `--listen`, `--ws-origin` and `--host` are refused, and grants go in the file, not on the command line.
 
 ```
 $ kio test app.kio
 ok   parses
 FAIL totals
-  app.kio:12:3: assert_eq failed: left `3`, right `4`
+  app.kio:12:3: assert_eq failed
+    left: 3
+   right: 4
   log:
     read 2 rows
 1 passed, 1 failed

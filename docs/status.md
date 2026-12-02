@@ -224,6 +224,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | L46 | byte-level built-ins: `Bytes.utf8_valid_up_to`, `Int.to_be_bytes(n)`, `Bytes.be_int(at, n)`, `Bytes.reverse` (a new value; `b.reverse();` refused), `Str.byte_at` (as `b[i]`, 29 fuel, no copy), `Str.rfind` documented; both paths, kiogen extended; encoding, url, uuid, markdown use them (uuid v7 round trip -25% fuel, markdown -10%); FRICTION 106, 111, 166, 167 (#586-#591) |
 | LIB42 | what shortlinks hand-rolled, into the libraries: url `normalize` (RFC 3986 6.2.2) and `parse_http`, `parse` names a missing scheme first; router `redirect` and `unauthorized_because`; no encoding `random_id` (the built-in is the same line); url 48 mutants, router 12, all killed; kio-web `lib41` shortlinks on them (FRICTION 169-172) |
 | H60 | `kio check --base` prints its verdict first; when no grant line adds but functions do, `grants unchanged; new functions reach: f, g (exit 3: review these)`; exit codes unchanged by decision (function-only gains and moves into a dependency stay 3); `--json` `grants_changed` (FRICTION 79, 105; upgrading.md) |
+| L47 | diagnostics the libraries tripped on: a private type in a module's `pub fn` signature warns ("`mk` is pub but returns private `Q`"); `assert_eq` prints `left:`/`right:` lines unquoted (both paths); `map_err(E::V)` names the closure; a refused constant's uses are not reported again; the capture hint names a capability struct (FRICTION 7, 12, 109, 173, 175) |
 
 ## Next
 

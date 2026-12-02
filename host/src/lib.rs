@@ -53,6 +53,9 @@ pub struct Diag {
     pub message: String,
     pub hint: Option<String>,
     pub file: u32,
+    /// A failed `assert_eq`'s two values, set only where the error is made (the interpreter's
+    /// `RunErr`, a compiled trap at an `ASSERT_EQ` site), never read from a message (L47).
+    pub sides: Option<[String; 2]>,
 }
 
 impl From<lang::Diag> for Diag {
@@ -63,6 +66,7 @@ impl From<lang::Diag> for Diag {
             message: d.msg,
             hint: d.hint,
             file: d.span.file,
+            sides: None,
         }
     }
 }
@@ -3546,6 +3550,20 @@ pub fn escape_line(s: &str) -> String {
 /// line with no terminal escape (H30), though a `\n` it shows may be the two characters.
 pub fn escape_shown(s: &str) -> String {
     escape(s, false)
+}
+
+/// A message as lines, each `escape_shown`: a failed `assert_eq`, `sides` its two values (L47),
+/// as `assert_eq failed`, `  left: ..` and ` right: ..`; any other message as one line, whatever
+/// its text (an `expect` or `assert` message shaped like those three lines stays one).
+pub fn message_lines(msg: &str, sides: Option<[&str; 2]>) -> Vec<String> {
+    match sides {
+        Some([l, r]) => vec![
+            "assert_eq failed".to_string(),
+            format!("  left: {}", escape_shown(l)),
+            format!(" right: {}", escape_shown(r)),
+        ],
+        None => vec![escape_shown(msg)],
+    }
 }
 
 /// Whether `escape_line` writes `c` other than as itself, `\` aside: a control character (C0,

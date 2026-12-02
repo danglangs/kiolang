@@ -102,6 +102,9 @@ impl HashKey for Key {
 pub struct RunErr {
     pub span: Span,
     pub msg: String,
+    /// A failed `assert_eq`'s two values as `msg` shows them (L47): the host prints them on
+    /// lines of their own, and only for this provenance, never for a message's text.
+    pub sides: Option<Box<[String; 2]>>,
 }
 
 /// Why evaluation left the normal path.
@@ -118,6 +121,7 @@ fn fail(span: Span, msg: &str) -> Box<Stop> {
     Box::new(Stop::Err(RunErr {
         span,
         msg: msg.to_string(),
+        sides: None,
     }))
 }
 
@@ -214,6 +218,7 @@ fn run_func(m: &Module, entry: FuncId, caps: &mut dyn Caps, mut value: Option<Va
             return Err(RunErr {
                 span: param.span,
                 msg: format!("no grant for `{}: {ty}`", param.name),
+                sides: None,
             });
         }
         stack.push(Value::Cap(param.name.clone()));
@@ -721,7 +726,10 @@ impl<'a> Interp<'a> {
             (true, l, r) if l == r => return Ok(Value::Unit),
             (true, l, r) => {
                 let (l, r) = (debug(self.m, &l), debug(self.m, &r));
-                format!("assert_eq failed: left `{}`, right `{}`", clip(&l), clip(&r))
+                let (l, r) = (clip(&l).into_owned(), clip(&r).into_owned());
+                let msg = format!("assert_eq failed\n  left: {l}\n right: {r}");
+                let sides = Some(Box::new([l, r]));
+                return Err(Box::new(Stop::Err(RunErr { span, msg, sides })));
             }
         };
         Err(fail(span, &msg))

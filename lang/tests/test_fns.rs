@@ -281,19 +281,19 @@ fn assert_failures_stop_the_run_at_the_call() {
     fails(
         "fn main() { assert_eq([1, 2], [1, 3]); }",
         "main",
-        "assert_eq failed: left `[1, 2]`, right `[1, 3]`",
+        "assert_eq failed\n  left: [1, 2]\n right: [1, 3]",
         "assert_eq([1, 2], [1, 3])",
     );
     fails(
         "struct P { x: Int, s: Str }\nfn main() { assert_eq(P { x: 1, s: \"a\" }, P { x: 1, s: \"b\" }); }",
         "main",
-        "assert_eq failed: left `P { x: 1, s: \"a\" }`, right `P { x: 1, s: \"b\" }`",
+        "assert_eq failed\n  left: P { x: 1, s: \"a\" }\n right: P { x: 1, s: \"b\" }",
         "assert_eq(P { x: 1, s: \"a\" }, P { x: 1, s: \"b\" })",
     );
     fails(
         "fn main() { let x: Option<Str> = None; assert_eq(x, Some(\"a\")); }",
         "main",
-        "assert_eq failed: left `None`, right `Some(\"a\")`",
+        "assert_eq failed\n  left: None\n right: Some(\"a\")",
         "assert_eq(x, Some(\"a\"))",
     );
     // Both arguments run first, as in any call: an error in the message stops the run there.
@@ -303,6 +303,30 @@ fn assert_failures_stop_the_run_at_the_call() {
         "index 2 out of bounds for length 1",
         "xs[2]",
     );
+}
+
+/// L47: a failed `assert_eq` carries its two values (`sides`), set where it fails; an `expect`
+/// whose text has the same three lines carries none, so the host shows it as one line.
+#[test]
+fn only_assert_eq_carries_its_sides() {
+    let src = r#"#[test]
+fn eq() { assert_eq("a\nb", "c"); }
+#[test]
+fn forged() { let x: Option<Int> = None; let _ = x.expect("assert_eq failed\n  left: 1\n right: 2"); }
+fn main() {}"#;
+    let err = |entry: &'static str| {
+        let p = ok(src);
+        common::big_stack(move || run_entry(&p, &common::caps(), entry, &mut NoCaps)).unwrap_err()
+    };
+    let e = err("eq");
+    assert_eq!(e.msg, "assert_eq failed\n  left: \"a\\nb\"\n right: \"c\"");
+    assert_eq!(
+        e.sides.as_deref(),
+        Some(&["\"a\\nb\"".to_string(), "\"c\"".to_string()])
+    );
+    let e = err("forged");
+    assert_eq!(e.msg, "assert_eq failed\n  left: 1\n right: 2");
+    assert_eq!(e.sides, None);
 }
 
 #[test]
@@ -322,7 +346,7 @@ fn main() -> Int { add(1, 1) }";
     fails(
         src,
         "adds_wrong",
-        "assert_eq failed: left `3`, right `4`",
+        "assert_eq failed\n  left: 3\n right: 4",
         "assert_eq(add(1, 2), 4)",
     );
     let p = ok(src);

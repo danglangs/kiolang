@@ -5,8 +5,9 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - `kio check NEW --base OLD` (H60): the verdict line (`authority added (exit 3)`, `no change in authority`, ..) moves from the last line to the first; when no grant line adds but functions do (a helper reaching a method `main` already had, code moved into a dependency), it reads `grants unchanged; new functions reach: f, g (exit 3: review these)` (`no grant added; ..` when a grant line only removes). Exit codes are unchanged. `--json` `diff` gains `grants_changed` (whether a grant line printed); `added` is unchanged. A script reading the last line: `grep -rnE 'check .*--base|authority-diff|tail -1' --include='*.sh' --include='*.yml' --include='*.yaml' .`.
+- Diagnostics (L47). A failed `assert_eq` now reads `assert_eq failed`, then `  left: <a>` and ` right: <b>` on lines of their own, values unquoted (was ``assert_eq failed: left `<a>`, right `<b>` ``), compiled and interpreted, in `kio test`, `kio run` and `kio review` and in `--json`'s `message` (with `\n`); `--json`'s error for it adds `left` and `right`. A script or test matching the old text: `grep -rn 'left \`' --include='*.sh' --include='*.py' --include='*.rs' --include='*.kio' .`. New warning: a module's `pub fn` whose signature names a private struct or enum of that module ("`mk` is pub but returns private `Q`"); mark the type `pub` (a warning: exit codes unchanged). Errors that changed text: `map_err(E::V)` now says "`E::V` is a variant, not a function value" (was "takes 1 arguments, found 0"); a refused constant's uses are no longer reported as unknown names; the closure-captures-capability hint names a capability struct.
 
-None breaking: exit codes unchanged; a script reading the verdict from the last line reads the first (grep above).
+Breaking only for a script or test matching `assert_eq`'s old one-line text (L47); H60 keeps every exit code (greps above).
 
 ## 0.1.19
 

@@ -427,6 +427,7 @@ fn call(
                     message: site.message(t.a, t.b, t.c, &t.texts),
                     hint: None,
                     file: site.span.file,
+                    sides: (site.template == codegen::ASSERT_EQ).then(|| t.texts.clone()),
                 }])),
                 // The runtime's internal-error site: out of memory, when a grow was refused.
                 None => match limit_message(store.data(), limits, &e) {

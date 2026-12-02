@@ -462,7 +462,8 @@ impl Scope<'_> {
     }
 }
 
-/// The error for a use of a function whose signature was refused; never shown (LIB9).
+/// The error for a use of a function whose signature was refused, or of a constant whose type
+/// was (L47); never shown (LIB9).
 const REFUSED: &str = "a function whose signature was refused";
 
 /// Hint for a name that exists only in the root, used from a module.
@@ -2521,13 +2522,66 @@ fn const_ty(c: &Const) -> Ty {
     }
 }
 
+/// L47: a warning at each private struct or enum of a module that a `pub` function of it names in
+/// its signature, which callers can use but not name (as Rust's `private_interfaces`).
+fn private_in_pub(
+    fns: &[(&str, Fn)],
+    sigs: &HashMap<String, Sig>,
+    structs: &HashMap<String, Struct>,
+    enums: &HashMap<String, Enum>,
+) -> Vec<Diag> {
+    fn walk<'t>(t: &'t Type, out: &mut Vec<(&'t str, Span)>) {
+        match &t.kind {
+            TypeKind::Named(n, args) => {
+                out.push((n, t.span));
+                args.iter().for_each(|a| walk(a, out));
+            }
+            TypeKind::Fn(ps, r) => {
+                ps.iter().for_each(|p| walk(p, out));
+                walk(r, out);
+            }
+            TypeKind::Unit | TypeKind::Module(..) => {}
+        }
+    }
+    let mut out = Vec::new();
+    for (module, f) in fns {
+        if module.is_empty() || !f.public || !sigs.contains_key(&*key(module, &f.name)) {
+            continue;
+        }
+        let parts = (f.params.iter().map(|p| ("takes", &p.ty))).chain([("returns", &f.ret)]);
+        for (verb, ty) in parts {
+            let mut named = Vec::new();
+            walk(ty, &mut named);
+            for (n, span) in named {
+                if f.tparams.iter().any(|t| t.name == n) {
+                    continue;
+                }
+                let k = key(module, n);
+                let kw = match (structs.get(&*k), enums.get(&*k)) {
+                    (Some(s), _) if !s.public => "struct",
+                    (_, Some(e)) if !e.public => "enum",
+                    _ => continue,
+                };
+                let msg = format!(
+                    "`{}` is pub but {verb} private `{n}`: callers cannot name its type",
+                    f.name
+                );
+                out.push(err(span, msg, Some(&format!("mark it `pub {kw} {n}`"))));
+            }
+        }
+    }
+    out
+}
+
 /// The constants by key: each a literal of its type, named by no other function, type or
-/// constant of its module. Errors go to `diags`.
+/// constant of its module. Errors go to `diags`; a constant of a type no constant may have joins
+/// `refused`, so its uses are not reported again (L47).
 fn check_consts(
     consts: Vec<(&str, Const)>,
     sigs: &HashMap<String, Sig>,
     structs: &HashMap<String, Struct>,
     enums: &HashMap<String, Enum>,
+    refused: &mut HashSet<String>,
     diags: &mut Vec<Diag>,
 ) -> HashMap<String, Const> {
     let mut out = HashMap::new();
@@ -2550,6 +2604,7 @@ fn check_consts(
             let msg = "a constant is an `Int`, `Float`, `Bool` or `Str`".to_string();
             let hint = "use a function for other values: `fn name() -> T { .. }`";
             diags.push(err(c.ty.span, msg, Some(hint)));
+            refused.insert(k);
             continue;
         }
         // A bad value is reported, and the constant still has its declared type for its uses.
@@ -2732,7 +2787,8 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
     // Signatures first, so call order in the file does not matter.
     let mut sigs = HashMap::new();
     let mut sig_errs = Vec::new();
-    // The functions whose signatures were refused: a use of one is not reported again.
+    // The functions whose signatures were refused (and below, constants whose types were): a
+    // use of one is not reported again.
     let mut refused = HashSet::new();
     for (module, f) in &fns {
         let scope = Scope {
@@ -2754,7 +2810,7 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
         }
     }
 
-    let consts = check_consts(consts, &sigs, &structs, &enums, &mut diags);
+    let consts = check_consts(consts, &sigs, &structs, &enums, &mut refused, &mut diags);
 
     // `main`'s capability parameters, so a helper that uses one it was not given gets a hint.
     let main_caps: Vec<(String, String)> = (fns.iter())
@@ -2767,12 +2823,12 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
         .collect();
 
     let match_budget = Cell::new(PROGRAM_MATCH_BUDGET);
+    let mut warnings = private_in_pub(&fns, &sigs, &structs, &enums);
     let mut types = HashMap::new();
     let mut captures = HashMap::new();
     let mut item_uses = HashMap::new();
     let mut uses = HashMap::new();
     let mut seeds = HashMap::new();
-    let mut warnings = Vec::new();
     // Each function's error, and its first use of what only test code may use.
     let mut fn_diags = Vec::new();
     for ((module, f), sig_err) in fns.iter().zip(sig_errs) {
@@ -3114,7 +3170,8 @@ struct Checker<'a> {
     main_caps: &'a [(String, String)],
     /// What is left of `PROGRAM_MATCH_BUDGET` for this program.
     match_budget: &'a Cell<usize>,
-    /// Functions whose signatures were refused; a use of one stops checking with `REFUSED`.
+    /// Functions whose signatures were refused, and constants whose types were; a use of one
+    /// stops checking with `REFUSED`.
     refused: &'a HashSet<String>,
     /// As `Program::types`.
     types: HashMap<Span, Ty>,
@@ -3262,10 +3319,16 @@ impl<'a> Checker<'a> {
                 c.captures.push(name.to_string());
             }
         }
-        if let (true, Ty::Cap(ty) | Ty::Group(ty)) = (captured, &self.scopes[i][name].ty) {
-            let hint = format!(
+        if let (true, t @ (Ty::Cap(ty) | Ty::Group(ty))) = (captured, &self.scopes[i][name].ty) {
+            let mut hint = format!(
                 "no function value can hold a capability: use `{name}` outside the closure, in a `for` loop or a direct call to a function that takes `{name}: {ty}`"
             );
+            // L47: several capabilities a closure would share travel as one struct instead.
+            if matches!(t, Ty::Cap(_)) {
+                hint += &format!(
+                    "; or pass the capabilities in a struct, `struct Env {{ {name}: {ty}, .. }}`, to a named function"
+                );
+            }
             return Err(err(span, format!("closure captures capability `{name}`"), Some(&hint)));
         }
         Ok(self.scopes[i].get_mut(name))
@@ -3524,6 +3587,9 @@ impl<'a> Checker<'a> {
                     if self.sigs.contains_key(&*k) {
                         return self.fn_value(e.span, &k, None, expected);
                     }
+                    if self.refused.contains(&*k) {
+                        return Err(err(e.span, REFUSED.to_string(), None));
+                    }
                     if BUILTIN_FNS.contains(&name.as_str()) {
                         let msg = format!("`{name}` is built in and can only be called");
                         return Err(err(e.span, msg, Some(&format!("write `{name}(..)`"))));
@@ -3600,7 +3666,7 @@ impl<'a> Checker<'a> {
             ExprKind::StructLit(name, inits, base) => {
                 self.struct_lit(e, &self.home.own(self.caps, name), inits, base.as_deref(), expected)
             }
-            ExprKind::Path(en, v) => self.variant_value(e, &self.enum_key(en), v, &[], expected),
+            ExprKind::Path(en, v) => self.variant_value(e, &self.enum_key(en), v, None, expected),
             ExprKind::Module(m, inner) => match &inner.kind {
                 ExprKind::StructLit(name, inits, base) => {
                     let k = self.home.member(m, name, e.span)?;
@@ -3617,7 +3683,7 @@ impl<'a> Checker<'a> {
                     self.item_uses.insert(e.span, k);
                     Ok(ty)
                 }
-                ExprKind::Path(en, v) => self.module_variant(e, m, en, v, &[], expected),
+                ExprKind::Path(en, v) => self.module_variant(e, m, en, v, None, expected),
                 ExprKind::Name(name) => {
                     let (k, _) = self.named_fn(e.span, name, Some(m))?;
                     self.fn_value(e.span, &k, None, expected)
@@ -4184,7 +4250,7 @@ impl<'a> Checker<'a> {
         m: &str,
         en: &str,
         v: &str,
-        args: &[Expr],
+        args: Option<&[Expr]>,
         expected: Option<&Ty>,
     ) -> Result<Ty, Diag> {
         let k = self.home.member(m, en, e.span)?;
@@ -4194,9 +4260,16 @@ impl<'a> Checker<'a> {
         self.variant_value(e, &k, v, args, expected)
     }
 
-    /// `E::V` or `E::V(args)`, with `en` the enum's key; arity and payload types must match
-    /// the declaration. A generic enum's type arguments are inferred as a generic call's.
-    fn variant_value(&mut self, e: &Expr, en: &str, v: &str, args: &[Expr], expected: Option<&Ty>) -> Result<Ty, Diag> {
+    /// `E::V` (`args` `None`) or `E::V(args)`, with `en` the enum's key; arity and payload types
+    /// must match the declaration. A generic enum's type arguments are inferred as a generic call's.
+    fn variant_value(
+        &mut self,
+        e: &Expr,
+        en: &str,
+        v: &str,
+        args: Option<&[Expr]>,
+        expected: Option<&Ty>,
+    ) -> Result<Ty, Diag> {
         if builtin(v).is_some_and(|(b, _)| b == en) {
             let msg = format!("`{en}::{v}` cannot be written as a path");
             return Err(err(e.span, msg, Some(&format!("write `{v}` without `{en}::`"))));
@@ -4204,6 +4277,18 @@ impl<'a> Checker<'a> {
         let Some((_, payload)) = self.variants.get(en).and_then(|vs| variant(vs, v)) else {
             return Err(self.unknown_variant(e.span, en, v));
         };
+        // `map_err(E::V)`: a variant with a payload is not a function value (L47).
+        if args.is_none() && !payload.is_empty() {
+            let written = format!("{}::{v}", self.written(en));
+            let ps: Vec<String> = match payload.len() {
+                1 => vec!["e".to_string()],
+                n => (1..=n).map(|i| format!("e{i}")).collect(),
+            };
+            let msg = format!("`{written}` is a variant, not a function value");
+            let hint = format!("use a closure: `|{}| {written}({})`", ps.join(", "), ps.join(", "));
+            return Err(err(e.span, msg, Some(&hint)));
+        }
+        let args = args.unwrap_or(&[]);
         if args.len() != payload.len() {
             let msg = format!("`{en}::{v}` takes {} arguments, found {}", payload.len(), args.len());
             return Err(err(e.span, msg, Some(&holds(en, v, payload))));
@@ -4794,11 +4879,11 @@ impl<'a> Checker<'a> {
                 }
                 return Ok(json());
             }
-            ExprKind::Path(en, v) => return self.variant_value(e, &self.enum_key(en), v, args, expected),
+            ExprKind::Path(en, v) => return self.variant_value(e, &self.enum_key(en), v, Some(args), expected),
             ExprKind::Module(m, inner) => match &inner.kind {
                 ExprKind::Name(name) => (name, Some(m.as_str()), None),
                 ExprKind::Turbofish(name, tys) => (name, Some(m.as_str()), Some(tys.as_slice())),
-                ExprKind::Path(en, v) => return self.module_variant(e, m, en, v, args, expected),
+                ExprKind::Path(en, v) => return self.module_variant(e, m, en, v, Some(args), expected),
                 _ => return Err(nested_path(callee.span)),
             },
             _ => return self.call_value(e, callee, args),

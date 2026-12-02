@@ -252,11 +252,14 @@ impl Interp {
                             // A host call refused by a quota, the report check or the deadline
                             // stops the run, as a trap does in compiled code.
                             (Err(_), Some(msg)) => Err(wasmtime::Error::msg(Stopped(msg))),
-                            (Err(e), None) => Ok(Err(vec![Diag::from(lang::Diag {
-                                span: e.span,
-                                msg: e.msg,
-                                hint: None,
-                            })])),
+                            (Err(e), None) => Ok(Err(vec![Diag {
+                                sides: e.sides.map(|s| *s),
+                                ..Diag::from(lang::Diag {
+                                    span: e.span,
+                                    msg: e.msg,
+                                    hint: None,
+                                })
+                            }])),
                             (Ok(v), _) => {
                                 // A failed main shows its error alone, so `Err("bad")` reads `bad`.
                                 let failed = matches!(&v, Value::Enum(EnumRef::Result, 1, _));

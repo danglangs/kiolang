@@ -144,6 +144,7 @@ pub(crate) fn load(
                 message,
                 hint,
                 file: in_file as u32,
+                sides: None,
             }],
             "deps",
         );

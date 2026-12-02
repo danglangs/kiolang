@@ -65,6 +65,10 @@ pub struct Site {
     pub template: &'static str,
 }
 
+/// The template of a failed `assert_eq`'s site: a trap there carries its two values as the
+/// texts, which the host prints on lines of their own (L47).
+pub const ASSERT_EQ: &str = "assert_eq failed\n  left: {s0}\n right: {s1}";
+
 impl Site {
     /// The message for a `trap(site, a, b)` here, after `trap(EXTRA, c, _)` and the texts `s`.
     /// One pass over the template: a text's own `{a}` stays as it is.
@@ -3535,7 +3539,7 @@ impl<'m> FuncGen<'_, 'm> {
             // Every type as a slot, an unboxed enum or struct boxed, as `==` passes objects.
             ExprKind::AssertEq(a, b) => {
                 let desc = self.statics.desc(&a.ty);
-                let site = self.site(e.span, "assert_eq failed: left `{s0}`, right `{s1}`");
+                let site = self.site(e.span, ASSERT_EQ);
                 self.borrowing(&[&**a, &**b], |g, temps, borrowed| {
                     g.sink().i32_const(desc as i32);
                     let mut boxes = Vec::new();

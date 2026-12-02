@@ -388,7 +388,7 @@ fn variant_expression_errors() {
     assert_eq!((msg.as_str(), at.as_str()), ("unknown variant `S::Nope`", "S::Nope"));
     reject_s("fn main() { T::Done; }");
     let (msg, _) = reject_s("fn main() { S::Due; }");
-    assert_eq!(msg, "`S::Due` takes 1 arguments, found 0");
+    assert_eq!(msg, "`S::Due` is a variant, not a function value");
     let (msg, _) = reject_s("fn main() { S::Done(1); }");
     assert_eq!(msg, "`S::Done` takes 0 arguments, found 1");
     let (msg, at) = reject_s("fn main() { S::Due(\"a\"); }");
@@ -2173,7 +2173,7 @@ fn closures_cannot_reach_capabilities() {
         assert_eq!(
             d.hint.as_deref(),
             Some(&*format!(
-                "no function value can hold a capability: use `{cap}` outside the closure, in a `for` loop or a direct call to a function that takes `{cap}: {ty}`"
+                "no function value can hold a capability: use `{cap}` outside the closure, in a `for` loop or a direct call to a function that takes `{cap}: {ty}`; or pass the capabilities in a struct, `struct Env {{ {cap}: {ty}, .. }}`, to a named function"
             ))
         );
         assert_eq!(&src[d.span.start..d.span.end], cap, "{src}");

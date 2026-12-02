@@ -219,6 +219,7 @@ fn with_modules(path: &str, root: String, root_id: FileId) -> Result<Program, i3
                 message,
                 hint,
                 file,
+                sides: None,
             }],
             "deps",
         );
@@ -2366,14 +2367,21 @@ fn commas(n: u64) -> String {
 }
 
 /// An error as `--json` shows one, as text: `file:line:col: message`, then its hint. The program
-/// writes the message: escaped (`escape_shown`), it is one line and no terminal escape, so it
-/// cannot print a forged `ok` or count.
+/// writes the message: escaped (`message_lines`), it is one line (but for an `assert_eq`
+/// failure's `left:` and `right:` lines) with no terminal escape, so it cannot print a forged
+/// `ok` or count.
 fn error_lines(e: &serde_json::Value) -> Vec<String> {
-    let message = kio_host::escape_shown(e["message"].as_str().unwrap_or_default());
+    let sides = match (e["left"].as_str(), e["right"].as_str()) {
+        (Some(l), Some(r)) => Some([l, r]),
+        _ => None,
+    };
+    let mut lines = kio_host::message_lines(e["message"].as_str().unwrap_or_default(), sides);
+    let message = lines.remove(0);
     let mut out = vec![match (e["file"].as_str(), e["line"].as_u64(), e["col"].as_u64()) {
         (Some(f), Some(l), Some(c)) => format!("{}:{l}:{c}: {message}", kio_host::escape_shown(f)),
         _ => message,
     }];
+    out.extend(lines);
     if let Some(h) = e["hint"].as_str() {
         out.push(format!("hint: {}", kio_host::escape_shown(h)));
     }
@@ -3563,11 +3571,23 @@ fn print_diags(prog: &Program, diags: Vec<Diag>, kind: &str) -> i32 {
                 d.hint.as_deref(),
                 Some((json_path(prog, file), line, col)),
             );
+            // A failed `assert_eq`'s values, as made (L47): `left` and `right` beside `message`.
+            if let Some([l, r]) = &d.sides {
+                set_json(|o| {
+                    if let Some(e) = o.errors.last_mut() {
+                        e["left"] = json!(l);
+                        e["right"] = json!(r);
+                    }
+                });
+            }
             continue;
         }
         // A run-time message is the program's text (an assert message), and a parse message may
-        // quote a source character: escaped to one line with no terminal escape (H30).
-        let message = kio_host::escape_shown(&d.message);
+        // quote a source character: escaped to one line with no terminal escape (H30). Only a
+        // failed `assert_eq` (`sides`, set where a run-time error is made, never from its text)
+        // shows its `left:` and `right:` lines (L47).
+        let sides = d.sides.as_ref().map(|[l, r]| [l.as_str(), r.as_str()]);
+        let message = kio_host::message_lines(&d.message, sides).join("\n");
         let shown = kio_host::escape_shown(&prog.shown(file));
         eprintln!("{shown}:{line}:{col}: error: {message}");
         if let Some(h) = &d.hint {

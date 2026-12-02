@@ -403,7 +403,9 @@ Tests
   not checked  changed: skips_bad_rows (reaches changed cents, total)
   not checked  changed: sums_the_cents_column (reaches changed cents, total)
   error        FAIL refunds_count_against_the_total
-                 c2/tally.kio:47:3: assert_eq failed: left `100`, right `70`
+                 c2/tally.kio:47:3: assert_eq failed
+                   left: 100
+                  right: 70
   tested       mutants: 8 of 10 killed (generated at seed 1: 11 drawn of 11 sites, 1 did not check)
   ...
 $ echo $?
