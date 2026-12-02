@@ -216,21 +216,61 @@ const READ_CAP: u64 = 10 << 20;
 /// path goes through it.
 struct Granted(RealDir, bool);
 
-/// The one scheme, host and port an `Http` grant reaches. Guest input never changes it. It also
-/// holds the run's pinned DNS answer; clones share it, and `for_run` gives a run its own.
+/// One scheme, host and port of an `Http` grant, with the run's pinned DNS answer for it; clones
+/// share the pin, and `Origin::for_run` gives a run its own.
 #[derive(Clone, Debug)]
-pub struct Origin {
+struct Site {
     https: bool,
+    /// As granted; an IPv6 literal in brackets.
     host: String,
     port: u16,
+    /// Non-public addresses are allowed: the host is an IP literal.
+    any_addr: bool,
     /// The host's addresses from its first resolution; every later request and hop reuses them.
     pinned: Arc<Mutex<Option<Vec<SocketAddr>>>>,
-    /// Real lookups made, by every run of this grant (at most one per run).
+}
+
+impl Site {
+    fn scheme(&self) -> &'static str {
+        if self.https {
+            "https"
+        } else {
+            "http"
+        }
+    }
+
+    /// `scheme://host:port`, as the audit header and `kio check --grants` name it.
+    fn label(&self) -> String {
+        format!("{}://{}:{}", self.scheme(), self.host, self.port)
+    }
+
+    /// `scheme://host[:port]`, the port only when not the scheme's default: what a URL starts with.
+    fn base(&self) -> String {
+        let default = if self.https { 443 } else { 80 };
+        match self.port == default {
+            true => format!("{}://{}", self.scheme(), self.host),
+            false => format!("{}://{}:{}", self.scheme(), self.host, self.port),
+        }
+    }
+
+    fn is(&self, https: bool, host: &str, port: u16) -> bool {
+        self.https == https && self.host.eq_ignore_ascii_case(host) && self.port == port
+    }
+}
+
+/// The most origins one `Http` grant may list (H57).
+pub const ORIGINS_MAX: usize = 256;
+
+/// The origins an `Http` grant reaches (H57: one, or a set of up to `ORIGINS_MAX`). Guest input
+/// never changes them: a request names one of them or is `denied`.
+#[derive(Clone, Debug)]
+pub struct Origin {
+    /// In the order granted; empty only for a fake.
+    sites: Vec<Site>,
+    /// Real lookups made, by every run of this grant (at most one per origin per run).
     lookups: Arc<AtomicU32>,
     /// Response body bytes read through this grant, cut-off reads included.
     read: Arc<AtomicU64>,
-    /// Non-public addresses are allowed: the grant is an IP literal.
-    any_addr: bool,
     /// The methods `--http-methods` added; GET is always allowed.
     methods: Vec<&'static str>,
     /// `--http-header`: headers (names lowercased) the host adds to every request and hop.
@@ -255,13 +295,123 @@ impl std::fmt::Debug for Secret {
 /// The request methods a program may name; any other is `invalid`.
 use lang::HTTP_METHODS as METHODS;
 
+/// `host[:port]` after a scheme: the host (an IPv6 literal kept in brackets) and the port, the
+/// scheme's default when absent. The host is letters, digits, `-`, `.` (or an IPv6 literal), so
+/// no `@`, `/`, `?`, `#` or `\`.
+fn host_port(rest: &str, https: bool) -> std::result::Result<(String, u16), &'static str> {
+    let (host, port) = match rest.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            // Written canonically (RFC 5952, as the `url` crate writes a redirect's), so one
+            // address has one spelling: `[0:0:0:0:0:0:0:1]` is `[::1]`.
+            Some((h, p)) => match (h.parse::<std::net::Ipv6Addr>(), p) {
+                (Ok(ip), "") => (format!("[{ip}]"), None),
+                (Ok(ip), p) => (format!("[{ip}]"), Some(p.strip_prefix(':').ok_or("bad port")?)),
+                (Err(_), _) => return Err("bad IPv6 address"),
+            },
+            _ => return Err("bad IPv6 address"),
+        },
+        None => match rest.split_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (rest.to_string(), None),
+        },
+    };
+    let hostname = host.trim_matches(['[', ']']);
+    if hostname.is_empty() || !hostname.chars().all(|c| c.is_ascii_alphanumeric() || "-.:".contains(c)) {
+        return Err("bad host");
+    }
+    let port = match port {
+        None if https => 443,
+        None => 80,
+        Some(p) if p.bytes().all(|b| b.is_ascii_digit()) => {
+            p.parse::<u16>().ok().filter(|&p| p > 0).ok_or("bad port")?
+        }
+        Some(_) => return Err("bad port"),
+    };
+    Ok((host, port))
+}
+
+/// A request URL a program names (H57): `http://` or `https://`, `host[:port]` as `host_port`
+/// reads it, then a path `request_path` allows (none is `/`). `(https, host, port, path)`, or
+/// `None` for anything else (credentials, a fragment, a backslash, another scheme).
+pub(crate) fn split_url(url: &str) -> Option<(bool, String, u16, &str)> {
+    let (https, rest) = match url.split_once("://")? {
+        ("https", r) => (true, r),
+        ("http", r) => (false, r),
+        _ => return None,
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(i) => rest.split_at(i),
+        None => (rest, "/"),
+    };
+    let (host, port) = host_port(authority, https).ok()?;
+    request_path(path).then_some((https, host, port, path))
+}
+
+/// A request's `/path`, or its URL as `scheme://host:port/path` (host lowercased, the port
+/// always written), so two spellings of one request compare equal: how a fake matches requests
+/// to entries. `None` for what no request may carry.
+pub(crate) fn request_key(path: &str) -> Option<String> {
+    if path.starts_with('/') {
+        return request_path(path).then(|| path.to_string());
+    }
+    let (https, host, port, path) = split_url(path)?;
+    let scheme = if https { "https" } else { "http" };
+    Some(format!("{scheme}://{}:{port}{path}", host.to_ascii_lowercase()))
+}
+
 impl Origin {
-    /// Parse `host[:port]` (HTTPS), `http://host[:port]` or `https://host[:port]`; nothing else.
+    /// Parse a comma-separated list of 1 to `ORIGINS_MAX` origins, each `host[:port]` (HTTPS),
+    /// `http://host[:port]` or `https://host[:port]`, none twice; nothing else.
     pub fn parse(spec: &str) -> std::result::Result<Self, String> {
-        let bad = |why: &str| format!("{spec:?}: {why}; expected host, http://host:port or https://host:port");
         // Only `kio test`'s binder makes a fake, as an object (`Origin::fake`): never from a flag.
         if spec.starts_with("fake:") {
             return Err("a fake answers tests only".into());
+        }
+        let parts: Vec<&str> = spec.split(',').collect();
+        if parts.len() > ORIGINS_MAX {
+            return Err(format!(
+                "{} origins; at most {ORIGINS_MAX}\n  hint: split the grant into two `--http` grants",
+                parts.len()
+            ));
+        }
+        let mut sites: Vec<Site> = Vec::with_capacity(parts.len());
+        for (i, part) in parts.iter().enumerate() {
+            if part.is_empty() {
+                return Err(format!(
+                    "empty origin at position {}\n  hint: separate origins with one comma: `a.example,b.example`",
+                    i + 1
+                ));
+            }
+            if part.trim() != *part {
+                return Err(format!(
+                    "origin {} {part:?} has a space around it\n  hint: separate origins with commas only: `a.example,b.example`",
+                    i + 1
+                ));
+            }
+            let site = Self::site(part)?;
+            if sites.iter().any(|s| s.is(site.https, &site.host, site.port)) {
+                return Err(format!(
+                    "`{part}` is listed twice (as {})\n  hint: list each origin once",
+                    site.label()
+                ));
+            }
+            sites.push(site);
+        }
+        Ok(Origin {
+            sites,
+            lookups: Arc::default(),
+            read: Arc::default(),
+            methods: Vec::new(),
+            inject: Vec::new(),
+            fake: None,
+        })
+    }
+
+    /// One origin of a grant: `host[:port]` (HTTPS), `http://host[:port]` or `https://host[:port]`.
+    fn site(spec: &str) -> std::result::Result<Site, String> {
+        let bad = |why: &str| format!("{spec:?}: {why}; expected host, http://host:port or https://host:port");
+        if spec.starts_with("fake:") {
+            return Err(bad("a fake answers tests only"));
         }
         let (https, rest) = match spec.split_once("://") {
             Some(("http", r)) => (false, r),
@@ -269,60 +419,53 @@ impl Origin {
             Some(_) => return Err(bad("unknown scheme")),
             None => (true, spec),
         };
-        let (host, port) = match rest.strip_prefix('[') {
-            Some(v6) => match v6.split_once(']') {
-                Some((h, p)) if h.parse::<std::net::Ipv6Addr>().is_ok() => (format!("[{h}]"), p.strip_prefix(':')),
-                _ => return Err(bad("bad IPv6 address")),
-            },
-            None => match rest.split_once(':') {
-                Some((h, p)) => (h.to_string(), Some(p)),
-                None => (rest.to_string(), None),
-            },
-        };
-        let hostname = host.trim_matches(['[', ']']);
-        if hostname.is_empty() || !hostname.chars().all(|c| c.is_ascii_alphanumeric() || "-.:".contains(c)) {
-            return Err(bad("bad host"));
-        }
-        let default = if https { 443 } else { 80 };
-        let port = match port {
-            None => default,
-            Some(p) => p
-                .parse::<u16>()
-                .ok()
-                .filter(|&p| p > 0)
-                .ok_or_else(|| bad("bad port"))?,
-        };
-        let any_addr = hostname.parse::<IpAddr>().is_ok();
-        Ok(Origin {
+        let (host, port) = host_port(rest, https).map_err(bad)?;
+        Ok(Site {
             https,
+            any_addr: host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok(),
             host,
             port,
             pinned: Arc::default(),
-            lookups: Arc::default(),
-            read: Arc::default(),
-            any_addr,
-            methods: Vec::new(),
-            inject: Vec::new(),
-            fake: None,
         })
     }
 
     /// A grant answered from `file` (T4a), with what one test asks of it: `kio test`'s binder
     /// only. Methods and headers apply as to a real grant; nothing is ever sent. With `record`,
-    /// each request is also written into the test's `Dir` (T4b).
+    /// each request is also written into the test's `Dir` (T4b). It stands in for the origins
+    /// its file's URL entries name (`url`).
     pub fn fake(file: Arc<fake::FakeFile>, record: Option<fake::Record>) -> Self {
         Origin {
-            https: true,
-            host: "fake".into(),
-            port: 443,
-            pinned: Arc::default(),
+            sites: Vec::new(),
             lookups: Arc::default(),
             read: Arc::default(),
-            any_addr: false,
             methods: Vec::new(),
             inject: Vec::new(),
             fake: Some(Arc::new(fake::Fake::new(file, record))),
         }
+    }
+
+    /// How many origins the grant lists; for a fake, how many its URL entries name.
+    pub fn origins(&self) -> usize {
+        match &self.fake {
+            Some(f) => f.origins().len(),
+            None => self.sites.len(),
+        }
+    }
+
+    /// The origins as `kio check --grants` lists them: `https://a.example:443, https://b.example:443`.
+    pub fn labels(&self) -> String {
+        self.sites.iter().map(Site::label).collect::<Vec<_>>().join(", ")
+    }
+
+    /// The first origin as a URL starts (`https://a.example`), for a hint; empty for a fake.
+    pub fn first_base(&self) -> String {
+        self.sites.first().map_or(String::new(), Site::base)
+    }
+
+    /// Whether a request may name `path` on this grant (`url`): a literal the code passes is
+    /// checked with it at startup.
+    pub fn admits(&self, path: &str) -> bool {
+        self.url(path).is_some()
     }
 
     /// The fake's unmatched requests (`Fake::unmatched`); `None` for a real grant.
@@ -373,8 +516,12 @@ impl Origin {
     /// This grant for one run: the same origin and methods with nothing resolved yet, so no run
     /// connects to an address another run's lookup returned (each `--listen` request too).
     fn for_run(&self) -> Origin {
-        Origin {
+        let fresh = |s: &Site| Site {
             pinned: Arc::default(),
+            ..s.clone()
+        };
+        Origin {
+            sites: self.sites.iter().map(fresh).collect(),
             ..self.clone()
         }
     }
@@ -426,14 +573,21 @@ impl Origin {
                 "the value has a control character (CR, LF, NUL..) or is over {HEADER_MAX} bytes\n  hint: store the value alone, on one line"
             ));
         }
-        let host = self.host.trim_matches(['[', ']']);
-        // Only a loopback IP literal: a name like `localhost` connects only if it resolves to a
-        // public address (`Pinned`), which would carry the header in clear.
-        if !self.https && !host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
-            return Err(format!(
-                "`http://{}:{}` would carry the header in clear\n  hint: grant `https://{}`, or `http://127.0.0.1:PORT` for a local server",
-                self.host, self.port, self.host
-            ));
+        // H57: an origin that echoes a request hands the value over; a set multiplies them. A
+        // fake standing in for a set is refused too, so its test fails as the real run would.
+        if self.origins() > 1 {
+            return Err(inject_on_set(self.origins()));
+        }
+        for site in &self.sites {
+            let host = site.host.trim_matches(['[', ']']);
+            // Only a loopback IP literal: a name like `localhost` connects only if it resolves to
+            // a public address (`Pinned`), which would carry the header in clear.
+            if !site.https && !host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
+                return Err(format!(
+                    "`http://{}:{}` would carry the header in clear\n  hint: grant `https://{}`, or `http://127.0.0.1:PORT` for a local server",
+                    site.host, site.port, site.host
+                ));
+            }
         }
         self.inject.push((name, Secret(value.into())));
         Ok(())
@@ -458,8 +612,8 @@ impl Origin {
         method == "GET" || self.methods.contains(&method)
     }
 
-    /// `scheme://host:port`, with the methods added to GET and the injected header names if
-    /// any, for the audit log.
+    /// Each origin's `scheme://host:port`, separated by spaces, with the methods added to GET
+    /// and the injected header names if any, for the audit log.
     fn target(&self) -> String {
         let methods = match self.methods.is_empty() {
             true => String::new(),
@@ -470,21 +624,22 @@ impl Origin {
             true => String::new(),
             false => format!(" injects={}", inject.join(",")),
         };
-        format!(
-            "{}://{}:{}{methods}{inject}",
-            if self.https { "https" } else { "http" },
-            self.host,
-            self.port
-        )
+        let sites: Vec<String> = self.sites.iter().map(Site::label).collect();
+        let sites = if self.fake.is_some() {
+            "fake".into()
+        } else {
+            sites.join(" ")
+        };
+        format!("{sites}{methods}{inject}")
     }
 
-    /// Allow loopback and private addresses for a named host, so tests can use `localhost`.
+    /// Allow loopback and private addresses for named hosts, so tests can use `localhost`.
     #[cfg(feature = "test-hooks")]
     pub fn allow_private_addrs(&mut self) {
-        self.any_addr = true;
+        self.sites.iter_mut().for_each(|s| s.any_addr = true);
     }
 
-    /// How many times the host name was actually looked up.
+    /// How many times a host name was actually looked up.
     #[cfg(feature = "test-hooks")]
     pub fn lookups(&self) -> u32 {
         self.lookups.load(Relaxed)
@@ -496,38 +651,58 @@ impl Origin {
         self.read.load(Relaxed)
     }
 
-    /// Resolve `location` against `current`; `None` unless the result is exactly this origin
-    /// (scheme, host and port, no credentials), so a redirect can never leave the grant.
+    /// The origin of the grant that `https`, `host` and `port` name, if any.
+    fn site_of(&self, https: bool, host: &str, port: u16) -> Option<&Site> {
+        self.sites.iter().find(|s| s.is(https, host, port))
+    }
+
+    /// Resolve `location` against `current`; `None` unless the result is exactly one of the
+    /// grant's origins (scheme, host and port, no credentials), so a redirect can never leave
+    /// the grant (H57: any origin of the set, as a request could name it).
     fn follow(&self, current: &str, location: &str) -> Option<String> {
         let mut next = url::Url::parse(current).ok()?.join(location).ok()?;
-        let same = next.scheme() == if self.https { "https" } else { "http" }
-            && next.host_str().is_some_and(|h| h.eq_ignore_ascii_case(&self.host))
-            && next.port_or_known_default() == Some(self.port)
+        let https = match next.scheme() {
+            "https" => true,
+            "http" => false,
+            _ => return None,
+        };
+        let granted = (next.host_str().zip(next.port_or_known_default()))
+            .is_some_and(|(h, p)| self.site_of(https, h, p).is_some())
             && next.username().is_empty()
             && next.password().is_none();
         next.set_fragment(None);
-        same.then(|| next.into())
+        granted.then(|| next.into())
     }
 
-    /// `scheme://host[:port]` followed by the guest's `path`, or `None` if the path could name
-    /// another authority or smuggle a header: it must start with a single `/` and hold no
-    /// backslash, `#`, space or control character.
+    /// The URL a request on `path` is sent to, or `None` (`denied`). `path` is a path (a single
+    /// `/` first, no backslash, `#`, space or control character: `request_path`), allowed on a
+    /// grant of one origin, or a URL (`split_url`) whose scheme, host and port are one of the
+    /// grant's origins (H57). The URL is built from that origin and the path, never from the
+    /// program's spelling of the host. A fake stands in for the origins its URL entries name:
+    /// with none or one, a one-origin grant (paths, and that origin's URLs).
     fn url(&self, path: &str) -> Option<String> {
-        let ok = request_path(path);
-        let default = if self.https { 443 } else { 80 };
-        let port = if self.port == default {
-            String::new()
-        } else {
-            format!(":{}", self.port)
-        };
-        ok.then(|| {
-            format!(
-                "{}://{}{port}{path}",
-                if self.https { "https" } else { "http" },
-                self.host
-            )
-        })
+        if let Some(f) = &self.fake {
+            let origins = f.origins();
+            let admitted = match request_key(path)? {
+                key if key.starts_with('/') => origins.len() < 2,
+                key => fake::key_origin(&key).is_some_and(|o| origins.iter().any(|x| x == o)),
+            };
+            return admitted.then(|| path.to_string());
+        }
+        if path.starts_with('/') {
+            let [site] = &self.sites[..] else { return None };
+            return request_path(path).then(|| format!("{}{path}", site.base()));
+        }
+        let (https, host, port, path) = split_url(path)?;
+        Some(format!("{}{path}", self.site_of(https, &host, port)?.base()))
     }
+}
+
+/// The refusal of `--http-header` on a grant of `n` origins (H57).
+pub fn inject_on_set(n: usize) -> String {
+    format!(
+        "the grant lists {n} origins, so the header would go to each\n  hint: grant the origin that needs it by itself, as its own `--http`"
+    )
 }
 
 /// Whether `path` is one a request may carry (`Origin::url`): it starts with a single `/`, is at
@@ -718,8 +893,9 @@ fn connect_error(e: ureq::Error) -> kio::caps::net::HttpErr {
     }
 }
 
-/// Resolves only the grant's host, once per run: later requests and hops reuse the first answer,
-/// so DNS rebinding cannot change where the run connects. Non-public addresses are dropped.
+/// Resolves only the grant's origins, each once per run: later requests and hops to it reuse the
+/// first answer, so DNS rebinding cannot change where the run connects. Non-public addresses are
+/// dropped.
 #[derive(Debug)]
 struct Pinned(Origin);
 
@@ -731,16 +907,22 @@ impl ureq::unversioned::resolver::Resolver for Pinned {
         timeout: ureq::unversioned::transport::NextTimeout,
     ) -> std::result::Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
         let o = &self.0;
-        if !uri.host().is_some_and(|h| h.eq_ignore_ascii_case(&o.host)) {
+        let https = match uri.scheme_str() {
+            Some("https") => true,
+            Some("http") => false,
+            _ => return Err(ureq::Error::HostNotFound),
+        };
+        let port = uri.port_u16().unwrap_or(if https { 443 } else { 80 });
+        let Some(site) = uri.host().and_then(|h| o.site_of(https, h, port)) else {
             return Err(ureq::Error::HostNotFound);
-        }
-        let mut pinned = o.pinned.lock().unwrap_or_else(PoisonError::into_inner);
+        };
+        let mut pinned = site.pinned.lock().unwrap_or_else(PoisonError::into_inner);
         if pinned.is_none() {
             o.lookups.fetch_add(1, Relaxed);
             let found = ureq::unversioned::resolver::DefaultResolver::default().resolve(uri, config, timeout);
             let kept = (found.iter().flat_map(|f| f.iter()))
                 .copied()
-                .filter(|a| o.any_addr || is_public(a.ip()))
+                .filter(|a| site.any_addr || is_public(a.ip()))
                 .collect();
             // An all-refused answer is pinned too, and a failed lookup pins no address (its first
             // request gets the error): a run looks the name up once whatever happens.
@@ -791,6 +973,8 @@ struct Inbound {
 /// took, and the response or the error.
 struct Performed {
     hops: usize,
+    /// The last URL sent when `hops` > 0 (H57: a hop may reach another origin of the set).
+    to: String,
     /// A redirect not sent: the run had no call left to reserve for it.
     over: bool,
     read: usize,
@@ -889,6 +1073,7 @@ fn perform(origin: &Origin, req: &Outbound, deadline: Instant, budget: &AtomicI6
     let follows = matches!(req.method, "GET" | "HEAD");
     let mut done = Performed {
         hops: 0,
+        to: String::new(),
         over: false,
         read: 0,
         ms: 0.0,
@@ -976,6 +1161,9 @@ fn perform(origin: &Origin, req: &Outbound, deadline: Instant, budget: &AtomicI6
             Err(_) => Err(HttpErr::Unreachable),
         };
     };
+    if done.hops > 0 {
+        done.to = url;
+    }
     done.ms = start.elapsed().as_secs_f64() * 1000.0;
     done.cut = until == deadline && matches!(result, Err(HttpErr::Timeout));
     done.result = result;
@@ -2187,11 +2375,14 @@ fn received(done: &Performed) -> String {
     }
 }
 
-/// The audit field of the redirects a request sent, if any.
+/// The audit fields of the redirects a request sent, if any: how many, and the last URL sent.
 fn redirects(done: &Performed) -> String {
     match done.hops {
         0 => String::new(),
-        n => format!(r#","redirects":{n}"#),
+        n => format!(
+            r#","redirects":{n},"to":{}"#,
+            json(&done.to.chars().take(256).collect::<String>())
+        ),
     }
 }
 
@@ -2208,6 +2399,7 @@ const BUSY: &str = r#","busy":true"#;
 fn busy() -> Performed {
     Performed {
         hops: 0,
+        to: String::new(),
         over: false,
         read: 0,
         ms: 0.0,

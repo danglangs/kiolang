@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// `kio run`'s flags.
-const USAGE: &str = "[--grants file] [--dir name=path[:ro]]... [--http name=host]... [--http-methods name=POST,PUT,..]... [--http-header name=Header:env:VAR|file:path]... [--kv name=path[:ro]|:memory:]... [--kv-mb mb] [--db name=path[:ro]|:memory:]... [--db-mb mb] [--rng name[=seed:N]]... [--clock name[=fixed:T]]... [--log name=path|-[:json]]... [--hmac name=[hex:|base64:]env:VAR|file:path[:verify]]... [--secret name=env:VAR|file:path]... [--value name=TEXT]... [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb] [--audit log] [--fuel-profile file] [--listen addr] [--ws-origin origin]... [--host name]...";
+const USAGE: &str = "[--grants file] [--dir name=path[:ro]]... [--http name=host[,host..]]... [--http-methods name=POST,PUT,..]... [--http-header name=Header:env:VAR|file:path]... [--kv name=path[:ro]|:memory:]... [--kv-mb mb] [--db name=path[:ro]|:memory:]... [--db-mb mb] [--rng name[=seed:N]]... [--clock name[=fixed:T]]... [--log name=path|-[:json]]... [--hmac name=[hex:|base64:]env:VAR|file:path[:verify]]... [--secret name=env:VAR|file:path]... [--value name=TEXT]... [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb] [--audit log] [--fuel-profile file] [--listen addr] [--ws-origin origin]... [--host name]...";
 
 fn main() {
     // The host checks and lowers programs natively, and compiled code runs on this thread's stack
@@ -637,6 +637,10 @@ fn http_header(
             "no `--http {name}=host` grant\n  hint: --http-header adds a header to an Http grant of that name"
         ));
     };
+    // Before the value is read: `inject` refuses it too.
+    if origin.origins() > 1 {
+        return Err(kio_host::inject_on_set(origin.origins()));
+    }
     let value = secret(source, usage, "the header's value", dirs, files, dry)?;
     origin.inject(header, value)
 }
@@ -878,7 +882,7 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         let (name, dir) = match pair {
             ["--http", spec] => {
                 let Some((name, origin)) = spec.split_once('=') else {
-                    return fail(format!("--http {spec}: expected name=host"));
+                    return fail(format!("--http {spec}: expected name=host or name=host,host,.."));
                 };
                 match Origin::parse(origin) {
                     Ok(o) => https.push((name.to_string(), o)),
@@ -1254,6 +1258,36 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
             ),
         });
     }
+    // H57: a literal path or URL the grant's origins would deny is refused, as a literal verb
+    // is; a computed one is checked per request. A test's fake stands in for any origins.
+    let literals = match test {
+        None => lang::main_http_paths(checked),
+        Some(_) => Vec::new(),
+    };
+    for (name, path) in literals {
+        let Some((_, origin)) = https.iter().find(|(n, _)| *n == name) else {
+            continue;
+        };
+        let bare = path.starts_with('/');
+        let url = path.starts_with("https://") || path.starts_with("http://");
+        // A path on one origin is as before: checked per request.
+        if (bare && origin.origins() < 2) || !(bare || url) || origin.admits(&path) {
+            continue;
+        }
+        let shown = kio_host::escape_line(&path.chars().take(200).collect::<String>());
+        return refuse(match bare {
+            true => format!(
+                "`{name}` requests `{shown}`, a path, but `--http {name}` lists {} origins: {}\n  hint: name the origin in the URL, as `\"{}{shown}\"`",
+                origin.origins(),
+                origin.labels(),
+                origin.first_base()
+            ),
+            false => format!(
+                "`{name}` requests `{shown}`, which `--http {name}` does not grant: it grants {}\n  hint: add the origin to `--http {name}=`, or fix the URL",
+                origin.labels()
+            ),
+        });
+    }
     let takes = |ty: &str| params.iter().filter(|(_, t)| t == ty).count();
     let http = takes("Incoming") + takes("Outgoing") > 0;
     let ws = takes("WsMessage") + takes("WsSend") > 0;
@@ -1303,6 +1337,11 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
             Ok(()) if json_out() => 0,
             Ok(()) => {
                 println!("{printed}");
+                // H57: a grant of several origins lists them, since the report cannot.
+                for (name, origin) in https.iter().filter(|(_, o)| o.origins() > 1) {
+                    let methods = origin.granted_methods().join(" ");
+                    println!("{name}: Http {} ({methods})", origin.labels());
+                }
                 0
             }
             Err(diags) => print_diags(prog, diags, "grant"),

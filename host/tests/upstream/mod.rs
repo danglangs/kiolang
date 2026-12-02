@@ -1,6 +1,6 @@
 //! A small HTTP/1.1 upstream on 127.0.0.1 for `Http` grant tests, one thread per connection:
 //! `/hang` never answers, `/wait` answers after 300 ms, `/trickle` sends its headers and half its
-//! body then stalls, `/redirect` is a 302 to `/landed`, and any other path is 200 with
+//! body then stalls, `/redirect` is a 302 to `/landed`, `/goto/URL` a 302 to URL, and any other path is 200 with
 //! `METHOD path body` as its body.
 #![allow(dead_code)]
 
@@ -84,6 +84,13 @@ fn answer(stream: &std::net::TcpStream, seen: &Mutex<Vec<Seen>>, heads: &Mutex<V
     lines.pop();
     heads.lock().unwrap().push((path.clone(), lines));
     let mut w = stream;
+    if let Some(to) = path.strip_prefix("/goto/") {
+        let _ = write!(
+            w,
+            "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
     if path == "/redirect" {
         let _ =
             w.write_all(b"HTTP/1.1 302 Found\r\nLocation: /landed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");

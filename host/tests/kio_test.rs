@@ -693,10 +693,16 @@ fn a_fake_file_error_names_its_line() {
     let cases = [
         (
             "POST /a\n200\n---\nFETCH /b\n200\n",
-            format!("4: expected METHOD /path ({methods})"),
+            format!("4: expected METHOD /path or METHOD https://host/path ({methods})"),
         ),
-        ("# c\n\nPOST a\n200\n", format!("3: expected METHOD /path ({methods})")),
-        ("POST /a\n200\n---\n", format!("4: expected METHOD /path ({methods})")),
+        (
+            "# c\n\nPOST a\n200\n",
+            format!("3: expected METHOD /path or METHOD https://host/path ({methods})"),
+        ),
+        (
+            "POST /a\n200\n---\n",
+            format!("4: expected METHOD /path or METHOD https://host/path ({methods})"),
+        ),
         (
             "POST /a\n2000\n",
             "2: expected a status 100-599, timeout or unreachable".into(),
@@ -711,18 +717,27 @@ fn a_fake_file_error_names_its_line() {
         ),
         ("POST /a\n200\nok\n\nbody\n", "3: expected name: value".into()),
         ("POST /a\ntimeout\n\nbody\n", "4: expected --- after timeout".into()),
-        ("", format!("1: expected METHOD /path ({methods})")),
+        (
+            "",
+            format!("1: expected METHOD /path or METHOD https://host/path ({methods})"),
+        ),
         (
             "POST /a\n+200\n",
             "2: expected a status 100-599, timeout or unreachable".into(),
         ),
         // A path no request could carry would never match.
-        ("POST //a\n200\n", format!("1: expected METHOD /path ({methods})")),
-        ("POST /a#b\n200\n", format!("1: expected METHOD /path ({methods})")),
+        (
+            "POST //a\n200\n",
+            format!("1: expected METHOD /path or METHOD https://host/path ({methods})"),
+        ),
+        (
+            "POST /a#b\n200\n",
+            format!("1: expected METHOD /path or METHOD https://host/path ({methods})"),
+        ),
         // A terminal escape in FILE is named by its line, never printed.
         (
             "POST /a\n200\n---\nPOST /x\u{1b}[31m\n200\n",
-            format!("4: expected METHOD /path ({methods})"),
+            format!("4: expected METHOD /path or METHOD https://host/path ({methods})"),
         ),
     ];
     for (text, want) in cases {
@@ -956,6 +971,78 @@ fn a_fake_records_what_it_was_sent() {
             "ok   numbers_per_test\nok   records\nFAIL taken\n  --http-record hook: cannot write `hook-1`: File exists (os error 17); a record is a new file, so leave `hook-*` names to the host\nok   without_sent\n3 passed, 1 failed\n"
         ),
         "{err}"
+    );
+}
+
+/// H57: a fake entry may name an origin, and the fake stands in for the origins its entries
+/// name: a URL elsewhere (or a path, on two or more) is `Denied` before the fake, as on a real
+/// grant, and not recorded. A URL is answered by its entries in any spelling of the origin, else
+/// by its path's; a record keeps the request line as the program gave it.
+const ORIGINS: &str = r#"
+#[test]
+fn one(target: Http, sent: Dir) -> Result<(), IoErr> {
+    assert_eq(target.get("https://a.example/health"), Ok("a".to_bytes()));
+    assert_eq(target.get("https://A.EXAMPLE:443/health"), Ok("a".to_bytes()));
+    assert_eq(target.get("/health"), Ok("bare".to_bytes()));
+    assert_eq(target.get("/only"), Ok("only".to_bytes()));
+    assert_eq(target.get("https://a.example/other"), Err(HttpErr::Denied));
+    assert_eq(target.get("https://b.example/health"), Err(HttpErr::Denied));
+    assert_eq(target.get("http://a.example/health"), Err(HttpErr::Denied));
+    assert_eq(target.get("https://u@a.example/health"), Err(HttpErr::Denied));
+    assert_eq(sent.read("target-2")?.to_str(), "GET https://A.EXAMPLE:443/health\n\n");
+    assert_eq(sent.list("")?.len(), 5);
+    Ok(())
+}
+
+#[test]
+fn set(many: Http) {
+    assert_eq(many.get("https://a.example/health"), Ok("a".to_bytes()));
+    assert_eq(many.get("https://b.example/health"), Ok("b".to_bytes()));
+    assert_eq(many.get("https://b.example/ping"), Ok("pong".to_bytes()));
+    assert_eq(many.get("/ping"), Err(HttpErr::Denied));
+    assert_eq(many.get("https://c.example/ping"), Err(HttpErr::Denied));
+}
+"#;
+
+#[test]
+fn a_fake_tells_origins_apart() {
+    let c = Case::new(ORIGINS);
+    let one = c.file(
+        "one.http",
+        "GET https://a.example/health\n200\n\na\n---\nGET /health\n200\n\nbare\n---\nGET https://a.example/only\n200\n\nonly\n",
+    );
+    let many = c.file(
+        "many.http",
+        "GET https://a.example/health\n200\n\na\n---\nGET https://b.example/health\n200\n\nb\n---\nGET /ping\n200\n\npong\n",
+    );
+    let g = c.file(
+        "t.grants",
+        &format!("--http target=fake:{one}\n--http-record target=sent\n--http many=fake:{many}\n"),
+    );
+    let (code, out, err) = c.kio(&["--grants", &g]);
+    assert_eq!(
+        (code, out.as_str()),
+        (0, "ok   one\nok   set\n2 passed, 0 failed\n"),
+        "{err}"
+    );
+    // An entry's URL is checked as a request's is.
+    let bad = c.file("bad.http", "GET https://a.example#x/health\n200\n");
+    let g = c.file("bad.grants", &format!("--http target=fake:{bad}\n"));
+    let (code, _, err) = c.kio(&["--grants", &g]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("bad.http:1: expected METHOD /path or METHOD https://host/path"),
+        "{err}"
+    );
+    // A fake standing in for two origins refuses `--http-header`, as the real set does.
+    let g = c.file(
+        "header.grants",
+        &format!("--http target=fake:{one}\n--http-record target=sent\n--http many=fake:{many}\n--http-header many=Authorization:env:H57_UNSET\n"),
+    );
+    let (code, out, err) = c.kio(&["--grants", &g]);
+    assert!(
+        code != 0 && format!("{out}{err}").contains("the grant lists 2 origins, so the header would go to each"),
+        "{code} {out}{err}"
     );
 }
 

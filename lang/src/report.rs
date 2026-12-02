@@ -1331,6 +1331,46 @@ pub fn main_http_verbs(a: &Authority) -> Vec<(String, String)> {
     out
 }
 
+/// The paths or URLs the code passes to `get` or `send` on an `Http` leaf as a string literal or
+/// a constant, in the functions `main` reaches, each with every `main` grant bound to that leaf:
+/// `(grant, path)`, sorted. The host checks each against the grant's origins (H57); any other
+/// path is checked per request.
+pub fn main_http_paths(p: &Program) -> Vec<(String, String)> {
+    let from = origins(p);
+    let mut out = BTreeSet::new();
+    for name in reachable(p, ["main"]) {
+        let Some(f) = p.funcs.get(&name) else { continue };
+        walk_block(&f.body, &mut |n| {
+            let Node::Expr(x) = n else { return };
+            let ExprKind::Method(recv, m, args) = &x.kind else {
+                return;
+            };
+            let at = match m.as_str() {
+                "get" => 0,
+                "send" => 1,
+                _ => return,
+            };
+            if p.types.get(&recv.span) != Some(&Ty::Cap("Http".into())) {
+                return;
+            }
+            let (Some(d), Some(arg)) = (leaf_of(p, recv), args.get(at)) else {
+                return;
+            };
+            let lit = match &arg.kind {
+                ExprKind::Name(_) | ExprKind::Module(..) => (p.item_uses.get(&arg.span))
+                    .and_then(|k| p.consts.get(k))
+                    .map(|c| &c.value.kind),
+                k => Some(k),
+            };
+            let Some(ExprKind::Str(s)) = lit else { return };
+            for g in from.get(&(name.clone(), d)).into_iter().flatten() {
+                out.insert((g.clone(), s.clone()));
+            }
+        });
+    }
+    out.into_iter().collect()
+}
+
 /// The HTTP methods a request may use; the host refuses any other as `Invalid`.
 pub const HTTP_METHODS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 

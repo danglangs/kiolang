@@ -5,12 +5,15 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// One entry of FILE: its line, `METHOD /path`, and the answer.
+/// One entry of FILE: its line, `METHOD /path` or `METHOD https://host[:port]/path` (H57), and
+/// the answer.
 #[derive(Debug)]
 pub struct Entry {
     pub line: usize,
     pub method: &'static str,
     pub path: String,
+    /// `path` as `request_key` spells it, so two spellings of one URL match.
+    key: String,
     answer: Answer,
 }
 
@@ -28,6 +31,9 @@ pub(crate) enum Answer {
 #[derive(Debug)]
 pub struct FakeFile {
     pub entries: Vec<Entry>,
+    /// The origins its URL entries name (`scheme://host:port`), once each, in order: the set the
+    /// fake stands in for (H57). With none or one, it stands in for a one-origin grant.
+    pub origins: Vec<String>,
 }
 
 /// Parse FILE's `text`; `name` is how errors name it (`hook.http:7: ..`). Entries are separated by
@@ -49,7 +55,20 @@ pub fn parse(name: &str, text: &str) -> Result<FakeFile, String> {
         entries.push(entry(name, &lines[start..end], start + 1)?);
         start = end + 1;
     }
-    Ok(FakeFile { entries })
+    let mut origins: Vec<String> = Vec::new();
+    for o in entries.iter().filter_map(|e| key_origin(&e.key)) {
+        if !origins.iter().any(|x| x == o) {
+            origins.push(o.to_string());
+        }
+    }
+    Ok(FakeFile { entries, origins })
+}
+
+/// `scheme://host:port` of a `request_key` that is a URL; `None` for a path.
+pub(crate) fn key_origin(key: &str) -> Option<&str> {
+    let (scheme, rest) = key.split_once("://")?;
+    let end = scheme.len() + 3 + rest.find('/')?;
+    Some(&key[..end])
 }
 
 /// One entry: `lines`, the first of which is line `first` of FILE.
@@ -60,12 +79,12 @@ fn entry(name: &str, lines: &[&str], first: usize) -> Result<Entry, String> {
     let request = lines.get(i).map(|l| l.trim_end_matches('\r'));
     let parsed = request.and_then(|l| l.split_once(' ')).and_then(|(m, p)| {
         let m = lang::HTTP_METHODS.iter().find(|k| **k == m)?;
-        // A path no request could carry would never match: refused here.
-        crate::request_path(p).then_some((*m, p))
+        // A path or URL no request could carry would never match: refused here.
+        Some((*m, p, crate::request_key(p)?))
     });
-    let Some((method, path)) = parsed else {
+    let Some((method, path, key)) = parsed else {
         return Err(format!(
-            "{}: expected METHOD /path ({})",
+            "{}: expected METHOD /path or METHOD https://host/path ({})",
             at(i),
             "GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS"
         ));
@@ -100,6 +119,7 @@ fn entry(name: &str, lines: &[&str], first: usize) -> Result<Entry, String> {
         line: first + i,
         method,
         path: path.to_string(),
+        key,
         answer,
     })
 }
@@ -145,7 +165,8 @@ pub struct Record {
     pub dir: cap_std::fs::Dir,
 }
 
-/// Requests so far: per `METHOD /path` how many, in all how many, and those with no entry.
+/// Requests so far: per entry request line (`METHOD`, `Entry::key`) how many, in all how many,
+/// and those with no entry.
 #[derive(Debug, Default)]
 struct Asked {
     counts: HashMap<(&'static str, String), usize>,
@@ -162,13 +183,21 @@ impl Fake {
         }
     }
 
+    /// The origins the file's URL entries name (`FakeFile::origins`).
+    pub(crate) fn origins(&self) -> &[String] {
+        &self.file.origins
+    }
+
     /// Whether requests are recorded (`--http-record`).
     pub(crate) fn records(&self) -> bool {
         self.record.is_some()
     }
 
     /// The answer to the next `method path`: the n-th entry for it answers the n-th such request
-    /// and the last repeats; no entry is `Unmatched`, and kept. With `--http-record`, `request`
+    /// and the last repeats; no entry is `Unmatched`, and kept. A URL's entries are those for
+    /// that URL (any spelling of its origin), else those for its bare path; a path's, else on a
+    /// file naming one origin that origin's URL's (H57). With
+    /// `--http-record`, `request`
     /// (its head, then its body) is written first as `<grant>-<n>`, n counting this test's
     /// requests from 1; an unmatched request too, since it was sent. A failed write is the error,
     /// and the request is not counted.
@@ -194,14 +223,26 @@ impl Fake {
             }
         }
         asked.total += 1;
-        let entries: Vec<&Entry> = (self.file.entries.iter())
-            .filter(|e| e.method == method && e.path == path)
-            .collect();
+        let of = |key: &str| -> Vec<&Entry> {
+            (self.file.entries.iter())
+                .filter(|e| e.method == method && e.key == key)
+                .collect()
+        };
+        let key = crate::request_key(path).unwrap_or_default();
+        let mut entries = of(&key);
+        if entries.is_empty() {
+            match (crate::split_url(path), &self.file.origins[..]) {
+                (Some((_, _, _, bare)), _) => entries = of(bare),
+                // On one origin, a path and that origin's URL are one request.
+                (None, [one]) => entries = of(&format!("{one}{key}")),
+                _ => {}
+            }
+        }
         let Some(last) = entries.last() else {
             asked.unmatched.push(format!("{method} {path}"));
             return Ok(Answer::Unmatched);
         };
-        let n = asked.counts.entry((method, path.to_string())).or_default();
+        let n = asked.counts.entry((method, last.key.clone())).or_default();
         let e = entries.get(*n).unwrap_or(last);
         *n += 1;
         Ok(e.answer.clone())

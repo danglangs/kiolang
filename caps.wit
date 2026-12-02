@@ -40,8 +40,10 @@ interface net {
   // One request of `send-all`. `timeout-ms` 0 means the grant's timeout; a larger value is capped at it.
   record http-request { method: string, path: string, headers: list<string>, body: list<u8>, timeout-ms: u32 }
 
-  // One host the operator granted (`--http name=host`), GET only unless `--http-methods name=..`
-  // adds methods. Redirects are followed for GET and HEAD only, each hop rechecked.
+  // One or more origins the operator granted (`--http name=host` or `name=a.example,b.example`),
+  // GET only unless `--http-methods name=..` adds methods. `path` is `/path` on a grant of one
+  // origin, or a URL naming one of the grant's origins (`https://a.example/path`); anything else
+  // is denied. Redirects are followed for GET and HEAD only, each hop rechecked against the grant.
   resource http {
     get: func(path: string) -> result<list<u8>, http-err>;              // a non-2xx status is status(n)
     // A non-2xx status is ok (the program reads `status`); a method not granted is denied; the
