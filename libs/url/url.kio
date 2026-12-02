@@ -393,6 +393,13 @@ pub fn query_parse_strict(q: Str) -> Result<List<Param>, Error> {
   Ok(out)
 }
 
+// An `application/x-www-form-urlencoded` body (a form post) as `query_parse_strict` reads a
+// query: bytes that are not UTF-8 refused at the first such byte.
+pub fn form_parse(body: Bytes) -> Result<List<Param>, Error> {
+  let Some(text) = body.try_to_str() else { return fail(body.utf8_valid_up_to(), "body is not UTF-8"); };
+  query_parse_strict(text)
+}
+
 fn side(s: Str, base: Int, name: Str) -> Result<Str, Error> {
   if let Some(d) = s.form_decode() { return Ok(d); }
   decode_at(s, base).map_err(|e| Error { at: e.at, msg: "parameter `" + name + "`: " + e.msg })

@@ -47,3 +47,47 @@ router::redirect: 300 is accepted
 router::redirect: no location header
 - with_header(text(status, "redirecting to " + location), "location", location)
 + text(status, "redirecting to " + location)
+---
+router::form: a JSON body is read as a form
+- != "application/x-www-form-urlencoded"
++ == "application/json"
+---
+router::form: the content-type's parameters are not cut off
+- ct.split(";")[0].trim()
++ ct.trim()
+---
+router::form: the content-type is compared by prefix
+- if ct.split(";")[0].trim() != "application/x-www-form-urlencoded" {
++ if !ct.starts_with("application/x-www-form-urlencoded") {
+---
+router::form: the body is read leniently
+- url::form_parse(r.body).map_err(|e| error(400, "form " + url::err_text(e)))
++ Ok(url::query_parse(r.body.to_str_lossy()))
+---
+router::html_error: the title is not escaped
+- let t = status.to_str() + " " + title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
++ let t = status.to_str() + " " + title;
+---
+router::html_error: `&` escaped after `<`, so `&lt;` comes out `&amp;lt;`
+- title.replace("&", "&amp;").replace("<", "&lt;")
++ title.replace("<", "&lt;").replace("&", "&amp;")
+---
+router::error_message: a 3xx with an error body is an error
+- res.status < 400
++ res.status < 300
+---
+router::error_message: any content-type is read
+- || res_header(res, "content-type") != Some("application/json")
++
+---
+router::error_message: an object with other fields counts
+- if m.len() == 1 { j.get_str("error") } else { None }
++ j.get_str("error")
+---
+router::errors_with: the error's headers are lost
+- for h in res.headers { if h.name != "content-type" { out = with_header(out, h.name, h.value); } }
++
+---
+router::errors_with: the error's JSON content-type replaces the page's
+- if h.name != "content-type" {
++ if true {

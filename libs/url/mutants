@@ -191,3 +191,11 @@ url::parse_http: user info is accepted, so `https://bank.example@evil.example/` 
 url::parse_http: an empty host is accepted
 - if h == "" {
 + if false {
+---
+url::form_parse: the byte of a body that is not UTF-8 is not given
+- body.utf8_valid_up_to()
++ 0
+---
+url::form_parse: a body is read leniently, so a bad `%` passes
+- query_parse_strict(text)
++ Ok(query_parse(text))

@@ -22,7 +22,7 @@ fn main(req: Incoming, res: Outgoing, jobs: Kv) -> Result<(), WebErr> {
 }
 ```
 
-Every error the library gives is a `Response`, so handlers returning `Result<Response, Response>` use `?` throughout and `main` sends either side.
+Every error the library gives is a `Response`, so handlers returning `Result<Response, Response>` use `?` throughout and `main` sends either side. Errors are JSON (`{"error": msg}`); an HTML app adds `router::after(s, router::errors_with(router::html_error))` (or its own page function) first, and every one of them, its own `error`s included, becomes a page with the same status and headers.
 
 ## Use
 
@@ -35,7 +35,7 @@ url     path/to/libs/url/url.kio
 
 router.kio declares `mod url;` ([libs/url](../url): `query` is `url::query_parse_strict`); `kio deps pin` adds it.
 
-[examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 22 requests with curl; `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 31 tests (2 properties).
+[examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 22 requests with curl; `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 37 tests (2 properties).
 
 ## Authority
 
@@ -69,7 +69,11 @@ A handler's line is its own: `show : jobs get`, `list : jobs scan`. Routes, midd
 | `unauthorized_because(scheme, realm, msg)` | 401 `{"error": msg}` with `www-authenticate: <scheme> realm="..", error_description=".."` (each omitted when `""`), RFC 9110 quoted-strings: `"` and `\` escaped, a control character other than tab a space. For a presented credential refused (`token refused: token expired`) |
 | `redirect(status, location)` | 301, 302, 303, 307 or 308 with `location` and the text body `redirecting to <location>`; any other status is a 500 naming it, which the caller's test sees. A `location` with CR or LF is refused by the host at `send` |
 | `json_body(r)`, `str_field(j, k)`, `int_field(j, k)` | body as `Json`, fields, or a 400 saying why |
+| `form(r) -> Result<List<url::Param>, Response>` | an `application/x-www-form-urlencoded` body's fields in order, repeats kept (`url::form_parse`): a 415 for any other content-type (parameters such as `charset` allowed, any case), a 400 `form parameter `a`: <why> (at byte N)` or `form body is not UTF-8 (at byte N)`. Parse once and pass the list on (`csrf::submitted(r, fields)`) |
 | `json`, `text`, `respond`, `error(status, msg)`, `no_content()`, `with_header` | responses; `error` is `{"error": msg}` |
+| `html_error(status, title) -> Response` | `<!doctype html>`, `<title>` and `<h1>` each `<status> <title>`, `title` escaped (`&<>"'`), `text/html; charset=utf-8` |
+| `error_message(res) -> Option<Str>` | the message of a response `error` made: status 400 or more, `content-type: application/json`, a body exactly `{"error": <string>}`; `None` otherwise; the type must be exactly `application/json`, so an error re-typed with a `charset` parameter stays JSON under `errors_with` |
+| `errors_with(page: fn(Int, Str) -> Response)` | `after` middleware: each response `error_message` reads becomes `page(status, msg)` with the error's other headers (`allow`, `www-authenticate`) set on it; anything else passes. `errors_with(html_error)`, or a closure rendering the app's own page. Add it before other `after` middleware (they run in order). A mixed HTML and JSON app turns JSON API errors into pages too: keep one stack per kind |
 | `stack()`, `before(s, f)`, `after(s, f)`, `run_before(s, r)`, `run_after(s, r, res)` | middleware |
 | `max_body(n)`, `require_json`, `trim_slash`, `preflight(origin, methods)` | `before` middleware: 413, 415, `/a/` as `/a`, CORS preflight 204 |
 | `nosniff`, `cors(origin)` | `after` middleware |

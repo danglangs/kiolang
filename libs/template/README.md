@@ -20,6 +20,7 @@ let html = template::render(t, doc)?;       // doc: Json, e.g. from parse_json()
 | `parse(src: Str) -> Result<Template, TplErr>` | the template's nodes, or the first error |
 | `render(t: Template, data: Json) -> Result<Str, TplErr>` | `data` is the outermost context |
 | `render_map(t: Template, data: Map<Str, Str>) -> Result<Str, TplErr>` | `render` with every value a string |
+| `render_in(layout: Template, page: Template, data: Json) -> Result<Str, TplErr>` | `page` rendered with `data`, then `layout` with the same `data`, its one slot (Layouts, below) holding the page's output |
 | `escape(s: Str) -> Str` | `&` `<` `>` `"` `'` as `&amp;` `&lt;` `&gt;` `&quot;` `&#39;` |
 | `err_to_str(e: TplErr) -> Str` | `LINE:COL: message` |
 | `struct TplErr { line: Int, col: Int, msg: Str }` | 1-based line and column (in characters) of the tag's `{{` |
@@ -39,7 +40,18 @@ Spaces inside the braces are ignored (`{{ name }}`). A name is `.` (the current 
 
 Strict where Mustache is lenient: a variable whose name is not in the data is an error (a typo would otherwise render as nothing); a name that may be absent goes in a section, `{{#note}}{{note}}{{/note}}`. A variable naming a list or object is an error too.
 
-Not supported: partials, lambdas, changing the delimiters (so a literal `{{` in the output comes from data: `{{lb}}` with `"lb": "{{"`), `{{& name}}` (use `{{{name}}}`), and Mustache's removal of lines holding only a section tag: such a line leaves its line end in the output.
+Not supported: partials (one level of layout instead), lambdas, changing the delimiters (so a literal `{{` in the output comes from data: `{{lb}}` with `"lb": "{{"`), `{{& name}}` (use `{{{name}}}`), and Mustache's removal of lines holding only a section tag: such a line leaves its line end in the output.
+
+## Layouts
+
+A layout is a template with one slot, `{{content}}` (or `{{{content}}}`), outside every section. `render_in(layout, page, data)` renders the page, then the layout with the page's output in the slot as is: the page escaped its values, so they are escaped once, not twice. Both see the same `data` (the user, a form token, the title), so each page needs neither its own copy of the frame nor a second data object.
+
+```rust
+let layout = template::parse("<title>{{title}}</title><main>{{content}}</main>")?;
+let html = template::render_in(layout, thread_page, data)?;
+```
+
+The slot is the page's output even when `data` has a `content` (the page still reads it). Errors: no slot (`1:1: the layout has no `{{content}}` slot for the page`), a second one (at it, naming the first's line), one inside a section (at it); the page's render errors are at the page's tags, the layout's at the layout's.
 
 ## What escaping protects
 
@@ -67,8 +79,8 @@ page.html:2:11: `body` is not in the data; to make it optional, wrap it: `{{#bod
 
 ## Cost
 
-`parse` about 400 fuel per template byte; keep the `Template` and render it again. `render` about 170 fuel per output byte for a list of objects (1,000 items of 6 tags, 186 KB of HTML: 31M fuel), of which a third is `escape` (about 40 fuel a byte for a value with nothing to escape, about 150 for one that has). Under `--listen`'s 10M fuel per request that is a page of about 60 KB ([FRICTION.md](../FRICTION.md)).
+`parse` about 400 fuel per template byte; keep the `Template` and render it again. `render` about 170 fuel per output byte for a list of objects (1,000 items of 6 tags, 186 KB of HTML: 31M fuel), of which a third is `escape` (about 40 fuel a byte for a value with nothing to escape, about 150 for one that has). Under `--listen`'s 10M fuel per request that is a page of about 60 KB ([FRICTION.md](../FRICTION.md)). `render_in` costs the two renders and a pass over the layout's nodes: a 95-byte layout and 37-byte page about 28,000, no more than rendering the page and then the layout with it.
 
 ## Tests
 
-`kio test tests.kio`: 23 tests, 5 of them properties (an index reads the element, or is missing past the end): no `<` in a value reaches the output (a variable and a list section, against any `<`-free template text), `escape` round-trips and leaves none of the five characters, a reused `Template` renders the same as a fresh one, text without `{{` renders as itself. [mutants](mutants): 8, for list indexing, all killed.
+`kio test tests.kio`: 26 tests, 6 of them properties (an index reads the element, or is missing past the end): no `<` in a value reaches the output (a variable and a list section, against any `<`-free template text), `escape` round-trips and leaves none of the five characters, a reused `Template` renders the same as a fresh one, text without `{{` renders as itself, `render_in` equals rendering the page and then the layout with it in a raw slot. Layouts: escaped once, `{{{content}}}`, a `content` in the data, an empty page, and each slot error at its tag (in a section, an inverted one, two deep). [mutants](mutants): 18, for list indexing and layouts, all killed.

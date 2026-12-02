@@ -4,5 +4,6 @@ form_field : none
 hidden_input : none
 safe : none
 same_origin : none
+same_origin_host : none
 submitted : none
 token : key sign

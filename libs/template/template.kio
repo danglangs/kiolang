@@ -274,3 +274,47 @@ pub fn render_map(t: Template, data: Map<Str, Str>) -> Result<Str, TplErr> {
   for k in data.keys() { obj.insert(k, Json::Str(data.get(k).unwrap_or(""))); }
   render(t, Json::Obj(obj))
 }
+
+// ---- layouts
+
+// The name of a layout's slot.
+const SLOT: Str = "content";
+
+// The tag of a `{{content}}` or `{{{content}}}` node.
+fn slot(node: Node) -> Option<Tag> {
+  let t = match node { Node::Var(t) => t, Node::Raw(t) => t, _ => return None };
+  if t.path.len() == 1 && t.path[0] == SLOT { Some(t) } else { None }
+}
+
+// A slot inside a section of `nodes`, at any depth.
+fn nested_slot(nodes: List<Node>) -> Option<Tag> {
+  for node in nodes {
+    let body = match node { Node::Section(_, b) => b, Node::Inverted(_, b) => b, _ => continue };
+    for n in body { if let Some(t) = slot(n) { return Some(t); } }
+    if let Some(t) = nested_slot(body) { return Some(t); }
+  }
+  None
+}
+
+// `page` rendered with `data`, then `layout` with the same `data`, its one `{{content}}` slot (or
+// `{{{content}}}`) replaced by the page's output as is: the page's values are escaped once, by the
+// page. The slot is outside every section of the layout; none, two, or one in a section is an error.
+pub fn render_in(layout: Template, page: Template, data: Json) -> Result<Str, TplErr> {
+  if let Some(t) = nested_slot(layout.nodes) {
+    return Err(tag_err(t, "the layout's `{{" + SLOT + "}}` is inside a section; put the slot outside every section"));
+  }
+  let mut nodes = layout.nodes;
+  let mut first: Option<Tag> = None;
+  let mut at = 0;
+  for i in 0..nodes.len() {
+    let Some(t) = slot(nodes[i]) else { continue; };
+    if let Some(f) = first {
+      return Err(tag_err(t, "a second `{{" + SLOT + "}}` (the first is at line " + f.line.to_str() + "); a layout has one slot"));
+    }
+    first = Some(t);
+    at = i;
+  }
+  if first.is_none() { return Err(TplErr { line: 1, col: 1, msg: "the layout has no `{{" + SLOT + "}}` slot for the page" }); }
+  nodes[at] = Node::Text(render(page, data)?);
+  render_nodes(nodes, [data])
+}

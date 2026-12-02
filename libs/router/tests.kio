@@ -270,6 +270,73 @@ fn tag(r: router::Request) -> Result<router::Request, router::Response> {
     Ok(router::Request { path: r.path + "+tag", ..r })
 }
 
+fn pairs(r: router::Request) -> Result<List<Str>, Int> {
+    router::form(r).map(|ps| ps.map(|p| p.name + "=" + p.value)).map_err(|res| res.status)
+}
+
+#[test]
+fn form_bodies() {
+    let f = "application/x-www-form-urlencoded";
+    assert_eq(pairs(req_body("POST", "/", f, "title=a+b&body=x%26y&body=2")), Ok(["title=a b", "body=x&y", "body=2"]));
+    assert_eq(pairs(req_body("POST", "/", "Application/X-WWW-Form-Urlencoded ; charset=UTF-8", "a=1")), Ok(["a=1"]));
+    assert_eq(pairs(req_body("POST", "/", f, "")), Ok([]));
+    let bad = router::form(req_body("POST", "/", f, "a=1&b=%zz"));
+    assert_eq(bad.map_err(body_str), Err("{\"error\":\"form parameter `b`: `%` must be followed by two hex digits (write `%25` for a `%`) (at byte 6)\"}"));
+    let mut raw = "a=".to_bytes();
+    raw.push(255);
+    let nu = router::form(router::parse("POST", "/", ["content-type"], [f], raw));
+    assert_eq(nu.map_err(body_str), Err("{\"error\":\"form body is not UTF-8 (at byte 2)\"}"));
+    assert_eq(pairs(req_body("POST", "/", "application/json", "a=1")), Err(415));
+    assert_eq(pairs(req_body("POST", "/", "multipart/form-data; boundary=x", "a=1")), Err(415));
+    assert_eq(pairs(req_body("POST", "/", "application/x-www-form-urlencodedx", "a=1")), Err(415));
+    assert_eq(pairs(req("POST", "/")), Err(415));
+}
+
+#[test]
+fn html_error_page() {
+    let res = router::html_error(404, "no thread <b>&\"'");
+    assert_eq(res.status, 404);
+    assert_eq(router::res_header(res, "content-type"), Some("text/html; charset=utf-8"));
+    assert_eq(body_str(res), "<!doctype html>\n<meta charset=\"utf-8\">\n<title>404 no thread &lt;b&gt;&amp;&quot;&#39;</title>\n<h1>404 no thread &lt;b&gt;&amp;&quot;&#39;</h1>\n");
+}
+
+#[test]
+fn error_message_reads_only_errors() {
+    assert_eq(router::error_message(router::error(404, "not found")), Some("not found"));
+    assert_eq(router::error_message(router::unauthorized("")), Some("a valid bearer token is required"));
+    // Not an error: below 400, another type, another shape.
+    assert_eq(router::error_message(router::json(200, Json::obj().with("error", Json::Str("x")))), None);
+    assert_eq(router::error_message(router::json(399, Json::obj().with("error", Json::Str("x")))), None);
+    assert_eq(router::error_message(router::text(404, "{\"error\":\"x\"}")), None);
+    assert_eq(router::error_message(router::json(400, Json::obj().with("error", Json::Str("x")).with("field", Json::Str("a")))), None);
+    assert_eq(router::error_message(router::json(400, Json::obj().with("error", Json::Num(1)))), None);
+    assert_eq(router::error_message(router::json(400, Json::Arr([]))), None);
+    assert_eq(router::error_message(router::respond(400, "application/json", "{\"error\":".to_bytes())), None);
+}
+
+fn page(status: Int, msg: Str) -> router::Response { router::text(status, "page " + status.to_str() + ": " + msg) }
+
+#[test]
+fn errors_with_renders_router_errors() {
+    let s = router::after(router::after(router::stack(), router::errors_with(page)), router::nosniff);
+    let r = req("DELETE", "/jobs");
+    // A 405 as the app's page, its `allow` kept, its JSON type not.
+    let res = router::run_after(s, r, router::route(table(), r).unwrap_err());
+    assert_eq(res.status, 405);
+    assert_eq(body_str(res), "page 405: method not allowed");
+    assert_eq(router::res_header(res, "allow"), Some("GET, HEAD, POST"));
+    assert_eq(router::res_header(res, "content-type"), Some("text/plain; charset=utf-8"));
+    assert_eq(router::res_header(res, "x-content-type-options"), Some("nosniff"));
+    // Anything else passes unchanged.
+    let ok = router::json(200, Json::obj().with("error", Json::Str("x")));
+    assert_eq(router::run_after(s, r, ok), router::with_header(ok, "x-content-type-options", "nosniff"));
+    // HTML through html_error, the 404 escaped.
+    let h = router::run_after(router::after(router::stack(), router::errors_with(router::html_error)), r, router::error(404, "no <x>"));
+    assert_eq(h.status, 404);
+    assert(body_str(h).contains("<h1>404 no &lt;x&gt;</h1>"), body_str(h));
+    assert_eq(router::res_header(h, "content-type"), Some("text/html; charset=utf-8"));
+}
+
 #[test]
 fn before_runs_in_order_and_stops_early() {
     let s = router::before(router::before(router::stack(), tag), router::max_body(3));

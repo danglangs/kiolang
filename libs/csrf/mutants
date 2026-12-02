@@ -88,17 +88,17 @@ csrf::same_origin: an allowed entry that is not an origin is skipped
 - let Some(o) = origin(a) else { return Err(CsrfErr::Invalid(
 + let Some(o) = Some(origin(a).unwrap_or(a)) else { return Err(CsrfErr::Invalid(
 ---
-csrf::same_origin: Origin is ignored, so `Origin: null` falls to a passing Referer
+csrf::sent_origin: Origin is ignored, so `Origin: null` falls to a passing Referer
 - router::header(r, "origin")
 + router::header(r, "x-origin")
 ---
-csrf::same_origin: Referer is ignored
+csrf::sent_origin: Referer is ignored
 - router::header(r, "referer")
 + router::header(r, "x-referer")
 ---
-csrf::same_origin: the Referer's whole URL is compared, not its origin
-- seen = origin_of(u);
-+ seen = url::to_str(u);
+csrf::sent_origin: the Referer's whole URL is compared, not its origin
+- Ok(origin_of(u))
++ Ok(url::to_str(u))
 ---
 csrf::same_origin: any origin passes
 - if ok.contains(seen)
@@ -108,17 +108,13 @@ csrf::submitted: the header's spaces are kept
 - Some(t.trim())
 + Some(t)
 ---
-csrf::submitted: the content type is matched in one case only
-- .unwrap_or("").to_lowercase();
-+ .unwrap_or("");
----
-csrf::submitted: a body that is not a form is read as one
-- if !ct.starts_with("application/x-www-form-urlencoded") { return None; }
-+
+csrf::submitted: the form is read before the header
+- if let Some(t) = router::header(r, HEADER) { return Some(t.trim()); }
++ if let Some(t) = url::query_get(form, FIELD) { return Some(t); } if let Some(t) = router::header(r, HEADER) { return Some(t.trim()); }
 ---
 csrf::submitted: the field is read by another name
-- url::query_get(url::query_parse(body), FIELD)
-+ url::query_get(url::query_parse(body), "csrf")
+- url::query_get(form, FIELD)
++ url::query_get(form, "csrf")
 ---
 csrf::hidden_input: a `"` in the token ends the attribute
 - .replace("\"", "&quot;")
@@ -127,3 +123,23 @@ csrf::hidden_input: a `"` in the token ends the attribute
 csrf::hidden_input: `&` is escaped after the others, so they are escaped twice
 - token.replace("&", "&amp;").replace("\"", "&quot;")
 + token.replace("\"", "&quot;").replace("&", "&amp;")
+---
+csrf::same_origin_host: any scheme is taken
+- if scheme != "http" && scheme != "https" {
++ if false {
+---
+csrf::same_origin_host: safe methods are checked too
+- if safe(r.method) { return Ok(()); }
++
+---
+csrf::same_origin_host: the scheme is not compared
+- let Some(site) = origin(scheme + "://" + host) else {
++ let Some(site) = origin("http://" + host) else {
+---
+csrf::same_origin_host: any origin passes
+- if seen == site
++ if seen == site || true
+---
+csrf::same_origin_host: the host is compared without its port
+- if seen == site
++ if seen.split(":")[1] == site.split(":")[1]

@@ -228,3 +228,54 @@ fn an_index_reads_the_element(vs: List<Str>, i: Int) {
   assert_eq(fill("{{{xs." + i.to_str() + "}}}", d).map_err(|e| "x"), want);
   assert_eq(fill("{{#xs." + i.to_str() + "}}y{{/xs." + i.to_str() + "}}", d), Ok(if i < vs.len() && vs[i] != "" { "y" } else { "" }));
 }
+
+// ---- layouts
+
+fn tp(src: Str) -> template::Template { template::parse(src).unwrap() }
+
+fn in_layout(layout: Str, page: Str, data: Json) -> Result<Str, Str> {
+  template::render_in(tp(layout), tp(page), data).map_err(template::err_to_str)
+}
+
+#[test]
+fn layout_wraps_the_page() {
+  let data = Json::obj().with("title", Json::Str("A & B")).with("user", Json::Str("<ann>"));
+  let layout = "<title>{{title}}</title>{{#user}}<b>{{user}}</b>{{/user}}\n<main>{{ content }}</main>";
+  // The page's values escaped once (not `&amp;lt;`), the layout's too; both see the same data.
+  assert_eq(in_layout(layout, "<p>{{user}} wrote {{title}}</p>", data),
+    Ok("<title>A &amp; B</title><b>&lt;ann&gt;</b>\n<main><p>&lt;ann&gt; wrote A &amp; B</p></main>"));
+  // `{{{content}}}` is the slot too; a page's own `{{{x}}}` stays as is.
+  assert_eq(in_layout("[{{{content}}}]", "{{{user}}}", data), Ok("[<ann>]"));
+  // The slot is the page's output even when the data has a `content`; the page still reads it.
+  assert_eq(in_layout("[{{content}}]", "{{content}}", Json::obj().with("content", Json::Str("<x>"))), Ok("[&lt;x&gt;]"));
+  // A page that renders nothing.
+  assert_eq(in_layout("a{{content}}b", "", data), Ok("ab"));
+}
+
+#[test]
+fn layout_slot_errors() {
+  let d = Json::obj().with("s", Json::Bool(true));
+  assert_eq(in_layout("<main></main>", "x", d), Err("1:1: the layout has no `{{content}}` slot for the page"));
+  assert_eq(in_layout("{{content}}\n  {{{content}}}", "x", d), Err("2:3: a second `{{content}}` (the first is at line 1); a layout has one slot"));
+  assert_eq(in_layout("{{content}}{{#s}}{{content}}{{/s}}", "x", d),
+    Err("1:18: the layout's `{{content}}` is inside a section; put the slot outside every section"));
+  assert_eq(in_layout("a\n{{^s}}{{#s}} {{content}}{{/s}}{{/s}}", "x", d),
+    Err("2:14: the layout's `{{content}}` is inside a section; put the slot outside every section"));
+  assert_eq(in_layout("{{content}}{{#s}}{{#s}}{{content}}{{/s}}{{/s}}", "x", d),
+    Err("1:24: the layout's `{{content}}` is inside a section; put the slot outside every section"));
+  // `contents` is not the slot.
+  assert_eq(in_layout("{{content}}{{#s}}{{contents}}{{/s}}", "x", d.with("contents", Json::Str("y"))), Ok("xy"));
+  // The page's errors and the layout's, each at its own tag.
+  assert_eq(in_layout("{{content}}", "\n {{missing}}", d), Err("2:2: `missing` is not in the data; to make it optional, wrap it: `{{#missing}}..{{/missing}}`"));
+  assert_eq(in_layout("{{content}}{{nope}}", "x", d), Err("1:12: `nope` is not in the data; to make it optional, wrap it: `{{#nope}}..{{/nope}}`"));
+}
+
+#[test]
+fn layout_equals_rendering_twice(v: Str) {
+  // render_in is the page rendered, then the layout with that output in a raw slot.
+  let data = Json::obj().with("v", Json::Str(v));
+  let page = tp("<p>{{v}}</p>");
+  let inner = template::render(page, data).unwrap();
+  let twice = template::render(tp("<h1>{{v}}</h1>{{{inner}}}"), data.with("inner", Json::Str(inner))).unwrap();
+  assert_eq(template::render_in(tp("<h1>{{v}}</h1>{{content}}"), page, data), Ok(twice));
+}

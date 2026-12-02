@@ -33,3 +33,42 @@ template::render_nodes: a section's lookup error is skipped
 - for item in section_items(lookup(stack, t)?) {
 + for item in section_items(lookup(stack, t).unwrap_or(None)) {
 ---
+template::slot: a `{{{content}}}` is not a slot
+- Node::Raw(t) => t,
++ Node::Raw(t) => return None,
+---
+template::slot: `contents` is a slot too
+- t.path[0] == SLOT
++ t.path[0].starts_with(SLOT)
+---
+template::nested_slot: sections are never searched, so a slot in one renders as a variable
+- Node::Section(_, b) => b,
++ Node::Section(_, b) => continue,
+---
+template::nested_slot: an inverted section is never searched
+- Node::Inverted(_, b) => b,
++ Node::Inverted(_, b) => continue,
+---
+template::nested_slot: only the first level of sections is searched
+- if let Some(t) = nested_slot(body) { return Some(t); }
++
+---
+template::render_in: a slot in a section is filled or rendered as a variable
+- if let Some(t) = nested_slot(layout.nodes) {
++ if let Some(t) = nested_slot([]) {
+---
+template::render_in: a layout without a slot renders without the page
+- if first.is_none() {
++ if false {
+---
+template::render_in: a second slot is let through
+- if let Some(f) = first {
++ if let Some(f) = slot(Node::Text("")) {
+---
+template::render_in: the page's output is escaped again in the slot
+- nodes[at] = Node::Text(render(page, data)?);
++ nodes[at] = Node::Text(escape(render(page, data)?));
+---
+template::render_in: the first node is replaced, not the slot
+- at = i;
++ at = 0;

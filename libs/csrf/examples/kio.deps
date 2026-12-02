@@ -1,7 +1,7 @@
 # csrf one directory up, session beside it, and what they use
-csrf      ../csrf.kio  sha256:2ba2042e54f505905701a230a77f622f482c8f9838a7f4a9fdeb9b43ddba0d45
-router    ../../router/router.kio  sha256:75456787628da6e28a5262b37ed8b5724e21f3f47e78cec6e392898214f64dbb
-url       ../../url/url.kio  sha256:5b6d8943ccb9ee24e6dcd009c40f183da12dfb03347978fe54982d157442f4ca
+csrf      ../csrf.kio  sha256:8fb9901de9eb7e4d31d0f972a4283bded7d63d5096ed68cb65c917b3f2a01fa3
+router    ../../router/router.kio  sha256:82452de9f3cd913b2dbd71e0063c8ac3551d2349654743c855a84128f1067e9e
+url       ../../url/url.kio  sha256:8a2c5e0ae520a365741e3fc8f15304f4a79abf5712b399ff20abcad80e6abaca
 session   ../../session/session.kio  sha256:c8f5c20e5aa0f5b5f2d49d11dbc9670ab50da482a82216fd6a4fb8fa281848dc
 cookie    ../../cookie/cookie.kio  sha256:905eb800b7cc2129921dee96e87a9f371a987e479b063d714d94d0b38d83d6f3
 datetime  ../../datetime/datetime.kio  sha256:ad2c132f1823d4186b298d3612b4140e7b12b3ba921b90d8310f30dee1b12a86

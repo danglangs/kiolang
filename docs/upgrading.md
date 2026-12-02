@@ -2,6 +2,12 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
+## Unreleased
+
+- libs/ (LIB52): what the kio-web board hand-rolled. csrf: `same_origin_host(r, scheme)` (Origin or Referer against the request's own `Host`, for `--listen :0`), and **`submitted(r)` becomes `submitted(r, form)`**: it reads the header, else the `csrf_token` of fields the handler already parsed, and no longer parses the body itself. Change `csrf::submitted(r)` to `csrf::submitted(r, fields)` with `fields` from `router::form(r)` (`[]` for a body that is not a form); to find callers: `grep -rn 'csrf::submitted(' --include='*.kio' .`. router: `form(r)` (a urlencoded body's fields, 415 or 400), `html_error(status, title)`, `error_message(res)` and `errors_with(page)` (its errors as HTML or the app's page). template: `render_in(layout, page, data)`. url: `form_parse(body)`. Re-pin with `kio deps repin .`.
+
+Breaking for a program calling `csrf::submitted` (LIB52; grep above).
+
 ## 0.1.25
 
 - `Option.or`, `Option.or_else` and `Result.or_else` (L52; each is the `match` a program would write), and a `kio.deps` line with an absolute path now says so, with the relative path as the hint (H66; exit 2 as before). Not breaking: a struct field or function named `or` or `or_else` is unaffected.

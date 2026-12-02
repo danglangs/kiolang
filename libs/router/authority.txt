@@ -6,10 +6,14 @@ cors : none
 delete : none
 dispatch : none
 error : none
+error_message : none
+errors_with : none
 first : none
+form : none
 found : none
 get : none
 header : none
+html_error : none
 int_field : none
 json : none
 json_body : none

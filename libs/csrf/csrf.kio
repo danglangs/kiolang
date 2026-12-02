@@ -88,6 +88,18 @@ fn origin(s: Str) -> Option<Str> {
   Some(origin_of(u))
 }
 
+// The origin an unsafe request comes from: its `Origin`, or without one its `Referer`'s origin.
+// `Origin: null` or a value that is not an http(s) origin is `CrossOrigin`; neither is `NoOrigin`.
+fn sent_origin(r: router::Request) -> Result<Str, CsrfErr> {
+  if let Some(o) = router::header(r, "origin") {
+    let Some(n) = origin(o) else { return Err(CsrfErr::CrossOrigin(o)); };
+    return Ok(n);
+  }
+  let Some(re) = router::header(r, "referer") else { return Err(CsrfErr::NoOrigin); };
+  let Ok(u) = url::parse_http(re) else { return Err(CsrfErr::CrossOrigin(re)); };
+  Ok(origin_of(u))
+}
+
 // An unsafe request's `Origin` (or, without one, its `Referer`'s origin) is one of `allowed`
 // (`https://app.example`, a port when not the default). `Origin: null`, a value that is not an
 // http(s) origin, or another origin is `CrossOrigin`; neither header is `NoOrigin`.
@@ -98,27 +110,31 @@ pub fn same_origin(r: router::Request, allowed: List<Str>) -> Result<(), CsrfErr
     ok.push(o);
   }
   if safe(r.method) { return Ok(()); }
-  let mut seen = "";
-  if let Some(o) = router::header(r, "origin") {
-    let Some(n) = origin(o) else { return Err(CsrfErr::CrossOrigin(o)); };
-    seen = n;
-  } else if let Some(re) = router::header(r, "referer") {
-    let Ok(u) = url::parse_http(re) else { return Err(CsrfErr::CrossOrigin(re)); };
-    seen = origin_of(u);
-  } else {
-    return Err(CsrfErr::NoOrigin);
-  }
+  let seen = sent_origin(r)?;
   if ok.contains(seen) { Ok(()) } else { Err(CsrfErr::CrossOrigin(seen)) }
 }
 
-// The token a request sent: the `x-csrf-token` header, else the `csrf_token` field of an
-// `application/x-www-form-urlencoded` body. A multipart form's field is read with libs/multipart.
-pub fn submitted(r: router::Request) -> Option<Str> {
+// As `same_origin`, the one allowed origin `<scheme>://<the request's Host header>`: for a server
+// that cannot name its origin before it listens. `scheme` is how browsers reach the site (`https`
+// behind a TLS proxy). Safe only where the `Host` a request carries is the site's name: a
+// loopback `--listen` (or `--host`) or a proxy that sets it; README, Rules.
+pub fn same_origin_host(r: router::Request, scheme: Str) -> Result<(), CsrfErr> {
+  if scheme != "http" && scheme != "https" { return Err(CsrfErr::Invalid("scheme `" + scheme + "` is not `http` or `https`")); }
+  if safe(r.method) { return Ok(()); }
+  let host = router::header(r, "host").unwrap_or("");
+  let Some(site) = origin(scheme + "://" + host) else {
+    return Err(CsrfErr::Invalid("the request's Host `" + host + "` is not a host (`name` or `name:port`)"));
+  };
+  let seen = sent_origin(r)?;
+  if seen == site { Ok(()) } else { Err(CsrfErr::CrossOrigin(seen)) }
+}
+
+// The token a request sent: the `x-csrf-token` header, else the `csrf_token` field of `form`,
+// the body's fields as the handler parsed them (`router::form`; `[]` for a body that is not a
+// form). A multipart form's field is read with libs/multipart.
+pub fn submitted(r: router::Request, form: List<url::Param>) -> Option<Str> {
   if let Some(t) = router::header(r, HEADER) { return Some(t.trim()); }
-  let ct = router::header(r, "content-type").unwrap_or("").to_lowercase();
-  if !ct.starts_with("application/x-www-form-urlencoded") { return None; }
-  let Some(body) = r.body.try_to_str() else { return None; };
-  url::query_get(url::query_parse(body), FIELD)
+  url::query_get(form, FIELD)
 }
 
 // `<input type="hidden" name="csrf_token" value="..">` for a form, the token HTML-escaped.

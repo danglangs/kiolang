@@ -1,6 +1,7 @@
 // kio test tests.kio --grants tests.grants (the keys: testdata/*.key, through --hmac)
 mod csrf;
 mod router;
+mod url;
 
 // HMAC-SHA256 under testdata/session.key of `csrf\n<issued>\n<session id>`, by Python's hmac,
 // unpadded base64url.
@@ -170,17 +171,57 @@ fn post(names: List<Str>, values: List<Str>, body: Str) -> router::Request {
   router::parse("POST", "/transfer", names, values, body.to_bytes())
 }
 
+fn fields(body: Str) -> List<url::Param> { url::form_parse(body.to_bytes()).unwrap() }
+
 #[test]
 fn submitted_reads_the_header_then_the_form() {
-  let form = "application/x-www-form-urlencoded";
-  assert_eq(csrf::submitted(post(["X-CSRF-Token"], [" 1.abc "], "")), Some("1.abc"));
-  assert_eq(csrf::submitted(post(["x-csrf-token", "content-type"], ["1.h", form], "csrf_token=1.f")), Some("1.h"));
-  assert_eq(csrf::submitted(post(["content-type"], [form], "amount=5&csrf_token=1.f-_&csrf_token=2.g")), Some("1.f-_"));
-  assert_eq(csrf::submitted(post(["content-type"], ["Application/X-WWW-Form-Urlencoded; charset=UTF-8"], "csrf_token=1%2Ef")), Some("1.f"));
-  assert_eq(csrf::submitted(post(["content-type"], [form], "amount=5")), None);
-  assert_eq(csrf::submitted(post(["content-type"], ["application/json"], "csrf_token=1.f")), None);
-  assert_eq(csrf::submitted(post([], [], "csrf_token=1.f")), None);
+  assert_eq(csrf::submitted(post(["X-CSRF-Token"], [" 1.abc "], ""), []), Some("1.abc"));
+  assert_eq(csrf::submitted(post(["x-csrf-token"], ["1.h"], ""), fields("csrf_token=1.f")), Some("1.h"));
+  assert_eq(csrf::submitted(post([], [], ""), fields("amount=5&csrf_token=1.f-_&csrf_token=2.g")), Some("1.f-_"));
+  assert_eq(csrf::submitted(post([], [], ""), fields("csrf_token=1%2Ef")), Some("1.f"));
+  assert_eq(csrf::submitted(post([], [], ""), fields("amount=5&csrf=1.f")), None);
+  // The body is read only through `form`: a body nobody parsed gives nothing.
+  assert_eq(csrf::submitted(post([], [], "csrf_token=1.f"), []), None);
   assert_eq(csrf::form_field(), "csrf_token");
+}
+
+fn host_req(method: Str, host: Str, names: List<Str>, values: List<Str>) -> router::Request {
+  let mut ns = names;
+  let mut vs = values;
+  ns.push("host");
+  vs.push(host);
+  req(method, ns, vs)
+}
+
+fn by_host(scheme: Str, host: Str, names: List<Str>, values: List<Str>) -> Result<(), Str> {
+  csrf::same_origin_host(host_req("POST", host, names, values), scheme).map_err(csrf::err_to_str)
+}
+
+#[test]
+fn same_origin_host_compares_with_the_host_header() {
+  assert_eq(by_host("http", "127.0.0.1:54321", ["origin"], ["http://127.0.0.1:54321"]), Ok(()));
+  assert_eq(by_host("https", "App.Example", ["origin"], ["https://app.example:443"]), Ok(()));
+  assert_eq(by_host("https", "app.example:443", ["origin"], ["https://app.example"]), Ok(()));
+  assert_eq(by_host("http", "[::1]:8080", ["referer"], ["http://[::1]:8080/t/1?page=2"]), Ok(()));
+  // Another scheme, port, host; `null`; a Referer from elsewhere; neither header.
+  assert_eq(by_host("https", "app.example", ["origin"], ["http://app.example"]), cross("http://app.example"));
+  assert_eq(by_host("http", "127.0.0.1:54321", ["origin"], ["http://127.0.0.1:1"]), cross("http://127.0.0.1:1"));
+  assert_eq(by_host("http", "127.0.0.1:54321", ["origin"], ["http://localhost:54321"]), cross("http://localhost:54321"));
+  assert_eq(by_host("https", "app.example", ["origin"], ["https://evil.example"]), cross("https://evil.example"));
+  assert_eq(by_host("https", "app.example", ["origin", "referer"], ["null", "https://app.example/"]), cross("null"));
+  assert_eq(by_host("https", "app.example", ["referer"], ["https://evil.example/app.example"]), cross("https://evil.example"));
+  assert_eq(csrf::same_origin_host(host_req("POST", "app.example", [], []), "https"), Err(csrf::CsrfErr::NoOrigin));
+  // Safe methods are never checked; a bad scheme is the caller's mistake, on every call.
+  assert_eq(csrf::same_origin_host(host_req("GET", "app.example", ["origin"], ["https://evil.example"]), "https"), Ok(()));
+  assert_eq(csrf::same_origin_host(req("HEAD", [], []), "http"), Ok(()));
+  assert_eq(csrf::same_origin_host(req("GET", [], []), "ftp"), Err(csrf::CsrfErr::Invalid("scheme `ftp` is not `http` or `https`")));
+  assert_eq(csrf::same_origin_host(req("GET", [], []), "HTTP"), Err(csrf::CsrfErr::Invalid("scheme `HTTP` is not `http` or `https`")));
+  // A Host that is no host: missing, with a path or user info.
+  for h in ["", "app.example/x", "u@app.example", "app.example?x"] {
+    assert_eq(by_host("https", h, ["origin"], ["https://app.example"]), Err("csrf: the request's Host `" + h + "` is not a host (`name` or `name:port`)"));
+  }
+  assert_eq(csrf::same_origin_host(req("POST", ["origin"], ["https://app.example"]), "https"),
+    Err(csrf::CsrfErr::Invalid("the request's Host `` is not a host (`name` or `name:port`)")));
 }
 
 #[test]

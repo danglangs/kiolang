@@ -246,6 +246,19 @@ fn query_params() {
   assert_eq(url::query_parse_strict("x=%41%42&y=a+b").map(|ps| ps == url::query_parse("x=%41%42&y=a+b")), Ok(true));
 }
 
+#[test]
+fn form_bodies() {
+  let p = |n: Str, v: Str| url::Param { name: n, value: v };
+  assert_eq(url::form_parse("title=a+b&body=x%26y&body=2&&csrf_token=1.f".to_bytes()), Ok([p("title", "a b"), p("body", "x&y"), p("body", "2"), p("csrf_token", "1.f")]));
+  assert_eq(url::form_parse("".to_bytes()), Ok([]));
+  assert_eq(url::form_parse("a=1&b=%zz".to_bytes()).map_err(url::err_text), Err("parameter `b`: `%` must be followed by two hex digits (write `%25` for a `%`) (at byte 6)"));
+  // Raw bytes that are not UTF-8, at the first of them; a `%` escape of them as the strict query parser says.
+  let mut raw = "a=1&b=x".to_bytes();
+  raw.push(255);
+  assert_eq(url::form_parse(raw).map_err(url::err_text), Err("body is not UTF-8 (at byte 7)"));
+  assert_eq(url::form_parse("a=%ff".to_bytes()).map_err(url::err_text), Err("parameter `a`: the decoded bytes are not UTF-8 (at byte 2)"));
+}
+
 // ---- properties
 
 #[test]

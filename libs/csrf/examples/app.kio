@@ -47,9 +47,10 @@ fn transfer(sessions: Kv, clock: Clock, key: Hmac, origin: Str, r: router::Reque
   let session::Loaded::Live(s) = session::load(sessions, session::store(), clock, cookie)? else {
     return Ok(router::text(403, "no session: load the form again\n"));
   };
-  let sent = csrf::submitted(r).unwrap_or("");
+  // The body is parsed once: the token and the fields come from the same list.
+  let fields = match router::form(r) { Ok(f) => f, Err(res) => return Ok(res) };
+  let sent = csrf::submitted(r, fields).unwrap_or("");
   if let Err(e) = csrf::check(key, s.id, sent, clock.now_ms(), MAX_AGE_MS) { return Ok(refused(e)); }
-  let fields = url::query_parse(r.body.try_to_str().unwrap_or(""));
   Ok(router::text(200, "sent " + url::query_get(fields, "amount").unwrap_or("0") + "\n"))
 }
 

@@ -305,6 +305,17 @@ pub fn int_field(j: Json, k: Str) -> Result<Int, Response> {
     j.get_int(k).ok_or(error(400, "missing integer field `" + k + "`"))
 }
 
+// An `application/x-www-form-urlencoded` body's fields in order (`url::form_parse`): a 415 for
+// another content-type (parameters such as `charset` allowed), a 400 naming the field and byte
+// for bad encoding. Parse once and pass the fields on (`csrf::submitted`).
+pub fn form(r: Request) -> Result<List<url::Param>, Response> {
+    let ct = header(r, "content-type").unwrap_or("").to_lowercase();
+    if ct.split(";")[0].trim() != "application/x-www-form-urlencoded" {
+        return Err(error(415, "content-type must be application/x-www-form-urlencoded"));
+    }
+    url::form_parse(r.body).map_err(|e| error(400, "form " + url::err_text(e)))
+}
+
 pub fn respond(status: Int, ctype: Str, body: Bytes) -> Response {
     Response { status: status, headers: [Header { name: "content-type", value: ctype }], body: body }
 }
@@ -314,6 +325,39 @@ pub fn text(status: Int, s: Str) -> Response { respond(status, "text/plain; char
 
 // `{"error": msg}` with `status`.
 pub fn error(status: Int, msg: Str) -> Response { json(status, Json::obj().with("error", Json::Str(msg))) }
+
+// A minimal HTML page for an error: `<title>` and `<h1>` both `<status> <title>`, `title`
+// escaped (`&<>"'`).
+pub fn html_error(status: Int, title: Str) -> Response {
+    let t = status.to_str() + " " + title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
+    respond(status, "text/html; charset=utf-8", ("<!doctype html>\n<meta charset=\"utf-8\">\n<title>" + t + "</title>\n<h1>" + t + "</h1>\n").to_bytes())
+}
+
+// The message of a response `error` made: status 400 or more, `content-type: application/json`,
+// a body that is exactly `{"error": <string>}`. `None` for anything else.
+pub fn error_message(res: Response) -> Option<Str> {
+    if res.status < 400 || res_header(res, "content-type") != Some("application/json") { return None; }
+    let j = res.body.try_to_str()?.parse_json().ok()?;
+    match j {
+        Json::Obj(m) => if m.len() == 1 { j.get_str("error") } else { None },
+        _ => None,
+    }
+}
+
+// After-middleware choosing how errors look: each response `error_message` reads (this library's
+// 404, 405, 400, 401, 413 and 415, and the app's own `error`s) replaced by `page(status, msg)`,
+// with the error's other headers (`allow`, `www-authenticate`) set on it. `errors_with(html_error)`
+// for HTML; JSON, the default, needs nothing. Add it first, so later after-middleware sees the page.
+pub fn errors_with(page: fn(Int, Str) -> Response) -> fn(Request, Response) -> Response {
+    |r: Request, res: Response| match error_message(res) {
+        None => res,
+        Some(msg) => {
+            let mut out = page(res.status, msg);
+            for h in res.headers { if h.name != "content-type" { out = with_header(out, h.name, h.value); } }
+            out
+        }
+    }
+}
 
 // 204 with no body.
 pub fn no_content() -> Response { Response { status: 204, headers: [], body: "".to_bytes() } }
