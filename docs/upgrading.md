@@ -2,7 +2,7 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
-## Unreleased
+## 0.1.15
 
 - `Dir.read_range(path, offset, len)` and `Dir.stat(path)` (H44), and `Bytes.find`, `rfind`, `split`, `lines`, `to_str_lossy` and `Str.rfind`: new names. A program with its own `struct FileStat` must rename it (the name is now built in, as `KvEntry` is): `grep -rn 'FileStat' --include='*.kio' .`. A file over 10 MB that `read` refuses can now be read in ranges.
 - `--hmac` takes a binary key encoded (H56): `hex:` or `base64:` before `env:VAR` or `file:PATH` (`--hmac jwt=base64:file:jwt.key`, a JWK's `k` as given). Every existing form reads its key as before; a key kept as text only because `--hmac` refused bytes (a hex string both sides agreed to use as the key) is still that text: switch both sides to the decoded bytes, or leave it. A script that matches the `--hmac` usage error: it gains a clause naming the forms.
