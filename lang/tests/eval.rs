@@ -784,6 +784,22 @@ fn bytes_errors() {
         "fn main() -> Int { let xs = [\"a\".to_bytes()]; xs[0][1] }",
         "index 1 out of bounds for length 1",
     );
+    // L51: a byte store checks the index as a read does, then the byte as `push` does.
+    let src = "fn main() { let mut b = \"ab\".to_bytes(); b[2] = 300; }";
+    let e = exec(src).unwrap_err();
+    assert_eq!(e.msg, "index 2 out of bounds for length 2");
+    assert_eq!(&src[e.span.start..e.span.end], "b[2]");
+    fails(
+        "fn main() { let mut b = \"ab\".to_bytes(); b[1] = 256; }",
+        "byte 256 out of range 0..=255",
+    );
+    fails(
+        "fn main() { let mut b = \"ab\".to_bytes(); b[0] -= 98; }",
+        "byte -1 out of range 0..=255",
+    );
+    let src = "fn main() -> Str { let b = \"ab\".to_bytes(); let mut c = b; c[0] += 1; c[1] = 0; \
+        b.to_str() + c[0].to_str() + c[1].to_str() + b.any(|x| x == 98).to_str() + b.all(|x| x == 98).to_str() }";
+    assert_eq!(int(src), Value::Str("ab980truefalse".into()));
 }
 
 #[test]

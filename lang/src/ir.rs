@@ -328,6 +328,8 @@ pub enum Builtin {
     ListFilter,
     ListAny,
     ListAll,
+    BytesAny,
+    BytesAll,
     /// Built-in JSON (lang/src/json.rs). The `Json` methods' receiver is a `Json` value.
     StrParseJson,
     JsonToJson,

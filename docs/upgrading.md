@@ -5,6 +5,7 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - libs/ (LIB48): a new library, session: server-side sessions over a `Kv` grant (a random id in a `__Host-` cookie; idle and absolute timeouts; `rotate` at login, `destroy` at logout; a stale `save` is `Conflict`). It uses cookie and datetime, so a program adding it pins three lines (`kio deps pin app.kio` adds the two it declares). No other library changed.
+- `Bytes.any(f)`, `Bytes.all(f)` and `b[i] = v` (also `+=`, `-=`) on a `let mut` `Bytes` place (L51), as `List` has them: each byte an `Int` 0-255; a stored value outside 0-255 is a runtime error as `push`'s, an index out of range the error `b[i]` gives. Both were check errors ("no method `any` on Bytes", "cannot assign to a byte"), so no program changes meaning. Hand-built replacements keep working; to find them: `grep -rnE '\.slice\(0, [a-z_]+\);|for [a-z_]+ in .*to_bytes\(\) \{ if' --include='*.kio' .`. libs/: tests of encoding, cookie, multipart, semver and log use them (library sources and APIs unchanged).
 
 None breaking.
 

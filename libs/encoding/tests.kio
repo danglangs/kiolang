@@ -235,13 +235,9 @@ fn query_round_trip(ps: List<encoding::Pair>) {
 #[test]
 fn utf8_agrees_with_builtin(x: Bytes, s: Str, at: Int) {
   // Valid text with one byte replaced, so most cases are near-valid.
-  let t = s.to_bytes();
-  let mut y = t;
-  if t.len() > 0 {
-    let k = at.within(0, t.len());
-    y = t.slice(0, k);
-    y.push(x.len() * 37 % 256);
-    y.extend(t.slice(k + 1, t.len()));
+  let mut y = s.to_bytes();
+  if y.len() > 0 {
+    y[at.within(0, y.len())] = x.len() * 37 % 256;
   }
   for z in [x, y] {
     let r = encoding::check_utf8(z);

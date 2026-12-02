@@ -212,6 +212,8 @@ pub fn profiled(b: Builtin) -> bool {
             | B::ListFilter
             | B::ListAny
             | B::ListAll
+            | B::BytesAny
+            | B::BytesAll
             | B::OptionUnwrapOrElse
             | B::ResultUnwrapOrElse
     )

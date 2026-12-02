@@ -289,8 +289,7 @@ fn build_refuses() {
 }
 
 fn has_ctl(s: Str) -> Bool {
-  for b in s.to_bytes() { if (b < 32 && b != 9) || b == 127 { return true; } }
-  false
+  s.to_bytes().any(|b| (b < 32 && b != 9) || b == 127)
 }
 
 // Parts whose data avoids the boundary come back as they were built.
@@ -339,11 +338,8 @@ fn parse_never_traps(junk: Bytes, s: Str) {
 // One byte of a browser's body changed: it parses or fails, never traps.
 #[test]
 fn a_changed_byte_never_traps(at: Int, to: Int) {
-  let body = chrome();
-  let i = (at % body.len()).abs();
-  let mut b = body.slice(0, i);
-  b.push((to % 256).abs());
-  b.extend(body.slice(i + 1, body.len()));
+  let mut b = chrome();
+  b[(at % b.len()).abs()] = (to % 256).abs();
   let _ = multipart::parse(b, "----WebKitFormBoundary7MA4YWxkTrZu0gW");
 }
 
@@ -427,6 +423,5 @@ fn display_name_is_always_clean(sent: Str) {
 }
 
 fn has_c0(s: Str) -> Bool {
-  for b in s.to_bytes() { if b < 32 || b == 127 { return true; } }
-  false
+  s.to_bytes().any(|b| b < 32 || b == 127)
 }

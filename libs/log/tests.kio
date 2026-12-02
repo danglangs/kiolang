@@ -224,8 +224,7 @@ fn writes_through_log(out: Log) -> Result<(), LogErr> {
 // ---- properties ----
 
 fn clean(s: Str) -> Bool {
-  for c in s.to_bytes() { if c < 32 || c == 127 { return false; } }
-  true
+  s.to_bytes().all(|c| c >= 32 && c != 127)
 }
 
 fn del_mapped(s: Str) -> Str {

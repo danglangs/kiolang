@@ -56,7 +56,8 @@ pub struct Features {
     /// `match` on literals, and `split`, `lines` and `chars` into `List<Str>` locals, indexed, counted,
     /// searched and iterated with `for`; `for b in (s).to_bytes()`; `url_encode`, `url_decode`,
     /// `form_decode`, `iso_utc` and `parse_iso_utc` (L29); `byte_at`, `reverse`,
-    /// `utf8_valid_up_to`, `to_be_bytes` and `be_int` (L46); `within` and `into_alphabet` (L48).
+    /// `utf8_valid_up_to`, `to_be_bytes` and `be_int` (L46); `within` and `into_alphabet` (L48);
+    /// `b[i] = v`, `+=`, `-=` and `any`/`all` on `Bytes` (L51).
     pub strings: bool,
     /// `HashMap<Int, Int>` and `HashMap<Str, Int>` locals, helper parameters and `main`
     /// results: `HashMap::new()`, copies, `insert`, `remove`, `get`, `len`, `keys`, `==`, and
@@ -1511,9 +1512,11 @@ impl Gen<'_> {
     /// non-ASCII character reversed is not UTF-8), and `to_be_bytes` then `be_int`, reversed
     /// too (a value that does not fit is an error both ways); L48's `into_alphabet`, and
     /// `within` mostly on a non-empty range, at times one spanning more than `i64::MAX` or an
-    /// empty one (an error).
+    /// empty one (an error). L51: a byte stored by index into a copy of a string's bytes, then
+    /// `any` or `all` over them.
     fn byte_int(&mut self, d: u32) -> String {
-        match self.rng.below(6) {
+        match self.rng.below(9) {
+            6..=8 => self.byte_store(d),
             // `chars().len()` and `len()` of the mapped text (a non-ASCII alphabet changes the
             // byte length, not the char count); an empty alphabet is an error both ways.
             5 => {
@@ -1552,6 +1555,27 @@ impl Gen<'_> {
             }
             _ => format!("({}).to_be_bytes(8).reverse().be_int(0, 8)", self.int(d)),
         }
+    }
+
+    /// L51: `{ let mut y = (s).to_bytes(); y[i] op v; if y.any(|e| e < k) { .. } else { .. } }`.
+    /// Mostly in range (the text padded to 3 bytes, a byte below 256 by `=`); otherwise an index
+    /// or a byte out of range, or `+=`/`-=` past 0..=255: an error both ways.
+    fn byte_store(&mut self, d: u32) -> String {
+        let (s, x) = (self.str_read(d), self.rng.below(260));
+        let (y, e) = (self.name("y"), self.name("by"));
+        let k = self.rng.below(257);
+        let m = if self.rng.chance(50) { "any" } else { "all" };
+        let i = self.rng.below(5);
+        let (s, i, op, x) = if self.rng.chance(75) {
+            (format!("({s}) + \"abc\""), i % 3, "=", format!("{}", x % 256))
+        } else {
+            let op = *self.rng.pick(&["=", "+=", "-="]);
+            (s, i, op, x.to_string())
+        };
+        format!(
+            "{{ let mut {y} = ({s}).to_bytes(); {y}[{i}] {op} {x}; \
+             if {y}.{m}(|{e}| {e} < {k}) {{ {y}.to_str_lossy().len() }} else {{ {y}.len() + {y}[0] }} }}"
+        )
     }
 
     /// A `Bool` from strings: a comparison, `contains` on a `Str` or a `List<Str>`.
@@ -2002,6 +2026,12 @@ mod tests {
             ": Str",
             "for w",
             ").to_bytes() {",
+            // L51
+            ".any(|by",
+            ".all(|by",
+            "] = ",
+            "] += ",
+            "] -= ",
             // `<` on two `Str`s (L7e), here with a literal on the left.
             "\" < ",
             "\" >= ",

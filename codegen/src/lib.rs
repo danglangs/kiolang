@@ -602,6 +602,8 @@ fn takes_fn(b: Builtin) -> bool {
             | Builtin::ListFilter
             | Builtin::ListAny
             | Builtin::ListAll
+            | Builtin::BytesAny
+            | Builtin::BytesAll
             | Builtin::OptionUnwrapOrElse
             | Builtin::ResultUnwrapOrElse
     )
@@ -2622,6 +2624,17 @@ impl<'m> FuncGen<'_, 'm> {
         let last = place.steps.len() - 1;
         let mut k = 0;
         let (cur, a) = self.walk(place, &temps, &sites, last, &mut k);
+        if self.indexes_bytes(place) {
+            match (temps[k], temps[n]) {
+                (Val::One(i), Val::One(v)) => self.byte_store(cur, i, sites[k], op, v, span),
+                // An index or value of type `!` never yields one.
+                _ => {
+                    self.sink().unreachable();
+                }
+            }
+            self.owned.truncate(mark);
+            return;
+        }
         let a = a.unwrap_or_else(|| self.temp(ValType::I32));
         self.step_slot(&place.steps[last], cur, a, &temps, &sites, &mut k);
         match (op, temps[n]) {
@@ -2663,6 +2676,74 @@ impl<'m> FuncGen<'_, 'm> {
             }
         }
         self.owned.truncate(mark);
+    }
+
+    /// Whether `place`'s last step indexes `Bytes`.
+    fn indexes_bytes(&self, place: &ir::Place) -> bool {
+        let mut t = &self.f.locals[place.root.0 as usize].ty;
+        for step in &place.steps[..place.steps.len() - 1] {
+            t = match (step, t) {
+                (ir::PlaceStep::Field(f), Ty::Struct(id)) => &self.m.structs[id.0 as usize].fields[*f as usize].1,
+                (ir::PlaceStep::Index(..), Ty::List(e)) => e,
+                (step, t) => unreachable!("{step:?} on {t:?}"),
+            };
+        }
+        matches!(place.steps.last(), Some(ir::PlaceStep::Index(..))) && *t == Ty::Bytes
+    }
+
+    /// `b[i] = v`, `+=` and `-=` on the unique `Bytes` in `b`, at the `Int` in `i`, of the `Int` in
+    /// `v`, as the interpreter's `store_byte`: `i`'s bounds (the error reading `b[i]` gives, at
+    /// `site`), then the operator (an overflow at `span`), then the result's range (`push`'s
+    /// error, at `span`), then the store. Nothing is stored unless all three pass.
+    fn byte_store(&mut self, b: u32, i: u32, site: u32, op: Option<BinOp>, v: u32, span: Span) {
+        let trap = self.rt.export("rt_trap");
+        let mut s = self.sink();
+        s.local_get(i)
+            .local_get(b)
+            .i32_load(BYTES_LEN)
+            .i64_extend_i32_u()
+            .i64_ge_u();
+        s.if_(BlockType::Empty)
+            .i32_const(site as i32)
+            .local_get(i)
+            .local_get(b)
+            .i32_load(BYTES_LEN)
+            .i64_extend_i32_u()
+            .call(trap)
+            .unreachable()
+            .end();
+        let x = match op {
+            None => v,
+            Some(op) => {
+                let x = self.temp(ValType::I64);
+                self.sink()
+                    .local_get(b)
+                    .local_get(i)
+                    .i32_wrap_i64()
+                    .i32_add()
+                    .i64_load8_u(BYTES_DATA)
+                    .local_get(v);
+                self.int_op(op, span);
+                self.sink().local_set(x);
+                x
+            }
+        };
+        let range = self.site(span, "byte {a} out of range 0..=255");
+        let mut s = self.sink();
+        s.local_get(x).i64_const(256).i64_ge_u();
+        s.if_(BlockType::Empty)
+            .i32_const(range as i32)
+            .local_get(x)
+            .i64_const(0)
+            .call(trap)
+            .unreachable()
+            .end();
+        s.local_get(b)
+            .local_get(i)
+            .i32_wrap_i64()
+            .i32_add()
+            .local_get(x)
+            .i64_store8(BYTES_DATA);
     }
 
     /// `s.f = v`, `+=` and `-=` on field `l` (of type `fty`) of an unboxed struct local (C8c2):
@@ -3352,6 +3433,8 @@ impl<'m> FuncGen<'_, 'm> {
                     | Builtin::ListFilter
                     | Builtin::ListAny
                     | Builtin::ListAll
+                    | Builtin::BytesAny
+                    | Builtin::BytesAll
                     | Builtin::OptionUnwrapOrElse
                     | Builtin::ResultUnwrapOrElse => unreachable!("with_fn"),
                 };
@@ -3952,6 +4035,8 @@ impl<'m> FuncGen<'_, 'm> {
             (Builtin::ListFilter, Val::One(r)) => self.list_filter(r, c, &recv.ty, sig, ty, span),
             (Builtin::ListAny, Val::One(r)) => self.list_any(true, r, c, &recv.ty, sig, span),
             (Builtin::ListAll, Val::One(r)) => self.list_any(false, r, c, &recv.ty, sig, span),
+            (Builtin::BytesAny, Val::One(r)) => self.bytes_any(true, r, c, sig, span),
+            (Builtin::BytesAll, Val::One(r)) => self.bytes_any(false, r, c, sig, span),
             (Builtin::OptionUnwrapOrElse | Builtin::ResultUnwrapOrElse, Val::Two(tag, pay)) => {
                 self.unwrap_or_else((tag, pay), c, &recv.ty, sig, ty)
             }
@@ -4112,9 +4197,14 @@ impl<'m> FuncGen<'_, 'm> {
     /// Opens a loop over the elements of list `r`: `i` from 0 to its length, read once.
     /// Returns `(i, brk, top)`; the pass's code follows, then `next_pass`.
     fn list_loop(&mut self, r: u32) -> (u32, u32, u32) {
-        let (n, i) = (self.temp(ValType::I64), self.temp(ValType::I64));
         self.sink().local_get(r);
         self.call_rt("rt_list_len");
+        self.count_loop()
+    }
+
+    /// `list_loop` for the `i64` count on the stack.
+    fn count_loop(&mut self) -> (u32, u32, u32) {
+        let (n, i) = (self.temp(ValType::I64), self.temp(ValType::I64));
         self.sink().local_set(n).i64_const(0).local_set(i);
         let brk = self.open(Open::Block, BlockType::Empty);
         let top = self.open(Open::Loop, BlockType::Empty);
@@ -4199,6 +4289,25 @@ impl<'m> FuncGen<'_, 'm> {
         self.list_slot(r, i, span);
         let own = self.callee_owns(c, 0);
         self.slot_out(elem(xs), own);
+        self.callee_call(c, params, ret);
+        self.sink().local_tee(res);
+        if !any {
+            self.sink().i32_eqz();
+        }
+        self.br_if(brk);
+        self.next_pass(i, top);
+        self.sink().local_get(res);
+    }
+
+    /// `b.any(f)` (`any`) or `b.all(f)` on `Bytes` `r`: as `list_any`, each byte an `Int`.
+    fn bytes_any(&mut self, any: bool, r: u32, c: Callee, (params, ret): (&[Ty], &Ty), span: Span) {
+        let res = self.temp(ValType::I32);
+        self.sink().i32_const(!any as i32).local_set(res);
+        self.sink().local_get(r).i32_load(BYTES_LEN).i64_extend_i32_u();
+        let (i, brk, top) = self.count_loop();
+        self.callee_start(c);
+        let site = self.site(span, OUT_OF_BOUNDS);
+        self.bytes_get(r, i, site);
         self.callee_call(c, params, ret);
         self.sink().local_tee(res);
         if !any {

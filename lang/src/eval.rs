@@ -129,6 +129,22 @@ fn out_of_bounds(span: Span, i: i64, len: usize) -> Box<Stop> {
     fail(span, &format!("index {i} out of bounds for length {len}"))
 }
 
+/// `b[i] = v` (or `+=`, `-=`) on `Bytes`: the index's bounds first, the error reading `b[i]`
+/// gives (at `at`), then the operator, then the result's range as `push`'s (at the statement).
+fn store_byte(b: &mut [u8], i: i64, op: Option<BinOp>, v: Value, (at, span): (Span, Span)) -> Result<(), Box<Stop>> {
+    let len = b.len();
+    let Some(byte) = usize::try_from(i).ok().and_then(|i| b.get_mut(i)) else {
+        return Err(out_of_bounds(at, i, len));
+    };
+    let v = match op {
+        Some(op) => binary(op, Value::Int(i64::from(*byte)), v, span)?,
+        None => v,
+    };
+    let Value::Int(n) = v else { unreachable!("checked byte") };
+    *byte = u8::try_from(n).map_err(|_| fail(span, &format!("byte {n} out of range 0..=255")))?;
+    Ok(())
+}
+
 /// The most bytes one `Rng.bytes` gives.
 pub const RNG_BYTES_MAX: i64 = 65_536;
 /// The longest `Clock.sleep_ms`, in milliseconds.
@@ -511,6 +527,12 @@ impl<'a> Interp<'a> {
     ) -> Result<(), Box<Stop>> {
         self.place_indexes(place)?;
         let mut v = self.expr(value)?;
+        if let (Some((PlaceStep::Index(_, at), init)), Value::Int(_)) = (place.steps.split_last(), &v) {
+            let i = self.path[start + init.len()];
+            if let Value::Bytes(b) = self.slot_at(place.root, init, start)? {
+                return store_byte(Rc::make_mut(b).as_mut_slice(), i, op, v, (*at, span));
+            }
+        }
         let slot = self.slot(place, start)?;
         if let Some(op) = op {
             v = binary(op, slot.clone(), v, span)?;
@@ -534,8 +556,13 @@ impl<'a> Interp<'a> {
     /// The part of the local that `place` names, with its steps from `path[start..]`, to write:
     /// a shared list on the way is copied first.
     fn slot(&mut self, place: &Place, start: usize) -> Result<&mut Value, Box<Stop>> {
-        let mut slot = &mut self.stack[self.base + place.root.0 as usize];
-        for (step, &n) in place.steps.iter().zip(&self.path[start..]) {
+        self.slot_at(place.root, &place.steps, start)
+    }
+
+    /// `slot` of the place `root` then `steps`.
+    fn slot_at(&mut self, root: LocalId, steps: &[PlaceStep], start: usize) -> Result<&mut Value, Box<Stop>> {
+        let mut slot = &mut self.stack[self.base + root.0 as usize];
+        for (step, &n) in steps.iter().zip(&self.path[start..]) {
             slot = match (step, slot) {
                 (PlaceStep::Field(_), Value::Struct(_, vals)) => &mut vals[n as usize],
                 (PlaceStep::Index(_, span), Value::List(vals)) => {
@@ -1080,6 +1107,15 @@ impl<'a> Interp<'a> {
                 }
                 Value::Bool(!stop)
             }
+            (B::BytesAny | B::BytesAll, Value::Bytes(bs)) => {
+                let stop = b == B::BytesAny;
+                for &x in bs.iter() {
+                    if truth(self.apply(f, [Value::Int(i64::from(x))], span)?) == stop {
+                        return Ok(Value::Bool(stop));
+                    }
+                }
+                Value::Bool(!stop)
+            }
             _ => unreachable!("checked receiver of {b:?}"),
         })
     }
@@ -1347,6 +1383,8 @@ fn takes_fn(b: Builtin) -> bool {
             | B::ListFilter
             | B::ListAny
             | B::ListAll
+            | B::BytesAny
+            | B::BytesAll
             | B::OptionUnwrapOrElse
             | B::ResultUnwrapOrElse
     )

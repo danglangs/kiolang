@@ -1542,10 +1542,22 @@ fn diagnostics_are_capped() {
 fn bytes_and_option_methods() {
     ok("fn main() { let mut b = \"a\".to_bytes(); b.push(b[0] + 1); }");
     ok("fn main() -> Int { Some(1).unwrap_or(2) }");
+    ok("fn main() { let mut b = \"a\".to_bytes(); b[0] = 1; b[0] += 1; }");
     assert_eq!(
-        hint("fn main() { let mut b = \"a\".to_bytes(); b[0] = 1; }"),
-        "use `push`, or build new Bytes"
+        hint("fn main() { let b = \"a\".to_bytes(); b[0] = 1; }"),
+        "declare it with `let mut`"
     );
+    let (msg, at) = reject("fn main() { let mut b = \"a\".to_bytes(); b[0] = \"x\"; }");
+    assert_eq!((msg.as_str(), at.as_str()), ("expected Int, found Str", "\"x\""));
+    let (msg, at) = reject("fn main() { let mut b = \"a\".to_bytes(); b[0][0] = 1; }");
+    assert_eq!((msg.as_str(), at.as_str()), ("cannot index Int", "b[0][0]"));
+    ok("fn main() -> Bool { let b = \"a\".to_bytes(); b.any(|x| x > 96) && b.all(|x: Int| x < 256) }");
+    assert_eq!(
+        hint("fn main() -> Bool { \"a\".to_bytes().any(|x| x) }"),
+        "`Bytes.any` is declared as `any(fn(Int) -> Bool) -> Bool`"
+    );
+    let (msg, _) = reject("fn main() -> Bool { \"a\".to_bytes().all(|x: Str| true) }");
+    assert_eq!(msg, "`all` needs a function taking Int, found fn(Str) -> Bool");
     assert_eq!(
         hint("fn main() { let b = \"a\".to_bytes(); b.push(1); }"),
         "declare it with `let mut`"

@@ -1085,6 +1085,8 @@ impl<'a> Lowerer<'a> {
                     (T::List(_), "filter") => Builtin::ListFilter,
                     (T::List(_), "any") => Builtin::ListAny,
                     (T::List(_), "all") => Builtin::ListAll,
+                    (T::Bytes, "any") => Builtin::BytesAny,
+                    (T::Bytes, "all") => Builtin::BytesAll,
                     (T::Str, "parse_json") => Builtin::StrParseJson,
                     (T::Enum(k, _), "as_int") if k == "SqlValue" => Builtin::SqlAsInt,
                     (T::Enum(k, _), "as_float") if k == "SqlValue" => Builtin::SqlAsFloat,

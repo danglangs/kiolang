@@ -2100,6 +2100,7 @@ fn takes_fn(recv: &Ty, name: &str) -> bool {
                 Ty::List(_),
                 "map" | "filter" | "any" | "all" | "sort_by" | "sort_by_key"
             )
+            | (Ty::Bytes, "any" | "all")
             | (Ty::Option(_) | Ty::Result(..), "unwrap_or_else")
     )
 }
@@ -2119,6 +2120,7 @@ fn fn_declared(recv: &Ty, name: &str) -> String {
         (Ty::List(t), "map") => format!("map(fn({t}) -> U) -> List<U>"),
         (Ty::List(t), "filter") => format!("filter(fn({t}) -> Bool) -> {recv}"),
         (Ty::List(t), _) => format!("{name}(fn({t}) -> Bool) -> Bool"),
+        (Ty::Bytes, _) => format!("{name}(fn(Int) -> Bool) -> Bool"),
         _ => unreachable!("takes_fn"),
     };
     format!("`{recv}.{name}` is declared as `{decl}`")
@@ -4041,6 +4043,7 @@ impl<'a> Checker<'a> {
             (Ty::Result(_, err_ty), "map_err" | "unwrap_or_else") => vec![(**err_ty).clone()],
             (Ty::List(t), "sort_by") => vec![(**t).clone(), (**t).clone()],
             (Ty::Option(t) | Ty::Result(t, _) | Ty::List(t), _) => vec![(**t).clone()],
+            (Ty::Bytes, _) => vec![Ty::Int],
             _ => unreachable!("takes_fn"),
         };
         // The result a closure written here must have, when the method fixes it.
@@ -4811,10 +4814,6 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Index(base, index) => {
                 let ty = self.place(base)?;
-                if ty == Ty::Bytes {
-                    let hint = "use `push`, or build new Bytes";
-                    return Err(err(target.span, "cannot assign to a byte".to_string(), Some(hint)));
-                }
                 self.element(&ty, index, target.span)
             }
             _ => Err(err(

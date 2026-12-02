@@ -207,9 +207,7 @@ fn ident(s: Str, numeric_rule: Bool) -> Str {
   for b in s.to_bytes() { out.push(alpha[b % alpha.len()]); }
   let mut t = out.to_str();
   if t == "" { return "x"; }
-  let mut digits = true;
-  for b in out { if b < 48 || b > 57 { digits = false; } }
-  if numeric_rule && digits {
+  if numeric_rule && out.all(|b| b >= 48 && b <= 57) {
     while t.len() > 1 && t.starts_with("0") { t = t.slice(1, t.len()); }
   }
   t

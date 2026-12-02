@@ -314,12 +314,9 @@ fn a_tampered_signed_value_never_verifies(session: Hmac, raw: Str, at: Int, delt
   let value = raw.into_alphabet(OCTETS);
   let signed = cookie::sign(session, "sid", value).map_err(cookie::err_text)?;
   assert_eq(cookie::verify(session, "sid", signed), Some(value));
-  let b = signed.to_bytes();
-  let i = at.within(0, b.len());
-  let d = delta.within(1, 256);
-  let mut t = b.slice(0, i);
-  t.push((b[i] + d) % 256);
-  t.extend(b.slice(i + 1, b.len()));
+  let mut t = signed.to_bytes();
+  let i = at.within(0, t.len());
+  t[i] = (t[i] + delta.within(1, 256)) % 256;
   assert_eq(cookie::verify(session, "sid", t.to_str_lossy()), None);
   assert_eq(cookie::verify(session, "sjd", signed), None);
   Ok(())
@@ -332,12 +329,9 @@ fn a_timed_value_verifies_until_its_expiry_and_never_tampered(session: Hmac, raw
   let signed = cookie::sign_until(session, "sid", value, e).map_err(cookie::err_text)?;
   assert_eq(cookie::verify_at(session, "sid", signed, e - 1), Some(value));
   assert_eq(cookie::verify_at(session, "sid", signed, e), None);
-  let b = signed.to_bytes();
-  let i = at.within(0, b.len());
-  let d = delta.within(1, 256);
-  let mut t = b.slice(0, i);
-  t.push((b[i] + d) % 256);
-  t.extend(b.slice(i + 1, b.len()));
+  let mut t = signed.to_bytes();
+  let i = at.within(0, t.len());
+  t[i] = (t[i] + delta.within(1, 256)) % 256;
   assert_eq(cookie::verify_at(session, "sid", t.to_str_lossy(), 0), None);
   Ok(())
 }
