@@ -1469,6 +1469,8 @@ pub struct State {
     pub(crate) profile: Option<lang::profile::Profile>,
     /// `calls` when `Outgoing.send` handed over the response; the trailer counts the calls after.
     sent_at: Option<u32>,
+    /// The `kio mcp` tool this run is a call of (H59), for the audit start line.
+    pub(crate) tool: Option<String>,
     table: ResourceTable,
 }
 
@@ -1509,6 +1511,7 @@ impl State {
             trap_texts: Default::default(),
             profile: None,
             sent_at: None,
+            tool: None,
             table: ResourceTable::new(),
         }
     }
@@ -3154,6 +3157,9 @@ pub struct ValueText(Arc<str>, bool);
 /// The most bytes a `--value` holds.
 pub const VALUE_MAX: usize = 4 << 10;
 
+/// The most bytes of a `kio mcp` tool call's arguments, as JSON (H59).
+pub const ARGS_MAX: usize = 1 << 20;
+
 impl ValueText {
     /// `text` as given, which may be empty. Refused: over `VALUE_MAX` bytes, or any control
     /// character (a value is one line of plain text; a file under a `--dir` holds more).
@@ -3180,9 +3186,30 @@ impl ValueText {
         ValueText(text.into(), true)
     }
 
+    /// A `kio mcp` tool call's arguments, `text` their JSON (H59): granted by the host alone, to
+    /// the parameter the operator's tools.json names. Read and audited as a `--value` is; at
+    /// most `ARGS_MAX` bytes, no control character (JSON escapes them).
+    pub fn arguments(text: String) -> std::result::Result<Self, String> {
+        if text.len() > ARGS_MAX {
+            return Err(format!(
+                "the arguments are {} bytes as JSON; a tool takes at most {ARGS_MAX} (1 MB)\n  hint: send less, or ask the operator for a tool that reads the data from a granted directory",
+                text.len()
+            ));
+        }
+        if text.chars().any(char::is_control) {
+            return Err("the arguments hold a control character".into());
+        }
+        Ok(ValueText(text.into(), false))
+    }
+
     /// What the audit header shows: the value, ASCII only, `\` doubled and every other character
-    /// escaped (as `kio review`'s grants line shows it), so no character passes for another.
+    /// escaped (as `kio review`'s grants line shows it), so no character passes for another. A
+    /// tool call's arguments over `VALUE_MAX` show as their size and SHA-256.
     pub(crate) fn label(&self) -> String {
+        if self.0.len() > VALUE_MAX {
+            let sha = lang::digest::to_hex(&lang::digest::sha256(self.0.as_bytes()));
+            return format!("sha256:{sha} ({} bytes)", self.0.len());
+        }
         (self.0.chars())
             .map(|c| match c {
                 '\\' => "\\\\".to_string(),
@@ -4016,7 +4043,11 @@ fn start_audit(
         })
         .collect();
     let out: SharedLog = Arc::new(Mutex::new(out));
-    write_line(&out, &audit_header(files, deps, l, &grants, init))?;
+    let mut header = audit_header(files, deps, l, &grants, init);
+    if let Some(tool) = &s.tool {
+        header.insert_str(header.len() - 1, &format!(r#","tool":{}"#, json(tool)));
+    }
+    write_line(&out, &header)?;
     write_init_lines(&out, init)?;
     s.audit = Some(Audit {
         out,

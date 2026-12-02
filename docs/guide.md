@@ -12,7 +12,7 @@ kio run <prog.kio> [--grants file] [grants] [limits] [--audit log] [--fuel-profi
 kio test <prog.kio> [--grants file] [--filter substr] [--cases n] [--seed s] [--verbose] [--fuel-profile file] [limits]   run the #[test] functions (Tests, below)
 kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--json]   one labelled page for a change (Reviewing a change, below)
 kio deps pin [<prog.kio>]        rewrite the hashes in kio.deps beside prog (default ./kio.deps), add the lines its modules' `mod`s need (Dependencies, below)
-kio mcp                          the MCP server (README, "Use from an agent")
+kio mcp [--tools tools.json [--audit log]]   the MCP server; --tools serves the operator's programs (MCP, below)
 ```
 
 `kio run` prints the authority report, then `main`'s value. The report shows `main` and each function it reaches that uses a capability, then under `reached only from tests:` those only a `#[test]` reaches, then a count of the rest ([language.md](language.md#authority-report)); `kio check --all` lists every function. A file with a `pub fn` and no `main` is a library: `kio check lib.kio` prints the line of each `pub fn` in it (its private helpers' authority shows through the `pub fn`s that call them; `--json` puts the lines in `report`), exit 0; `kio run` still needs `main`. `kio check`, `kio run` and `kio test` warn on stderr (`file:line:col: warning: ..`) about a `Result` discarded as a statement: `save(d, x);` gets "this `Result<(), IoErr>` is discarded, so an `Err` here goes unnoticed", hint "handle it with `?` or `match`, or write `let _ = ..;` to discard it on purpose"; a warning never changes the exit code. The host holds a run to `main`'s line, the same in every form. An `Err` from `main` exits 1. Every parameter of `main` is a capability, and each needs its grant: the flag's `name` is the parameter's name.
@@ -846,6 +846,47 @@ $ kio run job.kio --json
 $ kio run spin.kio --fuel 1000 --json
 {"audit":null,"deps":[],"diff":null,"errors":[{"col":null,"file":null,"hint":"raise it with --fuel","kind":"fuel","line":null,"message":"out of fuel (limit 1000)"}],"hidden":{"no_capability":0,"unreached":0,"unreached_with_capability":0},"ok":false,"report":["main : none"],"report_tests":[],"runtime_cache":{"hits":1028,"misses":32,"served":true},"used":{"calls":0,"engine":"c8730b254c66fadf","fuel":1000,"fuel_model":1,"io":0,"ms":0.2,"peak_memory":1179648,"wasmtime":"50.0.1"},"value":null,"warnings":[]}
 ```
+
+## MCP: `kio mcp`
+
+`kio mcp` is an MCP server on stdio, one JSON-RPC message a line (2 MB at most). It always serves `kio_primer` (the primer, then language.md) and `kio_check`; with `--tools`, also the operator's programs (H59).
+
+`kio_check {files, grants?}` checks in the host, as `kio check` does, at most 1 MB of names, sources and grants a call. `files` is the root first, then its modules (`NAME.kio`), and may hold a file named `kio.deps`: a `mod NAME;` it lists is the file sent with the line's PATH as its `name`, and only if its sha256 is the one pinned (unpinned, missing, or another hash: an error naming the fix). Nothing is read from disk. `grants` is a grants file's text: its grants are bound to `main` and `init` by name and type, with the `:ro` and `:verify` refusals, as `kio check --grants` binds them; no path in it is opened or looked at. The text result is the report (or the errors as a JSON array of `{file, line, message, hint}`); `structuredContent` is `{ok, report, report_tests, functions: [{fn, grants: [{name, methods}]}], grants: [{name, type}], deps, errors}`.
+
+```
+kio mcp --tools tools.json [--audit log]
+```
+
+serves each program tools.json lists as a tool, under the grants file the operator gave it. The agent sends a tool's name and its arguments; nothing in a call names a program, a grant or a limit.
+
+```json
+[{ "name": "csv_query", "program": "query.kio", "grants": "query.grants", "args": "args",
+   "description": "Rows of a CSV dataset that match every filter.",
+   "inputSchema": { "type": "object", "properties": { "file": { "type": "string" } } } }]
+```
+
+| Key | |
+|---|---|
+| `name` | 1-64 of `A-Z a-z 0-9 _ -`, unique, not `kio_primer` or `kio_check` |
+| `program` | the root file; modules and `kio.deps` load as under `kio run` |
+| `grants` | optional: its grants and limits, as `kio run --grants` reads it; without one, no grant and `kio run`'s default limits |
+| `args` | optional: the `main` parameter, a `Value`, that holds the call's arguments; without it, a call with arguments is an error |
+| `description` | shown to the agent, followed by `Authority: <main's report line>; granted: <the grant lines>.` (`init`'s line too when there is one) |
+| `inputSchema` | optional, a JSON object (default `{"type": "object"}`): shown to the agent, never enforced; the program checks its arguments |
+
+Any other key is refused. The paths in tools.json and in each grants file are relative to tools.json's directory (`kio mcp` runs there; `--audit` is resolved against the directory it started in). At startup every program is read and every grants file bound as `kio check --grants` binds it, with `args` as a `Value`; any failure, a grants file with `--listen`, `--host` or `--ws-origin` (a tool is one run a call), a `--value` of the `args` name (the call fills it), or a grant that could write tools.json (a writable `--dir` holding it; it as the `--audit`, a `--log`, `--kv` or `--db` file), stops the server, exit 1, `kio mcp: tools.json: tool `w`: ..` on stderr. What was bound is what runs: the program's text and the flags are read once, and a program file replaced on disk is a tool error until a restart.
+
+A call (`tools/call {name, arguments}`) is a `kio run --grants` of the tool: its grants opened afresh, a fresh instance, its limits, `init` first if there is one. `arguments` (an object; absent is `{}`) reach the program as the `args` `Value`, their JSON compact and UTF-8 (`é` one character, control characters escaped), at most 1 MiB (over it, nothing runs). A tool's `main` is compiled on its first call and kept: later calls compile nothing (a few ms each); fuel never counts compiling. Results:
+
+| Outcome | Result |
+|---|---|
+| `Ok(v)` | `v` as `--json`'s `value` gives it, as text; a JSON object is also `structuredContent` |
+| `Err(e)` | `isError`, `e`'s text |
+| a refusal, a limit, a runtime error | `isError`, `kind: message` and its hint; a limit's hint names the grants file (the operator raises it, not the agent) |
+| too large, not an object, arguments to a tool without `args`, a program changed on disk | `isError`, saying so; nothing runs |
+| an unknown tool, bad params | JSON-RPC error -32602 |
+
+With `--audit log` (or the grants file's own `--audit`), each call is a run in the log, as `kio run --audit` writes it, its start line with `"tool":"csv_query"`; the `args` grant's target is the arguments as a `--value`'s, or `sha256:HEX (N bytes)` past 4 KB. One call at a time. kio-web's examples/agent-tools serves five tools this way.
 
 ## Tests
 

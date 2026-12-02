@@ -126,10 +126,10 @@ fn command(args: &[String]) -> i32 {
             "`kio check --base` compares authority without a grants file\n  hint: `kio review NEW --base OLD --grants G` compares and binds G".into(),
         ),
         ["check", path, ref flags @ ..] if flags.contains(&"--grants") => run(path, flags, true),
-        ["mcp"] if json_out() => {
+        ["mcp", ..] if json_out() => {
             fail("`--json` reports one run or check; `kio mcp` serves many\n  hint: drop --json".into())
         }
-        ["mcp"] => mcp::serve(),
+        ["mcp", ref flags @ ..] => mcp::command(flags),
         ["deps", ..] if json_out() => fail("`kio deps pin` prints the lines it changed\n  hint: drop --json".into()),
         ["deps", "pin"] => deps::pin(None),
         ["deps", "pin", root] => deps::pin(Some(root)),
@@ -151,7 +151,7 @@ fn command(args: &[String]) -> i32 {
 }
 
 /// The commands, `{USAGE}` standing for `kio run`'s flags.
-const HELP: &str = "kio --version\n       kio deps pin [<prog.kio>]\n       kio check <prog.kio> [--all | --base <old.kio> [--detail]]\n       kio check <prog.kio> --grants <file> [flags]\n       kio mcp\n       kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--json]\n       kio run <prog.kio> {USAGE}\n       kio test <prog.kio> {TEST_USAGE}";
+const HELP: &str = "kio --version\n       kio deps pin [<prog.kio>]\n       kio check <prog.kio> [--all | --base <old.kio> [--detail]]\n       kio check <prog.kio> --grants <file> [flags]\n       kio mcp [--tools tools.json [--audit log]]\n       kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--json]\n       kio run <prog.kio> {USAGE}\n       kio test <prog.kio> {TEST_USAGE}";
 
 /// A program as read: its `(name, source)` files, root first, named as `lang` takes them
 /// (`web.kio` for `mod web;`); the path each was read from and its identity, then `kio.deps`'s
@@ -889,7 +889,7 @@ fn run(path: &str, flags: &[&str], dry: bool) -> i32 {
         Ok(p) => p,
         Err(code) => return code,
     };
-    run_program(&prog, &flags, grants_file.as_deref(), dry, None)
+    run_program(&prog, &flags, grants_file.as_deref(), dry, None, None)
 }
 
 /// One test `kio test` runs through `run_program`: the checked program, the test, and the
@@ -910,11 +910,27 @@ struct TestRun<'a> {
     profile: Option<&'a Mutex<(Profile, u64)>>,
 }
 
+/// One call of a `kio mcp` tool run through `run_program` (H59): the call's arguments, granted
+/// as the `Value` the tool names, and the tool's engine, made on its first call for its stack
+/// and kept with its compiled `main`.
+struct ToolRun<'a> {
+    name: &'a str,
+    args: Option<(&'a str, ValueText)>,
+    engine: &'a RefCell<Option<Shared>>,
+}
+
 /// `run`'s work once the flags (`grants_file`'s first) and the program, as read, are known.
 /// With `test`, the test is the program's `main`: its parameters are bound, and its report line
 /// checked, as `main`'s are; nothing is printed but through `--json`'s object, which the caller
-/// captures.
-fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: bool, mut test: Option<TestRun>) -> i32 {
+/// captures. With `tool`, a `kio mcp` tool's call, captured too.
+fn run_program(
+    prog: &Program,
+    flags: &[&str],
+    grants_file: Option<&str>,
+    dry: bool,
+    mut test: Option<TestRun>,
+    tool: Option<ToolRun>,
+) -> i32 {
     let files = &prog.files[..];
     set_json(|o| o.deps = prog.deps.clone());
     let mut dirs = Vec::new();
@@ -1163,6 +1179,9 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
             Ok(d) => dirs.push((name.to_string(), d)),
             Err(e) => return refuse(grants_path(dir, format!("--dir {name}={dir}: {e}"))),
         }
+    }
+    if let Some((name, args)) = tool.as_ref().and_then(|t| t.args.clone()) {
+        sources.values.push((name.into(), args));
     }
     if fuel_profile.is_some() && listen.is_some() {
         return fail("`--fuel-profile` profiles one run; `--listen` serves many\n  hint: profile the handler's work from a `main` or a test, or drop --fuel-profile".into());
@@ -1592,9 +1611,10 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
             audit,
         );
     }
-    let kio = match &test {
-        Some(t) => Kio::sharing(t.engine, limits),
-        None => Kio::new(limits),
+    let kio = match (&test, &tool) {
+        (Some(t), _) => Kio::sharing(t.engine, limits),
+        (None, Some(t)) => tool_kio(t, limits),
+        (None, None) => Kio::new(limits),
     };
     let mut kio = match kio {
         Ok(k) => k,
@@ -1700,6 +1720,21 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
             print_diags(prog, diags, kind)
         }
     }
+}
+
+/// A runner for a call of `tool`, on its engine (made now on its first call) with its compiled
+/// program kept.
+fn tool_kio(tool: &ToolRun, limits: Limits) -> wasmtime::Result<Kio> {
+    let mut engine = tool.engine.borrow_mut();
+    let shared = match engine.take() {
+        Some(s) if s.stack() == limits.stack => s,
+        _ => Shared::new(limits.stack)?,
+    };
+    let mut kio = Kio::sharing(&shared, limits)?;
+    *engine = Some(shared);
+    kio.keep_compiled();
+    kio.tool(tool.name);
+    Ok(kio)
 }
 
 /// `kio test`'s flags.
@@ -2773,7 +2808,7 @@ fn run_once(tests: &Tests, t: &lang::TestFn, case: Option<(lang::prop::Case, boo
                 profile: tests.profile.as_deref(),
             };
             let grants = tests.grants_file.as_deref();
-            run_program(&tests.prog, &flags, grants, false, Some(run))
+            run_program(&tests.prog, &flags, grants, false, Some(run), None)
         }
     });
     drop(temps);

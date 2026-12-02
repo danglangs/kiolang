@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 /// A dependency line: its 1-based number, the module's name, its path as written, and its pinned
 /// sha256 (hex; `None` until pinned).
 pub(crate) struct Line {
-    at: usize,
+    pub(crate) at: usize,
     pub(crate) name: String,
-    path: String,
-    hash: Option<String>,
+    pub(crate) path: String,
+    pub(crate) hash: Option<String>,
 }
 
 /// `kio.deps` beside a root: its lines, and the path and identity of the file read (`None` when
@@ -60,7 +60,7 @@ pub(crate) fn via(m: &Option<String>) -> String {
 
 /// The dependency lines of `text`, the file `shown`: `#` comments and blank lines skipped,
 /// fields split on runs of spaces or tabs. A malformed or repeated line is an error.
-fn parse(text: &str, shown: &str) -> Result<Vec<Line>, String> {
+pub(crate) fn parse(text: &str, shown: &str) -> Result<Vec<Line>, String> {
     let mut lines: Vec<Line> = Vec::new();
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for (i, l) in text.lines().enumerate().map(|(i, l)| (i + 1, l.trim())) {
@@ -442,7 +442,7 @@ pub(crate) fn short(hash: &str) -> String {
     format!("sha256:{}..", &hash[..12.min(hash.len())])
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     lang::digest::to_hex(&lang::digest::sha256(bytes))
 }
 

@@ -491,7 +491,7 @@ pub struct Shared {
     ticker: Arc<Ticker>,
     /// Whether the engine takes the runtime's native code from the binary (runtime_cache.rs).
     cached: bool,
-    /// The properties compiled on this engine (`CaseCache`).
+    /// Properties and kept programs (`Kio::keep_compiled`) compiled on this engine (`CaseCache`).
     cases: CaseCache,
 }
 
@@ -501,8 +501,9 @@ pub struct Shared {
 type CaseCache = Arc<Mutex<Vec<(CaseKey, Arc<Mutex<Option<Arc<Program>>>>)>>>;
 
 /// What a property's program is compiled from: the files, the test, `--fuel-profile`'s hooks,
-/// and the memory limit `lower` checks.
-type CaseKey = (Vec<(String, String)>, String, bool, usize);
+/// the memory limit `lower` checks, and whether it is a property's (`data_entry`) or a `kio mcp`
+/// tool's `main` (`Kio::keep_compiled`).
+type CaseKey = (Vec<(String, String)>, String, bool, usize, bool);
 
 /// The most properties `CaseCache` keeps compiled: `kio review` runs a property of each side
 /// and of each mutant.
@@ -579,8 +580,12 @@ pub struct Kio {
     /// The property case the next run calls the test with (`run_case`), and whether it is
     /// interpreted rather than compiled (`interpret_case`, test only).
     case: Option<(lang::prop::Case, bool)>,
-    /// The properties compiled on `engine` (`Shared::cases`).
+    /// The properties and kept programs compiled on `engine` (`Shared::cases`).
     cases: CaseCache,
+    /// Whether `main`'s compiled program is kept in `cases` for the next run (`keep_compiled`).
+    keep: bool,
+    /// The `kio mcp` tool the runs are calls of, for the audit start line (H59).
+    tool: Option<String>,
     /// Test only: a `(parameter, method)` pair to leave out of the authority report.
     #[cfg(feature = "test-hooks")]
     hidden: Option<(String, String)>,
@@ -646,11 +651,25 @@ impl Kio {
             profile: None,
             case: None,
             cases: CaseCache::default(),
+            keep: false,
+            tool: None,
             #[cfg(feature = "test-hooks")]
             hidden: None,
             #[cfg(feature = "test-hooks")]
             fail_writes: false,
         }
+    }
+
+    /// Keep `main`'s compiled program on the shared engine (`Kio::sharing`) and reuse it while
+    /// the files are the same (H59: a `kio mcp` tool compiled once). Each run still gets its own
+    /// store and instance, and compiling is never charged to a run.
+    pub fn keep_compiled(&mut self) {
+        self.keep = true;
+    }
+
+    /// Name the runs' `kio mcp` tool on the audit start line (`"tool":NAME`, H59).
+    pub fn tool(&mut self, name: &str) {
+        self.tool = Some(name.to_string());
     }
 
     /// Compile the next runs with profiling hooks (`--fuel-profile`, P10): each run's fuel per
@@ -948,12 +967,13 @@ impl Kio {
         };
         // Compiled before the store exists, so compiling is not charged to the run.
         let checked = match case {
+            None if self.keep => self.kept_program(files, false, edit)?,
             None => compile(&self.engine, files, &self.entry, &self.limits, self.profiling, edit)?.map(Arc::new),
             // A property's case reads its values from a `Value` only the host grants.
             Some(case) => {
                 let text = ValueText::case_input(lang::prop::encode(&case.values()));
                 self.sources.values.push((lang::prop::CASE_INPUT.into(), text));
-                self.case_program(files, edit)?
+                self.kept_program(files, true, edit)?
             }
         };
         // `init` first (L36), in its own store and instance; `main` gets its value.
@@ -974,6 +994,7 @@ impl Kio {
         let start = std::time::Instant::now();
         let mut bound_ok = false;
         let mut store = new_store(&self.engine, &self.limits)?;
+        store.data_mut().tool = self.tool.clone();
         #[cfg(feature = "test-hooks")]
         {
             store.data_mut().fail_writes = self.fail_writes;
@@ -1112,14 +1133,22 @@ impl Kio {
         Ok(InitRun { value, audit })
     }
 
-    /// The program of property `self.entry` with `lang::prop::data_entry`, compiled on the first
-    /// of its cases and taken from `self.cases` after. Diagnostics and errors are not kept.
-    fn case_program(
+    /// The program of `self.entry`, with `lang::prop::data_entry` for a property's `case`,
+    /// compiled on the first run and taken from `self.cases` after. Diagnostics and errors are
+    /// not kept.
+    fn kept_program(
         &mut self,
         files: &[(String, String)],
+        case: bool,
         edit: impl FnOnce(&mut lang::ir::Module),
     ) -> Result<std::result::Result<Arc<Program>, Vec<Diag>>> {
-        let key: CaseKey = (files.to_vec(), self.entry.clone(), self.profiling, self.limits.memory);
+        let key: CaseKey = (
+            files.to_vec(),
+            self.entry.clone(),
+            self.profiling,
+            self.limits.memory,
+            case,
+        );
         let slot = {
             let mut cases = self.cases.lock().unwrap_or_else(PoisonError::into_inner);
             match cases.iter().find(|(k, _)| *k == key) {
@@ -1138,9 +1167,11 @@ impl Kio {
             return Ok(Ok(program.clone()));
         }
         let edit = |m: &mut lang::ir::Module| {
-            lang::prop::data_entry(m);
-            #[cfg(feature = "test-hooks")]
-            skew_case(m);
+            if case {
+                lang::prop::data_entry(m);
+                #[cfg(feature = "test-hooks")]
+                skew_case(m);
+            }
             edit(m)
         };
         let checked = compile(&self.engine, files, &self.entry, &self.limits, self.profiling, edit)?.map(Arc::new);

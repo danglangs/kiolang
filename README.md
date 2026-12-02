@@ -241,11 +241,13 @@ v0, working end to end.
 
 ## Use from an agent
 
-`kio mcp` is an MCP server on stdio with two tools: `kio_primer` (idioms, then the language reference) and `kio_check` (errors come back as `{file, line, message, hint}`). There is no run tool: grants are the operator's decision.
+`kio mcp` is an MCP server on stdio with two tools: `kio_primer` (idioms, then the language reference) and `kio_check` (errors come back as `{file, line, message, hint}`). Nothing runs: grants are the operator's decision.
 
 ```json
 { "mcpServers": { "kio": { "command": "kio", "args": ["mcp"] } } }
 ```
+
+To give an agent kio programs as tools, the operator lists them, each with its own grants file: `kio mcp --tools tools.json --audit calls.jsonl`. The agent sees each tool's authority and sends only its arguments, which reach the program as a `Value`; each call is a fresh, audited run under that tool's grants ([guide](docs/guide.md#mcp-kio-mcp); kio-web's [agent-tools](https://github.com/danglangs/kio-web/tree/main/examples/agent-tools)).
 
 Given the language reference, Haiku, Sonnet and Opus 5.5 pass 42-43 of 45 backend tasks first try (Python: 39-45) and all 45 by try 5 ([eval table](docs/roadmap.md#can-models-write-kio)); without it, models write full Rust and rarely finish.
 
