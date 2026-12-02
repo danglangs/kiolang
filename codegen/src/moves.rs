@@ -10,20 +10,49 @@
 //! from the set after them and joined. Loops are conservative: inside a loop, every local the
 //! loop mentions and does not declare is live at the end of a pass, and at `break` and
 //! `continue`, so a read of a local declared outside a loop is never a move from inside it.
+//!
+//! P16: each field of a struct local is also tracked on its own, so `s.f` moves that
+//! field when neither `s` nor `s.f` is read after it; and a `match` arm after whose bindings its
+//! scrutinee local is dead releases the scrutinee there, so a part bound from a unique value is
+//! unique.
 
 use lang::ir::{self, Expr, ExprKind, LocalId, Pat, PlaceStep, StmtKind};
 use std::collections::HashSet;
 
-/// The reads (`ExprKind::Local` nodes, by address) of `f` that may move; `owns` says which
-/// types hold a reference.
-pub(crate) fn moves(f: &ir::Func, owns: &dyn Fn(&ir::Ty) -> bool) -> HashSet<*const Expr> {
+pub(crate) struct Moves {
+    /// The reads (`ExprKind::Local` nodes, by address) that may move. The base of a field read
+    /// `s.f` of a struct local is here when the read moves that field.
+    pub reads: HashSet<*const Expr>,
+    /// The arms after whose bindings their scrutinee, a local holding a reference, is never
+    /// read again.
+    pub released: HashSet<*const ir::Arm>,
+}
+
+/// The moves of `f`; `owns` says which types hold a reference, `fields` how many fields a
+/// struct type has (0 for any other type).
+pub(crate) fn moves(f: &ir::Func, owns: &dyn Fn(&ir::Ty) -> bool, fields: &dyn Fn(&ir::Ty) -> usize) -> Moves {
+    // A local's fields, if any, get ids after the locals'.
+    let mut next = f.locals.len() as u32;
+    let field_ids = f
+        .locals
+        .iter()
+        .map(|l| {
+            let n = fields(&l.ty) as u32;
+            next += n;
+            (next - n, n)
+        })
+        .collect();
     let mut a = Analysis {
-        f,
         owns,
-        moves: HashSet::new(),
+        field_ids,
+        size: next as usize,
+        moves: Moves {
+            reads: HashSet::new(),
+            released: HashSet::new(),
+        },
         loops: Vec::new(),
     };
-    let mut live = Live::new(f.locals.len());
+    let mut live = Live::new(a.size);
     a.block(&f.body, &mut live);
     a.moves
 }
@@ -56,14 +85,44 @@ impl Live {
 }
 
 struct Analysis<'f> {
-    f: &'f ir::Func,
     owns: &'f dyn Fn(&ir::Ty) -> bool,
-    moves: HashSet<*const Expr>,
+    /// For each local, the first id of its fields and how many (0 unless a struct).
+    field_ids: Vec<(u32, u32)>,
+    /// Locals and fields: the size of a `Live`.
+    size: usize,
+    moves: Moves,
     /// For each enclosing loop, innermost last: what is live at the end of a pass.
     loops: Vec<Live>,
 }
 
 impl Analysis<'_> {
+    /// The id of field `f` of local `id`, if `id` is a struct.
+    fn field_id(&self, id: LocalId, f: u32) -> Option<LocalId> {
+        let (first, n) = self.field_ids[id.0 as usize];
+        (n > 0).then_some(LocalId(first + f))
+    }
+
+    /// Whether `id` or a field of it may still be read.
+    fn any_live(&self, id: LocalId, live: &Live) -> bool {
+        let (first, n) = self.field_ids[id.0 as usize];
+        live.contains(id) || (first..first + n).any(|v| live.contains(LocalId(v)))
+    }
+
+    /// The local `e` reads, if it is a struct.
+    fn struct_local(&self, e: &Expr) -> Option<LocalId> {
+        match e.kind {
+            ExprKind::Local(id) if self.field_ids[id.0 as usize].1 > 0 => Some(id),
+            _ => None,
+        }
+    }
+
+    /// `id` and its fields, set or declared here: dead before.
+    fn kill(&self, id: LocalId, live: &mut Live) {
+        let (first, n) = self.field_ids[id.0 as usize];
+        live.remove(id);
+        (first..first + n).for_each(|v| live.remove(LocalId(v)));
+    }
+
     /// `live` is the set after `b` on entry and the set before it on return; so for each below.
     fn block(&mut self, b: &ir::Block, live: &mut Live) {
         if let Some(t) = &b.tail {
@@ -77,7 +136,7 @@ impl Analysis<'_> {
     fn stmt(&mut self, s: &ir::Stmt, live: &mut Live) {
         match &s.kind {
             StmtKind::Let(id, init) => {
-                live.remove(*id);
+                self.kill(*id, live);
                 self.expr(init, live);
             }
             // Indexes, then the value, then the walk from the root, which reads it.
@@ -88,7 +147,7 @@ impl Analysis<'_> {
             }
             // The value, then the old value dropped: dead before the store.
             StmtKind::Assign(place, None, value) => {
-                live.remove(place.root);
+                self.kill(place.root, live);
                 self.expr(value, live);
             }
             // The value, then the old value read.
@@ -148,15 +207,14 @@ impl Analysis<'_> {
         self.loops.pop();
         live.union(&l);
         live.union(&end);
-        live.remove(x);
+        self.kill(x, live);
     }
 
     /// What is live at the end of a pass of a loop over `cond` and `body` that `after` follows:
     /// `after`, and every local the loop mentions but does not declare (`x` is the `for`
     /// loop's own).
     fn loop_live(&self, after: &Live, cond: Option<&Expr>, body: &ir::Block, x: Option<LocalId>) -> Live {
-        let n = self.f.locals.len();
-        let (mut used, mut declared) = (Live::new(n), Live::new(n));
+        let (mut used, mut declared) = (Live::new(self.size), Live::new(self.size));
         let mut see = |id: LocalId, decl: bool| match decl {
             true => declared.insert(id),
             false => used.insert(id),
@@ -192,10 +250,19 @@ impl Analysis<'_> {
     fn expr(&mut self, e: &Expr, live: &mut Live) {
         match &e.kind {
             ExprKind::Local(id) => {
-                if !live.contains(*id) && (self.owns)(&e.ty) {
-                    self.moves.insert(e);
+                if !self.any_live(*id, live) && (self.owns)(&e.ty) {
+                    self.moves.reads.insert(e);
                 }
                 live.insert(*id);
+            }
+            // A field of a struct local is read as a local of its own.
+            ExprKind::Field(x, f) if self.struct_local(x).is_some() => {
+                let id = self.struct_local(x).expect("checked");
+                let v = self.field_id(id, *f).expect("a struct");
+                if !live.contains(id) && !live.contains(v) && (self.owns)(&e.ty) {
+                    self.moves.reads.insert(&**x);
+                }
+                live.insert(v);
             }
             ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -255,11 +322,15 @@ impl Analysis<'_> {
             }
             // One arm runs, after the scrutinee; a binding is set before its arm's body.
             ExprKind::Match(scrut, arms) => {
-                let mut joined = Live::new(self.f.locals.len());
+                let mut joined = Live::new(self.size);
                 for arm in arms {
                     let mut l = live.clone();
                     self.expr(&arm.body, &mut l);
-                    binds(&arm.pat, &mut |id| l.remove(id));
+                    binds(&arm.pat, &mut |id| self.kill(id, &mut l));
+                    let dead = |s| (self.owns)(&scrut.ty) && !self.any_live(s, &l);
+                    if matches!(scrut.kind, ExprKind::Local(s) if dead(s)) {
+                        self.moves.released.insert(arm);
+                    }
                     joined.union(&l);
                 }
                 *live = joined;
@@ -269,7 +340,8 @@ impl Analysis<'_> {
     }
 }
 
-fn binds(p: &Pat, f: &mut impl FnMut(LocalId)) {
+/// Calls `f` with each local `p` binds.
+pub(crate) fn binds(p: &Pat, f: &mut impl FnMut(LocalId)) {
     match p {
         Pat::Bind(id) => f(*id),
         Pat::Variant(_, ps) => ps.iter().for_each(|p| binds(p, f)),
@@ -402,13 +474,22 @@ fn each_local_block(b: &ir::Block, f: &mut impl FnMut(LocalId, bool)) {
 /// is assigned or changed in place (a place write, a mutation, `+=`) stays owned, since that
 /// drops or replaces the reference. Arguments for borrowed parameters are borrowed reads, so
 /// this is a fixpoint: every pointer parameter starts borrowed and loses it when its function
-/// reads it elsewhere, until nothing changes.
+/// reads it elsewhere, until nothing changes. A field of a struct parameter read where a
+/// reference is taken, at that field's last use (`Moves::reads`), makes the parameter owned
+/// (P16): the field then moves out, so a container taken from it and changed is unique; so does
+/// a `match` on a parameter with an arm that releases it (`Moves::released`) and binds a part
+/// read where a reference is taken (and then every binding of that arm is owned).
 ///
 /// A `for` variable is borrowed under the same reading rule. A `match` binding is, when also
 /// its scrutinee is a local that cannot change while the arm runs: a borrowed local itself, or
 /// one no arm's body mentions (only the function's own code can assign, move or change a local,
 /// and only the arm runs). Neither takes part in the fixpoint: a call sees only parameters.
-pub(crate) fn borrowed(m: &ir::Module, owns: &dyn Fn(&ir::Ty) -> bool) -> Vec<Vec<bool>> {
+pub(crate) fn borrowed(
+    m: &ir::Module,
+    owns: &dyn Fn(&ir::Ty) -> bool,
+    fields: &dyn Fn(&ir::Ty) -> usize,
+) -> Vec<Vec<bool>> {
+    let mv: Vec<Moves> = m.funcs.iter().map(|f| moves(f, owns, fields)).collect();
     let mut b: Vec<Vec<bool>> = m
         .funcs
         .iter()
@@ -423,6 +504,10 @@ pub(crate) fn borrowed(m: &ir::Module, owns: &dyn Fn(&ir::Ty) -> bool) -> Vec<Ve
         for (i, f) in m.funcs.iter().enumerate() {
             let mut u = Uses {
                 borrowed: &b,
+                f,
+                owns,
+                fields,
+                moves: &mv[i],
                 owned: Live::new(f.locals.len()),
                 for_vars: Vec::new(),
                 bindings: Vec::new(),
@@ -460,6 +545,10 @@ pub(crate) fn borrowed(m: &ir::Module, owns: &dyn Fn(&ir::Ty) -> bool) -> Vec<Ve
 /// in place.
 struct Uses<'b> {
     borrowed: &'b [Vec<bool>],
+    f: &'b ir::Func,
+    owns: &'b dyn Fn(&ir::Ty) -> bool,
+    fields: &'b dyn Fn(&ir::Ty) -> usize,
+    moves: &'b Moves,
     owned: Live,
     /// The `for` variables declared, in program order.
     for_vars: Vec<LocalId>,
@@ -471,8 +560,12 @@ struct Uses<'b> {
 impl Uses<'_> {
     /// `e` where its value is taken: a read of a local there takes a reference.
     fn owned(&mut self, e: &Expr) {
-        match e.kind {
-            ExprKind::Local(id) => self.owned.insert(id),
+        match &e.kind {
+            ExprKind::Local(id) => self.owned.insert(*id),
+            // A field moved out of a struct local.
+            ExprKind::Field(x, _) if (self.fields)(&x.ty) > 0 && self.moves.reads.contains(&(&**x as *const Expr)) => {
+                self.owned(x)
+            }
             _ => self.inner(e),
         }
     }
@@ -551,6 +644,21 @@ impl Uses<'_> {
                     }
                 }
                 arms.iter().for_each(|arm| self.owned(&arm.body));
+                // P16: an arm that releases the scrutinee local and takes a reference to a part
+                // of it moves that part out, so the scrutinee is owned, and the arm's other
+                // bindings too (a borrowed one would keep the scrutinee).
+                if let ExprKind::Local(s) = scrut.kind {
+                    for arm in arms {
+                        let mut taken = false;
+                        binds(&arm.pat, &mut |id| {
+                            taken |= (self.owns)(&self.f.locals[id.0 as usize].ty) && self.owned.contains(id)
+                        });
+                        if taken && self.moves.released.contains(&(arm as *const ir::Arm)) {
+                            self.owned.insert(s);
+                            binds(&arm.pat, &mut |id| self.owned.insert(id));
+                        }
+                    }
+                }
             }
         }
     }

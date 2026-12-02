@@ -195,6 +195,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | LIB29 | `config` (TOML 1.0 to `Json`: all 553 toml-test 1.0 cases, errors at line and column, `format` back with `parse(format(j)) == j`, lookups naming the key; 8 tests, 15 mutants killed), authority none; ~1,200 fuel a byte; 2 frictions (117-118; med: a container taken out of an enum payload or struct field is copied when changed, so nested `Json` built key by key is quadratic) |
 | LIB30 | `diff` (Myers lines and words, unified output equal to `diff -u`, strict `apply`, edit cap 1..4,000; 9 tests incl. `apply(unified(a, b), a) == b` and edits = n + m - 2 LCS, 14 mutants killed), authority none; 1,000 lines with 10 changes 6.2 M fuel; 1 friction (116) |
 | H56 | binary `Hmac` keys: `hex:` or `base64:` before `env:`/`file:` (standard padded or base64url, a JWK `k` as given); RFC 7515 A.1's key signs and verifies through `kio run` and libs/jwt; refusals name the source only; existing forms unchanged (FRICTION 113) |
+| P16 | a container taken out of an enum payload or struct field at its last use and changed is no longer copied: 1,000 inserts through `let Json::Obj(m) = j else ..` 180.6 M -> 2.9 M fuel (2,000: 724.5 M -> 5.8 M, linear), through a struct field 180.5 M -> 2.8 M (a boxed 5-field struct 128.2 M -> 3.0 M); per-field last uses, a releasing `match` arm, such parameters owned; bench json -0.5% |
 
 ## Next
 

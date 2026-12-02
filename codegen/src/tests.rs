@@ -554,7 +554,7 @@ fn main() -> Int { 0 }
 "#,
     );
     let sh = Shapes::new(&m);
-    let lent = moves::borrowed(&m, &|t| sh.owns(t));
+    let lent = moves::borrowed(&m, &|t| sh.owns(t), &|t| sh.nfields(t));
     let func = |name: &str| &m.funcs[m.funcs.iter().position(|f| f.name == name).unwrap()];
     let of = |name: &str| {
         let f = func(name);

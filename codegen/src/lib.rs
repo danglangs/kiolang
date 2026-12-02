@@ -15,7 +15,7 @@ use anyhow::{anyhow, Context, Result};
 use data::Statics;
 use lang::ir::{self, BinOp, Builtin, ExprKind, Module, Mut, StmtKind, Ty, UnOp};
 use lang::Span;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use wasm_encoder::reencode::{self, Reencode};
 use wasm_encoder::{
     BlockType, CodeSection, ConstExpr, DataSection, ElementSection, Elements, Encode, Function, Ieee64, Instruction,
@@ -121,7 +121,7 @@ fn compile_counting(m: &Module, mut prof: Option<Vec<String>>, checked: Option<b
     let mut sites = Vec::new();
     let mut types: Vec<FuncSig> = Vec::new();
     let mut funcs = Vec::new();
-    let lent = moves::borrowed(m, &|t| sh.owns(t));
+    let lent = moves::borrowed(m, &|t| sh.owns(t), &|t| sh.nfields(t));
     let inlined = inline::inlined(m);
     for (i, f) in m.funcs.iter().enumerate() {
         // A function `main` does not reach is never called: it keeps its index, as a stub (P11).
@@ -448,6 +448,14 @@ impl<'m> Shapes<'m> {
         match t {
             Ty::Struct(id) if self.flat[id.0 as usize] => Some(*id),
             _ => None,
+        }
+    }
+
+    /// How many fields struct type `t` has: 0 for any other type.
+    fn nfields(&self, t: &Ty) -> usize {
+        match t {
+            Ty::Struct(id) => self.field_tys(*id).len(),
+            _ => 0,
         }
     }
 
@@ -1041,7 +1049,7 @@ fn func<'m>(
         list_scratch: None,
         enum_scratch: None,
         owned: Vec::new(),
-        moves: moves::moves(f, &|t| sh.owns(t)),
+        moves: moves::moves(f, &|t| sh.owns(t), &|t| sh.nfields(t)),
         lent,
         own_lent: &lent[index],
         inlined,
@@ -1108,8 +1116,9 @@ struct FuncGen<'a, 'm> {
     /// of every scope it leaves.
     owned: Vec<Owned>,
     /// The reads of pointer locals that are last uses (moves.rs): each hands over the local's
-    /// reference and zeroes its slot, rather than adding a reference.
-    moves: HashSet<*const ir::Expr>,
+    /// reference and zeroes its slot, rather than adding a reference; and the `match` arms that
+    /// release their scrutinee.
+    moves: moves::Moves,
     /// Each function's borrowed locals by `LocalId` (moves.rs `borrowed`: parameters first,
     /// which a call consults; then `for` variables and `match` bindings), and this function's.
     lent: &'a [Vec<bool>],
@@ -2174,7 +2183,7 @@ impl<'m> FuncGen<'_, 'm> {
     /// borrowed parameter's reference is not this function's to move.
     fn moves_out(&self, e: &ir::Expr) -> bool {
         match e.kind {
-            ExprKind::Local(id) => self.moves.contains(&(e as *const ir::Expr)) && !self.is_lent(id),
+            ExprKind::Local(id) => self.moves.reads.contains(&(e as *const ir::Expr)) && !self.is_lent(id),
             _ => false,
         }
     }
@@ -3563,7 +3572,10 @@ impl<'m> FuncGen<'_, 'm> {
             std::mem::replace(&mut self.f, callee),
             std::mem::replace(&mut self.ret, &callee.ret),
             std::mem::replace(&mut self.locals, locals),
-            std::mem::replace(&mut self.moves, moves::moves(callee, &|t| sh.owns(t))),
+            std::mem::replace(
+                &mut self.moves,
+                moves::moves(callee, &|t| sh.owns(t), &|t| sh.nfields(t)),
+            ),
             std::mem::replace(&mut self.own_lent, &all[f.0 as usize]),
             self.exit,
             std::mem::replace(&mut self.nonneg, bounds::nonneg(callee, nonneg)),
@@ -4380,9 +4392,26 @@ impl<'m> FuncGen<'_, 'm> {
             }
             return;
         }
+        let at = slot_at(RECORD_SLOTS + 8 * u64::from(f));
+        if let (ExprKind::Local(id), true) = (&base.kind, self.sh.is_ptr(ty) && self.moves_out(base)) {
+            // P16: the field's last use, of a boxed struct local: taken from a unique object (the
+            // slot left 0, which freeing skips), else +1.
+            let Val::One(o) = self.local(*id) else {
+                unreachable!("a boxed struct")
+            };
+            let [p, _] = self.rc_scratch();
+            let mut s = self.sink();
+            s.local_get(o).i64_load(at).i32_wrap_i64().local_set(p);
+            s.local_get(o).i32_load(RC).i32_const(1).i32_eq();
+            s.if_(BlockType::Empty).local_get(o).i64_const(0).i64_store(at);
+            s.else_();
+            self.inc(p);
+            self.sink().end().local_get(p);
+            return;
+        }
         if self.in_place(base) {
             self.borrow_ptr(base);
-            self.sink().i64_load(slot_at(RECORD_SLOTS + 8 * u64::from(f)));
+            self.sink().i64_load(at);
             self.slot_out(ty, true);
             return;
         }
@@ -4551,6 +4580,16 @@ impl<'m> FuncGen<'_, 'm> {
             self.test(&arm.pat, &scrut.ty, s, &mut Vec::new(), next, &mut which);
             let scope = self.owned.len();
             self.bind(&arm.pat, &scrut.ty, s, &mut Vec::new(), &mut which.into_iter());
+            // P16: a scrutinee local the arm never reads is released once bound from, so a part
+            // bound from a unique value is unique; a borrowed binding needs it kept.
+            if let ExprKind::Local(id) = scrut.kind {
+                let mut lent = false;
+                moves::binds(&arm.pat, &mut |b| lent |= self.is_lent(b));
+                if self.moves.released.contains(&(arm as *const ir::Arm)) && !self.is_lent(id) && !lent {
+                    let os = self.local_owned(id);
+                    self.dec_and_zero(&os);
+                }
+            }
             self.expr(&arm.body);
             self.end_scope(scope);
             self.br(end);

@@ -2323,3 +2323,161 @@ fn hash_map_colliding_keys_stay_fast() {
     assert_eq!(interpreted(&src), Ok(collide::colliding_result(317).to_string()));
     assert!(t.elapsed().as_secs() < 30, "interpreted: {:?}", t.elapsed());
 }
+
+/// P16: a container taken out of an enum payload or a struct field at its last use, changed
+/// and put back, changes in place: 2,000 inserts cost at most 2.2 times 1,000 (each was a
+/// whole copy: 180.6 M fuel for 1,000 and 724.5 M for 2,000 through a `Json::Obj`).
+#[test]
+fn a_container_taken_from_a_payload_or_field_changes_in_place() {
+    // Each shape's `f` and its `main` loop over `COUNT` inserts, returning the container's size.
+    let shapes = [
+        // libs/FRICTION.md 117: a `let`-else whose else block returns the scrutinee.
+        "fn f(j: Json, k: Str) -> Json {
+            let Json::Obj(m) = j else { return j; };
+            let mut m2 = m;
+            m2.insert(k, Json::Null);
+            Json::Obj(m2)
+        }
+        fn main() -> Int {
+            let mut j = Json::obj();
+            for i in 0..COUNT { j = f(j, i.to_str()); }
+            j.as_map().unwrap_or(Map::new()).len()
+        }",
+        // A `match` on a parameter no other arm reads.
+        "fn f(j: Json, k: Str) -> Json {
+            match j { Json::Obj(m) => { let mut m2 = m; m2.insert(k, Json::Null); Json::Obj(m2) } _ => Json::Null }
+        }
+        fn main() -> Int {
+            let mut j = Json::obj();
+            for i in 0..COUNT { j = f(j, i.to_str()); }
+            j.as_map().unwrap_or(Map::new()).len()
+        }",
+        // A nested pattern, and an enum held as an object (two slots).
+        "enum E { A(Map<Str, Int>, Int), B }
+        fn f(o: Option<E>, k: Str) -> Option<E> {
+            match o { Some(E::A(m, n)) => { let mut m2 = m; m2.insert(k, n); Some(E::A(m2, n + 1)) } _ => o }
+        }
+        fn main() -> Int {
+            let mut o = Some(E::A(Map::new(), 0));
+            for i in 0..COUNT { o = f(o, i.to_str()); }
+            match o { Some(E::A(m, _)) => m.len(), _ => 0 }
+        }",
+        // Another binding of the arm read only in place (it would otherwise be borrowed).
+        "enum E { A(List<Str>, Str), B }
+        fn f(e: E) -> E {
+            match e { E::A(xs, s) => { let mut ys = xs; ys.push(s + \"!\"); E::A(ys, \"y\") } E::B => E::B }
+        }
+        fn main() -> Int {
+            let mut e = E::A([], \"x\");
+            for i in 0..COUNT { e = f(e); }
+            match e { E::A(xs, _) => xs.len(), E::B => 0 }
+        }",
+        // A field of an unboxed struct, the other read after it.
+        "struct S { m: Map<Str, Json>, n: Int }
+        fn f(s: S, k: Str) -> S { let mut m2 = s.m; m2.insert(k, Json::Null); S { m: m2, n: s.n + 1 } }
+        fn main() -> Int {
+            let mut s = S { m: Map::new(), n: 0 };
+            for i in 0..COUNT { s = f(s, i.to_str()); }
+            s.m.len()
+        }",
+        // A field of a struct held as an object (five slots), and a `List` in a local's field.
+        "struct W { m: Map<Str, Int>, a: Int, b: Int, c: Int, xs: List<Int> }
+        fn f(w: W, k: Str) -> W { let mut m2 = w.m; m2.insert(k, 1); W { m: m2, a: w.a, b: w.b, c: w.c, xs: w.xs } }
+        fn main() -> Int {
+            let mut w = W { m: Map::new(), a: 0, b: 0, c: 0, xs: [] };
+            for i in 0..COUNT {
+                w = f(w, i.to_str());
+                let mut xs = w.xs;
+                xs.push(i);
+                w = W { m: w.m, a: w.a, b: w.b, c: w.c, xs: xs };
+            }
+            w.m.len() + w.xs.len()
+        }",
+    ];
+    let fuel = |src: &str| {
+        let mut kio = Kio::new(limits()).unwrap();
+        let out = kio.run(src, vec![]).unwrap().unwrap();
+        (out.value, kio.used().unwrap().fuel)
+    };
+    for shape in shapes {
+        let (one, two) = (shape.replace("COUNT", "1000"), shape.replace("COUNT", "2000"));
+        assert_eq!(compiled(&one), interpreted(&one), "{one}");
+        let ((v1, f1), (_, f2)) = (fuel(&one), fuel(&two));
+        assert!(v1 == "1000" || v1 == "2000", "{v1}: {one}");
+        assert!(f2 as f64 <= 2.2 * f1 as f64, "{f1} then {f2} fuel: {shape}");
+    }
+}
+
+/// P16: a part taken from a value that is shared is copied before it changes, so the other
+/// holder sees no change; a released scrutinee drops its other parts.
+#[test]
+fn a_shared_payload_or_field_is_copied_before_it_changes() {
+    let cases = [
+        (
+            r#"fn main() -> Str {
+    let j = Json::obj().with("a", Json::Null);
+    let k = j;
+    let Json::Obj(m) = j else { return ""; };
+    let mut m2 = m;
+    m2.insert("b", Json::Null);
+    k.to_json() + Json::Obj(m2).to_json()
+}"#,
+            r#"{"a":null}{"a":null,"b":null}"#,
+        ),
+        (
+            r#"struct S { m: Map<Str, Int>, n: Int }
+fn take(s: S) -> Map<Str, Int> { let mut m = s.m; m.insert("b", s.n); m }
+fn main() -> Str {
+    let mut m: Map<Str, Int> = Map::new();
+    m.insert("a", 1);
+    let s = S { m: m, n: 2 };
+    let t = take(s);
+    s.m.len().to_str() + t.len().to_str()
+}"#,
+            "12",
+        ),
+        (
+            r#"struct W { m: Map<Str, Int>, a: Str, b: Int, c: Int, d: Int }
+fn take(w: W) -> Map<Str, Int> { let mut m = w.m; m.insert(w.a, w.b); m }
+fn main() -> Str {
+    let mut m: Map<Str, Int> = Map::new();
+    m.insert("a", 1);
+    let w = W { m: m, a: "z" + "", b: 2, c: 3, d: 4 };
+    let w2 = w;
+    let t = take(w);
+    let u = take(W { m: t, a: "y", b: 5, c: 0, d: 0 });
+    w2.m.len().to_str() + t.len().to_str() + u.len().to_str() + w2.a
+}"#,
+            "123z",
+        ),
+        (
+            r#"enum E { A(List<Str>, Str), B(Int) }
+fn g(e: E) -> Str {
+    match e { E::A(xs, s) => { let mut ys = xs; ys.push(s); ys.len().to_str() + ys[0] } E::B(n) => n.to_str() }
+}
+fn main() -> Str {
+    let e = E::A(["x" + ""], "y" + "");
+    let keep = e;
+    let a = g(e);
+    let b = g(E::B(7));
+    let c = match keep { E::A(xs, _) => xs.len(), E::B(_) => 0 };
+    a + b + c.to_str()
+}"#,
+            "2x71",
+        ),
+        (
+            r#"fn main() -> Str {
+    let mut out = "";
+    for v in [Json::Str("a" + ""), Json::Num(1), Json::Obj(Map::new())] {
+        let w = v;
+        out = out + match w { Json::Str(s) => s + "!", Json::Num(n) => n.to_str(), _ => "o" };
+    }
+    out
+}"#,
+            "a!1o",
+        ),
+    ];
+    for (src, want) in cases {
+        assert_eq!(value(src), want);
+    }
+}
