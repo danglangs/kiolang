@@ -3,9 +3,10 @@
 //! messages and encoding; the differential and JSON fuzz tests hold them together.
 //!
 //! A `Json` is an enum object of the program's `Json` descriptor, its variants in declaration
-//! order (`NULL`..`OBJ`). `parse` finds that descriptor, and those of `List<Json>` and
-//! `Map<Str, Json>`, through the result descriptor codegen passes, so a program that parses has
-//! all three in its table.
+//! order (`NULL`..`OBJ`). An `Obj`'s `Map<Str, Json>` is a `HashMap` object (`Desc::HashMap`),
+//! so its keys keep insertion order (L45). `parse` finds that descriptor, and those of
+//! `List<Json>` and `Map<Str, Json>`, through the result descriptor codegen passes, so a program
+//! that parses has all three in its table.
 //!
 //! Parsing recurses once per container, at most `MAX_DEPTH` deep, so its stack is bounded.
 //! Encoding loops with its own stack, since a value the program built may nest deeper.
@@ -15,9 +16,8 @@
 //! descriptor arguments are what it says.
 
 use crate::desc::{self, Desc, Table};
-use crate::obj::{self, from_slot, to_slot, Header, Key, Map, StrKey};
+use crate::obj::{self, from_slot, to_slot, HashMap, Header, Key, StrKey};
 use alloc::vec::Vec;
-use core::cell::Cell;
 use core::fmt::Write;
 
 /// Containers may nest this deep; one more is an error.
@@ -108,14 +108,14 @@ impl Drop for Items<'_, '_> {
 /// Owned fields, released if a parse fails before they are put in a map.
 struct Fields<'a, 't> {
     t: &'a Table<'t>,
-    m: Map,
+    m: HashMap,
 }
 
 impl Drop for Fields<'_, '_> {
     fn drop(&mut self) {
-        for x in self.m.values() {
+        for &x in self.m.values() {
             // SAFETY: each is an owned `Json`.
-            unsafe { obj::dec(self.t, from_slot(x.get())) };
+            unsafe { obj::dec(self.t, from_slot(x)) };
         }
     }
 }
@@ -378,14 +378,15 @@ impl Parser<'_, '_> {
         Ok((self.make(ARR, Some(to_slot(list))), j + 1))
     }
 
-    /// The object whose `{` is at `i`; `depth` includes it. A repeated key keeps the last value.
+    /// The object whose `{` is at `i`; `depth` includes it. Keys keep the text's order; a
+    /// repeated key keeps its first place and its last value.
     fn object(&mut self, i: usize, depth: usize) -> Result<(u64, usize), Error> {
         if depth > MAX_DEPTH {
             return Err(("nesting deeper than 128", i));
         }
         let mut fields = Fields {
             t: self.t,
-            m: Map::new(),
+            m: HashMap::new(),
         };
         let mut j = self.ws(i + 1);
         if self.byte(j) != Some(b'}') {
@@ -400,9 +401,9 @@ impl Parser<'_, '_> {
                     return Err(("expected ':'", j));
                 }
                 let (v, after) = self.value(self.ws(j + 1), depth)?;
-                if let Some(old) = fields.m.insert(key, Cell::new(v)) {
+                if let Some(old) = fields.m.insert(key, v) {
                     // SAFETY: the replaced value was owned here.
-                    unsafe { obj::dec(self.t, from_slot(old.get())) };
+                    unsafe { obj::dec(self.t, from_slot(old)) };
                 }
                 j = self.ws(after);
                 match self.byte(j) {
@@ -412,7 +413,7 @@ impl Parser<'_, '_> {
                 }
             }
         }
-        let map = obj::new_map(self.map, core::mem::take(&mut fields.m));
+        let map = obj::new_hash_map(self.map, core::mem::take(&mut fields.m));
         Ok((self.make(OBJ, Some(to_slot(map))), j + 1))
     }
 }
@@ -467,10 +468,10 @@ impl Write for Out {
 /// An array or object being encoded: the items left, and whether one was written.
 enum Frame<'m> {
     Arr(core::slice::Iter<'m, u64>, bool),
-    Obj(alloc::collections::btree_map::Iter<'m, Key, Cell<u64>>, bool),
+    Obj(crate::hmap::Iter<'m, Key, u64>, bool),
 }
 
-/// `j.to_json()` as a new `Str`: compact, object keys in `Map` order.
+/// `j.to_json()` as a new `Str`: compact, object keys in insertion order.
 ///
 /// # Safety
 /// The module's contract.
@@ -495,7 +496,7 @@ pub unsafe fn encode(j: *mut Header) -> *mut Header {
                     }
                     OBJ => {
                         out.0.push(b'{');
-                        let m = &*obj::field::<Map>(from_slot(x), obj::HEADER);
+                        let m = &*obj::field::<HashMap>(from_slot(x), obj::HEADER);
                         stack.push(Frame::Obj(m.iter(), false));
                     }
                     v => panic!("Json variant {v}"),
@@ -523,7 +524,7 @@ pub unsafe fn encode(j: *mut Header) -> *mut Header {
                     }
                     quote(&mut out.0, k);
                     out.0.push(b':');
-                    next = Some(from_slot(x.get()));
+                    next = Some(from_slot(*x));
                 }
                 Some((Key::Int(_), _)) => panic!("an Int key in a Json object"),
                 None => {
@@ -598,9 +599,9 @@ pub unsafe fn get_opt(v: u32, x: u64, k: *mut Header) -> Option<u64> {
     // SAFETY: the caller's guarantee; `k` outlives the probe.
     unsafe {
         let found = match v {
-            OBJ => (*obj::field::<Map>(from_slot(x), obj::HEADER))
+            OBJ => (*obj::field::<HashMap>(from_slot(x), obj::HEADER))
                 .get(&*Key::probe(k))
-                .map(Cell::get),
+                .copied(),
             _ => None,
         };
         found.inspect(|&f| obj::inc(from_slot(f)))
@@ -665,8 +666,8 @@ pub unsafe fn get_as_opt(v: u32, x: u64, k: *mut Header, want: u32) -> Option<u6
     // SAFETY: the caller's guarantee; `k` outlives the probe, and the value found outlives
     // this call.
     unsafe {
-        let found = (*obj::field::<Map>(from_slot(x), obj::HEADER)).get(&*Key::probe(k))?;
-        let (fv, fx) = parts(from_slot(found.get()));
+        let found = (*obj::field::<HashMap>(from_slot(x), obj::HEADER)).get(&*Key::probe(k))?;
+        let (fv, fx) = parts(from_slot(*found));
         as_variant_opt(fv, fx, want)
     }
 }

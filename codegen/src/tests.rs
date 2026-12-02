@@ -670,7 +670,7 @@ fn main() -> Int {
 }
 
 /// A program that names no `Json` type itself still has its descriptors: `parse_json`'s result
-/// type brings `Json`, `List<Json>` and `Map<Str, Json>` into the table, where the runtime
+/// type brings `Json`, `List<Json>` and `Map<Str, Json>` (a `HashMap`, L45) into the table, where the runtime
 /// finds them through it. Each JSON method's call validates against its runtime export.
 #[test]
 fn json_methods_compile() {
@@ -691,7 +691,7 @@ fn json_methods_compile() {
     for t in [
         json.clone(),
         Ty::List(Box::new(json.clone())),
-        Ty::Map(Box::new(Ty::Str), Box::new(json)),
+        Ty::HashMap(Box::new(Ty::Str), Box::new(json)),
     ] {
         assert!(s.desc(&t) < fresh, "{t:?} came with the result type");
     }

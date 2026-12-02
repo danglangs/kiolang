@@ -122,7 +122,7 @@ fn main() -> Int {
     if norm("[]") != "[]" { return 29; }
     if norm("{}") != "{}" { return 30; }
     if norm(" [ 1 , [ 2 ] , { \"a\" : null } ] ") != "[1,[2],{\"a\":null}]" { return 31; }
-    if norm("{\"b\":1,\"a\":2}") != "{\"a\":2,\"b\":1}" { return 32; }
+    if norm("{\"b\":1,\"a\":2}") != "{\"b\":1,\"a\":2}" { return 32; }
     if norm("{\"a\":1,\"a\":2}") != "{\"a\":2}" { return 33; }
     if norm("[1 2]") != "expected ',' or ']' at byte 3" { return 34; }
     if norm("[1,") != "expected a value at byte 3" { return 35; }
@@ -210,7 +210,7 @@ fn as_map_and_built_values() {
         let keys = j.as_map().unwrap_or(Map::new()).keys();
         j.to_json() + " " + keys.len().to_str() + " " + j.get("k").unwrap_or(Json::Null).at(3).unwrap_or(Json::Null).to_json()
     }"#;
-    assert_eq!(str_of(src), r#"{"a":{},"k":[1,false,null,"é\u0000"]} 2 "é\u0000""#);
+    assert_eq!(str_of(src), r#"{"k":[1,false,null,"é\u0000"],"a":{}} 2 "é\u0000""#);
 }
 
 #[test]

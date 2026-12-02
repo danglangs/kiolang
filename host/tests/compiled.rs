@@ -2575,3 +2575,51 @@ fn main() -> Str {
         assert_eq!(value(src), want);
     }
 }
+
+/// L45: a `Json` object keeps its keys in insertion order on both paths: `parse_json` keeps the
+/// text's order (a repeated key its first place, last value), `with` and `insert` of a new key
+/// append, replacing keeps the place, `remove` loses it; `keys()`, `to_json` and display follow
+/// it, nested too; `==` ignores order. Other maps keep key order.
+#[test]
+fn json_objects_keep_insertion_order() {
+    let src = r##"fn main() -> Str {
+    let j = r#"{"b": 1, "a": {"z": 2, "y": [1, {"q": 1, "p": 2}]}, "b": 3, "_": []}"#.parse_json().unwrap_or(Json::Null);
+    let k = j.with("c", Json::Null).with("b", Json::Num(9)).with("0", Json::Bool(true));
+    let mut m: Map<Str, Json> = Map::new();
+    m.insert("zz", Json::Num(1));
+    m.insert("aa", Json::Num(2));
+    m.insert("mm", Json::Num(4));
+    m.remove("zz");
+    m.insert("zz", Json::Num(3));
+    m.insert("aa", Json::Num(5));
+    let keys = match k.as_map() { Some(km) => km.keys().join(","), None => "" };
+    let back = k.to_json().parse_json().unwrap_or(Json::Null).to_json() == k.to_json();
+    k.to_json() + " " + Json::Obj(m).to_json() + " " + keys + " " + back.to_str()
+}"##;
+    assert_eq!(
+        value(src),
+        r#"{"b":9,"a":{"z":2,"y":[1,{"q":1,"p":2}]},"_":[],"c":null,"0":true} {"aa":5,"mm":4,"zz":3} b,a,_,c,0 true"#
+    );
+    let eq = r#"fn main() -> Str {
+    let x = "{\"x\": 1, \"y\": {\"a\": 1, \"b\": 2}}".parse_json().unwrap_or(Json::Null);
+    let y = "{\"y\": {\"b\": 2, \"a\": 1}, \"x\": 1}".parse_json().unwrap_or(Json::Null);
+    let z = Json::obj().with("y", Json::obj().with("b", Json::Num(2)).with("a", Json::Num(1))).with("x", Json::Num(1));
+    let w = x.with("x", Json::Num(2));
+    (x == y).to_str() + (y == z).to_str() + (x == w).to_str() + " " + x.to_json() + " " + y.to_json()
+}"#;
+    assert_eq!(
+        value(eq),
+        r#"truetruefalse {"x":1,"y":{"a":1,"b":2}} {"y":{"b":2,"a":1},"x":1}"#
+    );
+    // Display (`main`'s value) follows insertion order too.
+    let shown = value(r#"fn main() -> Json { Json::obj().with("b", Json::Num(1)).with("a", Json::Null) }"#);
+    assert!(shown.find("\"b\"").unwrap() < shown.find("\"a\"").unwrap(), "{shown}");
+    // Only `Map<Str, Json>` changes: other maps keep key order.
+    let other = r#"fn main() -> Str {
+    let mut m: Map<Str, Int> = Map::new();
+    m.insert("b", 1);
+    m.insert("a", 2);
+    m.keys().join(",")
+}"#;
+    assert_eq!(value(other), "a,b");
+}

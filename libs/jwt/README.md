@@ -45,7 +45,7 @@ The key is the variable's text as given (guide, Hmac), so it must be UTF-8: a ke
 
 | Item | Meaning |
 |---|---|
-| `sign(key, claims: Json) -> Result<Str, JwtErr>` | header `{"alg":"HS256","typ":"JWT"}`, payload `claims.to_json()` (keys in `Map` order); `claims` must be an object |
+| `sign(key, claims: Json) -> Result<Str, JwtErr>` | header `{"alg":"HS256","typ":"JWT"}`, payload `claims.to_json()` (keys in the object's order); `claims` must be an object |
 | `issue(key, clock, claims, ttl_s)` | `sign` with `iat` = now and `exp` = now + `ttl_s` seconds (1 to 31,536,000), replacing any the claims hold |
 | `verify(key, clock, token, r: Rules) -> Result<Json, JwtErr>` | the claims of a valid token; reads the clock once |
 | `verify_at(key, now_ms, token, r)` | the same at a given time, for tests and replay |
@@ -80,4 +80,4 @@ About 16,000 fuel a `sign` and 30,000 a `verify` of jwt.io's example token (each
 
 ## Tests
 
-`kio test tests.kio --grants tests.grants` (keys in testdata/, granted with `--hmac`, one `:verify`): 14 tests, 3 of them properties. jwt.io's HS256 example verifies, and `sign` of its claims equals the token Python's `hmac` computes for the same header and key-ordered payload; RFC 7515 A.1's header and payload bytes (CRLFs included) signed with a text key verify before `exp` and expire at `exp + leeway` to the millisecond, and the RFC's own token (its key is binary) is a bad signature; every error above, each time rule at the leeway's edge, a fractional `exp`, a verify-only grant. Properties: `sign` then `verify` gives the claims back; any one changed character of a token is refused; validity is monotone in time around `exp + leeway`. [mutants](mutants): 16 wrong behaviours (alg, `crit`, signature, each time rule, `aud`, `iss`, leeway, the cap, rounding, padding, `issue`'s expiry), each failing a test.
+`kio test tests.kio --grants tests.grants` (keys in testdata/, granted with `--hmac`, one `:verify`): 14 tests, 3 of them properties. jwt.io's HS256 example verifies, and `sign` of its claims gives jwt.io's token back (the claims keep their order), while the same claims in key order, signed by Python's `hmac`, verify too; RFC 7515 A.1's header and payload bytes (CRLFs included) signed with a text key verify before `exp` and expire at `exp + leeway` to the millisecond, and the RFC's own token (its key is binary) is a bad signature; every error above, each time rule at the leeway's edge, a fractional `exp`, a verify-only grant. Properties: `sign` then `verify` gives the claims back; any one changed character of a token is refused; validity is monotone in time around `exp + leeway`. [mutants](mutants): 16 wrong behaviours (alg, `crit`, signature, each time rule, `aud`, `iss`, leeway, the cap, rounding, padding, `issue`'s expiry), each failing a test.

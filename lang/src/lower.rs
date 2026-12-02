@@ -195,6 +195,9 @@ impl Ids {
             check::Ty::Option(t) => Ty::Option(inner(t)),
             check::Ty::Result(t, e) => Ty::Result(inner(t), inner(e)),
             check::Ty::List(t) => Ty::List(inner(t)),
+            // A `Json` object's map keeps insertion order (L45): every `Map<Str, Json>` is
+            // represented as an insertion-ordered map.
+            check::Ty::Map(k, v) if **k == check::Ty::Str && **v == check::json() => Ty::HashMap(inner(k), inner(v)),
             check::Ty::Map(k, v) => Ty::Map(inner(k), inner(v)),
             check::Ty::HashMap(k, v) => Ty::HashMap(inner(k), inner(v)),
             check::Ty::Cap(c) => Ty::Cap(CapId(self.caps[c])),

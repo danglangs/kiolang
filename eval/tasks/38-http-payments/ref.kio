@@ -119,7 +119,12 @@ fn route(req: Incoming, db: Db) -> Result<Reply, DbErr> {
   let request = path + " " + body.to_json();
   let old = db.query("SELECT request, status, body FROM keys WHERE k = ?", [SqlValue::Text(key)])?;
   if old.len() > 0 {
-    if str_at(old[0], 0) != request { return Ok(error(409, "key reused")); }
+    // The same path and an equal body (`==` on `Json` ignores key order; `to_json` keeps it).
+    let same = match str_at(old[0], 0).find(" ") {
+      Some(i) => str_at(old[0], 0).slice(0, i) == path && str_at(old[0], 0).slice(i + 1, str_at(old[0], 0).len()).parse_json().ok() == Some(body),
+      None => false,
+    };
+    if !same { return Ok(error(409, "key reused")); }
     return Ok(Reply { status: int_at(old[0], 1), body: str_at(old[0], 2).parse_json().unwrap_or(Json::Null) });
   }
   let r = if path == "/payments" { create(db, body)? } else { act(db, t.n, "refund", body)? };

@@ -63,7 +63,7 @@ TOML to `Json`:
 
 The rules TOML adds are errors at the offending line: a key or table defined twice, a value extended (an inline table or array, `a = {}` then `[a.b]`), a table made with dotted keys reopened by a header, dotted keys adding to a table a header made, `[a]` after `[[a]]` and the reverse, a newline in an inline table or a trailing comma there, control characters in strings or comments, leading zeros, `_` not between digits, a sign on `0x`. A leading UTF-8 byte order mark is skipped. Text that is not UTF-8 never reaches `parse` (it takes a `Str`; read with `try_to_str`).
 
-`format` writes plain keys first (keys quoted unless `A-Za-z0-9_-`), then each sub-table as `[a.b]` and each non-empty array of only objects as `[[a.b]]`, in key order; other arrays and objects inside them inline. Floats keep a `.0` (`2.0`), infinities and NaN are `inf`/`-inf`/`nan`. `Null` has no TOML form: ``a[0]` is null, which TOML cannot write``. A date read as a string is written back as a string.
+`format` writes plain keys first (keys quoted unless `A-Za-z0-9_-`), then each sub-table as `[a.b]` and each non-empty array of only objects as `[[a.b]]`, in the object's order (a parsed document's own); other arrays and objects inside them inline. Floats keep a `.0` (`2.0`), infinities and NaN are `inf`/`-inf`/`nan`. `Null` has no TOML form: ``a[0]` is null, which TOML cannot write``. A date read as a string is written back as a string.
 
 ## Cost
 

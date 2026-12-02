@@ -9,7 +9,7 @@ const RFC_JWTIO: Str = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2U
 const RFC_EXP_MS: Int = 1300819380000;
 // jwt.io's HS256 example, key `jwtio` ("your-256-bit-secret").
 const JWTIO: Str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
-// The same claims as `to_json` orders them, signed by Python's hmac with header {"alg":"HS256","typ":"JWT"}.
+// The same claims in key order, signed by Python's hmac with header {"alg":"HS256","typ":"JWT"}.
 const JWTIO_SORTED: Str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpYXQiOjE1MTYyMzkwMjIsIm5hbWUiOiJKb2huIERvZSIsInN1YiI6IjEyMzQ1Njc4OTAifQ.fdOPQ05ZfRhkST2-rIWgUpbqUsVhkkNVNcuG7Ki0s-8";
 const T2026: Int = 1767225600000;
 
@@ -68,7 +68,8 @@ fn rfc_token_is_expired_on_the_test_clock(jwtio: Hmac, clock: Clock) {
 fn jwtio_example(jwtio: Hmac, clock: Clock) -> Result<(), jwt::JwtErr> {
   let c = jwt::verify(jwtio, clock, JWTIO, jwt::rules())?;
   assert_eq(c, obj(["sub", "1234567890", "name", "John Doe"]).with("iat", Json::Num(1516239022)));
-  assert_eq(jwt::sign(jwtio, c)?, JWTIO_SORTED);
+  // `to_json` keeps the token's claim order, so signing the claims gives jwt.io's token back.
+  assert_eq(jwt::sign(jwtio, c)?, JWTIO);
   assert_eq(err(jwt::verify(jwtio, clock, JWTIO_SORTED, jwt::rules())), "ok");
   Ok(())
 }

@@ -4,9 +4,9 @@
 
 use crate::ast::{Enum, Type, TypeKind, Variant};
 use crate::eval::{Key, Value};
+use crate::hmap::HashMap;
 use crate::ir::{EnumId, EnumRef};
 use crate::Span;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// Containers may nest this deep; one more is an error.
@@ -262,15 +262,16 @@ impl Parser<'_> {
         }
     }
 
-    /// The object whose `{` is at `i`; `depth` includes it. A repeated key keeps the last value.
+    /// The object whose `{` is at `i`; `depth` includes it. Keys keep the text's order; a
+    /// repeated key keeps its first place and its last value.
     fn object(&self, i: usize, depth: usize) -> Parsed<Value> {
         if depth > MAX_DEPTH {
             return Err(at(&format!("nesting deeper than {MAX_DEPTH}"), i));
         }
-        let mut fields = BTreeMap::new();
+        let mut fields = HashMap::new();
         let mut j = self.ws(i + 1);
         if self.byte(j) == Some(b'}') {
-            return Ok((self.make(OBJ, Value::Map(Rc::new(fields))), j + 1));
+            return Ok((self.make(OBJ, Value::HashMap(Rc::new(fields))), j + 1));
         }
         loop {
             if self.byte(j) != Some(b'"') {
@@ -285,7 +286,7 @@ impl Parser<'_> {
             fields.insert(Key::Str(k), v);
             j = self.ws(after);
             match self.byte(j) {
-                Some(b'}') => return Ok((self.make(OBJ, Value::Map(Rc::new(fields))), j + 1)),
+                Some(b'}') => return Ok((self.make(OBJ, Value::HashMap(Rc::new(fields))), j + 1)),
                 Some(b',') => j = self.ws(j + 1),
                 _ => return Err(at("expected ',' or '}'", j)),
             }
@@ -296,10 +297,10 @@ impl Parser<'_> {
 /// An array or object being encoded: the items left, and whether one was written.
 enum Frame<'a> {
     Arr(std::slice::Iter<'a, Value>, bool),
-    Obj(std::collections::btree_map::Iter<'a, Key, Value>, bool),
+    Obj(crate::hmap::Iter<'a, Key, Value>, bool),
 }
 
-/// `j.to_json()` for a `Json` value: compact, object keys in `Map` order. A loop with its own
+/// `j.to_json()` for a `Json` value: compact, object keys in insertion order. A loop with its own
 /// stack, not recursion, so a value nested deeper than `parse` allows still encodes.
 pub fn encode(j: &Value) -> String {
     let mut out = String::new();
@@ -320,7 +321,7 @@ pub fn encode(j: &Value) -> String {
                     out.push('[');
                     stack.push(Frame::Arr(xs.iter(), false));
                 }
-                (OBJ, Some(Value::Map(m))) => {
+                (OBJ, Some(Value::HashMap(m))) => {
                     out.push('{');
                     stack.push(Frame::Obj(m.iter(), false));
                 }

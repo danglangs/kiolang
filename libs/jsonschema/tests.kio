@@ -52,6 +52,8 @@ fn enum_and_const_compare_as_json() {
   assert(ok("{\"enum\": [{\"a\": [1, 2]}]}", "{\"a\": [1.0, 2]}"), "deep");
   assert(!ok("{\"enum\": [[1, 2]]}", "[2, 1]"), "arrays in order");
   assert(!ok("{\"enum\": [{\"a\": 1}]}", "{\"a\": 1, \"b\": 2}"), "object keys");
+  assert(ok("{\"const\": {\"a\": 1, \"b\": [2]}}", "{\"b\": [2.0], \"a\": 1}"), "object keys in any order");
+  assert(!ok("{\"const\": {\"a\": 1, \"b\": 2}}", "{\"b\": 2, \"c\": 1}"), "same count, another key");
   assert(!ok("{\"enum\": [false]}", "0"), "no conversions");
   assert_eq(errs("{\"enum\": [\"red\", \"green\"]}", "\"blue\""), "(root): \"blue\" is not one of [\"red\",\"green\"]");
   assert_eq(errs("{\"const\": {\"v\": 2}}", "{\"v\": 3}"), "(root): expected {\"v\":2}, got {\"v\":3}");
@@ -124,7 +126,7 @@ fn every_error_in_order() {
              \"tags\": {\"type\": \"array\", \"maxItems\": 2, \"items\": {\"type\": \"string\", \"minLength\": 1}},
              \"mode\": {\"enum\": [\"dev\", \"prod\"]}}}";
   assert_eq(errs(s, "{\"port\": 70000.5, \"mode\": \"test\"}"),
-    "(root): missing required property `tags`\n/mode: \"test\" is not one of [\"dev\",\"prod\"]\n/port: expected integer, got number 70000.5\n/port: 70000.5 is greater than the maximum 65535");
+    "(root): missing required property `tags`\n/port: expected integer, got number 70000.5\n/port: 70000.5 is greater than the maximum 65535\n/mode: \"test\" is not one of [\"dev\",\"prod\"]");
   assert_eq(errs(s, "{\"tags\": [\"a\", \"\", 3]}"),
     "/tags: array has 3 items; maxItems is 2\n/tags/1: string has 0 characters; minLength is 1\n/tags/2: expected string, got integer 3");
   assert_eq(errs(s, "[]"), "(root): expected object, got array");
@@ -153,10 +155,10 @@ fn schema_errors_name_the_place() {
   assert_eq(schema_errs("{\"enum\": []}"), "schema/enum: `enum` lists no value, so no value passes; use the schema `false`");
   assert_eq(schema_errs("{\"required\": [\"a\", 1, \"a\"]}"), "schema/required/1: `required` lists property names: strings\nschema/required/2: `a` is required twice");
   assert_eq(schema_errs("{\"minLength\": -1, \"maxItems\": 2.0, \"minimum\": \"0\"}"),
-    "schema/maxItems: `maxItems` is an integer 0 or more\nschema/minLength: `minLength` is an integer 0 or more\nschema/minimum: `minimum` is a number");
+    "schema/minLength: `minLength` is an integer 0 or more\nschema/maxItems: `maxItems` is an integer 0 or more\nschema/minimum: `minimum` is a number");
   assert_eq(schema_errs("{\"items\": [{}, {}]}"), "schema/items: the list form of `items` (one schema per position) is not supported; give one schema for every item");
   assert_eq(schema_errs("{\"properties\": {\"a/b\": 3}, \"additionalProperties\": \"no\"}"),
-    "schema/additionalProperties: a schema is an object or `true`/`false`, not string\nschema/properties/a~1b: a schema is an object or `true`/`false`, not integer");
+    "schema/properties/a~1b: a schema is an object or `true`/`false`, not integer\nschema/additionalProperties: a schema is an object or `true`/`false`, not string");
   assert_eq(schema_errs("[]"), "schema: a schema is an object or `true`/`false`, not array");
   for k in ["$anchor", "$dynamicRef", "multipleOf", "uniqueItems", "patternProperties", "if"] {
     assert(schema_errs("{\"" + k + "\": {}}").contains("is not supported"), k);
@@ -167,7 +169,7 @@ fn schema_errors_name_the_place() {
 #[test]
 fn rfc_6901_pointers() {
   let doc = j("{\"foo\": [\"bar\", \"baz\"], \"\": 0, \"a/b\": 1, \"c%d\": 2, \"e^f\": 3, \"g|h\": 4, \"i\\\\j\": 5, \"k\\\"l\": 6, \" \": 7, \"m~n\": 8}");
-  let cases = [["", "{\"\":0,\" \":7,\"a/b\":1,\"c%d\":2,\"e^f\":3,\"foo\":[\"bar\",\"baz\"],\"g|h\":4,\"i\\\\j\":5,\"k\\\"l\":6,\"m~n\":8}"],
+  let cases = [["", "{\"foo\":[\"bar\",\"baz\"],\"\":0,\"a/b\":1,\"c%d\":2,\"e^f\":3,\"g|h\":4,\"i\\\\j\":5,\"k\\\"l\":6,\" \":7,\"m~n\":8}"],
                ["/foo", "[\"bar\",\"baz\"]"], ["/foo/0", "\"bar\""], ["/", "0"], ["/a~1b", "1"], ["/c%d", "2"],
                ["/e^f", "3"], ["/g|h", "4"], ["/i\\j", "5"], ["/k\"l", "6"], ["/ ", "7"], ["/m~0n", "8"]];
   for c in cases {
@@ -397,8 +399,8 @@ fn type_errors_show_scalars() {
 fn property_path_names_a_missing_property() {
   let s = schema("{\"required\": [\"id\", \"a/b\"], \"properties\": {\"o\": {\"required\": [\"x`y\"]}, \"n\": {\"type\": \"integer\"}}}");
   let es = jsonschema::validate(s, j("{\"o\": {}, \"n\": \"q\"}"));
-  assert_eq(es.map(|e| e.path), ["", "", "/n", "/o"]);
-  assert_eq(es.map(jsonschema::property_path), ["/id", "/a~1b", "/n", "/o/x`y"]);
+  assert_eq(es.map(|e| e.path), ["", "", "/o", "/n"]);
+  assert_eq(es.map(jsonschema::property_path), ["/id", "/a~1b", "/o/x`y", "/n"]);
 }
 
 // LIB38: allOf, anyOf, oneOf, not; local $ref; format email and uri.
@@ -470,9 +472,9 @@ fn ref_and_combinator_schema_errors() {
   assert_eq(schema_errs(r##"{"$defs": {"a": {"$defs": {}}}, "$ref": "#/$defs/a/$defs/b"}"##),
     "schema/$defs/a/$defs: `$defs` is read at the root only; move this definition to the root's `$defs`\nschema/$ref: `$ref` `#/$defs/a/$defs/b` is not supported; a `$ref` is `#/$defs/name` (a root `$defs` entry) or `#` (the root)");
   assert_eq(schema_errs(r##"{"$ref": 3, "$defs": [], "definitions": {}}"##),
-    "schema/$defs: `$defs` is an object of a schema per name\nschema/$ref: `$ref` is a string: `#/$defs/name` or `#`\nschema/definitions: `definitions` is not read; name it `$defs` and point `$ref` at `#/$defs/name`");
+    "schema/$ref: `$ref` is a string: `#/$defs/name` or `#`\nschema/$defs: `$defs` is an object of a schema per name\nschema/definitions: `definitions` is not read; name it `$defs` and point `$ref` at `#/$defs/name`");
   assert_eq(schema_errs(r##"{"allOf": [], "anyOf": {}, "oneOf": [{"type": "int"}], "not": 1}"##),
-    "schema/allOf: `allOf` is a non-empty list of schemas\nschema/anyOf: `anyOf` is a non-empty list of schemas\nschema/not: a schema is an object or `true`/`false`, not integer\nschema/oneOf/0/type: unknown type `int`; use null, boolean, integer, number, string, array or object");
+    "schema/allOf: `allOf` is a non-empty list of schemas\nschema/anyOf: `anyOf` is a non-empty list of schemas\nschema/oneOf/0/type: unknown type `int`; use null, boolean, integer, number, string, array or object\nschema/not: a schema is an object or `true`/`false`, not integer");
   assert_eq(schema_errs(r##"{"$defs": {"x": {"$ref": "#/$defs/missing"}}}"##), "schema/$defs/x/$ref: `$ref` `#/$defs/missing` names no entry of the root's `$defs`");
 }
 

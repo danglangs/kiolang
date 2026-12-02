@@ -82,6 +82,7 @@ fn main(input: Dir) -> Result<Str, IoErr> {
     }
   }
   for m in missing.keys() { out.push("missing: " + m + " (needed by " + missing.get(m).unwrap_or([]).join(", ") + ")"); }
+  invalid.sort();
   if invalid.len() > 0 { out.push("invalid: " + invalid.join(", ")); }
   let blocked = deps.keys().filter(|p| stage.get(p).is_none() && in_cycle.get(p).is_none());
   if blocked.len() > 0 { out.push("blocked: " + blocked.join(", ")); }

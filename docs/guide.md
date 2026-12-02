@@ -696,7 +696,7 @@ fn main(input: Dir) -> Result<Int, IoErr> { Ok(fast(input.read("access.log")?.to
 `parse_json` over a hand-written scanner, which is also wrong on the first escaped quote:
 
 ```
-// The total of qty * price over the orders. Fuel: slow 4,515,300; fast 2,768,356.
+// The total of qty * price over the orders. Fuel: slow 4,515,300; fast 2,900,729.
 fn slow(text: Str) -> Int {
   let mut total = 0;
   let mut qty = 0;
@@ -786,7 +786,8 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `"short-value".slice(2, 7)` | 280 |
 | `"hello".to_lowercase()`, already lowercase (gives back the receiver); `"Hello".to_lowercase()`; non-ASCII `"Ärger"` (P14) | 150; 370; 1,050 |
 | `xs.contains(s)` on 4 short words, `List<Str>`, a match; none; `List<Int>` (P14) | 200; 240; 170 |
-| `m.get("email")` on a 4-key `Map<Str, Int>`; `j.get("email")` on a 4-key `Json` object (P19) | 370; 375 |
+| `m.get("email")` on a 4-key `Map<Str, Int>`; `j.get("email")` on a 4-key `Json` object (P19; L45: its keys compared in insertion order, unhashed) | 370; 373 |
+| `m.insert(k, v)` then `m.remove(k)` on a `Map<Str, Json>` (a JSON object, hashed past 8 keys) of 10; 1,000; 10,000 keys; `m.get(k)` there (L45) | 1,150; 1,140; 1,150; 430; 430; 430 |
 | `m.keys()` on a 4-key `Map<Str, Int>` (the keys' own `Str`s, shared; the list freed) (P19) | 850 |
 | `m.insert(k, v)` of a new `Str` key into a `Map` of 10; 1,000; 10,000 short keys (`"k123"`) (P19) | 770; 1,490; 1,800 |
 | the same with keys sharing their first 8 bytes (`"targets.123.url"`); `m.get(k)` there (P19) | 840; 1,620; 1,970; 700; 1,140; 1,380 |
@@ -802,7 +803,7 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 
 So a `contains` guard before `replace` no longer pays; a case-insensitive compare of ASCII names through `to_lowercase` allocates only when a name has a capital; a `Json` object whose fields are read more than once is cheaper read once into a struct; and a list literal in a function called per item (`[a, b, c]` to loop over) allocates each call, where separate calls do not.
 
-A value is copied only when it is shared and then changed. A container taken out of a struct field or an enum payload where neither the field nor the whole value is read again is moved, not shared, so `let Json::Obj(m) = j else { return j; }; let mut m2 = m; m2.insert(k, v); Json::Obj(m2)` and `let mut m2 = s.m; m2.insert(k, v); S { m: m2, n: s.n }` change the map in place: 1,000 such inserts cost 2.9 M fuel, 2,000 cost 5.8 M (P16; 180.6 M and 724.5 M when each copied the map). A later read of `j`, or of `s.m`, keeps the map shared and the insert copies it.
+A value is copied only when it is shared and then changed. A container taken out of a struct field or an enum payload where neither the field nor the whole value is read again is moved, not shared, so `let Json::Obj(m) = j else { return j; }; let mut m2 = m; m2.insert(k, v); Json::Obj(m2)` and `let mut m2 = s.m; m2.insert(k, v); S { m: m2, n: s.n }` change the map in place: 1,000 such inserts cost under 3 M fuel, 2,000 under 6 M (P16; 180.6 M and 724.5 M when each copied the map). A later read of `j`, or of `s.m`, keeps the map shared and the insert copies it.
 
 ## Audit log
 

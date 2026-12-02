@@ -11,7 +11,7 @@ use alloc::{format, vec};
 
 pub(crate) const JSON: u32 = 6;
 const LIST_JSON: u32 = 7;
-const MAP_JSON: u32 = 8;
+const MAP_JSON: u32 = 8; // a `HashMap` object (L45)
 const RESULT: u32 = 9; // Result<Json, Str>
 /// `Option` of Json, Str, Int, Float, Bool, List<Json>, Map<Str, Json>, from here on.
 const OPT: u32 = 10;
@@ -51,7 +51,7 @@ const DESCS: [Desc; 17] = [
         variants: Slice { start: 0, len: 7 },
     },
     Desc::List { elem: JSON },
-    Desc::Map {
+    Desc::HashMap {
         key: desc::STR,
         value: JSON,
     },
@@ -417,6 +417,45 @@ fn accessors() {
         }
     }
     dec(r);
+    dec(src);
+    assert_eq!(obj::live(), before);
+}
+
+/// L45: an object's keys keep the text's order (a repeated key its first place), and from a
+/// document's 17th key on, a repeated field name is one shared `Str` (P19).
+#[test]
+fn objects_keep_order_and_share_keys() {
+    let _l = lock();
+    let before = obj::live();
+    assert_eq!(
+        runtime("{\"b\": 1, \"a\": {\"z\": 1, \"y\": 2}, \"b\": 3}").unwrap(),
+        "{\"b\":3,\"a\":{\"z\":1,\"y\":2}}"
+    );
+    let doc: Vec<String> = (0..20)
+        .map(|i| format!("{{\"name\": \"n{i}\", \"id\": {i}}}"))
+        .collect();
+    let src = obj::new_bytes(desc::STR, format!("[{}]", doc.join(",")).as_bytes());
+    // SAFETY: `src` is a `Str`; RESULT is `Result<Json, Str>` in `T`; an `Ok` holds an `Arr` of
+    // `Obj`s, each a `HashMap` object.
+    unsafe {
+        let r = json::parse(&T, RESULT, src);
+        let list = from_slot(obj::payload(from_slot(*obj::slot(&T, r, 0))));
+        let keys = |i: usize| {
+            let m = from_slot(obj::payload(from_slot(obj::elems(list)[i])));
+            let m = &*obj::field::<obj::HashMap>(m, obj::HEADER);
+            m.keys()
+                .map(|k| match k {
+                    obj::Key::Str(s) => (s.object(), String::from_utf8(s.to_vec()).unwrap()),
+                    obj::Key::Int(_) => unreachable!(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let (a, b) = (keys(18), keys(19));
+        assert_eq!((a[0].1.as_str(), a[1].1.as_str()), ("name", "id"));
+        assert_eq!((a[0].0, a[1].0), (b[0].0, b[1].0), "shared");
+        assert_ne!(keys(0)[0].0, b[0].0, "the first 16 keys are made apart");
+        dec(r);
+    }
     dec(src);
     assert_eq!(obj::live(), before);
 }

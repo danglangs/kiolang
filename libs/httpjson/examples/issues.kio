@@ -60,7 +60,7 @@ fn counts_every_page_and_posts(api: Http, clock: Clock, rng: Rng, sent: Dir) -> 
   assert_eq(sent.list("")?, ["api-1", "api-2", "api-3", "api-4"]);
   let post = sent.read("api-4")?.to_str();
   assert(post.starts_with("POST /projects/kio/reports\n"), "posts the report");
-  assert(post.ends_with("\n\n{\"labels\":{\"bug\":2,\"docs\":1},\"open\":3}"), "the counts");
+  assert(post.ends_with("\n\n{\"open\":3,\"labels\":{\"bug\":2,\"docs\":1}}"), "the counts");
   Ok(())
 }
 

@@ -219,13 +219,14 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | LIB38 | jsonschema `allOf`/`anyOf`/`oneOf`/`not`, `$ref` to the root's `$defs` or `#` (a loop on one value refused at compile), `format` `email` and `uri` as documented subsets (+5% fuel validating; 34 tests, 45 mutants killed); cron `matches_at`/`next_at`/`prev_at`/`upcoming_at` at a fixed UTC offset (23 tests, 8 mutants killed) (FRICTION 163, 164) |
 | LIB39 | libraries use each other's types (L43): log takes a `router::Request` (`request_id`, new `request_line`), jobqueue's schema is `List<sqlmigrate::Migration>` (`migrations(q, first)`), httpjson retries GETs and pages through retry (`get_retrying`, `follow_*_retrying`); breaking for log's `request_id` and jobqueue's `migrations` (upgrading.md); 16 new mutants killed; kio-web branch `lib39` (FRICTION 17, 85, 99, 134) |
 | H59 | `kio mcp --tools tools.json [--audit log]`: each listed program a tool under the grants file the operator gave it, bound at startup (a tool that does not bind stops the server); `tools/list` shows each one's authority and grants; a call's arguments reach the program as a `Value` (compact JSON, up to 1 MiB, host-only), each call a `kio run --grants` (fresh instance, its limits, audited with `"tool"`); `main` compiled once per tool: 4-12 ms a call after the first, against 40-70 ms a `kio run`. `kio_check` takes `kio.deps` with the files it pins and a grants file's text (bound by name and type, no path looked at), and returns `structuredContent`. kio-web agent-tools (branch `h59-tools`) drops serve.py (#557-568) |
+| L45 | `Json` objects keep insertion order (breaking; upgrading.md has the grep): every `Map<Str, Json>` is an insertion-ordered `HashMap` underneath, `==` order-free; small maps (≤8 keys) unhashed. 4-key `get` 333 → 373 fuel, 1,000-key insert+remove 3,212 → 1,144; libs tests re-expected, jsonschema `enum`/`const` fixed for any key order; kio-web `l45-json` green (FRICTION 149, 162) |
 
 ## Next
 
 Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", set 2026-11-21):
 
-1. In flight: L45, `Json` objects keep insertion order (libs/FRICTION.md 149, 162); LIB39, libraries use each other's types (17, 85, 99, 134).
-2. v0.1.18: L45, LIB39 ([upgrading.md](upgrading.md) "Unreleased", once they land).
+1. v0.1.18: L45 (`Json` key order, breaking) and LIB39 (libraries use each other's types) ([upgrading.md](upgrading.md) "Unreleased").
+2. The unpinned frictions (libs/FRICTION.md "Open") into tasks.
 3. The library track (product-todo LIB): LIB0-LIB38 done; kio-web flow, monitor, etl and agent-tools run on the libraries. Next: the frictions still open (libs/FRICTION.md "Open") into tasks or LIB13 rows, then the next app or library they point to.
 1. In flight: L45, `Json` objects keep insertion order (libs/FRICTION.md 149, 162).
 2. v0.1.17: H59, L44, LIB38, LIB39, and L45 if it lands ([upgrading.md](upgrading.md) "Unreleased").

@@ -162,7 +162,7 @@ fn values() {
 #[test]
 fn tables() {
   let doc = config::parse("top = 1\n[server]\nhost = \"h\"\nlimits.rps = 10\n[server.tls]\ncert = \"c\"\n[[route]]\npath = \"/a\"\n[route.auth]\nkind = \"none\"\n[[route]]\npath = \"/b\"\n[x.y.z]\n[x]\nw = 1\nq = { a.b = 1, c = [ { d = 2 } ] }\n\"quoted key\".'and.dots' = true\n").unwrap();
-  assert_eq(doc.to_json(), "{\"route\":[{\"auth\":{\"kind\":\"none\"},\"path\":\"/a\"},{\"path\":\"/b\"}],\"server\":{\"host\":\"h\",\"limits\":{\"rps\":10},\"tls\":{\"cert\":\"c\"}},\"top\":1,\"x\":{\"q\":{\"a\":{\"b\":1},\"c\":[{\"d\":2}]},\"quoted key\":{\"and.dots\":true},\"w\":1,\"y\":{\"z\":{}}}}");
+  assert_eq(doc.to_json(), "{\"top\":1,\"server\":{\"host\":\"h\",\"limits\":{\"rps\":10},\"tls\":{\"cert\":\"c\"}},\"route\":[{\"path\":\"/a\",\"auth\":{\"kind\":\"none\"}},{\"path\":\"/b\"}],\"x\":{\"y\":{\"z\":{}},\"w\":1,\"q\":{\"a\":{\"b\":1},\"c\":[{\"d\":2}]},\"quoted key\":{\"and.dots\":true}}}");
   // An inline table or a static array is closed.
   assert_eq(perr("a = {}\n[a.b]\n"), "line 2, column 1: `a` is a value, not a table");
   assert_eq(perr("a = [{}]\n[[a]]\n"), "line 2, column 1: `a` is a value, not an array of tables");
@@ -299,7 +299,7 @@ fn format_writes_tables_last() {
     .with("mixed", Json::Arr([Json::Num(1), Json::obj().with("k v", Json::Float(1.0 / 0.0)), Json::Arr([])]))
     .with("", Json::obj());
   let text = config::format(doc).unwrap();
-  assert_eq(text, "f = 2.0\nmixed = [1, { \"k v\" = inf }, []]\nn = -3\ntitle = \"t \\\"q\\\"\\n\"\n\n[\"\"]\n\n[[route]]\np = \"/a\"\n\n[[route]]\n\n[server]\nport = 80\n\n[server.tls]\non = true\n");
+  assert_eq(text, "title = \"t \\\"q\\\"\\n\"\nn = -3\nf = 2.0\nmixed = [1, { \"k v\" = inf }, []]\n\n[server]\nport = 80\n\n[server.tls]\non = true\n\n[[route]]\np = \"/a\"\n\n[[route]]\n\n[\"\"]\n");
   assert_eq(config::parse(text), Ok(doc));
   assert_eq(config::parse_doc(text).unwrap().json, doc);
   assert_eq(config::format(Json::obj().with("a", Json::Arr([Json::Null]))), Err("`a[0]` is null, which TOML cannot write"));

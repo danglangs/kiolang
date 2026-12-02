@@ -963,7 +963,7 @@ impl<'a> Interp<'a> {
                     &format!("`with` on a Json that is not an object: Json::{name}"),
                 ));
             }
-            let Some(Value::Map(m)) = p.first_mut() else {
+            let Some(Value::HashMap(m)) = p.first_mut() else {
                 unreachable!("Obj's map");
             };
             Rc::make_mut(m).insert(Key::Str(k.to_string()), v);
@@ -1713,7 +1713,7 @@ fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
         },
         (B::JsonToJson, j) => Value::Str(crate::json::encode(j).into()),
         (B::JsonGet, Value::Enum(_, i, p)) => match (*i, &p[..]) {
-            (crate::json::OBJ, [Value::Map(m)]) => match m.get(&Key::Str(str_arg(arg).to_string())) {
+            (crate::json::OBJ, [Value::HashMap(m)]) => match m.get(&Key::Str(str_arg(arg).to_string())) {
                 Some(v) => some(v.clone()),
                 None => none(),
             },
@@ -1749,7 +1749,7 @@ fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
                 _ => crate::json::ARR,
             };
             match (*i, &p[..]) {
-                (crate::json::OBJ, [Value::Map(m)]) => match m.get(&Key::Str(str_arg(arg).to_string())) {
+                (crate::json::OBJ, [Value::HashMap(m)]) => match m.get(&Key::Str(str_arg(arg).to_string())) {
                     Some(v) => json_as(v, want),
                     None => none(),
                 },

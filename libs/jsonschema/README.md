@@ -59,7 +59,7 @@ and on a bad one (from its tests):
 | Keyword | Takes | Applies to |
 |---|---|---|
 | `type` | `null boolean integer number string array object`, or a list of them | any; `integer` is a whole number, `1.0` included |
-| `enum`, `const` | a non-empty list of values; a value | any; compared as JSON: numbers by value (`1` = `1.0` = `1e0`), arrays in order, objects by keys and values |
+| `enum`, `const` | a non-empty list of values; a value | any; compared as JSON: numbers by value (`1` = `1.0` = `1e0`), arrays in order, objects by keys and values in any key order |
 | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | a number | numbers; `Int` against `Float` exactly (`9007199254740993` is above `9007199254740992.0`) |
 | `minLength`, `maxLength` | an integer >= 0 | strings, in characters (Unicode scalar values) |
 | `minItems`, `maxItems` | an integer >= 0 | arrays |
@@ -78,7 +78,7 @@ and on a bad one (from its tests):
 
 A type error shows a scalar value (`expected integer, got string "abc"`), and `pattern` and `format` errors the string, cut after 40 characters.
 
-Errors come in a fixed order: for each value, `type`, `enum`, `const`, bounds, lengths, `pattern`, `format`, `required`, then each key in key order (its `properties` schema or `additionalProperties`), each item in index order, then `$ref`, `allOf`, `anyOf`, `oneOf`, `not`.
+Errors come in a fixed order: for each value, `type`, `enum`, `const`, bounds, lengths, `pattern`, `format`, `required`, then each key in the value's order (its `properties` schema or `additionalProperties`), each item in index order, then `$ref`, `allOf`, `anyOf`, `oneOf`, `not`.
 
 **`$ref` loops.** A `$ref` that leads back to itself on the same value, through `$ref`s and combinators with no `properties`, `additionalProperties` or `items` between (`{"$ref": "#"}`), would never end: `compile` refuses it at the `$ref`. Recursion through a property or item ends with the value, whose nesting `parse_json` caps at 128. A schema whose branches reach the same recursive definition twice per level (`{"allOf": [{"$ref": "#/$defs/t"}, {"$ref": "#/$defs/t"}]}` inside `t`'s properties) costs time exponential in the value's depth; fuel stops it.
 

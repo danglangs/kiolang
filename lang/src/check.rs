@@ -2070,7 +2070,7 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
 }
 
 /// The built-in `Json` enum's type.
-fn json() -> Ty {
+pub(crate) fn json() -> Ty {
     Ty::Enum("Json".into(), Vec::new())
 }
 

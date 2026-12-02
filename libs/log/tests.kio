@@ -151,7 +151,7 @@ fn redacts_inside_json_values() {
     .with("auth", Json::obj().with("Authorization", Json::Str("Bearer x")).with("scheme", Json::Str("bearer")))
     .with("items", Json::Arr([Json::obj().with("api_key", Json::Num(1))]));
   assert_eq(i(js(), "req", [log::json("body", body)]),
-            "{\"level\":\"info\",\"msg\":\"req\",\"body\":{\"auth\":{\"Authorization\":\"[REDACTED]\",\"scheme\":\"bearer\"},\"items\":[{\"api_key\":\"[REDACTED]\"}],\"user\":\"ann\"}}");
+            "{\"level\":\"info\",\"msg\":\"req\",\"body\":{\"user\":\"ann\",\"auth\":{\"Authorization\":\"[REDACTED]\",\"scheme\":\"bearer\"},\"items\":[{\"api_key\":\"[REDACTED]\"}]}}");
   // The message is not scanned.
   assert_eq(i(lf(), "token=abc", []), "level=info msg=\"token=abc\"");
 }

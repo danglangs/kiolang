@@ -261,7 +261,8 @@ fn num_cmp(a: Json, b: Json) -> Int {
   }
 }
 
-// JSON equality: numbers by value (`1` equals `1.0`), arrays in order, objects by keys and values.
+// JSON equality: numbers by value (`1` equals `1.0`), arrays in order, objects by keys and values
+// in any order.
 fn json_eq(a: Json, b: Json) -> Bool {
   if is_number(a) && is_number(b) { return num_cmp(a, b) == 0; }
   match a {
@@ -273,8 +274,11 @@ fn json_eq(a: Json, b: Json) -> Bool {
     }
     Json::Obj(m) => {
       let Json::Obj(n) = b else { return false; };
-      if m.keys() != n.keys() { return false; }
-      for k in m.keys() { if !json_eq(m.get(k).unwrap_or(Json::Null), n.get(k).unwrap_or(Json::Null)) { return false; } }
+      if m.len() != n.len() { return false; }
+      for k in m.keys() {
+        let Some(y) = n.get(k) else { return false; };
+        if !json_eq(m.get(k).unwrap_or(Json::Null), y) { return false; }
+      }
       true
     }
     _ => a == b,

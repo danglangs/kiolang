@@ -8,7 +8,6 @@
 use kio_host::{Interp, Kio, Limits, MAX_STACK};
 use lang::ir::{EnumId, EnumRef};
 use lang::{Key, Value};
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
 fn limits() -> Limits {
@@ -131,10 +130,12 @@ fn value(r: &mut Rng, depth: u32) -> Value {
             ))],
         ),
         _ => {
-            let m: BTreeMap<Key, Value> = (0..r.below(5))
-                .map(|_| (Key::Str(text(r)), value(r, depth - 1)))
-                .collect();
-            json(6, vec![Value::Map(Rc::new(m))])
+            // An object's map keeps insertion order (L45).
+            let mut m = lang::hmap::HashMap::new();
+            for _ in 0..r.below(5) {
+                m.insert(Key::Str(text(r)), value(r, depth - 1));
+            }
+            json(6, vec![Value::HashMap(Rc::new(m))])
         }
     }
 }

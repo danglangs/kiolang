@@ -10,6 +10,11 @@
 //! randomness), so keys can be built to share a bucket; a sorted bucket keeps each operation
 //! O(log n) then.
 //!
+//! A map of at most `SMALL` entries has no index (L45: a `Json` object is one of these maps,
+//! and most are small): it is searched by comparing keys in order, without hashing, and a
+//! remove closes its gap, so it has no holes. The ninth key hashes every entry and builds the
+//! index, which the map then keeps however small it gets.
+//!
 //! The map remembers the entry its last `get` found (`last`), so `m.insert(k, m.get(k)..)`
 //! hashes and searches once: `insert` compares its key with that entry's first. `last` is
 //! cleared by every operation that moves or removes entries (`remove`, compaction, which growth
@@ -27,6 +32,8 @@ pub trait HashKey: Ord + Clone {
 
 /// The longest chain: a bucket that would hold one more entry becomes sorted.
 pub const TREEIFY: usize = 8;
+/// The most entries a map holds without an index.
+pub const SMALL: usize = 8;
 /// A bucket with no entries; also ends a chain.
 const EMPTY: u32 = u32::MAX;
 /// A bucket's head with this bit (and not `EMPTY`) is `TREE | i`, sorted bucket `trees[i]`.
@@ -107,6 +114,7 @@ fn fmix(mut h: u64) -> u64 {
 
 #[derive(Clone)]
 struct Entry<K, V> {
+    /// 0 until the map has an index.
     hash: u64,
     /// The next entry of this entry's chain, or `EMPTY`; unused in a sorted bucket.
     next: u32,
@@ -114,9 +122,27 @@ struct Entry<K, V> {
     kv: Option<(K, V)>,
 }
 
+/// `HashMap::iter`'s iterator, named so a struct can hold one (the JSON encoders' stacks).
+pub struct Iter<'a, K, V>(core::slice::Iter<'a, Entry<K, V>>);
+
+impl<'a, K, V> Iterator for Iter<'a, K, V> {
+    type Item = (&'a K, &'a V);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.find_map(|e| e.kv.as_ref().map(|(k, v)| (k, v)))
+    }
+}
+
+impl<K, V> DoubleEndedIterator for Iter<'_, K, V> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.by_ref().rev().find_map(|e| e.kv.as_ref().map(|(k, v)| (k, v)))
+    }
+}
+
 pub struct HashMap<K, V> {
     entries: Vec<Entry<K, V>>,
-    /// Per bucket: `EMPTY`, the first entry of its chain, or `TREE | i`.
+    /// Per bucket: `EMPTY`, the first entry of its chain, or `TREE | i`. Empty while the map
+    /// is small (no index).
     heads: Vec<u32>,
     trees: Vec<BTreeMap<K, u32>>,
     len: usize,
@@ -124,11 +150,17 @@ pub struct HashMap<K, V> {
     last: Cell<u32>,
 }
 
-/// A copy remembers no entry.
+/// A copy remembers no entry. A small map's copy has room for `SMALL` entries, since a copy is
+/// usually made to be changed (`Json.with`).
 impl<K: Clone, V: Clone> Clone for HashMap<K, V> {
     fn clone(&self) -> Self {
+        let mut entries = Vec::with_capacity(match self.heads.is_empty() {
+            true => SMALL,
+            false => self.entries.len(),
+        });
+        entries.extend_from_slice(&self.entries);
         HashMap {
-            entries: self.entries.clone(),
+            entries,
             heads: self.heads.clone(),
             trees: self.trees.clone(),
             len: self.len,
@@ -168,8 +200,8 @@ impl<K: HashKey, V> HashMap<K, V> {
     }
 
     /// Entries and values in insertion order.
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&K, &V)> {
-        self.entries.iter().filter_map(|e| e.kv.as_ref().map(|(k, v)| (k, v)))
+    pub fn iter(&self) -> Iter<'_, K, V> {
+        Iter(self.entries.iter())
     }
 
     pub fn keys(&self) -> impl DoubleEndedIterator<Item = &K> {
@@ -182,7 +214,7 @@ impl<K: HashKey, V> HashMap<K, V> {
 
     /// The value of `k`; the entry is remembered for an `insert` of the same key.
     pub fn get(&self, k: &K) -> Option<&V> {
-        let i = self.find(k, k.hash());
+        let i = self.find(k, self.hash(k));
         self.last.set(i.map_or(EMPTY, |i| i as u32));
         self.entries[i?].kv.as_ref().map(|(_, v)| v)
     }
@@ -206,7 +238,6 @@ impl<K: HashKey, V> HashMap<K, V> {
             Ok(old) => Some(old),
             Err((hash, v)) => {
                 let k = own();
-                debug_assert!(k.hash() == hash);
                 self.push(hash, k, v);
                 None
             }
@@ -214,7 +245,8 @@ impl<K: HashKey, V> HashMap<K, V> {
     }
 
     /// Replaces `k`'s value with `v`, returning the old one; if `k` is absent, gives back its
-    /// hash and `v`. Tries the remembered entry first, then hashes and searches once.
+    /// hash (`hash`'s) and `v`. Tries the remembered entry first, then searches once.
+    #[inline(always)]
     fn replace(&mut self, k: &K, v: V) -> Result<V, (u64, V)> {
         if let Some(e) = self.entries.get_mut(self.last.get() as usize) {
             if let Some((x, old)) = &mut e.kv {
@@ -223,7 +255,7 @@ impl<K: HashKey, V> HashMap<K, V> {
                 }
             }
         }
-        let hash = k.hash();
+        let hash = self.hash(k);
         match self.find(k, hash) {
             Some(i) => match &mut self.entries[i].kv {
                 Some((_, old)) => Ok(core::mem::replace(old, v)),
@@ -233,9 +265,34 @@ impl<K: HashKey, V> HashMap<K, V> {
         }
     }
 
-    /// Adds `k`, absent, with hash `hash`, last.
-    fn push(&mut self, hash: u64, k: K, v: V) {
-        if self.entries.len() == self.heads.len() {
+    /// `k`'s hash if the map has an index, else 0 (a small map is searched without it).
+    fn hash(&self, k: &K) -> u64 {
+        if self.heads.is_empty() {
+            0
+        } else {
+            k.hash()
+        }
+    }
+
+    /// Adds `k`, absent, with hash `hash` (`hash`'s), last.
+    fn push(&mut self, mut hash: u64, k: K, v: V) {
+        if self.heads.is_empty() {
+            if self.entries.len() < SMALL {
+                self.entries.push(Entry {
+                    hash,
+                    next: EMPTY,
+                    kv: Some((k, v)),
+                });
+                self.len += 1;
+                return;
+            }
+            // The map outgrows a scan: hash every entry, then index them all (below).
+            for e in &mut self.entries {
+                e.hash = e.kv.as_ref().expect("a small map has no holes").0.hash();
+            }
+            hash = k.hash();
+        }
+        if self.entries.len() >= self.heads.len() {
             self.compact();
         }
         assert!(self.entries.len() < (TREE - 1) as usize, "HashMap too large");
@@ -251,8 +308,12 @@ impl<K: HashKey, V> HashMap<K, V> {
     /// Removes `k`, returning its value if it was present.
     pub fn remove(&mut self, k: &K) -> Option<V> {
         self.last.set(EMPTY);
-        let hash = k.hash();
+        let hash = self.hash(k);
         let i = self.find(k, hash)?;
+        if self.heads.is_empty() {
+            self.len -= 1;
+            return self.entries.remove(i).kv.map(|(_, v)| v);
+        }
         let b = self.bucket(hash);
         match tree(self.heads[b]) {
             Some(t) => {
@@ -280,10 +341,13 @@ impl<K: HashKey, V> HashMap<K, V> {
         hash as usize & (self.heads.len() - 1)
     }
 
-    /// The index of the entry holding `k`, whose hash is `hash`.
+    /// The index of the entry holding `k`, whose hash is `hash` (`hash`'s).
     fn find(&self, k: &K, hash: u64) -> Option<usize> {
         if self.heads.is_empty() {
-            return None;
+            return self
+                .entries
+                .iter()
+                .position(|e| e.kv.as_ref().is_some_and(|(x, _)| x == k));
         }
         let head = self.heads[self.bucket(hash)];
         if let Some(t) = tree(head) {
@@ -464,6 +528,16 @@ mod tests {
             };
             let key = |x: u64| K(x as u32, classes as u32);
             let mut m: HashMap<K, u64> = HashMap::new();
+            // Indexed from the start, with 8 buckets (a map keeps its index once it has one), so
+            // a few keys fill it and growth drops holes often; the small map's search has its
+            // own test.
+            for x in 0..=SMALL as u64 {
+                m.insert(key(1000 + x), 0);
+            }
+            for x in 0..=SMALL as u64 {
+                m.remove(&key(1000 + x));
+            }
+            assert_eq!((m.len(), m.buckets()), (0, 8));
             let mut want: Vec<(K, u64)> = Vec::new();
             // The key the last `get` found, until an operation that may forget it.
             let mut remembered: Option<K> = None;
@@ -518,6 +592,30 @@ mod tests {
                 assert!(m.sorted_buckets() > 0);
             }
         }
+    }
+
+    /// Up to `SMALL` entries the map has no index and is searched in order; the next key indexes
+    /// every entry, in the same order (L45).
+    #[test]
+    fn a_small_map_has_no_index() {
+        let mut m: HashMap<K, u32> = HashMap::new();
+        for x in (0..SMALL as u32).rev() {
+            m.insert(K(x, 1 << 20), x);
+        }
+        m.remove(&K(3, 1 << 20));
+        m.insert(K(3, 1 << 20), 30);
+        m.insert(K(5, 1 << 20), 50);
+        assert_eq!((m.buckets(), m.len()), (0, SMALL));
+        assert_eq!(m.get(&K(5, 1 << 20)), Some(&50));
+        assert_eq!(m.remembered(), Some(Some(&K(5, 1 << 20))));
+        assert_eq!(m.insert(K(5, 1 << 20), 51), Some(50));
+        assert_eq!(m.get(&K(SMALL as u32, 1 << 20)), None);
+        assert_eq!(m.remembered(), None);
+        m.insert(K(SMALL as u32, 1 << 20), 8);
+        assert!(m.buckets() > SMALL);
+        let keys: Vec<u32> = m.keys().map(|k| k.0).collect();
+        assert_eq!(keys, vec![7, 6, 5, 4, 2, 1, 0, 3, 8]);
+        assert!((0..=SMALL as u32).all(|x| m.get(&K(x, 1 << 20)).is_some()));
     }
 
     #[test]
