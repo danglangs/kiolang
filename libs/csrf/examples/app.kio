@@ -1,0 +1,135 @@
+// A form protected against cross-site request forgery. `GET /transfer` starts a session if there
+// is none and serves a form whose hidden field holds a token bound to the session; `POST /transfer`
+// is taken only from an allowed origin, with a live session and that session's token, issued
+// within the hour.
+//   kio run app.kio --listen 127.0.0.1:8080 --kv sessions=/tmp/sessions.kv --clock clock --rng rng \
+//     --hmac key=env:CSRF_KEY --value origin=http://127.0.0.1:8080
+mod csrf;
+mod router;
+mod session;
+mod url;
+
+const MAX_AGE_MS: Int = 3600000;
+
+fn page(token: Str) -> Str {
+  "<form method=\"post\" action=\"/transfer\">" + csrf::hidden_input(token)
+    + "<input name=\"amount\"><button>Send</button></form>\n"
+}
+
+fn html(body: Str) -> router::Response { router::respond(200, "text/html; charset=utf-8", body.to_bytes()) }
+
+fn refused(e: csrf::CsrfErr) -> router::Response { router::text(403, csrf::err_to_str(e) + "\n") }
+
+fn failed(e: session::SessionErr) -> router::Response { router::text(503, session::err_to_str(e) + "\n") }
+
+fn form(sessions: Kv, clock: Clock, rng: Rng, key: Hmac, r: router::Request) -> Result<router::Response, session::SessionErr> {
+  let st = session::store();
+  let cookie = router::header(r, "cookie").unwrap_or("");
+  let mut set_cookie = "";
+  let s = match session::load(sessions, st, clock, cookie)? {
+    session::Loaded::Live(s) => s,
+    _ => {
+      let c = session::create(sessions, st, clock, rng, Json::obj())?;
+      set_cookie = c.set_cookie;
+      c.session
+    }
+  };
+  let res = match csrf::token(key, s.id, clock.now_ms()) {
+    Ok(t) => html(page(t)),
+    Err(e) => refused(e),
+  };
+  if set_cookie == "" { Ok(res) } else { Ok(router::with_header(res, "set-cookie", set_cookie)) }
+}
+
+fn transfer(sessions: Kv, clock: Clock, key: Hmac, origin: Str, r: router::Request) -> Result<router::Response, session::SessionErr> {
+  if let Err(e) = csrf::same_origin(r, [origin]) { return Ok(refused(e)); }
+  let cookie = router::header(r, "cookie").unwrap_or("");
+  let session::Loaded::Live(s) = session::load(sessions, session::store(), clock, cookie)? else {
+    return Ok(router::text(403, "no session: load the form again\n"));
+  };
+  let sent = csrf::submitted(r).unwrap_or("");
+  if let Err(e) = csrf::check(key, s.id, sent, clock.now_ms(), MAX_AGE_MS) { return Ok(refused(e)); }
+  let fields = url::query_parse(r.body.try_to_str().unwrap_or(""));
+  Ok(router::text(200, "sent " + url::query_get(fields, "amount").unwrap_or("0") + "\n"))
+}
+
+fn handle(sessions: Kv, clock: Clock, rng: Rng, key: Hmac, origin: Str, r: router::Request) -> router::Response {
+  let res = match r.method + " " + r.path {
+    "GET /transfer" => form(sessions, clock, rng, key, r),
+    "POST /transfer" => transfer(sessions, clock, key, origin, r),
+    _ => Ok(router::text(404, "not found\n")),
+  };
+  match res { Ok(x) => x, Err(e) => failed(e) }
+}
+
+fn main(req: Incoming, res: Outgoing, sessions: Kv, clock: Clock, rng: Rng, key: Hmac, origin: Value) -> Result<(), WebErr> {
+  router::send(res, handle(sessions, clock, rng, key, origin.get(), router::request(req)))
+}
+
+// ---- tests: a browser's requests, built by hand
+
+const APP: Str = "https://app.example";
+const FORM: Str = "application/x-www-form-urlencoded";
+
+fn get(cookie: Str) -> router::Request { router::parse("GET", "/transfer", ["cookie"], [cookie], "".to_bytes()) }
+
+fn post(origin: Str, cookie: Str, body: Str) -> router::Request {
+  router::parse("POST", "/transfer", ["origin", "cookie", "content-type"], [origin, cookie, FORM], body.to_bytes())
+}
+
+fn body(res: router::Response) -> Str { res.body.try_to_str().unwrap_or("") }
+
+// The `name=value` of the response's `Set-Cookie`, as a browser sends it back.
+fn jar(res: router::Response) -> Str { router::res_header(res, "set-cookie").unwrap_or("").split(";")[0] }
+
+// The hidden field's value in the form.
+fn field(res: router::Response) -> Str {
+  let b = body(res);
+  let from = b.find("value=\"").unwrap_or(0) + 7;
+  let rest = b.slice(from, b.len());
+  rest.slice(0, rest.find("\"").unwrap_or(0))
+}
+
+#[test]
+fn the_form_posts_back(sessions: Kv, clock: Clock, rng: Rng, key: Hmac) {
+  let f = handle(sessions, clock, rng, key, APP, get(""));
+  assert_eq(f.status, 200);
+  let c = jar(f);
+  let t = field(f);
+  assert(body(f).contains("name=\"csrf_token\""), body(f));
+  let r = handle(sessions, clock, rng, key, APP, post(APP, c, "amount=5&csrf_token=" + t));
+  assert_eq(body(r), "sent 5\n");
+  // A second form in the same session gets no new cookie.
+  assert_eq(router::res_header(handle(sessions, clock, rng, key, APP, get(c)), "set-cookie"), None);
+}
+
+#[test]
+fn a_cross_site_post_is_refused(sessions: Kv, clock: Clock, rng: Rng, key: Hmac) {
+  let f = handle(sessions, clock, rng, key, APP, get(""));
+  let c = jar(f);
+  let t = field(f);
+  // Another site posts with the victim's cookie: its Origin gives it away.
+  let r = handle(sessions, clock, rng, key, APP, post("https://evil.example", c, "amount=500&csrf_token=" + t));
+  assert_eq(r.status, 403);
+  assert_eq(body(r), "csrf: the request comes from `https://evil.example`, not an allowed origin\n");
+  // Same origin but no token, or the attacker's own session's token.
+  assert_eq(body(handle(sessions, clock, rng, key, APP, post(APP, c, "amount=500"))), "csrf: no token was sent\n");
+  let theirs = field(handle(sessions, clock, rng, key, APP, get("")));
+  assert_eq(body(handle(sessions, clock, rng, key, APP, post(APP, c, "amount=500&csrf_token=" + theirs))),
+    "csrf: the token was not issued for this session\n");
+}
+
+#[test]
+fn a_form_left_open_expires(sessions: Kv, clock: Clock, rng: Rng, key: Hmac) {
+  let f = handle(sessions, clock, rng, key, APP, get(""));
+  let c = jar(f);
+  let t = field(f);
+  for _ in 0..25 { clock.sleep_ms(60000); }
+  // The session is touched (it would idle out after 30 minutes), then the token's hour runs out.
+  assert_eq(handle(sessions, clock, rng, key, APP, get(c)).status, 200);
+  for _ in 0..25 { clock.sleep_ms(60000); }
+  assert_eq(handle(sessions, clock, rng, key, APP, get(c)).status, 200);
+  for _ in 0..10 { clock.sleep_ms(60000); }
+  assert_eq(body(handle(sessions, clock, rng, key, APP, post(APP, c, "amount=5&csrf_token=" + t))),
+    "csrf: the token is expired; reload the form\n");
+}

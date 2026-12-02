@@ -1,0 +1,2 @@
+# kio test app.kio --grants test.grants, from libs/csrf/examples/
+--hmac key=file:../testdata/session.key

@@ -1,0 +1,129 @@
+# Written mutants of csrf.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+csrf::safe: OPTIONS is checked, so a CORS preflight is refused
+- || method == "OPTIONS"
++
+---
+csrf::safe: methods compared in any case, so `get` passes unchecked
+- method == "GET" ||
++ method.to_uppercase() == "GET" ||
+---
+csrf::input: the issue time is not signed, so a token's life can be stretched
+- "csrf\n" + issued + "\n" + session_id
++ "csrf\n\n" + session_id
+---
+csrf::input: the session id is not signed, so one session's token passes for another
+- "\n" + session_id
++ "\n"
+---
+csrf::token: a negative time is issued
+- now_ms < 0
++ now_ms < -1
+---
+csrf::token: a token is issued for an empty session id
+- if session_id == "" { return Err(CsrfErr::Invalid("the session id is empty")); }
++
+---
+csrf::token: the MAC is written in hex
+- mac.to_base64url()
++ mac.to_hex()
+---
+csrf::digits: an empty issue time passes
+- s.len() == 0 ||
++
+---
+csrf::digits: 16 digits are read
+- s.len() > 15
++ s.len() > 16
+---
+csrf::digits: a sign before the digits passes
+- b < b'0'
++ b < b'+'
+---
+csrf::check: an empty session id is checked as one
+- if session_id == "" { return Err(CsrfErr::Invalid("the session id is empty")); }
++
+---
+csrf::check: no token is reported as malformed
+- if token == "" { return Err(CsrfErr::Missing); }
++
+---
+csrf::check: the MAC is never compared
+- if !key.verify(input(issued, session_id), mac)
++ if false && !key.verify(input(issued, session_id), mac)
+---
+csrf::check: a token is good at the instant it expires
+- now_ms - t >= max_age_ms
++ now_ms - t > max_age_ms
+---
+csrf::check: a token issued after now passes
+- now_ms < t ||
++
+---
+csrf::origin_of: the origin is not normalized, so `HTTPS://App.Example:443` is another origin
+- let n = url::normalize(u);
++ let n = u;
+---
+csrf::origin_of: the port is dropped, so every port of the host passes
+- Some(p) => ":" + p.to_str()
++ Some(p) => ""
+---
+csrf::origin: an Origin with a path passes
+- u.path != "" ||
++
+---
+csrf::origin: an Origin with a query passes
+- u.query.is_some() ||
++
+---
+csrf::origin: an Origin with a fragment passes
+- || u.fragment.is_some()
++
+---
+csrf::same_origin: safe methods are checked too
+- if safe(r.method) { return Ok(()); }
++
+---
+csrf::same_origin: an allowed entry that is not an origin is skipped
+- let Some(o) = origin(a) else { return Err(CsrfErr::Invalid(
++ let Some(o) = Some(origin(a).unwrap_or(a)) else { return Err(CsrfErr::Invalid(
+---
+csrf::same_origin: Origin is ignored, so `Origin: null` falls to a passing Referer
+- router::header(r, "origin")
++ router::header(r, "x-origin")
+---
+csrf::same_origin: Referer is ignored
+- router::header(r, "referer")
++ router::header(r, "x-referer")
+---
+csrf::same_origin: the Referer's whole URL is compared, not its origin
+- seen = origin_of(u);
++ seen = url::to_str(u);
+---
+csrf::same_origin: any origin passes
+- if ok.contains(seen)
++ if ok.contains(seen) || true
+---
+csrf::submitted: the header's spaces are kept
+- Some(t.trim())
++ Some(t)
+---
+csrf::submitted: the content type is matched in one case only
+- .unwrap_or("").to_lowercase();
++ .unwrap_or("");
+---
+csrf::submitted: a body that is not a form is read as one
+- if !ct.starts_with("application/x-www-form-urlencoded") { return None; }
++
+---
+csrf::submitted: the field is read by another name
+- url::query_get(url::query_parse(body), FIELD)
++ url::query_get(url::query_parse(body), "csrf")
+---
+csrf::hidden_input: a `"` in the token ends the attribute
+- .replace("\"", "&quot;")
++
+---
+csrf::hidden_input: `&` is escaped after the others, so they are escaped twice
+- token.replace("&", "&amp;").replace("\"", "&quot;")
++ token.replace("\"", "&quot;").replace("&", "&amp;")

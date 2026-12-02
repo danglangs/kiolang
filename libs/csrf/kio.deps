@@ -1,0 +1,4 @@
+# csrf.kio declares `mod router;` (same_origin, submitted) and `mod url;` (origins, form
+# bodies); router declares url too
+router  ../router/router.kio  sha256:75456787628da6e28a5262b37ed8b5724e21f3f47e78cec6e392898214f64dbb
+url  ../url/url.kio  sha256:5b6d8943ccb9ee24e6dcd009c40f183da12dfb03347978fe54982d157442f4ca

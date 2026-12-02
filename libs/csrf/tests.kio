@@ -1,0 +1,223 @@
+// kio test tests.kio --grants tests.grants (the keys: testdata/*.key, through --hmac)
+mod csrf;
+mod router;
+
+// HMAC-SHA256 under testdata/session.key of `csrf\n<issued>\n<session id>`, by Python's hmac,
+// unpadded base64url.
+const T0: Int = 1767225600000;
+const MAC_ADA: Str = "mA8N72ZvIxU0mSCng-enHvYpW47lk8atOhiMkEAmD9A";     // T0, sid-ada
+const MAC_ZERO: Str = "zjdKvXI5IzbLZQPG4bH7SHzF0sjE1yDJIv_CYJf308s";    // 0, sid-ada
+const MAC_LINES: Str = "OupPzqVijwgobqAFrNWRz_BgE0Q415-crdCRWZFAgkI";   // T0, a\nb
+const HOUR: Int = 3600000;
+const APP: Str = "https://app.example";
+
+fn tok(key: Hmac, sid: Str, now: Int) -> Str {
+  match csrf::token(key, sid, now) { Ok(t) => t, Err(e) => "error: " + csrf::err_to_str(e) }
+}
+
+fn chk(key: Hmac, sid: Str, t: Str, now: Int) -> Result<(), Str> {
+  csrf::check(key, sid, t, now, HOUR).map_err(csrf::err_to_str)
+}
+
+fn req(method: Str, names: List<Str>, values: List<Str>) -> router::Request {
+  router::parse(method, "/transfer", names, values, "".to_bytes())
+}
+
+fn origin(method: Str, names: List<Str>, values: List<Str>) -> Result<(), Str> {
+  csrf::same_origin(req(method, names, values), [APP, "http://localhost:8080"]).map_err(csrf::err_to_str)
+}
+
+fn cross(o: Str) -> Result<(), Str> { Err(csrf::err_to_str(csrf::CsrfErr::CrossOrigin(o))) }
+
+const MISMATCH: Str = "csrf: the token was not issued for this session";
+const MALFORMED: Str = "csrf: the token is not one this library issues";
+const EXPIRED: Str = "csrf: the token is expired; reload the form";
+
+#[test]
+fn token_matches_an_independent_hmac(key: Hmac) {
+  assert_eq(tok(key, "sid-ada", T0), "1767225600000." + MAC_ADA);
+  assert_eq(tok(key, "sid-ada", 0), "0." + MAC_ZERO);
+  // The session id is the rest of the input, line breaks and all.
+  assert_eq(tok(key, "a\nb", T0), "1767225600000." + MAC_LINES);
+}
+
+#[test]
+fn round_trip_until_max_age(key: Hmac, ro: Hmac) {
+  let t = tok(key, "sid-ada", T0);
+  assert_eq(chk(key, "sid-ada", t, T0), Ok(()));
+  assert_eq(chk(ro, "sid-ada", t, T0 + HOUR - 1), Ok(()));
+  assert_eq(chk(ro, "sid-ada", t, T0 + HOUR), Err(EXPIRED));
+  assert_eq(chk(ro, "sid-ada", t, T0 + 10 * HOUR), Err(EXPIRED));
+  // Issued after `now_ms` (another program's clock ahead): refused too.
+  assert_eq(chk(ro, "sid-ada", t, T0 - 1), Err(EXPIRED));
+  assert_eq(csrf::check(ro, "sid-ada", t, T0, 0), Err(csrf::CsrfErr::Expired));
+  assert_eq(csrf::check(ro, "sid-ada", "0." + MAC_ZERO, 0, 1), Ok(()));
+  assert_eq(csrf::check(ro, "sid-ada", "0." + MAC_ZERO, 1, 1), Err(csrf::CsrfErr::Expired));
+}
+
+#[test]
+fn another_session_or_key_is_a_mismatch(key: Hmac, other: Hmac) {
+  let t = tok(key, "sid-ada", T0);
+  assert_eq(chk(key, "sid-bob", t, T0), Err(MISMATCH));
+  assert_eq(chk(key, "sid-ad", t, T0), Err(MISMATCH));
+  assert_eq(chk(key, "sid-ada\n", t, T0), Err(MISMATCH));
+  assert_eq(chk(other, "sid-ada", t, T0), Err(MISMATCH));
+  assert_eq(chk(key, "sid-ada", tok(other, "sid-ada", T0), T0), Err(MISMATCH));
+  assert_eq(csrf::check(key, "sid-bob", t, T0, HOUR), Err(csrf::CsrfErr::Mismatch));
+}
+
+#[test]
+fn a_tampered_token_is_refused(key: Hmac) {
+  let good = "1767225600000." + MAC_ADA;
+  // A later issue time under the same MAC (an attacker stretching its life), or the same time
+  // written another way.
+  assert_eq(chk(key, "sid-ada", "1767225600001." + MAC_ADA, T0 + 1), Err(MISMATCH));
+  assert_eq(chk(key, "sid-ada", "01767225600000." + MAC_ADA, T0), Err(MISMATCH));
+  assert_eq(chk(key, "sid-ada", good + "A", T0), Err(MISMATCH));
+  assert_eq(chk(key, "sid-ada", good.slice(0, good.len() - 3), T0), Err(MISMATCH));
+  assert_eq(chk(key, "sid-ada", good.slice(0, good.len() - 1), T0), Err(MALFORMED));
+  assert_eq(chk(key, "sid-ada", "1767225600000.", T0), Err(MISMATCH));
+  assert_eq(chk(key, "sid-ada", good + "=", T0), Err(MALFORMED));
+  assert_eq(chk(key, "sid-ada", "1767225600000." + MAC_ADA.replace("-", "+"), T0), Err(MALFORMED));
+  assert_eq(chk(key, "sid-ada", good + "." + MAC_ADA, T0), Err(MALFORMED));
+}
+
+#[test]
+fn malformed_and_missing_tokens(key: Hmac) {
+  assert_eq(csrf::check(key, "sid-ada", "", T0, HOUR), Err(csrf::CsrfErr::Missing));
+  assert_eq(chk(key, "sid-ada", "", T0), Err("csrf: no token was sent"));
+  for t in ["x", "1767225600000", "." + MAC_ADA, "x." + MAC_ADA, "-1." + MAC_ADA, "+1." + MAC_ADA,
+            " 1." + MAC_ADA, "1e3." + MAC_ADA, "1000000000000000." + MAC_ADA, MAC_ADA + ".1767225600000"] {
+    assert_eq(csrf::check(key, "sid-ada", t, T0, HOUR), Err(csrf::CsrfErr::Malformed));
+  }
+  // 15 digits is the longest issue time read.
+  assert_eq(chk(key, "sid-ada", "100000000000000." + MAC_ADA, T0), Err(MISMATCH));
+}
+
+#[test]
+fn caller_mistakes_are_invalid(key: Hmac) {
+  assert_eq(tok(key, "", T0), "error: csrf: the session id is empty");
+  assert_eq(tok(key, "sid-ada", -1), "error: csrf: now_ms is negative");
+  assert_eq(chk(key, "", "1767225600000." + MAC_ADA, T0), Err("csrf: the session id is empty"));
+  assert_eq(chk(key, "", "", T0), Err("csrf: the session id is empty"));
+}
+
+#[test]
+fn same_origin_by_origin() {
+  assert_eq(origin("POST", ["Origin"], [APP]), Ok(()));
+  assert_eq(origin("POST", ["origin"], ["HTTPS://App.Example:443"]), Ok(()));
+  assert_eq(origin("POST", ["origin"], ["http://localhost:8080"]), Ok(()));
+  assert_eq(origin("DELETE", ["origin"], [APP]), Ok(()));
+  assert_eq(origin("POST", ["origin"], ["https://evil.example"]), cross("https://evil.example"));
+  assert_eq(origin("POST", ["origin"], ["http://app.example"]), cross("http://app.example"));
+  assert_eq(origin("POST", ["origin"], ["https://app.example:8443"]), cross("https://app.example:8443"));
+  assert_eq(origin("POST", ["origin"], ["https://sub.app.example"]), cross("https://sub.app.example"));
+  assert_eq(origin("POST", ["origin"], ["http://localhost"]), cross("http://localhost"));
+  // Not an origin: shown as sent.
+  assert_eq(origin("POST", ["origin"], ["null"]), cross("null"));
+  assert_eq(origin("POST", ["origin"], [""]), cross(""));
+  assert_eq(origin("POST", ["origin"], [APP + "/"]), cross(APP + "/"));
+  assert_eq(origin("POST", ["origin"], [APP + "?x"]), cross(APP + "?x"));
+  assert_eq(origin("POST", ["origin"], [APP + "#x"]), cross(APP + "#x"));
+  assert_eq(origin("POST", ["origin"], ["https://app.example@evil.example"]), cross("https://app.example@evil.example"));
+  assert_eq(origin("POST", ["origin"], ["ftp://app.example"]), cross("ftp://app.example"));
+  // Origin decides, even when a Referer would pass.
+  assert_eq(origin("POST", ["referer", "origin"], [APP + "/form", "null"]), cross("null"));
+  assert_eq(origin("POST", ["origin", "referer"], ["https://evil.example", APP + "/form"]), cross("https://evil.example"));
+}
+
+#[test]
+fn same_origin_by_referer() {
+  assert_eq(origin("POST", ["referer"], [APP + "/form?step=2#top"]), Ok(()));
+  assert_eq(origin("POST", ["Referer"], ["https://APP.example:443/"]), Ok(()));
+  assert_eq(origin("PUT", ["referer"], ["http://localhost:8080/x"]), Ok(()));
+  assert_eq(origin("POST", ["referer"], ["https://evil.example/app.example"]), cross("https://evil.example"));
+  assert_eq(origin("POST", ["referer"], ["https://app.example.evil.example/"]), cross("https://app.example.evil.example"));
+  assert_eq(origin("POST", ["referer"], ["/form"]), cross("/form"));
+  assert_eq(origin("POST", ["referer"], [""]), cross(""));
+}
+
+#[test]
+fn neither_header_is_refused_for_unsafe_methods() {
+  assert_eq(csrf::same_origin(req("POST", [], []), [APP]), Err(csrf::CsrfErr::NoOrigin));
+  assert_eq(origin("PATCH", ["cookie"], ["a=1"]), Err("csrf: the request has neither Origin nor Referer"));
+  // Methods are case-sensitive: `post` and `get` are not safe.
+  assert_eq(origin("post", [], []), Err("csrf: the request has neither Origin nor Referer"));
+  assert_eq(origin("get", [], []), Err("csrf: the request has neither Origin nor Referer"));
+}
+
+#[test]
+fn safe_methods_are_never_checked() {
+  for m in ["GET", "HEAD", "OPTIONS"] {
+    assert(csrf::safe(m), m);
+    assert_eq(origin(m, [], []), Ok(()));
+    assert_eq(origin(m, ["origin"], ["https://evil.example"]), Ok(()));
+  }
+  for m in ["POST", "PUT", "PATCH", "DELETE", "TRACE", "get", ""] { assert(!csrf::safe(m), m); }
+}
+
+#[test]
+fn allowed_entries_must_be_origins() {
+  for a in ["app.example", APP + "/", APP + "/app", APP + "?a", "ftp://app.example", "https://u@app.example", ""] {
+    assert_eq(csrf::same_origin(req("GET", [], []), [APP, a]),
+      Err(csrf::CsrfErr::Invalid("`" + a + "` is not an origin (`https://host` or `https://host:port`)")));
+  }
+  // No allowed origin: every unsafe request is refused.
+  assert_eq(csrf::same_origin(req("POST", ["origin"], [APP]), []), Err(csrf::CsrfErr::CrossOrigin(APP)));
+}
+
+fn post(names: List<Str>, values: List<Str>, body: Str) -> router::Request {
+  router::parse("POST", "/transfer", names, values, body.to_bytes())
+}
+
+#[test]
+fn submitted_reads_the_header_then_the_form() {
+  let form = "application/x-www-form-urlencoded";
+  assert_eq(csrf::submitted(post(["X-CSRF-Token"], [" 1.abc "], "")), Some("1.abc"));
+  assert_eq(csrf::submitted(post(["x-csrf-token", "content-type"], ["1.h", form], "csrf_token=1.f")), Some("1.h"));
+  assert_eq(csrf::submitted(post(["content-type"], [form], "amount=5&csrf_token=1.f-_&csrf_token=2.g")), Some("1.f-_"));
+  assert_eq(csrf::submitted(post(["content-type"], ["Application/X-WWW-Form-Urlencoded; charset=UTF-8"], "csrf_token=1%2Ef")), Some("1.f"));
+  assert_eq(csrf::submitted(post(["content-type"], [form], "amount=5")), None);
+  assert_eq(csrf::submitted(post(["content-type"], ["application/json"], "csrf_token=1.f")), None);
+  assert_eq(csrf::submitted(post([], [], "csrf_token=1.f")), None);
+  assert_eq(csrf::form_field(), "csrf_token");
+}
+
+#[test]
+fn hidden_input_escapes() {
+  assert_eq(csrf::hidden_input("1767225600000." + MAC_ADA),
+    "<input type=\"hidden\" name=\"csrf_token\" value=\"1767225600000." + MAC_ADA + "\">");
+  assert_eq(csrf::hidden_input("\"><script>&'"), "<input type=\"hidden\" name=\"csrf_token\" value=\"&quot;&gt;&lt;script&gt;&amp;&#39;\">");
+}
+
+#[test]
+fn error_texts() {
+  assert_eq(csrf::err_to_str(csrf::CsrfErr::CrossOrigin("https://evil.example")), "csrf: the request comes from `https://evil.example`, not an allowed origin");
+  assert_eq(csrf::err_to_str(csrf::CsrfErr::Invalid("why")), "csrf: why");
+}
+
+// Properties.
+
+#[test]
+fn a_token_checks_for_its_session_only(key: Hmac, ro: Hmac, sid: Str, now: Int, age: Int) -> Result<(), Str> {
+  let s = if sid == "" { "s" } else { sid };
+  let t0 = now.within(0, 100000000000000);
+  let max = age.within(1, 1000000000);
+  let t = csrf::token(key, s, t0).map_err(csrf::err_to_str)?;
+  assert_eq(csrf::check(ro, s, t, t0, max), Ok(()));
+  assert_eq(csrf::check(ro, s, t, t0 + max - 1, max), Ok(()));
+  assert_eq(csrf::check(ro, s, t, t0 + max, max), Err(csrf::CsrfErr::Expired));
+  assert_eq(csrf::check(ro, s + "x", t, t0, max), Err(csrf::CsrfErr::Mismatch));
+  Ok(())
+}
+
+#[test]
+fn a_changed_byte_never_checks(key: Hmac, sid: Str, at: Int, delta: Int) -> Result<(), Str> {
+  let s = if sid == "" { "s" } else { sid };
+  let t = csrf::token(key, s, T0).map_err(csrf::err_to_str)?;
+  let mut b = t.to_bytes();
+  let i = at.within(0, b.len());
+  b[i] = (b[i] + delta.within(1, 256)) % 256;
+  assert(csrf::check(key, s, b.to_str_lossy(), T0, HOUR).is_err(), b.to_str_lossy());
+  Ok(())
+}

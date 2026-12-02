@@ -1,0 +1,128 @@
+// csrf: tokens that tie a form post to the session that loaded the form, and Origin/Referer
+// checks, for `kio run --listen` handlers. Tokens are MACs through a passed `Hmac`; the key
+// stays in the host.
+
+mod router;
+mod url;
+
+// Each refusal, told apart. `Mismatch`: not issued under this key for this session (another
+// session's token, a changed byte). `Invalid`: the caller's mistake (an empty session id, a
+// negative time, an allowed entry that is not an origin), with why.
+pub enum CsrfErr {
+  Missing, Malformed, Mismatch, Expired, VerifyOnly, NoOrigin, CrossOrigin(Str), Invalid(Str),
+}
+
+pub fn err_to_str(e: CsrfErr) -> Str {
+  match e {
+    CsrfErr::Missing => "csrf: no token was sent",
+    CsrfErr::Malformed => "csrf: the token is not one this library issues",
+    CsrfErr::Mismatch => "csrf: the token was not issued for this session",
+    CsrfErr::Expired => "csrf: the token is expired; reload the form",
+    CsrfErr::VerifyOnly => "csrf: this Hmac grant may only verify (:verify); issuing a token needs sign",
+    CsrfErr::NoOrigin => "csrf: the request has neither Origin nor Referer",
+    CsrfErr::CrossOrigin(o) => "csrf: the request comes from `" + o + "`, not an allowed origin",
+    CsrfErr::Invalid(m) => "csrf: " + m,
+  }
+}
+
+// The form field and the request header a token is sent in.
+pub const FIELD: Str = "csrf_token";
+pub const HEADER: Str = "x-csrf-token";
+
+pub fn form_field() -> Str { FIELD }
+
+// GET, HEAD and OPTIONS (exactly: methods are case-sensitive) change nothing and are never
+// checked; every other method is.
+pub fn safe(method: Str) -> Bool { method == "GET" || method == "HEAD" || method == "OPTIONS" }
+
+// The MAC input: `csrf`, the issue time and the session id, line-separated. The time is digits
+// and comes first, so the input is read one way; a cookie MAC's input (a token name, then `=`
+// or `@`) and a JWT's (base64url and `.`) never start this way, so neither passes for this.
+fn input(issued: Str, session_id: Str) -> Bytes { ("csrf\n" + issued + "\n" + session_id).to_bytes() }
+
+// `<issued>.<mac>`: the issue time in decimal milliseconds and the unpadded base64url
+// HMAC-SHA256 of the session id and that time.
+pub fn token(key: Hmac, session_id: Str, now_ms: Int) -> Result<Str, CsrfErr> {
+  if session_id == "" { return Err(CsrfErr::Invalid("the session id is empty")); }
+  if now_ms < 0 { return Err(CsrfErr::Invalid("now_ms is negative")); }
+  let issued = now_ms.to_str();
+  match key.sign(input(issued, session_id)) {
+    Ok(mac) => Ok(issued + "." + mac.to_base64url()),
+    Err(_) => Err(CsrfErr::VerifyOnly),
+  }
+}
+
+// 1 to 15 decimal digits (until the year 33658).
+fn digits(s: Str) -> Bool {
+  if s.len() == 0 || s.len() > 15 { return false; }
+  for b in s.to_bytes() { if b < b'0' || b > b'9' { return false; } }
+  true
+}
+
+// Ok when `token` came from `token(key, session_id, t)` with `t <= now_ms < t + max_age_ms`.
+// The MAC is compared in the host, in constant time, before the time is read.
+pub fn check(key: Hmac, session_id: Str, token: Str, now_ms: Int, max_age_ms: Int) -> Result<(), CsrfErr> {
+  if session_id == "" { return Err(CsrfErr::Invalid("the session id is empty")); }
+  if token == "" { return Err(CsrfErr::Missing); }
+  let Some(dot) = token.find(".") else { return Err(CsrfErr::Malformed); };
+  let issued = token.slice(0, dot);
+  if !digits(issued) { return Err(CsrfErr::Malformed); }
+  let Some(mac) = token.slice(dot + 1, token.len()).from_base64url() else { return Err(CsrfErr::Malformed); };
+  if !key.verify(input(issued, session_id), mac) { return Err(CsrfErr::Mismatch); }
+  let Some(t) = issued.parse_int() else { return Err(CsrfErr::Malformed); };
+  if now_ms < t || now_ms - t >= max_age_ms { return Err(CsrfErr::Expired); }
+  Ok(())
+}
+
+// `scheme://host[:port]` of an http(s) URL: lowercased, the default port dropped.
+fn origin_of(u: url::Url) -> Str {
+  let n = url::normalize(u);
+  let port = match n.port { Some(p) => ":" + p.to_str(), None => "" };
+  n.scheme + "://" + n.host.unwrap_or("") + port
+}
+
+// An `Origin` value: an http(s) origin and nothing after it.
+fn origin(s: Str) -> Option<Str> {
+  let Ok(u) = url::parse_http(s) else { return None; };
+  if u.path != "" || u.query.is_some() || u.fragment.is_some() { return None; }
+  Some(origin_of(u))
+}
+
+// An unsafe request's `Origin` (or, without one, its `Referer`'s origin) is one of `allowed`
+// (`https://app.example`, a port when not the default). `Origin: null`, a value that is not an
+// http(s) origin, or another origin is `CrossOrigin`; neither header is `NoOrigin`.
+pub fn same_origin(r: router::Request, allowed: List<Str>) -> Result<(), CsrfErr> {
+  let mut ok: List<Str> = [];
+  for a in allowed {
+    let Some(o) = origin(a) else { return Err(CsrfErr::Invalid("`" + a + "` is not an origin (`https://host` or `https://host:port`)")); };
+    ok.push(o);
+  }
+  if safe(r.method) { return Ok(()); }
+  let mut seen = "";
+  if let Some(o) = router::header(r, "origin") {
+    let Some(n) = origin(o) else { return Err(CsrfErr::CrossOrigin(o)); };
+    seen = n;
+  } else if let Some(re) = router::header(r, "referer") {
+    let Ok(u) = url::parse_http(re) else { return Err(CsrfErr::CrossOrigin(re)); };
+    seen = origin_of(u);
+  } else {
+    return Err(CsrfErr::NoOrigin);
+  }
+  if ok.contains(seen) { Ok(()) } else { Err(CsrfErr::CrossOrigin(seen)) }
+}
+
+// The token a request sent: the `x-csrf-token` header, else the `csrf_token` field of an
+// `application/x-www-form-urlencoded` body. A multipart form's field is read with libs/multipart.
+pub fn submitted(r: router::Request) -> Option<Str> {
+  if let Some(t) = router::header(r, HEADER) { return Some(t.trim()); }
+  let ct = router::header(r, "content-type").unwrap_or("").to_lowercase();
+  if !ct.starts_with("application/x-www-form-urlencoded") { return None; }
+  let Some(body) = r.body.try_to_str() else { return None; };
+  url::query_get(url::query_parse(body), FIELD)
+}
+
+// `<input type="hidden" name="csrf_token" value="..">` for a form, the token HTML-escaped.
+pub fn hidden_input(token: Str) -> Str {
+  let v = token.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;");
+  "<input type=\"hidden\" name=\"" + FIELD + "\" value=\"" + v + "\">"
+}
