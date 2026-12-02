@@ -2,7 +2,7 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
-## Unreleased
+## 0.1.17
 
 - Raw string literals (L44): `r".."` and `r#".."#` are a `Str`. A program that wrote an identifier `r` directly before a string (`r"a"`), refused before, now reads a raw string; `r#x` is refused as "kio has no raw identifiers". Nothing to change.
 - libs/ (LIB38): APIs added, none removed. jsonschema now compiles `allOf`, `anyOf`, `oneOf`, `not`, `$ref` (to `#/$defs/name` or `#`), root `$defs` and `format` `email`/`uri`, which were `SchemaErr`s; a schema with them that a program kept out because `compile` refused it now validates. The supported-keyword list in its messages grows; a script matching it: `grep -rn 'supported: ' --include='*.sh' --include='*.py' .`. cron gains `matches_at`, `next_at`, `prev_at`, `upcoming_at` (a fixed UTC offset). A vendored copy is re-pinned with `kio deps pin`.
