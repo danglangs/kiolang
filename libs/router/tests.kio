@@ -190,7 +190,9 @@ fn query_decodes_and_keeps_repeats() {
 fn query_bad_encoding_is_400() {
     let res = router::query(req("GET", "/x?a=%ff")).unwrap_err();
     assert_eq(res.status, 400);
-    assert_eq(body_str(res), "{\"error\":\"query parameter `a` is not valid percent-encoding\"}");
+    assert_eq(body_str(res), "{\"error\":\"query parameter `a`: the decoded bytes are not UTF-8 (at byte 2)\"}");
+    let res = router::query(req("GET", "/x?a=1&b%=2")).unwrap_err();
+    assert_eq(body_str(res), "{\"error\":\"query parameter `b%`: `%` must be followed by two hex digits (write `%25` for a `%`) (at byte 5)\"}");
 }
 
 #[test]

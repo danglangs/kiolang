@@ -1,0 +1,246 @@
+mod url;
+
+fn none() -> url::Url { url::Url { scheme: "", user: "", host: None, port: None, path: "", query: None, fragment: None } }
+
+fn u(s: Str) -> url::Url {
+  match url::parse(s) {
+    Ok(x) => x,
+    Err(e) => { assert(false, s + ": " + url::err_text(e)); none() }
+  }
+}
+
+fn err(s: Str) -> Str {
+  match url::parse(s) { Ok(x) => "ok " + url::to_str(x), Err(e) => url::err_text(e) }
+}
+
+fn res(base: Str, r: Str) -> Str {
+  match url::resolve(u(base), r) { Ok(x) => url::to_str(x), Err(e) => url::err_text(e) }
+}
+
+fn fffd() -> Str {
+  let mut b = "".to_bytes();
+  b.push(239);
+  b.push(191);
+  b.push(189);
+  b.to_str()
+}
+
+// ---- RFC 3986 section 5.4
+
+#[test]
+fn rfc3986_normal_examples() {
+  let base = "http://a/b/c/d;p?q";
+  let cases = [
+    ["g:h", "g:h"], ["g", "http://a/b/c/g"], ["./g", "http://a/b/c/g"], ["g/", "http://a/b/c/g/"],
+    ["/g", "http://a/g"], ["//g", "http://g"], ["?y", "http://a/b/c/d;p?y"], ["g?y", "http://a/b/c/g?y"],
+    ["#s", "http://a/b/c/d;p?q#s"], ["g#s", "http://a/b/c/g#s"], ["g?y#s", "http://a/b/c/g?y#s"],
+    [";x", "http://a/b/c/;x"], ["g;x", "http://a/b/c/g;x"], ["g;x?y#s", "http://a/b/c/g;x?y#s"],
+    ["", "http://a/b/c/d;p?q"], [".", "http://a/b/c/"], ["./", "http://a/b/c/"], ["..", "http://a/b/"],
+    ["../", "http://a/b/"], ["../g", "http://a/b/g"], ["../..", "http://a/"], ["../../", "http://a/"],
+    ["../../g", "http://a/g"],
+  ];
+  for c in cases { assert_eq([c[0], res(base, c[0])], c); }
+}
+
+#[test]
+fn rfc3986_abnormal_examples() {
+  let base = "http://a/b/c/d;p?q";
+  let cases = [
+    ["../../../g", "http://a/g"], ["../../../../g", "http://a/g"], ["/./g", "http://a/g"],
+    ["/../g", "http://a/g"], ["g.", "http://a/b/c/g."], [".g", "http://a/b/c/.g"],
+    ["g..", "http://a/b/c/g.."], ["..g", "http://a/b/c/..g"], ["./../g", "http://a/b/g"],
+    ["./g/.", "http://a/b/c/g/"], ["g/./h", "http://a/b/c/g/h"], ["g/../h", "http://a/b/c/h"],
+    ["g;x=1/./y", "http://a/b/c/g;x=1/y"], ["g;x=1/../y", "http://a/b/c/y"],
+    ["g?y/./x", "http://a/b/c/g?y/./x"], ["g?y/../x", "http://a/b/c/g?y/../x"],
+    ["g#s/./x", "http://a/b/c/g#s/./x"], ["g#s/../x", "http://a/b/c/g#s/../x"],
+    ["http:g", "http:g"],
+  ];
+  for c in cases { assert_eq([c[0], res(base, c[0])], c); }
+}
+
+#[test]
+fn resolve_edges() {
+  // An authority with an empty path merges under `/` (section 5.2.3).
+  assert_eq(url::resolve(u("http://a"), "g").map(|x| x.path), Ok("/g"));
+  assert_eq(res("http://a?q", "?r"), "http://a?r");
+  // A base without an authority, and its own dot segments left as they were.
+  assert_eq(res("mailto:a@b", "c"), "mailto:c");
+  assert_eq(res("x:a", "../c"), "x:c");
+  assert_eq(res("x:a/b", "../../c"), "x:/c");
+  assert_eq(res("http://a/x/../y", "#f"), "http://a/x/../y#f");
+  // An absolute or network-path reference has its dot segments removed too.
+  assert_eq(res("http://a/b", "HTTPS://H/x/./y/../z"), "https://h/x/z");
+  assert_eq(res("https://a/b", "//h:8/./p"), "https://h:8/p");
+  assert_eq(res("http://a/b", "a b"), "a space is not allowed in the path: expected a letter, a digit, one of `-._~!$&'()*+,;=:@/` or `%XX` (at byte 1)");
+  assert_eq(res("http://a/b", "1a:b"), "a `:` in the first segment of a relative path reads as a scheme: write `./` before it, or start a scheme with a letter (at byte 2)");
+  assert_eq(res("http://a/b", "./1a:b"), "http://a/1a:b");
+}
+
+// ---- parse and to_str
+
+#[test]
+fn parse_splits_and_lowercases() {
+  let x = u("HTTPS://User:Pw@Example.COM:8080/A%2fb/c?x=1&Y#Frag");
+  assert_eq(x, url::Url { scheme: "https", user: "User:Pw", host: Some("example.com"), port: Some(8080), path: "/A%2fb/c", query: Some("x=1&Y"), fragment: Some("Frag") });
+  assert_eq(url::to_str(x), "https://User:Pw@example.com:8080/A%2fb/c?x=1&Y#Frag");
+  assert_eq(u("http://a"), url::Url { scheme: "http", user: "", host: Some("a"), port: None, path: "", query: None, fragment: None });
+  assert_eq(u("http://a?#"), url::Url { scheme: "http", user: "", host: Some("a"), port: None, path: "", query: Some(""), fragment: Some("") });
+  assert_eq(url::to_str(u("http://a?#")), "http://a?#");
+  assert_eq(u("file:///etc/hosts").host, Some(""));
+  assert_eq(url::to_str(u("file:///etc/hosts")), "file:///etc/hosts");
+  let m = u("mailto:Joe@Example.com?subject=hi%20there");
+  assert_eq(m, url::Url { scheme: "mailto", user: "", host: None, port: None, path: "Joe@Example.com", query: Some("subject=hi%20there"), fragment: None });
+  assert_eq(url::to_str(m), "mailto:Joe@Example.com?subject=hi%20there");
+  assert_eq(u("urn:isbn:0451450523").path, "isbn:0451450523");
+  // An empty port or user info reads as none.
+  assert_eq(err("http://@a:/x"), "ok http://a/x");
+}
+
+#[test]
+fn ports() {
+  assert_eq(u("http://a:0").port, Some(0));
+  assert_eq(u("http://a:65535/").port, Some(65535));
+  assert_eq(u("http://a:080/").port, Some(80));
+  assert_eq(err("http://a:65536/"), "a port is 0 to 65535 (at byte 9)");
+  assert_eq(err("http://a:99999999999999999999999/"), "a port is 0 to 65535 (at byte 9)");
+  assert_eq(err("http://a:8a/"), "a port is digits: expected 0-9 or the end of the authority (at byte 10)");
+  assert_eq(err("http://a:1:2/"), "a port is digits: expected 0-9 or the end of the authority (at byte 10)");
+}
+
+#[test]
+fn ipv6_literals() {
+  let x = u("http://[2001:DB8::1]:8080/p");
+  assert_eq(x.host, Some("[2001:db8::1]"));
+  assert_eq(x.port, Some(8080));
+  assert_eq(url::to_str(x), "http://[2001:db8::1]:8080/p");
+  for ok in ["::", "::1", "1::", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7::", "::ffff:192.0.2.1", "1:2:3:4:5:6:1.2.3.4", "abcd::ef01"] {
+    assert_eq(err("http://[" + ok + "]/"), "ok http://[" + ok + "]/");
+  }
+  let bad = "expected an IPv6 address between `[` and `]`: hex groups of 1 to 4 digits separated by `:`, at most one `::` (at byte 8)";
+  for no in ["", "1", "1::2::3", ":::", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8::", "12345::", "g::", ":1::",
+             "1.2.3.4::", "::1.2.3", "::1.2.3.256", "::01.2.3.4", "1:2:3:4:5:6:7:1.2.3.4", "a.b"] {
+    assert_eq([no, err("http://[" + no + "]/")], [no, bad]);
+  }
+  assert_eq(err("http://[fe80::1%25eth0]/"), "an IPv6 zone id is not supported (at byte 15)");
+  assert_eq(err("http://[v1.x]/"), "an IPvFuture address is not supported (at byte 8)");
+  assert_eq(err("http://[::1/"), "an IPv6 address without its closing `]` (at byte 7)");
+  assert_eq(err("http://[::1]x/"), "expected `:` and a port, or the end of the host, after `]` (at byte 12)");
+}
+
+#[test]
+fn parse_errors_name_the_byte() {
+  assert_eq(err("example.com/x"), "expected a scheme such as `https:`; a relative reference needs a base: `resolve(base, ref)` (at byte 0)");
+  assert_eq(err("/x"), "expected a scheme such as `https:`; a relative reference needs a base: `resolve(base, ref)` (at byte 0)");
+  assert_eq(err(""), "expected a scheme such as `https:`; a relative reference needs a base: `resolve(base, ref)` (at byte 0)");
+  assert_eq(err(" http://a"), "a space is not allowed in the path: expected a letter, a digit, one of `-._~!$&'()*+,;=:@/` or `%XX` (at byte 0)");
+  assert_eq(err("http://a b/"), "a space is not allowed in the host: expected a letter, a digit, one of `-._~!$&'()*+,;=` or `%XX` (at byte 8)");
+  assert_eq(err("http://a@b@c/"), "`@` is not allowed in the host: expected a letter, a digit, one of `-._~!$&'()*+,;=` or `%XX` (at byte 10)");
+  assert_eq(err("http://a/b\tc"), "a control character is not allowed in the path: expected a letter, a digit, one of `-._~!$&'()*+,;=:@/` or `%XX` (at byte 10)");
+  assert_eq(err("http://a/?q=<"), "`<` is not allowed in the query: expected a letter, a digit, one of `-._~!$&'()*+,;=:@/?` or `%XX` (at byte 12)");
+  assert_eq(err("http://a/#x#y"), "`#` is not allowed in the fragment: expected a letter, a digit, one of `-._~!$&'()*+,;=:@/?` or `%XX` (at byte 11)");
+  assert_eq(err("http://u[@a/"), "`[` is not allowed in the user info: expected a letter, a digit, one of `-._~!$&'()*+,;=:` or `%XX` (at byte 8)");
+  assert_eq(err("http://a/%zz"), "`%` must be followed by two hex digits (write `%25` for a `%`) (at byte 9)");
+  assert_eq(err("http://a/%4"), "`%` must be followed by two hex digits (write `%25` for a `%`) (at byte 9)");
+  assert_eq(err("http://a/?%"), "`%` must be followed by two hex digits (write `%25` for a `%`) (at byte 10)");
+  assert_eq(err("http://bücher.example/"), "a non-ASCII host: IDNA is not supported (write its `xn--` form) (at byte 8)");
+  assert_eq(err("http://a/café"), "a non-ASCII character in the path: percent-encode it (encode_component) (at byte 12)");
+  assert_eq(err("http://xn--bcher-kva.example/caf%C3%A9"), "ok http://xn--bcher-kva.example/caf%C3%A9");
+  assert_eq(err("1http://a"), "a `:` in the first segment of a relative path reads as a scheme: write `./` before it, or start a scheme with a letter (at byte 5)");
+}
+
+#[test]
+fn to_str_edges() {
+  // Without an authority a path starting `//` keeps `/.` in front so it does not read as one.
+  let x = url::Url { scheme: "x", user: "", host: None, port: None, path: "//g", query: None, fragment: None };
+  assert_eq(url::to_str(x), "x:/.//g");
+  assert_eq(url::resolve(u(url::to_str(x)), "").map(|y| y.path), Ok("/.//g"));
+  // With one, a path is separated from the host.
+  assert_eq(url::to_str(url::Url { path: "p", ..u("http://a") }), "http://a/p");
+  assert_eq(url::target(u("http://a")), "/");
+  assert_eq(url::target(u("http://a?x=1#f")), "/?x=1");
+  assert_eq(url::target(u("http://a/b/c?#f")), "/b/c?");
+}
+
+// ---- encoding
+
+#[test]
+fn components() {
+  assert_eq(url::encode_component("a b/c?d#e&f=g+h~é"), "a%20b%2Fc%3Fd%23e%26f%3Dg%2Bh~%C3%A9");
+  assert_eq(url::decode_component("a+b%20c%2b%C3%A9"), Ok("a+b c+é"));
+  assert_eq(url::decode_component("100%").map_err(url::err_text), Err("`%` must be followed by two hex digits (write `%25` for a `%`) (at byte 3)"));
+  assert_eq(url::decode_component("%41%42%C3%28").map_err(url::err_text), Err("the decoded bytes are not UTF-8 (at byte 6)"));
+  assert_eq(url::decode_component("ab%EF%BF").map_err(|e| e.at), Err(2));
+  assert_eq(url::decode_component("%E2%82%AC%FF").map_err(|e| e.at), Err(9));
+  assert_eq(url::decode_component("%EF%BF%41").map_err(|e| e.at), Err(0));
+}
+
+#[test]
+fn forms() {
+  assert_eq(url::form_encode("a b&c=d~*-._+é"), "a+b%26c%3Dd%7E*-._%2B%C3%A9");
+  assert_eq(url::form_decode("a+b%2B%7e"), Ok("a b+~"));
+  assert_eq(url::form_decode("a+%2").map_err(url::err_text), Err("`%` must be followed by two hex digits (write `%25` for a `%`) (at byte 2)"));
+  assert_eq(url::form_decode("+%ff").map_err(url::err_text), Err("the decoded bytes are not UTF-8 (at byte 1)"));
+}
+
+#[test]
+fn query_params() {
+  let q = url::query_parse("a=1&b=x+y&&a=2&c&=v&d=%zz&e=%ff&f=a=b&%C3%A9=%E2%82%AC&g=%zz+1");
+  let p = |n: Str, v: Str| url::Param { name: n, value: v };
+  assert_eq(q, [p("a", "1"), p("b", "x y"), p("a", "2"), p("c", ""), p("", "v"), p("d", "%zz"), p("e", fffd()), p("f", "a=b"), p("é", "€"), p("g", "%zz 1")]);
+  assert_eq(url::query_parse(""), []);
+  assert_eq(url::query_get(q, "a"), Some("1"));
+  assert_eq(url::query_get(q, "c"), Some(""));
+  assert_eq(url::query_get(q, "z"), None);
+  assert_eq(url::query_build([p("a b", "1&2"), p("a b", "é"), p("k", "")]), "a+b=1%262&a+b=%C3%A9&k=");
+  assert_eq(url::query_build([]), "");
+  assert_eq(url::query_parse_strict("a=1&b=x+y&&c"), Ok([p("a", "1"), p("b", "x y"), p("c", "")]));
+  assert_eq(url::query_parse_strict("a=1&bad=%ff").map_err(url::err_text), Err("parameter `bad`: the decoded bytes are not UTF-8 (at byte 8)"));
+  assert_eq(url::query_parse_strict("a=1&x%=1").map_err(url::err_text), Err("parameter `x%`: `%` must be followed by two hex digits (write `%25` for a `%`) (at byte 5)"));
+  // The lenient and strict parsers agree wherever the strict one accepts.
+  assert_eq(url::query_parse_strict("x=%41%42&y=a+b").map(|ps| ps == url::query_parse("x=%41%42&y=a+b")), Ok(true));
+}
+
+// ---- properties
+
+#[test]
+fn percent_round_trip(s: Str) {
+  let e = url::encode_component(s);
+  assert_eq(url::decode_component(e), Ok(s));
+  assert_eq(url::parse("http://a/" + e + "?" + e + "#" + e).map(|x| x.path), Ok("/" + e));
+}
+
+#[test]
+fn form_round_trip(s: Str) {
+  let e = url::form_encode(s);
+  assert(!e.contains(" ") && !e.contains("&") && !e.contains("="), e);
+  assert_eq(url::form_decode(e), Ok(s));
+}
+
+#[test]
+fn query_round_trip(names: List<Str>, value: Str) {
+  let ps = names.map(|n| url::Param { name: n, value: value });
+  assert_eq(url::query_parse(url::query_build(ps)), ps);
+  assert_eq(url::query_parse_strict(url::query_build(ps)), Ok(ps));
+}
+
+#[test]
+fn parse_to_str_round_trip(s: Str) {
+  if let Ok(x) = url::parse(s) {
+    assert_eq(url::parse(url::to_str(x)), Ok(x));
+  }
+  if let Ok(x) = url::parse("http://h/" + s) {
+    assert_eq(url::parse(url::to_str(x)), Ok(x));
+  }
+}
+
+#[test]
+fn resolved_paths_have_no_dot_segments(r: Str, segs: List<Bool>) {
+  let mut path = "";
+  for s in segs { path = path + (if s { "/a" } else { "/b;p" }); }
+  if let Ok(t) = url::resolve(u("http://h" + path + "?q"), r) {
+    let p = "/" + t.path + "/";
+    assert(!p.contains("/./") && !p.contains("/../"), url::to_str(t));
+    // A path starting `//` without an authority is written `/.//` (to_str_edges).
+    if t.host.is_some() || !t.path.starts_with("//") { assert_eq(url::parse(url::to_str(t)), Ok(t)); }
+  }
+}

@@ -8,7 +8,7 @@ Only what you pass ([authority.txt](authority.txt)): `write` and `debug`/`info`/
 
 ## Dependencies
 
-[libs/router](../router): requests are `router::Request`s (log.kio declares `mod router;`), so your kio.deps pins router too; `kio deps pin` adds it.
+[libs/router](../router): requests are `router::Request`s (log.kio declares `mod router;`), so your kio.deps pins router and the url library router declares too; `kio deps pin` adds them.
 
 ## Use it
 
@@ -16,6 +16,7 @@ Only what you pass ([authority.txt](authority.txt)): `write` and `debug`/`info`/
 # kio.deps beside your program, then `kio deps pin app.kio`
 log     ../libs/log/log.kio
 router  ../libs/router/router.kio
+url     ../libs/url/url.kio
 ```
 
 ```

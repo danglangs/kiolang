@@ -1,0 +1,2 @@
+# the url library one directory up; re-pin after url.kio changes: kio deps pin links.kio
+url  ../url.kio  sha256:137a6b4ee045e90bb7c899ff495d4d08d0b3f6d33b134e0240fa0ef31f29f4b3

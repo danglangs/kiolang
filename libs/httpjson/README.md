@@ -21,9 +21,10 @@ fn rename(api: Http, id: Str, name: Str) -> Result<Str, Str> {
 ```
 httpjson  path/to/libs/httpjson/httpjson.kio
 retry     path/to/libs/retry/retry.kio
+url       path/to/libs/url/url.kio
 ```
 
-httpjson.kio declares `mod retry;` ([libs/retry](../retry): `retry::Policy` and its loop), so retry is pinned even by a program that never retries; `kio deps pin` adds it.
+httpjson.kio declares `mod retry;` ([libs/retry](../retry): `retry::Policy` and its loop), so retry is pinned even by a program that never retries; it declares `mod url;` too ([libs/url](../url): `to_path` parses links, `segment` and `param` encode); `kio deps pin` adds both.
 
 [examples/issues.kio](examples/issues.kio) counts a tracker's open issues by label over every page (`follow_links_retrying`, each page retried on its own), and posts the counts back; its tests run against a fake (`cd examples && kio test issues.kio --grants test.grants`).
 
@@ -54,7 +55,7 @@ httpjson.kio declares `mod retry;` ([libs/retry](../retry): `retry::Policy` and 
 | `param(path, name, value)` | `path` plus `?` or `&` and the encoded `name=value` |
 | `header(headers, name)` | the first value by name, any case, trimmed |
 | `link(headers, rel)` | the target of the first `link` header entry (RFC 8288, every `link` header) whose `rel` holds `rel`, any case |
-| `to_path(uri, origin)` | a link target as a path: `/x` kept; `origin` + `/x` or `?q` without the origin; anything else `None` |
+| `to_path(uri, origin)` | a link target as a path: `/x` kept; an absolute URL (`url::parse`) with `origin`'s scheme, host (any case) and port and no user info as its `url::target` (path and query, fragment dropped); anything else `None` |
 | `cursor(j, at)` | the value at field path `at` (`["meta", "next"]`): a non-empty `Str`, or a `Num` as text; else `None` |
 | `follow_links(api, c, path, origin, max_pages)` | GET `path` then each `rel="next"` (through `to_path`): `Pages { replies, next }` |
 | `follow_cursor(api, c, path, name, at, max_pages)` | GET `path` then `param(path, name, cursor)` while `cursor(json, at)` has one |
@@ -103,4 +104,4 @@ From `kio test --verbose`: a `get` with a small JSON reply about 35,000 fuel, a 
 
 ## Tests
 
-`kio test tests.kio --grants tests.grants`: 41 tests (4 properties) against the fake [api.http](api.http), with `--http-record api=sent` to assert each request's exact bytes: every verb's method, headers and body; bearer and extra headers (`with_headers` in order); `get_text` on text, HTML, JSON, empty, 3xx, 4xx, 5xx and no answer; `decode_raw` on bytes that are not UTF-8 and at the 2xx edges; `post_bytes` sending exactly its bytes and content type, and `post` sending `body_bytes`; empty bodies; 4xx and 5xx with their bodies, a 3xx, a 2xx that is not JSON, timeout, unreachable, the host's refusals (no entry, a negative timeout, a framing header, another host) and which are retryable; both pagination styles to the end, cut at `max_pages` with `next`, a loop, a link to another origin, an error mid-way; `get_retrying` retrying a 503 once (one 100 ms wait), stopping at the policy's tries, not retrying a 404; both retrying followers retrying each page (a 503, no answer, a 500, a 429), refusing a loop, stopping at `max_pages`; properties: `segment` is one segment and decodes back, `param` adds exactly one pair, `link` finds what was written, `to_path` never leaves the host. Not testable through the fake: a body that is not UTF-8 (the fake file is UTF-8; `decode_raw` and `decode` are tested on one directly). [mutants](mutants): 20 wrong behaviours in the LIB32 additions and LIB39's retry path, each failing a test (the code before has none written yet).
+`kio test tests.kio --grants tests.grants`: 41 tests (4 properties) against the fake [api.http](api.http), with `--http-record api=sent` to assert each request's exact bytes: every verb's method, headers and body; bearer and extra headers (`with_headers` in order); `get_text` on text, HTML, JSON, empty, 3xx, 4xx, 5xx and no answer; `decode_raw` on bytes that are not UTF-8 and at the 2xx edges; `post_bytes` sending exactly its bytes and content type, and `post` sending `body_bytes`; empty bodies; 4xx and 5xx with their bodies, a 3xx, a 2xx that is not JSON, timeout, unreachable, the host's refusals (no entry, a negative timeout, a framing header, another host) and which are retryable; both pagination styles to the end, cut at `max_pages` with `next`, a loop, a link to another origin, an error mid-way; `get_retrying` retrying a 503 once (one 100 ms wait), stopping at the policy's tries, not retrying a 404; both retrying followers retrying each page (a 503, no answer, a 500, a 429), refusing a loop, stopping at `max_pages`; `to_path` on case, fragments, user info, ports and URLs that do not parse; properties: `segment` is one segment and decodes back, `param` adds exactly one pair, `link` finds what was written, `to_path` never leaves the host (its scheme, host, port and user checked through `url::parse`). Not testable through the fake: a body that is not UTF-8 (the fake file is UTF-8; `decode_raw` and `decode` are tested on one directly). [mutants](mutants): 20 wrong behaviours in the LIB32 additions and LIB39's retry path, each failing a test (the code before has none written yet).

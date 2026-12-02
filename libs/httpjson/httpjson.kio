@@ -1,7 +1,9 @@
 // httpjson: a JSON API client over the Http the caller passes. Each verb passes a literal method
 // to `send`, so a program's report names it (`api send GET`). GETs retry through libs/retry
-// (`get_retrying`, `follow_*_retrying`): a program using httpjson pins retry too.
+// (`get_retrying`, `follow_*_retrying`); links and encoding go through libs/url: a program using
+// httpjson pins retry and url too.
 mod retry;
+mod url;
 
 pub struct Client {
   headers: List<Str>,  // sent with every request, "name: value"
@@ -169,13 +171,13 @@ fn clip(s: Str, n: Int) -> Str {
 pub fn segment(s: Str) -> Str {
   if s == "." { return "%2E"; }
   if s == ".." { return "%2E%2E"; }
-  s.url_encode()
+  url::encode_component(s)
 }
 
 // `path` with `name=value` appended to its query, both url-encoded.
 pub fn param(path: Str, name: Str, value: Str) -> Str {
   let sep = if !path.contains("?") { "?" } else if path.ends_with("?") || path.ends_with("&") { "" } else { "&" };
-  path + sep + name.url_encode() + "=" + value.url_encode()
+  path + sep + url::encode_component(name) + "=" + url::encode_component(value)
 }
 
 // The first value of header `name` (any case), trimmed.
@@ -243,16 +245,15 @@ fn rels(params: Str) -> List<Str> {
   []
 }
 
-// A link target as a path on the granted host: "/x" as is; `origin` + "/x" or + "?q" without
-// the origin; anything else (another origin, "//host/..", a relative "x") None.
+// A link target as a path on the granted host: "/x" as is; an absolute URL (url::parse) with
+// `origin`'s scheme, host and port (any case) and no user, as its path and query; anything else
+// (another origin, "//host/..", a relative "x", a URL that does not parse) None.
 pub fn to_path(uri: Str, origin: Str) -> Option<Str> {
   if uri.starts_with("/") { return if uri.starts_with("//") { None } else { Some(uri) }; }
-  if origin == "" { return None; }
-  let Some(rest) = uri.strip_prefix(origin) else { return None; };
-  if rest == "" { return Some("/"); }
-  if rest.starts_with("/") && !rest.starts_with("//") { return Some(rest); }
-  if rest.starts_with("?") { return Some("/" + rest); }
-  None
+  let Ok(o) = url::parse(origin) else { return None; };
+  let Ok(u) = url::parse(uri) else { return None; };
+  if u.scheme != o.scheme || u.host != o.host || u.port != o.port || u.user != "" || u.host.is_none() { return None; }
+  Some(url::target(u))
 }
 
 // The cursor at field path `at` of `j`: a non-empty Str, or a Num as text; else None.

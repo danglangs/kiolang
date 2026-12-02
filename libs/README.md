@@ -7,12 +7,12 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [csv](csv) | RFC 4180 parse and write, header rows to `Map<Str, Str>` | none |
 | [datetime](datetime) | civil dates, ISO 8601 with offsets, durations | none |
 | [retry](retry) | backoff, jitter, try limit, deadline | the `Clock` and `Rng` passed in |
-| [router](router) | routes, 404/405/400, query, JSON, middleware for `--listen` | the `Incoming`/`Response` passed to `request`/`send` |
+| [router](router) | routes, 404/405/400, query, JSON, middleware for `--listen`; uses url | the `Incoming`/`Response` passed to `request`/`send` |
 | [template](template) | HTML templates (a Mustache subset), escaped by default | none |
 | [sqlmigrate](sqlmigrate) | ordered SQL migrations with a hashed `schema_migrations` table; a read-only status | `db query`; `migrate` adds `db transaction` |
 | [semver](semver) | SemVer 2.0.0 versions, npm-style ranges, `satisfies`, `max_satisfying` | none |
 | [jsonschema](jsonschema) | validate `Json` against a JSON Schema subset (`allOf`/`anyOf`/`oneOf`/`not`, local `$ref` to `$defs`, `pattern` as a linear-time NFA, `format` date, date-time, email and uri), errors as JSON pointers | none |
-| [httpjson](httpjson) | JSON API client: verbs, bearer, status errors with the body, `Link`/cursor pagination, GETs and pages retried through retry; text replies (`get_text`) and exact bodies (`post_bytes`); uses retry | the `Http` passed in, one method per function; a retrying GET adds the `Clock` and `Rng` |
+| [httpjson](httpjson) | JSON API client: verbs, bearer, status errors with the body, `Link`/cursor pagination, GETs and pages retried through retry; text replies (`get_text`) and exact bodies (`post_bytes`); uses retry and url | the `Http` passed in, one method per function; a retrying GET adds the `Clock` and `Rng` |
 | [log](log) | structured lines (JSON or logfmt), levels, redaction, request ids and access lines for a `router::Request`; uses router | the `Log` passed to `write`; `request_id`, `request_id_of`: the `Rng` |
 | [encoding](encoding) | hex, base64url padded or not, RFC 3986 segment/query encoding, UTF-8 checks, constant-time compares, errors with offsets | none |
 | [cron](cron) | 5-field cron expressions, macros, `next`/`prev` fire times in UTC or at a fixed offset; tested against datetime | none |
@@ -23,6 +23,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [jwt](jwt) | HS256 JSON Web Tokens: sign, issue with an expiry, verify `alg`, `exp`/`nbf`/`iat` with a leeway, `iss`, `aud`; the key stays in the host | the `Hmac` passed in (`sign` to issue, `verify` to check, so a checker runs on `:verify`) and the `Clock` |
 | [config](config) | TOML 1.0 to `Json` (every toml-test 1.0 case), errors at line and column, `format` back to TOML, `get_int`/`get_str`/`get_bool` (and `_opt`) naming the key, through arrays (`targets.1.name`), at its line and column with `parse_doc`, array elements included | none |
 | [diff](diff) | Myers line and word diffs, unified output as `diff -u` writes it, a patch apply that refuses any mismatch; an edit cap bounds the work | none |
+| [url](url) | RFC 3986 parse, format and `resolve` (every section 5.4 example), percent and form encoding, query parameters in order with repeats; errors at the byte | none |
 
 ## Layout
 
@@ -55,7 +56,7 @@ $ kio deps pin app.kio
 csv  none -> sha256:43e7b46f818e..
 ```
 
-and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again. A library stays one file and may declare the libraries it uses (`mod datetime;` in cron.kio; log uses router, jobqueue sqlmigrate, httpjson retry, each named in its README); `libs/<name>/kio.deps` pins them for `kio check <name>.kio` and `kio test tests.kio` alike. Your program loads them too, pinned in your root's `kio.deps`: `kio deps pin app.kio` adds the line from beside the library, `datetime  added ../kiolang/libs/datetime/datetime.kio sha256:ad2c132f1823.. (declared by cron)` ([guide](../docs/guide.md#dependencies)).
+and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again. A library stays one file and may declare the libraries it uses (`mod datetime;` in cron.kio; log uses router, router url, jobqueue sqlmigrate, httpjson retry and url, each named in its README); `libs/<name>/kio.deps` pins them for `kio check <name>.kio` and `kio test tests.kio` alike. Your program loads them too, pinned in your root's `kio.deps`: `kio deps pin app.kio` adds the line from beside the library, `datetime  added ../kiolang/libs/datetime/datetime.kio sha256:ad2c132f1823.. (declared by cron)` ([guide](../docs/guide.md#dependencies)).
 
 ## What is checked
 

@@ -1,0 +1,10 @@
+https://Docs.Example.com/guide/start/index.html?lang=en
+../api/client.html#retries
+./faq.html?utm_source=news&q=a+b&utm_medium=mail
+/blog/2026/../2025/post.html
+//cdn.example.net/app.js
+https://docs.example.com:443/guide/start/faq.html?q=a%20b
+mailto:help@example.com
+?page=2&page=3
+faq.html?q=a+b#top
+bad link.html

@@ -1,0 +1,418 @@
+// url: RFC 3986 URLs (parse, format, resolve), percent and form encoding, query parameters.
+// Pure. Work is done on bytes; the built-in decoders run first and a scan finds an error's offset.
+
+// `host` is `None` when there is no `//` authority (`mailto:a@b`, `urn:x`); `user` is `""` when
+// there is no `user@`. Scheme and host are lowercased; everything else is kept as written.
+pub struct Url { scheme: Str, user: Str, host: Option<Str>, port: Option<Int>, path: Str, query: Option<Str>, fragment: Option<Str> }
+
+// `at`: the byte offset in the input.
+pub struct Error { at: Int, msg: Str }
+
+pub fn err_text(e: Error) -> Str { e.msg + " (at byte " + e.at.to_str() + ")" }
+
+fn fail<T>(at: Int, msg: Str) -> Result<T, Error> { Err(Error { at: at, msg: msg }) }
+
+// ---- characters
+
+fn is_alpha(c: Int) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+fn is_digit(c: Int) -> Bool { c >= 48 && c <= 57 }
+
+fn is_hex(c: Int) -> Bool { is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) }
+
+fn hex_val(c: Int) -> Int { if c <= 57 { c - 48 } else if c <= 70 { c - 55 } else { c - 87 } }
+
+fn unreserved(c: Int) -> Bool { is_alpha(c) || is_digit(c) || c == b'-' || c == b'.' || c == b'_' || c == b'~' }
+
+fn sub_delim(c: Int) -> Bool {
+  c == b'!' || c == b'$' || c == b'&' || c == b'\'' || c == b'(' || c == b')' || c == b'*' || c == b'+'
+    || c == b',' || c == b';' || c == b'='
+}
+
+const USER: Int = 0;
+const HOST: Int = 1;
+const PATH: Int = 2;
+const QUERY: Int = 3;
+const FRAGMENT: Int = 4;
+
+// Whether byte `c` may appear unencoded in `part` (RFC 3986 section 3).
+fn allowed(c: Int, part: Int) -> Bool {
+  if unreserved(c) || sub_delim(c) { return true; }
+  if part == HOST { return false; }
+  if c == b':' { return true; }
+  if part == USER { return false; }
+  if c == b'@' || c == b'/' { return true; }
+  part != PATH && c == b'?'
+}
+
+fn part_name(part: Int) -> Str {
+  match part { 0 => "user info", 1 => "host", 2 => "path", 3 => "query", _ => "fragment" }
+}
+
+fn expected(part: Int) -> Str {
+  let extra = match part { 0 => ":", 1 => "", 2 => ":@/", _ => ":@/?" };
+  "a letter, a digit, one of `-._~!$&'()*+,;=" + extra + "` or `%XX`"
+}
+
+fn describe(s: Str, i: Int) -> Str {
+  let c = s.to_bytes()[i];
+  if c == 32 { "a space" } else if c < 32 || c == 127 { "a control character" } else { "`" + s.slice(i, i + 1) + "`" }
+}
+
+// Bytes `from..to` of `s` as `part`: allowed characters and `%` with two hex digits.
+fn check(s: Str, b: Bytes, from: Int, to: Int, part: Int) -> Result<(), Error> {
+  let mut i = from;
+  while i < to {
+    let c = b[i];
+    if c == b'%' {
+      if i + 2 >= to || !is_hex(b[i + 1]) || !is_hex(b[i + 2]) {
+        return fail(i, "`%` must be followed by two hex digits (write `%25` for a `%`)");
+      }
+      i += 3;
+    } else if c >= 128 {
+      if part == HOST { return fail(i, "a non-ASCII host: IDNA is not supported (write its `xn--` form)"); }
+      return fail(i, "a non-ASCII character in the " + part_name(part) + ": percent-encode it (encode_component)");
+    } else if !allowed(c, part) {
+      return fail(i, describe(s, i) + " is not allowed in the " + part_name(part) + ": expected " + expected(part));
+    } else {
+      i += 1;
+    }
+  }
+  Ok(())
+}
+
+// ---- parse
+
+// A URI-reference (RFC 3986 section 4.1); `scheme` is "" for a relative reference.
+fn parse_ref(s: Str) -> Result<Url, Error> {
+  let b = s.to_bytes();
+  let n = b.len();
+  let mut u = Url { scheme: "", user: "", host: None, port: None, path: "", query: None, fragment: None };
+  let mut i = 0;
+  if n > 0 && is_alpha(b[0]) {
+    let mut j = 1;
+    while j < n && (is_alpha(b[j]) || is_digit(b[j]) || b[j] == b'+' || b[j] == b'-' || b[j] == b'.') { j += 1; }
+    if j < n && b[j] == b':' {
+      u.scheme = s.slice(0, j).to_lowercase();
+      i = j + 1;
+    }
+  }
+  if i + 1 < n && b[i] == b'/' && b[i + 1] == b'/' {
+    let a = i + 2;
+    let e = b.find_any("/?#".to_bytes(), a).unwrap_or(n);
+    let mut h = a;
+    if let Some(at) = b.slice(a, e).find("@".to_bytes()) {
+      check(s, b, a, a + at, USER)?;
+      u.user = s.slice(a, a + at);
+      h = a + at + 1;
+    }
+    // Where the host ends: at `:` and a port, or at `e`.
+    let colon = if h < e && b[h] == b'[' {
+      let Some(k) = b.slice(h, e).find("]".to_bytes()) else { return fail(h, "an IPv6 address without its closing `]`"); };
+      let close = h + k;
+      ipv6(s.slice(h + 1, close), h + 1)?;
+      if close + 1 < e && b[close + 1] != b':' { return fail(close + 1, "expected `:` and a port, or the end of the host, after `]`"); }
+      close + 1
+    } else {
+      let c = b.find_any(":".to_bytes(), h).unwrap_or(e).min(e);
+      check(s, b, h, c, HOST)?;
+      c
+    };
+    u.host = Some(s.slice(h, colon).to_lowercase());
+    if colon < e { u.port = port(b, colon + 1, e)?; }
+    i = e;
+  }
+  let p = b.find_any("?#".to_bytes(), i).unwrap_or(n);
+  check(s, b, i, p, PATH)?;
+  u.path = s.slice(i, p);
+  if u.scheme == "" && u.host.is_none() {
+    let seg = b.find_any("/".to_bytes(), i).unwrap_or(p).min(p);
+    if let Some(k) = b.slice(i, seg).find(":".to_bytes()) {
+      return fail(i + k, "a `:` in the first segment of a relative path reads as a scheme: write `./` before it, or start a scheme with a letter");
+    }
+  }
+  let mut f = p;
+  if p < n && b[p] == b'?' {
+    f = b.find_any("#".to_bytes(), p + 1).unwrap_or(n);
+    check(s, b, p + 1, f, QUERY)?;
+    u.query = Some(s.slice(p + 1, f));
+  }
+  if f < n {
+    check(s, b, f + 1, n, FRAGMENT)?;
+    u.fragment = Some(s.slice(f + 1, n));
+  }
+  Ok(u)
+}
+
+// Digits `from..to` as a port 0-65535; none is `None`.
+fn port(b: Bytes, from: Int, to: Int) -> Result<Option<Int>, Error> {
+  if from == to { return Ok(None); }
+  let mut v = 0;
+  for i in from..to {
+    if !is_digit(b[i]) { return fail(i, "a port is digits: expected 0-9 or the end of the authority"); }
+    v = v * 10 + b[i] - 48;
+    if v > 65535 { return fail(from, "a port is 0 to 65535"); }
+  }
+  Ok(Some(v))
+}
+
+// An IPv6 address (RFC 3986 IPv6address) at offset `at`.
+fn ipv6(s: Str, at: Int) -> Result<(), Error> {
+  if let Some(k) = s.find("%") { return fail(at + k, "an IPv6 zone id is not supported"); }
+  if s.starts_with("v") || s.starts_with("V") { return fail(at, "an IPvFuture address is not supported"); }
+  let bad = fail::<()>(at, "expected an IPv6 address between `[` and `]`: hex groups of 1 to 4 digits separated by `:`, at most one `::`");
+  let halves = s.split("::");
+  if halves.len() > 2 { return bad; }
+  let mut count = 0;
+  for k in 0..halves.len() {
+    if halves[k] == "" { continue; }
+    let groups = halves[k].split(":");
+    for g in 0..groups.len() {
+      let x = groups[g];
+      if k == halves.len() - 1 && g == groups.len() - 1 && x.contains(".") {
+        if !ipv4(x) { return bad; }
+        count += 2;
+      } else {
+        if x.len() < 1 || x.len() > 4 { return bad; }
+        for c in x.to_bytes() { if !is_hex(c) { return bad; } }
+        count += 1;
+      }
+    }
+  }
+  if (halves.len() == 2 && count <= 7) || (halves.len() == 1 && count == 8) { Ok(()) } else { bad }
+}
+
+// A dotted IPv4 address: four decimal octets without leading zeros.
+fn ipv4(s: Str) -> Bool {
+  let parts = s.split(".");
+  if parts.len() != 4 { return false; }
+  for p in parts {
+    if p.len() < 1 || p.len() > 3 || (p.len() > 1 && p.starts_with("0")) { return false; }
+    for c in p.to_bytes() { if !is_digit(c) { return false; } }
+    if p.parse_int().unwrap_or(256) > 255 { return false; }
+  }
+  true
+}
+
+// An absolute URL: `scheme:` then the generic syntax.
+pub fn parse(s: Str) -> Result<Url, Error> {
+  let u = parse_ref(s)?;
+  if u.scheme == "" { return fail(0, "expected a scheme such as `https:`; a relative reference needs a base: `resolve(base, ref)`"); }
+  Ok(u)
+}
+
+pub fn to_str(u: Url) -> Str {
+  let mut s = u.scheme + ":";
+  match u.host {
+    Some(h) => {
+      s = s + "//" + (if u.user == "" { "" } else { u.user + "@" }) + h;
+      if let Some(p) = u.port { s = s + ":" + p.to_str(); }
+      if u.path != "" && !u.path.starts_with("/") { s = s + "/"; }
+    }
+    // Without an authority a path starting `//` would read as one (RFC 3986 section 5.3).
+    None => if u.path.starts_with("//") { s = s + "/."; },
+  }
+  s = s + u.path;
+  if let Some(q) = u.query { s = s + "?" + q; }
+  if let Some(f) = u.fragment { s = s + "#" + f; }
+  s
+}
+
+// The request target (origin form): the path, `/` when empty, and `?query`.
+pub fn target(u: Url) -> Str {
+  let p = if u.path == "" { "/" } else { u.path };
+  match u.query { Some(q) => p + "?" + q, None => p }
+}
+
+// ---- resolve (RFC 3986 section 5.2)
+
+pub fn resolve(base: Url, r: Str) -> Result<Url, Error> {
+  let rel = parse_ref(r)?;
+  if rel.scheme != "" { return Ok(Url { path: remove_dots(rel.path), ..rel }); }
+  if rel.host.is_some() { return Ok(Url { scheme: base.scheme, path: remove_dots(rel.path), ..rel }); }
+  let mut t = Url { query: rel.query, fragment: rel.fragment, ..base };
+  if rel.path == "" {
+    if rel.query.is_none() { t.query = base.query; }
+  } else if rel.path.starts_with("/") {
+    t.path = remove_dots(rel.path);
+  } else {
+    t.path = remove_dots(merge(base, rel.path));
+  }
+  Ok(t)
+}
+
+fn merge(base: Url, rel: Str) -> Str {
+  if base.host.is_some() && base.path == "" { return "/" + rel; }
+  match base.path.to_bytes().rfind("/".to_bytes()) {
+    Some(k) => base.path.slice(0, k + 1) + rel,
+    None => rel,
+  }
+}
+
+fn at(b: Bytes, i: Int, lit: Str) -> Bool {
+  let l = lit.to_bytes();
+  i + l.len() <= b.len() && b.slice(i, i + l.len()) == l
+}
+
+// The last segment and its `/` off `out`.
+fn pop(out: Bytes) -> Bytes {
+  match out.rfind("/".to_bytes()) { Some(k) => out.slice(0, k), None => "".to_bytes() }
+}
+
+// Section 5.2.4, reading `p` from `i` in place of a shrinking input buffer.
+fn remove_dots(p: Str) -> Str {
+  if !p.contains(".") { return p; }
+  let b = p.to_bytes();
+  let n = b.len();
+  let mut out = "".to_bytes();
+  let mut i = 0;
+  while i < n {
+    if at(b, i, "../") { i += 3; }
+    else if at(b, i, "./") { i += 2; }
+    else if at(b, i, "/./") { i += 2; }
+    else if n - i == 2 && at(b, i, "/.") { out.push(b'/'); i = n; }
+    else if at(b, i, "/../") { i += 3; out = pop(out); }
+    else if n - i == 3 && at(b, i, "/..") { out = pop(out); out.push(b'/'); i = n; }
+    else if (n - i == 1 && b[i] == b'.') || (n - i == 2 && at(b, i, "..")) { i = n; }
+    else {
+      let j = b.find_any("/".to_bytes(), if b[i] == b'/' { i + 1 } else { i }).unwrap_or(n);
+      out.extend(b.slice(i, j));
+      i = j;
+    }
+  }
+  out.to_str()
+}
+
+// ---- percent and form encoding
+
+const HEX_UPPER: Str = "0123456789ABCDEF";
+
+// Every byte but `A-Z a-z 0-9 - . _ ~` as `%XX`.
+pub fn encode_component(s: Str) -> Str { s.url_encode() }
+
+// `%XX` in either case to its byte; `+` stays `+`.
+pub fn decode_component(s: Str) -> Result<Str, Error> {
+  if let Some(d) = s.url_decode() { return Ok(d); }
+  decode_at(s, 0)
+}
+
+// application/x-www-form-urlencoded (WHATWG URL): `A-Z a-z 0-9 * - . _` kept, a space `+`.
+pub fn form_encode(s: Str) -> Str {
+  let hex = HEX_UPPER.to_bytes();
+  let mut out = "".to_bytes();
+  for c in s.to_bytes() {
+    if is_alpha(c) || is_digit(c) || c == b'*' || c == b'-' || c == b'.' || c == b'_' { out.push(c); }
+    else if c == 32 { out.push(b'+'); }
+    else { out.push(b'%'); out.push(hex[c / 16]); out.push(hex[c % 16]); }
+  }
+  out.to_str()
+}
+
+// `+` is a space, then as `decode_component` (`%2B` is `+`).
+pub fn form_decode(s: Str) -> Result<Str, Error> {
+  if let Some(d) = s.form_decode() { return Ok(d); }
+  decode_at(s, 0)
+}
+
+// Why a built-in decoder refused `s`, at its byte shifted by `base` (its place in a longer text).
+fn decode_at(s: Str, base: Int) -> Result<Str, Error> {
+  let b = s.to_bytes();
+  let mut out = "".to_bytes();
+  let mut from: List<Int> = [];
+  let mut i = 0;
+  while i < b.len() {
+    from.push(i);
+    if b[i] == b'%' {
+      if i + 2 >= b.len() || !is_hex(b[i + 1]) || !is_hex(b[i + 2]) {
+        return fail(base + i, "`%` must be followed by two hex digits (write `%25` for a `%`)");
+      }
+      out.push(hex_val(b[i + 1]) * 16 + hex_val(b[i + 2]));
+      i += 3;
+    } else {
+      out.push(b[i]);
+      i += 1;
+    }
+  }
+  if let Some(t) = out.try_to_str() { return Ok(t); }
+  fail(base + from[valid_up_to(out)], "the decoded bytes are not UTF-8")
+}
+
+// The length of the longest valid UTF-8 prefix of `b` (which is not all valid).
+fn valid_up_to(b: Bytes) -> Int {
+  // to_str_lossy keeps the valid prefix and writes U+FFFD (EF BF BD) where it ends.
+  let l = b.to_str_lossy().to_bytes();
+  let mut d = 0;
+  while d < b.len() && d < l.len() && b[d] == l[d] { d += 1; }
+  let mut v = d;
+  while v > 0 && b.slice(0, v).try_to_str().is_none() { v -= 1; }
+  v
+}
+
+// As `form_decode`, but a `%` without two hex digits stays and bytes that are not UTF-8 become
+// U+FFFD (the WHATWG urlencoded parser).
+fn form_lenient(s: Str) -> Str {
+  if let Some(d) = s.form_decode() { return d; }
+  let b = s.to_bytes();
+  let mut out = "".to_bytes();
+  let mut i = 0;
+  while i < b.len() {
+    if b[i] == b'%' && i + 2 < b.len() && is_hex(b[i + 1]) && is_hex(b[i + 2]) {
+      out.push(hex_val(b[i + 1]) * 16 + hex_val(b[i + 2]));
+      i += 3;
+    } else {
+      out.push(if b[i] == b'+' { 32 } else { b[i] });
+      i += 1;
+    }
+  }
+  out.to_str_lossy()
+}
+
+// ---- query parameters
+
+pub struct Param { name: Str, value: Str }
+
+// `a=1&b=x+y&a`: each `&`-separated part in order, repeats kept, empty parts skipped; a part
+// splits at its first `=` (none: value `""`); each side form-decoded, leniently.
+pub fn query_parse(q: Str) -> List<Param> {
+  let mut out: List<Param> = [];
+  for part in q.split("&") {
+    if part == "" { continue; }
+    let eq = part.find("=").unwrap_or(part.len());
+    let value = if eq < part.len() { part.slice(eq + 1, part.len()) } else { "" };
+    out.push(Param { name: form_lenient(part.slice(0, eq)), value: form_lenient(value) });
+  }
+  out
+}
+
+// As `query_parse`, refusing what `form_decode` refuses, at its byte in `q`, naming the parameter.
+pub fn query_parse_strict(q: Str) -> Result<List<Param>, Error> {
+  let mut out: List<Param> = [];
+  let mut start = 0;
+  for part in q.split("&") {
+    if part != "" {
+      let eq = part.find("=").unwrap_or(part.len());
+      let raw = part.slice(0, eq);
+      let name = side(raw, start, raw)?;
+      let value = if eq < part.len() { side(part.slice(eq + 1, part.len()), start + eq + 1, raw)? } else { "" };
+      out.push(Param { name: name, value: value });
+    }
+    start += part.len() + 1;
+  }
+  Ok(out)
+}
+
+fn side(s: Str, base: Int, name: Str) -> Result<Str, Error> {
+  if let Some(d) = s.form_decode() { return Ok(d); }
+  decode_at(s, base).map_err(|e| Error { at: e.at, msg: "parameter `" + name + "`: " + e.msg })
+}
+
+// The first value of `name`.
+pub fn query_get(q: List<Param>, name: Str) -> Option<Str> {
+  for p in q { if p.name == name { return Some(p.value); } }
+  None
+}
+
+// `name=value` pairs joined by `&`, each side `form_encode`d (URLSearchParams' serialization).
+pub fn query_build(params: List<Param>) -> Str {
+  params.map(|p| form_encode(p.name) + "=" + form_encode(p.value)).join("&")
+}

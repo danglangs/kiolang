@@ -1,0 +1,48 @@
+// Links on a page made absolute: the first line is the page's URL, each other line an href.
+// Each is resolved against the page, its fragment and utm_* parameters dropped, and kept once;
+// a link to another origin is marked `away`, one that does not parse names the byte.
+//   kio run links.kio --dir input=data:ro
+//   kio test links.kio
+mod url;
+
+fn clean(t: url::Url) -> url::Url {
+  let q = t.query.map(|q| url::query_build(url::query_parse(q).filter(|p| !p.name.starts_with("utm_"))));
+  url::Url { fragment: None, query: if q == Some("") { None } else { q }, ..t }
+}
+
+fn links(text: Str) -> Result<List<Str>, url::Error> {
+  let lines = text.lines();
+  let page = url::parse(lines[0])?;
+  let mut seen: List<Str> = [];
+  let mut out: List<Str> = [];
+  for href in lines.slice(1, lines.len()) {
+    let t = match url::resolve(page, href) {
+      Ok(t) => clean(t),
+      Err(e) => { out.push("skip " + href + ": " + url::err_text(e)); continue; }
+    };
+    let s = url::to_str(t);
+    if seen.contains(s) { continue; }
+    seen.push(s);
+    let away = t.scheme != page.scheme || t.host != page.host || t.port != page.port;
+    out.push((if away { "away " } else { "here " }) + s);
+  }
+  Ok(out)
+}
+
+fn main(input: Dir) -> Result<Str, Str> {
+  let text = input.read("links.txt").map_err(|e| e.to_str())?.to_str();
+  links(text).map(|l| l.join("\n")).map_err(url::err_text)
+}
+
+#[test]
+fn resolves_cleans_and_marks() {
+  let got = links("https://docs.example.com/guide/start/\n../api/x.html#top\nx.html?utm_id=1&a=1\nx.html?a=1#f\n//other.example/\n?utm_id=2\n%zz").unwrap();
+  assert_eq(got, [
+    "here https://docs.example.com/guide/api/x.html",
+    "here https://docs.example.com/guide/start/x.html?a=1",
+    "away https://other.example/",
+    "here https://docs.example.com/guide/start/",
+    "skip %zz: `%` must be followed by two hex digits (write `%25` for a `%`) (at byte 0)",
+  ]);
+  assert_eq(links("/relative\nx").map_err(url::err_text), Err("expected a scheme such as `https:`; a relative reference needs a base: `resolve(base, ref)` (at byte 0)"));
+}

@@ -1,0 +1,13 @@
+decode_component : none
+encode_component : none
+err_text : none
+form_decode : none
+form_encode : none
+parse : none
+query_build : none
+query_get : none
+query_parse : none
+query_parse_strict : none
+resolve : none
+target : none
+to_str : none

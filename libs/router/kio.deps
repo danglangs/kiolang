@@ -1,0 +1,2 @@
+# router.kio declares `mod url;` (query strings); tests.kio uses url through it
+url  ../url/url.kio  sha256:137a6b4ee045e90bb7c899ff495d4d08d0b3f6d33b134e0240fa0ef31f29f4b3

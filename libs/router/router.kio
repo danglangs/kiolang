@@ -1,6 +1,8 @@
 // router: request routing for `kio run --listen` handlers.
 // Everything here is pure over Request and Response except `request` and `send`, the two
-// adapters to the host's Incoming and Outgoing.
+// adapters to the host's Incoming and Outgoing. Query strings are parsed by libs/url: a program
+// using router pins url too.
+mod url;
 
 pub struct Header { name: Str, value: Str }
 pub struct Request { method: Str, path: Str, query: Str, headers: List<Header>, body: Bytes }
@@ -172,24 +174,19 @@ pub fn problems<A>(routes: List<Route<A>>) -> List<Str> {
 // ---- Query strings
 
 // The query parameters, form-decoded (`+` is a space), each name with its values in order:
-// `a=1&a=2&b` is a: ["1", "2"], b: [""]. A pair splits at its first `=`. A 400 when a name or
-// value is not valid percent-encoding or not UTF-8.
+// `a=1&a=2&b` is a: ["1", "2"], b: [""]. A pair splits at its first `=` (`url::query_parse_strict`).
+// A 400 naming the parameter and the byte when a name or value is not valid percent-encoding or
+// not UTF-8.
 pub fn query(r: Request) -> Result<Map<Str, List<Str>>, Response> {
+    let ps = match url::query_parse_strict(r.query) {
+        Ok(ps) => ps,
+        Err(e) => return Err(error(400, "query " + url::err_text(e))),
+    };
     let mut m: Map<Str, List<Str>> = Map::new();
-    for pair in r.query.split("&") {
-        if pair == "" { continue; }
-        let mut k = pair;
-        let mut v = "";
-        if let Some(i) = pair.find("=") {
-            k = pair.slice(0, i);
-            v = pair.slice(i + 1, pair.len());
-        }
-        let bad = error(400, "query parameter `" + k + "` is not valid percent-encoding");
-        let Some(name) = k.form_decode() else { return Err(bad); };
-        let Some(value) = v.form_decode() else { return Err(bad); };
-        let mut vs = m.get(name).unwrap_or([]);
-        vs.push(value);
-        m.insert(name, vs);
+    for p in ps {
+        let mut vs = m.get(p.name).unwrap_or([]);
+        vs.push(p.value);
+        m.insert(p.name, vs);
     }
     Ok(m)
 }

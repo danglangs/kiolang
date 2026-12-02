@@ -1,0 +1,125 @@
+# Wrong behaviours tests.kio must catch (libs/README.md, Mutants).
+
+url::parse_ref: the scheme keeps its case, so `HTTPS:` and `https:` differ
+- u.scheme = s.slice(0, j).to_lowercase();
++ u.scheme = s.slice(0, j);
+---
+url::parse_ref: the host keeps its case, so an origin compare misses `Example.COM`
+- u.host = Some(s.slice(h, colon).to_lowercase());
++ u.host = Some(s.slice(h, colon));
+---
+url::resolve: a relative path is merged but its dot segments stay
+- t.path = remove_dots(merge(base, rel.path));
++ t.path = merge(base, rel.path);
+---
+url::parse_ref: user info is not checked, so `[` or a space passes
+- check(s, b, a, a + at, USER)?;
++
+---
+url::parse_ref: text after `]` is taken for the port
+- if close + 1 < e && b[close + 1] != b':' {
++ if false {
+---
+url::parse_ref: a relative path's first segment may hold `:`, which reads as a scheme
+- if let Some(k) = b.slice(i, seg).find(":".to_bytes()) {
++ if let Some(k) = b.slice(i, i).find(":".to_bytes()) {
+---
+url::parse_ref: the fragment is not checked
+- check(s, b, f + 1, n, FRAGMENT)?;
++
+---
+url::parse: a relative reference parses, with an empty scheme
+- if u.scheme == "" { return fail(
++ if false { return fail(
+---
+url::port: 65536 is a port
+- if v > 65535 {
++ if v > 65536 {
+---
+url::port: an empty port is port 0
+- if from == to { return Ok(None); }
++
+---
+url::allowed: a host may hold `:`, `@` and `/`
+- if part == HOST { return false; }
++
+---
+url::check: a `%` with one hex digit left reads past the part
+- if i + 2 >= to ||
++ if i + 2 > to ||
+---
+url::ipv6: nine groups with `::` pass
+- (halves.len() == 2 && count <= 7)
++ (halves.len() == 2 && count <= 8)
+---
+url::ipv6: a zone id is read as a bad address, not named
+- if let Some(k) = s.find("%") { return fail(at + k, "an IPv6 zone id is not supported"); }
++
+---
+url::ipv4: octets with a leading zero pass
+- (p.len() > 1 && p.starts_with("0"))
++ (p.len() > 9 && p.starts_with("0"))
+---
+url::to_str: a path starting `//` without an authority is written as one
+- s = s + "/.";
++ s = s + "";
+---
+url::to_str: the port is dropped
+- if let Some(p) = u.port { s = s + ":" + p.to_str(); }
++
+---
+url::target: an empty path is sent as an empty target
+- let p = if u.path == "" { "/" } else { u.path };
++ let p = u.path;
+---
+url::resolve: `""` drops the base's query
+- if rel.query.is_none() { t.query = base.query; }
++
+---
+url::resolve: a network-path reference keeps its dot segments
+- return Ok(Url { scheme: base.scheme, path: remove_dots(rel.path), ..rel });
++ return Ok(Url { scheme: base.scheme, ..rel });
+---
+url::merge: a base with an authority and an empty path merges without the `/`
+- if base.host.is_some() && base.path == "" { return "/" + rel; }
++
+---
+url::remove_dots: `/./` drops the `/` after it
+- else if at(b, i, "/./") { i += 2; }
++ else if at(b, i, "/./") { i += 3; }
+---
+url::remove_dots: a trailing `/..` does not climb
+- else if n - i == 3 && at(b, i, "/..") { out = pop(out); out.push(b'/'); i = n; }
++ else if n - i == 3 && at(b, i, "/..") { out.push(b'/'); i = n; }
+---
+url::remove_dots: a leading `../` stays
+- if at(b, i, "../") { i += 3; }
++ if at(b, i, "../") { out.extend(b.slice(i, i + 3)); i += 3; }
+---
+url::valid_up_to: the error lands where the replacement started, not on the bad sequence's first byte
+- while v > 0 && b.slice(0, v).try_to_str().is_none() { v -= 1; }
++
+---
+url::form_encode: `*` is encoded
+- || c == b'*' ||
++ || c == b'#' ||
+---
+url::form_encode: a space is `%20`, which form_decode reads but query_build should not write
+- else if c == 32 { out.push(b'+'); }
++
+---
+url::form_lenient: `+` stays `+` where a `%` is malformed
+- out.push(if b[i] == b'+' { 32 } else { b[i] });
++ out.push(b[i]);
+---
+url::query_parse: an empty part is a parameter with an empty name
+- if part == "" { continue; }
++
+---
+url::query_parse_strict: offsets after the first part are one short
+- start += part.len() + 1;
++ start += part.len();
+---
+url::query_get: the last value, not the first
+- for p in q { if p.name == name { return Some(p.value); } }
++ let mut v: Option<Str> = None; for p in q { if p.name == name { v = Some(p.value); } } return v;

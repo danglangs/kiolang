@@ -30,7 +30,10 @@ Every error the library gives is a `Response`, so handlers returning `Result<Res
 
 ```
 router  path/to/libs/router/router.kio
+url     path/to/libs/url/url.kio
 ```
+
+router.kio declares `mod url;` ([libs/url](../url): `query` is `url::query_parse_strict`); `kio deps pin` adds it.
 
 [examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 22 requests with curl; `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 31 tests (2 properties).
 
@@ -57,7 +60,7 @@ A handler's line is its own: `show : jobs get`, `list : jobs scan`. Routes, midd
 | `found(outcome)`, `route(routes, r)` | `Ok(Matched)` or the error `Response` (404; 405 + `allow`; 400) |
 | `param(m, name)`, `param_int(m, name)` | a path parameter, decoded (`""` if absent); as `Int` or a 400 |
 | `problems(routes)` | table mistakes as messages: no leading `/`, empty or repeated name, `*` not last, a shadowed route. Assert `[]` in a test |
-| `query(r)` | `Map<Str, List<Str>>`, form-decoded, repeats kept in order; 400 on bad encoding |
+| `query(r)` | `Map<Str, List<Str>>`, form-decoded, repeats kept in order; on bad encoding a 400 naming the parameter, why and the byte: ``query parameter `a`: the decoded bytes are not UTF-8 (at byte 2)`` |
 | `first(q, name)`, `query_int(q, name, default, lo, hi)` | first value; an `Int` in `lo..=hi` or a 400 |
 | `query_int_within(q, name, default, lo, hi)` | as `query_int` with `Option<Int>` bounds, `None` open (a cursor: `Some(0), None`) |
 | `header(r, name)`, `res_header(res, name)` | first value of a request's or a response's header, any case |

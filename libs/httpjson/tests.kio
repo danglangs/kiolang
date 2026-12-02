@@ -1,6 +1,7 @@
 // kio test tests.kio --grants tests.grants: `api` answers from api.http, `sent` holds what it sent.
 mod httpjson;
 mod retry;
+mod url;
 
 fn c() -> httpjson::Client { httpjson::client() }
 
@@ -272,6 +273,15 @@ fn to_path_keeps_the_granted_host() {
   assert_eq(httpjson::to_path("//other.example/x", o), None);
   assert_eq(httpjson::to_path("repos?page=2", o), None);
   assert_eq(httpjson::to_path("https://api.example.com/x", ""), None);
+  // Through url::parse (LIB40): scheme and host in any case, the fragment dropped, user info,
+  // another port and a URL that does not parse refused.
+  assert_eq(httpjson::to_path("HTTPS://API.Example.com/x?a=1#f", o), Some("/x?a=1"));
+  assert_eq(httpjson::to_path("https://u@api.example.com/x", o), None);
+  assert_eq(httpjson::to_path("https://api.example.com:8443/x", o), None);
+  assert_eq(httpjson::to_path("https://api.example.com:8443/x", o + ":8443"), Some("/x"));
+  assert_eq(httpjson::to_path("http://api.example.com/x", o), None);
+  assert_eq(httpjson::to_path("https://api.example.com/a b", o), None);
+  assert_eq(httpjson::to_path("https://api.example.com/x", "api.example.com"), None);
 }
 
 #[test]
@@ -445,8 +455,15 @@ fn to_path_never_leaves_the_host(rest: Str, absolute: Bool) {
   match httpjson::to_path(uri, o) {
     Some(p) => {
       assert(p.starts_with("/") && !p.starts_with("//"), "a path on the host");
-      assert(p == uri || o + p == uri || o + p.slice(1, p.len()) == uri, "the uri less its origin");
+      if absolute {
+        let u = url::parse(uri).unwrap();
+        assert_eq([u.scheme, u.host.unwrap_or("?"), u.user], ["https", "api.example.com", ""]);
+        assert_eq(u.port, None);
+        assert_eq(url::target(u), p);
+      } else {
+        assert_eq(p, uri);
+      }
     }
-    None => assert(!(rest.starts_with("/") && !rest.starts_with("//")), "a plain path is kept"),
+    None => assert(absolute || !(rest.starts_with("/") && !rest.starts_with("//")), "a plain path is kept"),
   }
 }
