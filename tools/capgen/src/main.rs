@@ -117,7 +117,7 @@ fn main() -> Result<()> {
                         fs += &format!("field(\"{}\", {ty}),", f.name.replace('-', "_"));
                     }
                     structs +=
-                        &format!("Struct {{ name: \"{name}\".into(), tparams: vec![], fields: vec![{fs}], span: at, public: true }},");
+                        &format!("Struct {{ name: \"{name}\".into(), tparams: vec![], fields: vec![{fs}], private: vec![], span: at, public: true }},");
                 }
                 k => bail!("unsupported WIT declaration `{name}`: {}", k.as_str()),
             }

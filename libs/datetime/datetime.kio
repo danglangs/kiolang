@@ -12,7 +12,9 @@ pub const WEEK: Int = 604800000;
 pub const MIN_YEAR: Int = -292275055;
 pub const MAX_YEAR: Int = 292278994;
 
-pub struct Date { year: Int, month: Int, day: Int }
+// Built only here (`date`, `date_part`, `parse_date`, arithmetic), so its month and day always
+// name a real day; arithmetic far enough out can leave MIN_YEAR..=MAX_YEAR (`is_valid` tells).
+pub struct Date { priv year: Int, priv month: Int, priv day: Int }
 pub struct DateTime { year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int, milli: Int }
 // An instant and the UTC offset (minutes east) it was written or is shown in.
 pub struct Zoned { ms: Int, offset_min: Int }
@@ -139,11 +141,11 @@ pub fn from_unix_ms(ms: Int) -> DateTime {
 
 // None for an invalid field (hour 24, second 60, 2026-02-30, ..) or an instant past the Int range.
 pub fn to_unix_ms(t: DateTime) -> Option<Int> {
-  if !is_valid(date_part(t)) { return None; }
+  let Some(d) = date_part(t) else { return None; };
   if t.hour < 0 || t.hour > 23 || t.minute < 0 || t.minute > 59 || t.second < 0 || t.second > 59 || t.milli < 0 || t.milli > 999 {
     return None;
   }
-  let days = to_days(date_part(t));
+  let days = to_days(d);
   let rem = t.hour * HOUR + t.minute * MINUTE + t.second * SECOND + t.milli;
   // Before 1970 go through (days + 1) so i64::MIN's day does not overflow on the way.
   if days < 0 { (days + 1).checked_mul(DAY)?.checked_add(rem - DAY) } else { days.checked_mul(DAY)?.checked_add(rem) }
@@ -154,7 +156,11 @@ pub fn utc(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int)
   to_unix_ms(DateTime { year: year, month: month, day: day, hour: hour, minute: minute, second: second, milli: 0 })
 }
 
-pub fn date_part(t: DateTime) -> Date { Date { year: t.year, month: t.month, day: t.day } }
+// None when `t` names no real day (2026-02-30, month 13), as `date`.
+pub fn date_part(t: DateTime) -> Option<Date> { date(t.year, t.month, t.day) }
+
+// The date of a `t` known to be valid (from `from_unix_ms`).
+fn civil(t: DateTime) -> Date { Date { year: t.year, month: t.month, day: t.day } }
 
 pub fn date_of(ms: Int) -> Date { from_days(div_floor(ms, DAY)) }
 
@@ -171,7 +177,7 @@ pub fn start_of_month(ms: Int) -> Option<Int> {
 // add_months on the date, the time of day kept. None past the Int range.
 pub fn add_months_ms(ms: Int, n: Int) -> Option<Int> {
   let t = from_unix_ms(ms);
-  let d = add_months(date_part(t), n);
+  let d = add_months(civil(t), n);
   to_unix_ms(DateTime { year: d.year, month: d.month, day: d.day, ..t })
 }
 
@@ -228,7 +234,7 @@ fn push_offset(b: Bytes, off: Int) -> Bytes {
 }
 
 fn date_time_text(t: DateTime, millis: Bool, off: Int) -> Str {
-  let mut b = push_date("".to_bytes(), date_part(t));
+  let mut b = push_date("".to_bytes(), civil(t));
   b.push(84);
   push_offset(push_clock(b, t, millis), off).to_str()
 }

@@ -58,6 +58,7 @@ fn reserved_hint(word: &str) -> &'static str {
         "static" => "kio has no globals; use `const` for a fixed value, or pass values as arguments",
         "where" => "write the bound on the parameter: `<T: Ord>`",
         "move" => "closures always capture by copy; remove `move`",
+        "priv" => "`priv` marks a struct field: `struct T { priv name: Int }`",
         "as" => "kio has one integer type, `Int`; convert to and from `Float` with `.to_float()` and `.to_int()`",
         _ => "this Rust keyword is reserved in kio",
     }
@@ -548,12 +549,14 @@ impl Parser {
             let name = self.ident()?;
             let tparams = self.tparams(&format!("struct {name} {{ .. }}"))?;
             self.expect("{")?;
-            let fields = self.list("}", Self::param)?;
+            let marked = self.list("}", Self::field)?;
+            let private = marked.iter().filter(|(p, _)| *p).map(|(_, f)| f.name.clone()).collect();
             return Ok(Item::Struct(Struct {
                 public,
                 name,
                 tparams,
-                fields,
+                fields: marked.into_iter().map(|(_, f)| f).collect(),
+                private,
                 span: self.since(start),
             }));
         }
@@ -643,6 +646,17 @@ impl Parser {
             fields,
             span: self.since(start),
         })
+    }
+
+    /// A struct field, `name: T` or `priv name: T`, and whether it is `priv` (L38).
+    fn field(&mut self) -> Result<(bool, Param), Diag> {
+        if self.at_kw("pub") {
+            let hint = "fields are read anywhere; mark one `priv name: T` to build and change it only in its module";
+            return Err(err(self.span(), "a field takes no `pub`", Some(hint)));
+        }
+        let private = matches!(self.peek(), Some(Kind::Reserved(w)) if w == "priv");
+        self.pos += usize::from(private);
+        Ok((private, self.param()?))
     }
 
     fn param(&mut self) -> Result<Param, Diag> {

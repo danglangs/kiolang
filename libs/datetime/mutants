@@ -1,0 +1,22 @@
+# Written mutants of datetime.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+# `Date`'s fields are `priv` (L38): these are the checks its constructors make.
+datetime::date: any month and day are accepted, so `Date { month: 13 }` can be built
+- if is_valid(d) { Some(d) } else { None }
++ Some(d)
+---
+datetime::date_part: a DateTime's fields become a Date unchecked
+- date(t.year, t.month, t.day)
++ Some(civil(t))
+---
+datetime::is_valid: day 0 is a day
+- d.day >= 1 &&
++
+---
+datetime::is_valid: any year is accepted, past what Unix milliseconds reach
+- d.year <= MAX_YEAR &&
++
+---
+datetime::to_unix_ms: an invalid date reaches the arithmetic
+- let Some(d) = date_part(t) else { return None; };
++ let d = civil(t);

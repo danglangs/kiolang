@@ -44,6 +44,9 @@ pub struct Struct {
     pub tparams: Vec<TParam>,
     /// Declared fields, which have the shape of parameters.
     pub fields: Vec<Param>,
+    /// The fields marked `priv` (L38): read anywhere, but a literal of the struct or a write to
+    /// one of them is refused outside the struct's module.
+    pub private: Vec<String>,
     pub span: Span,
 }
 

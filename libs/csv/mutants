@@ -1,0 +1,30 @@
+# Written mutants of csv.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+# `Table`'s fields are `priv` (L38): `table` and `parse_table` are its only constructors.
+csv::table: the rows are never checked, so a table can hold a row of another length
+- if let Some(f) = fault(header, rows) {
++ if let Some(f) = fault([], []) {
+---
+csv::table: an error names the record before the faulty one
+- line: f.rec + 1
++ line: f.rec
+---
+csv::table: a short row's error points at column 0
+- if f.field < 0 { 1 }
++ if f.field < 0 { 0 }
+---
+csv::fault: a row shorter than the header is accepted
+- if k != header.len() {
++ if k > header.len() {
+---
+csv::fault: a column named twice is accepted, so one hides the other in every row
+- if seen.get(header[j]).is_some() {
++ if false {
+---
+csv::keyed: every column of a row holds its first field
+- m.insert(header[j], r[j]);
++ m.insert(header[j], r[0]);
+---
+csv::parse_table: an extra field's error points at the record's start
+- if f.field < 0 { r.start } else { r.starts[f.field] }
++ r.start

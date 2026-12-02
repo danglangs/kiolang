@@ -11,14 +11,15 @@ RFC 4180 CSV: parse text to records or to a header-keyed table, and write record
 | `parse(text: Str) -> Result<List<List<Str>>, CsvErr>` | every record's fields; records may differ in length |
 | `records(text: Str) -> Result<List<Record>, CsvErr>` | the same, each with the line it starts on |
 | `parse_table(text: Str) -> Result<Table, CsvErr>` | the first record is the header; every other record must have as many fields; a repeated column name is an error |
+| `table(header: List<Str>, rows: List<List<Str>>) -> Result<Table, CsvErr>` | the same checks on lists; an error's line is the record (1 the header) and its column the field |
 | `field(s: Str) -> Str` | one field as written: quoted when it holds `,` `"` CR or LF, `"` doubled |
 | `write_row(fields: List<Str>) -> Str` | one record and its CRLF |
 | `write(rows: List<List<Str>>) -> Str` | records, each ending in CRLF |
-| `write_table(t: Table) -> Str` | the header, then each row in the header's order; a missing key is an empty field |
+| `write_table(t: Table) -> Str` | the header, then each row in the header's order |
 | `err_to_str(e: CsvErr) -> Str` | `LINE:COL: message` |
 | `struct CsvErr { line: Int, col: Int, msg: Str }` | 1-based line and column (in characters) of the offending text |
 | `struct Record { line: Int, fields: List<Str> }` | |
-| `struct Table { header: List<Str>, rows: List<Map<Str, Str>> }` | |
+| `struct Table { priv header: List<Str>, priv rows: List<Map<Str, Str>> }` | read anywhere, built only by `parse_table` and `table` (`priv`, L38): no column named twice, every row has every column |
 
 ## Rules
 

@@ -8,7 +8,13 @@ const INT_MAX: Int = 9223372036854775807;
 const ISO_MIN: Int = -62167219200000;
 const ISO_END: Int = 253402300800000;
 
-fn d(y: Int, m: Int, day: Int) -> datetime::Date { datetime::Date { year: y, month: m, day: day } }
+// `Date`'s fields are `priv`: one is built through `date`.
+fn d(y: Int, m: Int, day: Int) -> datetime::Date {
+  match datetime::date(y, m, day) {
+    Some(x) => x,
+    None => { assert(false, "no such day"); datetime::from_days(0) }
+  }
+}
 
 fn fmt(ms: Int) -> Str { datetime::format(ms) }
 
@@ -63,6 +69,12 @@ fn civil_fields() {
   assert_eq(datetime::from_days(-719468), d(0, 3, 1));
   assert_eq(datetime::date(2026, 13, 1), None);
   assert_eq(datetime::date(2026, 2, 29), None);
+  assert_eq(datetime::date(2026, 1, 0), None);
+  assert_eq(datetime::date(datetime::MAX_YEAR + 1, 1, 1), None);
+  let t = datetime::DateTime { year: 2024, month: 2, day: 29, hour: 0, minute: 0, second: 0, milli: 0 };
+  assert_eq(datetime::date_part(t), Some(d(2024, 2, 29)));
+  assert_eq(datetime::date_part(datetime::DateTime { month: 13, ..t }), None);
+  assert_eq(datetime::date_part(datetime::DateTime { year: 2023, ..t }), None);
   assert_eq(datetime::date(2024, 2, 29), Some(d(2024, 2, 29)));
   assert(datetime::is_leap(2000) && !datetime::is_leap(1900) && datetime::is_leap(-4) && datetime::is_leap(0), "leap years");
   assert_eq(datetime::day_of_year(d(2024, 12, 31)), 366);
@@ -234,7 +246,7 @@ fn order_is_preserved(a: Int, b: Int) {
   assert_eq(x < y, fmt(x) < fmt(y));
   let p = datetime::from_unix_ms(a);
   let q = datetime::from_unix_ms(b);
-  let c = datetime::cmp_date(datetime::date_part(p), datetime::date_part(q));
+  let c = datetime::cmp_date(datetime::date_part(p).unwrap(), datetime::date_part(q).unwrap());
   assert_eq(c < 0, datetime::div_floor(a, datetime::DAY) < datetime::div_floor(b, datetime::DAY));
 }
 

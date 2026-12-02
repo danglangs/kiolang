@@ -6,10 +6,15 @@ pub struct CsvErr { line: Int, col: Int, msg: Str }
 // One record and the line it starts on.
 pub struct Record { line: Int, fields: List<Str> }
 
-// A header row and the rows under it, each keyed by the header's names.
-pub struct Table { header: List<Str>, rows: List<Map<Str, Str>> }
+// A header row and the rows under it, each keyed by the header's names. Built only by
+// `parse_table` and `table`, so the header names no column twice and every row has every column.
+pub struct Table { priv header: List<Str>, priv rows: List<Map<Str, Str>> }
 
 struct Scanned { line: Int, start: Int, fields: List<Str>, starts: List<Int> }
+
+// Why a header and rows are no table: record `rec` (0 is the header) at its field `field`
+// (0-based), or at its start when `field` is -1.
+struct Fault { rec: Int, field: Int, msg: Str }
 
 pub fn err_to_str(e: CsvErr) -> Str {
   e.line.to_str() + ":" + e.col.to_str() + ": " + e.msg
@@ -119,32 +124,58 @@ pub fn parse(text: Str) -> Result<List<List<Str>>, CsvErr> {
   Ok(scan(text)?.map(|s| s.fields))
 }
 
+// The first fault of a header and its rows: a column named twice, or a row of another length.
+fn fault(header: List<Str>, rows: List<List<Str>>) -> Option<Fault> {
+  let mut seen: HashMap<Str, Int> = HashMap::new();
+  for j in 0..header.len() {
+    if seen.get(header[j]).is_some() {
+      return Some(Fault { rec: 0, field: j, msg: "column `" + header[j] + "` is named twice in the header; rename one" });
+    }
+    seen.insert(header[j], j);
+  }
+  for i in 0..rows.len() {
+    let k = rows[i].len();
+    if k != header.len() {
+      let field = if k > header.len() { header.len() } else { -1 };
+      return Some(Fault { rec: i + 1, field: field, msg: "record has " + k.to_str() + " fields; the header has " + header.len().to_str() });
+    }
+  }
+  None
+}
+
+// Each row keyed by the header's names, once `fault` found nothing.
+fn keyed(header: List<Str>, rows: List<List<Str>>) -> Table {
+  let mut out: List<Map<Str, Str>> = [];
+  for r in rows {
+    let mut m: Map<Str, Str> = Map::new();
+    for j in 0..r.len() { m.insert(header[j], r[j]); }
+    out.push(m);
+  }
+  Table { header: header, rows: out }
+}
+
 // The first record is the header; every other record must have as many fields.
 pub fn parse_table(text: Str) -> Result<Table, CsvErr> {
   let recs = scan(text)?;
   if recs.len() == 0 {
     return Err(CsvErr { line: 1, col: 1, msg: "no header row; the first record names the columns" });
   }
-  let header = recs[0].fields;
-  let mut seen: HashMap<Str, Int> = HashMap::new();
-  for j in 0..header.len() {
-    if seen.get(header[j]).is_some() {
-      return Err(err_at(text, recs[0].starts[j], "column `" + header[j] + "` is named twice in the header; rename one"));
-    }
-    seen.insert(header[j], j);
+  let rows = recs.slice(1, recs.len()).map(|r| r.fields);
+  if let Some(f) = fault(recs[0].fields, rows) {
+    let r = recs[f.rec];
+    return Err(err_at(text, if f.field < 0 { r.start } else { r.starts[f.field] }, f.msg));
   }
-  let mut rows: List<Map<Str, Str>> = [];
-  for r in recs.slice(1, recs.len()) {
-    let k = r.fields.len();
-    if k != header.len() {
-      let at = if k > header.len() { r.starts[header.len()] } else { r.start };
-      return Err(err_at(text, at, "record has " + k.to_str() + " fields; the header has " + header.len().to_str()));
-    }
-    let mut m: Map<Str, Str> = Map::new();
-    for j in 0..k { m.insert(header[j], r.fields[j]); }
-    rows.push(m);
+  Ok(keyed(recs[0].fields, rows))
+}
+
+// A table from a header and rows, checked as `parse_table` checks text. An error's line is the
+// record (1 the header, 2 the first row) and its column the field (1-based): where `write`
+// would put it when no field holds a line end.
+pub fn table(header: List<Str>, rows: List<List<Str>>) -> Result<Table, CsvErr> {
+  if let Some(f) = fault(header, rows) {
+    return Err(CsvErr { line: f.rec + 1, col: if f.field < 0 { 1 } else { f.field + 1 }, msg: f.msg });
   }
-  Ok(Table { header: header, rows: rows })
+  Ok(keyed(header, rows))
 }
 
 // One field as written: quoted when it holds `,`, `"`, CR or LF, with `"` doubled.
@@ -168,7 +199,7 @@ pub fn write(rows: List<List<Str>>) -> Str {
   rows.map(|r| if r.len() == 0 { write_row([""]) } else { write_row(r) }).join("")
 }
 
-// The header, then each row's values in the header's order; a missing key is an empty field.
+// The header, then each row's values in the header's order.
 pub fn write_table(t: Table) -> Str {
   let mut out = write_row(t.header);
   for m in t.rows {

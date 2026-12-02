@@ -5,9 +5,10 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - `--hmac` takes a binary key encoded (H56): `hex:` or `base64:` before `env:VAR` or `file:PATH` (`--hmac jwt=base64:file:jwt.key`, a JWK's `k` as given). Every existing form reads its key as before; a key kept as text only because `--hmac` refused bytes (a hex string both sides agreed to use as the key) is still that text: switch both sides to the decoded bytes, or leave it. A script that matches the `--hmac` usage error: it gains a clause naming the forms.
+- `priv` struct fields (L38) are new: `struct T { priv a: Int }`. `priv` was already a reserved word, so no program used it as a name; programs without it check as before. In libs/, `csv::Table` and `datetime::Date` adopt it: build them with `csv::parse_table` or the new `csv::table(header, rows)`, and `datetime::date` (a literal outside the library is now refused); `datetime::date_part` returns `Option<Date>` (`None` for a `DateTime` naming no real day). Find uses: `grep -rnE 'csv::Table \{|datetime::Date \{|date_part' --include='*.kio' .`.
 - A grants file's `--hmac`, `--secret` or `--http-header` line whose `file:` path does not exist is reported as "app.grants:3: nothing at the `file:` path given", no longer quoting the line and the path tried (a key pasted as the path was printed). `--dir` and fake-file lines keep their message.
 
-None breaking.
+None breaking in the language; a program using libs/csv or libs/datetime: the `priv` line above.
 
 ## 0.1.14
 

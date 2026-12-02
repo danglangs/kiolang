@@ -2528,6 +2528,15 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
         .filter(|(_, f)| is_group(f))
         .map(|(k, _)| k.clone())
         .collect();
+    for k in order.iter().filter(|k| groups.contains(*k)) {
+        let s = &structs[k];
+        if let Some(f) = s.fields.iter().find(|f| s.private.contains(&f.name)) {
+            let msg = format!("capability struct field `{}` cannot be `priv`", f.name);
+            let hint =
+                "a capability struct is built only as an argument, from capabilities the caller holds; remove `priv`";
+            diags.push(err(f.span, msg, Some(hint)));
+        }
+    }
     for name in &order {
         let scope = Scope {
             module: module_of(name),
@@ -2957,6 +2966,12 @@ impl<'a> Checker<'a> {
                 return Err(err(p.span, format!("a test cannot take `{ty}`"), hint));
             }
             let shape = (self.fields, self.variants, self.tparams);
+            if let Some(k) = self.foreign_priv_in(ty, &mut Vec::new()) {
+                let m = module_of(&k);
+                let msg = format!("a test cannot generate `{k}`: its `priv` fields are built only in `{m}`");
+                let hint = self.constructor_hint(&k, "take its parts as parameters and build it");
+                return Err(err(p.span, msg, Some(&hint)));
+            }
             if let Some(empty) = uninhabited_in(shape, ty, &mut Vec::new()) {
                 let msg = match empty == *ty {
                     true => format!("a test cannot take `{ty}`: it has no values"),
@@ -3979,6 +3994,78 @@ impl<'a> Checker<'a> {
         Ok(Ty::Enum(en.to_string(), tys))
     }
 
+    /// The `priv` fields of struct `k` when this module is not `k`'s (L38); else none.
+    fn foreign_private(&self, k: &str) -> &'a [String] {
+        match self.structs.get(k) {
+            Some(s) if module_of(k) != self.home.module => &s.private,
+            _ => &[],
+        }
+    }
+
+    /// Refuses a write to field `f` of a value of type `ty` outside its struct's module when the
+    /// field is `priv`: an assignment to it, or to a place inside it, or a `push` and the like.
+    fn priv_write(&self, ty: &Ty, f: &str, span: Span) -> Result<(), Diag> {
+        let Ty::Struct(k, _) = ty else {
+            return Ok(());
+        };
+        if !self.foreign_private(k).iter().any(|p| p == f) {
+            return Ok(());
+        }
+        let msg = format!(
+            "cannot change `{f}` outside `{}`: it is a `priv` field of `{}`",
+            module_of(k),
+            self.written(k)
+        );
+        Err(err(span, msg, Some(&self.constructor_hint(k, "build a new one"))))
+    }
+
+    /// "`lead` with `m::f(..)`", naming up to three `pub fn`s of `k`'s module that return a
+    /// `k`, or an `Option` or `Result` of one: the module's constructors.
+    fn constructor_hint(&self, k: &str, lead: &str) -> String {
+        let m = module_of(k);
+        let makes = |t: &Ty| matches!(t, Ty::Struct(s, _) if s == k);
+        let mut names: Vec<&str> = (self.sigs.iter())
+            .filter(|(f, sig)| module_of(f) == m && sig.public && !sig.test)
+            .filter(|(_, sig)| match &sig.ret {
+                Ty::Option(t) | Ty::Result(t, _) => makes(t),
+                t => makes(t),
+            })
+            .map(|(f, _)| f.as_str())
+            .collect();
+        names.sort();
+        if names.is_empty() {
+            return format!("{lead} with a `pub fn` of `{m}` that returns one");
+        }
+        let calls: Vec<String> = names.iter().take(3).map(|f| format!("`{f}(..)`")).collect();
+        format!("{lead} with {}, which `{m}` provides", calls.join(" or "))
+    }
+
+    /// The first struct in `ty`, by key, with a `priv` field this module may not set.
+    fn foreign_priv_in(&self, ty: &Ty, seen: &mut Vec<Ty>) -> Option<String> {
+        let parts: Vec<Ty> = match ty {
+            Ty::Option(t) | Ty::List(t) => vec![(**t).clone()],
+            Ty::Result(a, b) | Ty::Map(a, b) | Ty::HashMap(a, b) => vec![(**a).clone(), (**b).clone()],
+            Ty::Struct(..) | Ty::Enum(..) if seen.contains(ty) => vec![],
+            Ty::Struct(k, _) if !self.foreign_private(k).is_empty() => return Some(k.clone()),
+            Ty::Struct(..) => {
+                seen.push(ty.clone());
+                fields_of(self.fields, self.tparams, ty)
+                    .into_iter()
+                    .map(|f| f.1)
+                    .collect()
+            }
+            Ty::Enum(..) => {
+                seen.push(ty.clone());
+                shape_of(self.variants, self.tparams, ty)
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            }
+            _ => vec![],
+        };
+        parts.iter().find_map(|t| self.foreign_priv_in(t, seen))
+    }
+
     /// Type `k` as written in this module: without its module if it is this one's.
     fn written<'k>(&self, k: &'k str) -> &'k str {
         if module_of(k) == self.home.module {
@@ -4307,6 +4394,11 @@ impl<'a> Checker<'a> {
             let hint = format!("write it as the argument: `f({} {{ .. }}, ..)`", self.written(name));
             return Err(err(e.span, msg, Some(&hint)));
         }
+        if let Some(f) = self.foreign_private(name).first() {
+            let (k, m) = (self.written(name), module_of(name));
+            let msg = format!("cannot build `{k}` outside `{m}`: its field `{f}` is `priv`");
+            return Err(err(e.span, msg, Some(&self.constructor_hint(name, "build it"))));
+        }
         let generic = !self.tparams[name].is_empty();
         let mut seen = Vec::new();
         let mut params = Vec::new();
@@ -4385,7 +4477,9 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Field(base, name) => {
                 let ty = self.place(base)?;
-                self.field(&ty, name, target.span)
+                let found = self.field(&ty, name, target.span)?;
+                self.priv_write(&ty, name, target.span)?;
+                Ok(found)
             }
             ExprKind::Index(base, index) => {
                 let ty = self.place(base)?;
@@ -4419,6 +4513,9 @@ impl<'a> Checker<'a> {
         };
         let mut root = recv;
         while let ExprKind::Field(base, _) | ExprKind::Index(base, _) = &root.kind {
+            if let (ExprKind::Field(_, f), Some(ty)) = (&root.kind, self.types.get(&base.span)) {
+                self.priv_write(&ty.clone(), f, root.span)?;
+            }
             root = base;
         }
         let ExprKind::Name(name) = &root.kind else {

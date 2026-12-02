@@ -35,7 +35,7 @@ Ok("now      2026-01-31T09:30:00Z (Saturday)\ndeadline 2026-02-14T17:00:00.000-0
 
 ## API
 
-Types (fields are public; a `Date` built by a literal is not checked, so use `date` or `is_valid` on input):
+Types (fields are read anywhere; `Date`'s are `priv`, so one is built only by this library and its month and day always name a real day; the others are open literals):
 
 | Type | Fields |
 |---|---|
@@ -51,9 +51,9 @@ Constants: `SECOND`, `MINUTE`, `HOUR`, `DAY`, `WEEK` (in ms), `MIN_YEAR`, `MAX_Y
 | `from_unix_ms(ms) -> DateTime` | total over every `Int` |
 | `to_unix_ms(DateTime) -> Option<Int>` | `None` for an invalid field (hour 24, second 60, Feb 30) or past the `Int` range |
 | `utc(y, mo, d, h, mi, s) -> Option<Int>` | the instant of a UTC civil time |
-| `date(y, m, d) -> Option<Date>`, `is_valid(Date)` | checked construction |
+| `date(y, m, d) -> Option<Date>`, `is_valid(Date)` | checked construction; `is_valid` is false only for a year past `MIN_YEAR`..`MAX_YEAR`, which arithmetic can reach |
 | `to_days(Date)`, `from_days(Int) -> Date` | days since 1970-01-01 (Hinnant's algorithms) |
-| `date_of(ms)`, `date_part(DateTime)` | the UTC date |
+| `date_of(ms)`, `date_part(DateTime) -> Option<Date>` | the UTC date; `date_part` is `None` for a `DateTime` naming no real day |
 | `is_leap(y)`, `days_in_month(y, m)` (0 for a bad month), `day_of_year(Date)` (1..366) | |
 | `weekday(Date)`, `weekday_of(ms)` | ISO: 1 Monday .. 7 Sunday; `weekday_name(n)`, `month_name(n)` |
 | `add_days(Date, n)`, `days_between(a, b)`, `cmp_date(a, b)` (-1, 0, 1) | |

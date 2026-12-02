@@ -3,6 +3,7 @@ field : none
 parse : none
 parse_table : none
 records : none
+table : none
 write : none
 write_row : none
 write_table : none
