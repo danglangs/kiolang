@@ -958,6 +958,16 @@ pub unsafe fn to_lowercase(s: *mut Header) -> *mut Header {
     unsafe { ascii_case(s, b'A').unwrap_or_else(|| new_str(&str_of(s).to_lowercase())) }
 }
 
+/// `s.into_alphabet(chars)` (L48), a new `Str`.
+///
+/// # Safety
+/// The module's contract.
+pub unsafe fn into_alphabet(s: *mut Header, chars: *mut Header) -> Result<*mut Header, crate::conv::AlphabetErr> {
+    // SAFETY: the caller's guarantee.
+    let (s, chars) = unsafe { (str_of(s), str_of(chars)) };
+    crate::conv::into_alphabet(s, chars).map(|r| new_str(&r))
+}
+
 /// `Str.to_uppercase()`: Rust's Unicode mapping.
 ///
 /// # Safety

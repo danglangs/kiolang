@@ -33,8 +33,6 @@ fn err_at(s: Str) -> Int {
   }
 }
 
-fn in_iso(x: Int) -> Int { ISO_MIN + datetime::mod_floor(x, ISO_END - ISO_MIN) }
-
 // ---- known vectors ----------------------------------------------------
 
 #[test]
@@ -213,15 +211,15 @@ fn text_round_trips(ms: Int) {
 // Int.iso_utc and Str.parse_iso_utc are an independent oracle for years 0000..9999.
 #[test]
 fn agrees_with_builtins(x: Int) {
-  let ms = in_iso(x);
+  let ms = x.within(ISO_MIN, ISO_END);
   assert_eq(fmt(ms), ms.iso_utc());
   assert_eq(datetime::parse(ms.iso_utc()).ok(), ms.iso_utc().parse_iso_utc());
 }
 
 #[test]
 fn zoned_round_trips(x: Int, off: Int) {
-  let o = datetime::mod_floor(off, 2879) - 1439;
-  let ms = in_iso(x);
+  let o = off.within(-1439, 1440);
+  let ms = x.within(ISO_MIN, ISO_END);
   let z = datetime::Zoned { ms: ms, offset_min: o };
   let s = datetime::format_zoned(z).unwrap();
   assert_eq(datetime::parse_zoned(s), Ok(z));
@@ -231,7 +229,7 @@ fn zoned_round_trips(x: Int, off: Int) {
 
 #[test]
 fn days_round_trip(n: Int) {
-  let days = datetime::mod_floor(n, 200000000000) - 100000000000;
+  let days = n.within(-100000000000, 100000000000);
   let date = datetime::from_days(days);
   assert(datetime::is_valid(date) || date.year < datetime::MIN_YEAR || date.year > datetime::MAX_YEAR, "valid fields");
   assert_eq(datetime::to_days(date), days);
@@ -241,8 +239,8 @@ fn days_round_trip(n: Int) {
 // Text order is time order for years 0000..9999; civil order is time order everywhere.
 #[test]
 fn order_is_preserved(a: Int, b: Int) {
-  let x = in_iso(a);
-  let y = in_iso(b);
+  let x = a.within(ISO_MIN, ISO_END);
+  let y = b.within(ISO_MIN, ISO_END);
   assert_eq(x < y, fmt(x) < fmt(y));
   let p = datetime::from_unix_ms(a);
   let q = datetime::from_unix_ms(b);
@@ -252,7 +250,7 @@ fn order_is_preserved(a: Int, b: Int) {
 
 #[test]
 fn weekday_cycles(n: Int) {
-  let date = datetime::from_days(datetime::mod_floor(n, 4000000) - 2000000);
+  let date = datetime::from_days(n.within(-2000000, 2000000));
   let w = datetime::weekday(date);
   assert(w >= 1 && w <= 7, "1..7");
   assert_eq(datetime::weekday(datetime::add_days(date, 1)), w % 7 + 1);
@@ -261,8 +259,8 @@ fn weekday_cycles(n: Int) {
 
 #[test]
 fn add_months_clamps_and_inverts(n: Int, k: Int) {
-  let date = datetime::from_days(datetime::mod_floor(n, 4000000) - 2000000);
-  let m = datetime::mod_floor(k, 2401) - 1200;
+  let date = datetime::from_days(n.within(-2000000, 2000000));
+  let m = k.within(-1200, 1201);
   let r = datetime::add_months(date, m);
   assert(datetime::is_valid(r), "a valid date");
   assert(r.day <= date.day, "the day only clamps down");
@@ -312,9 +310,9 @@ fn parse_date_time_refuses_a_bare_date() {
 }
 
 #[test]
-fn assumed_offset_agrees_with_written_offset(ms: Int, off: Int) {
-  assume(ms >= ISO_MIN + 86400000 && ms < ISO_END - 86400000);
-  let o = datetime::mod_floor(off, 2879) - 1439;
+fn assumed_offset_agrees_with_written_offset(x: Int, off: Int) {
+  let ms = x.within(ISO_MIN + 86400000, ISO_END - 86400000);
+  let o = off.within(-1439, 1440);
   let Some(text) = datetime::format_offset(ms, o) else { return; };
   // The same local time without its offset, read at that offset, is the same instant.
   let local = text.slice(0, 23);
@@ -350,10 +348,9 @@ fn date_orders() {
 }
 
 #[test]
-fn date_orders_read_what_they_write(days: Int, sep: Int) {
-  assume(days >= -719528 && days < 2932897);
-  let x = datetime::from_days(days);
-  let s = ["/", ".", "-"][datetime::mod_floor(sep, 3)];
+fn date_orders_read_what_they_write(n: Int, sep: Int) {
+  let x = datetime::from_days(n.within(-719528, 2932897));
+  let s = ["/", ".", "-"][sep.within(0, 3)];
   let y = x.year.to_str().pad_start(4, "0");
   let m = x.month.to_str();
   let dd = x.day.to_str().pad_start(2, "0");

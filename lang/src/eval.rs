@@ -1586,6 +1586,23 @@ fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
                 None => return Err(out_of_bounds(span, i, s.len())),
             }
         }
+        (B::IntWithin, Value::Int(x)) => {
+            let (Some(Value::Int(lo)), Some(Value::Int(hi))) = (arg, arg2) else {
+                unreachable!("checked arguments")
+            };
+            match crate::conv::within(*x, lo, hi) {
+                Some(r) => Value::Int(r),
+                None => {
+                    let text = crate::conv::WITHIN_EMPTY.replace("{a}", &lo.to_string());
+                    return Err(fail(span, &text.replace("{b}", &hi.to_string())));
+                }
+            }
+        }
+        (B::StrIntoAlphabet, Value::Str(s)) => match crate::conv::into_alphabet(s, &str_arg(arg)) {
+            Ok(r) => Value::Str(r.into()),
+            Err(crate::conv::AlphabetErr::Empty) => return Err(fail(span, crate::conv::ALPHABET_EMPTY)),
+            Err(crate::conv::AlphabetErr::Size) => return Err(fail(span, crate::conv::ALPHABET_SIZE)),
+        },
         (B::IntToBeBytes, Value::Int(x)) => {
             let Some(Value::Int(n)) = arg else {
                 unreachable!("checked argument")

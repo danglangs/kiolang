@@ -6,6 +6,7 @@ What a program, a grants file or a script must change for each release, newest f
 
 - libs/ (LIB47): multipart gains `display_name(p: Part) -> Option<Str>` (the filename as shown: browsers' `%22`, `%0D`, `%0A` undone, the last `/` or `\` segment, control characters dropped), API added, none removed. A vendored copy is re-pinned with `kio deps repin .`. guide.md's `Dir` section says how to order file and row writes.
 - `\xHH` (`00` to `7f`) and `\u{..}` escapes in `Str` literals (L49): `"\x1b"`, `"\u{e9}"`. Both were refused as unknown escapes, so no program changes meaning; `\x80` and above in a `Str` and `b'\u{..}'` are errors whose hints name the fix.
+- New built-ins (L48): `Int.within(lo, hi)` and `Str.into_alphabet(chars)`, for mapping a property's generated input instead of discarding it with `assume` (guide.md "Properties"). A program defining a function of either name is unaffected (a method never collides with a function). Hand mappings keep working; to find them: `grep -rnE 'abs\(\) %|mod_floor\(|% [a-z_.()]+ \+ [a-z_.()]+\) %|url_encode\(\)\.replace' --include='*.kio' .`. libs/: the tests of datetime, encoding and cookie use them (library sources and APIs unchanged).
 
 None breaking.
 

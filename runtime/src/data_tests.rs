@@ -9,7 +9,8 @@ use crate::tests::lock;
 use crate::{data, json};
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use core::cell::Cell;
+use core::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::alloc::{GlobalAlloc, Layout, System};
 
 /// `src`'s JSON written as a case and decoded by the runtime, encoded again.
@@ -80,21 +81,31 @@ fn text_without_a_value_traps() {
     }
 }
 
-/// Bytes in use through the allocator, and the most since `peak_from_now`.
+/// Bytes allocated on the measuring thread since `peak_from_now`, and their most. Only that
+/// thread counts: tests running in parallel allocate through the same allocator.
 struct Counting;
-static IN_USE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
+static IN_USE: AtomicIsize = AtomicIsize::new(0);
+static PEAK: AtomicIsize = AtomicIsize::new(0);
+std::thread_local!(static MEASURED: Cell<bool> = const { Cell::new(false) });
+
+fn measured() -> bool {
+    MEASURED.try_with(Cell::get).unwrap_or(false)
+}
 
 // SAFETY: `System`'s, counting the bytes.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let n = IN_USE.fetch_add(l.size(), Relaxed) + l.size();
-        PEAK.fetch_max(n, Relaxed);
+        if measured() {
+            let n = IN_USE.fetch_add(l.size() as isize, Relaxed) + l.size() as isize;
+            PEAK.fetch_max(n, Relaxed);
+        }
         // SAFETY: the caller's contract.
         unsafe { System.alloc(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        IN_USE.fetch_sub(l.size(), Relaxed);
+        if measured() {
+            IN_USE.fetch_sub(l.size() as isize, Relaxed);
+        }
         // SAFETY: the caller's contract.
         unsafe { System.dealloc(p, l) }
     }
@@ -103,11 +114,12 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
-/// The bytes in use now, from which the peak counts again.
-fn peak_from_now() -> usize {
-    let now = IN_USE.load(Relaxed);
-    PEAK.store(now, Relaxed);
-    now
+/// Start counting this thread's allocations from zero; the peak counts from here.
+fn peak_from_now() -> isize {
+    IN_USE.store(0, Relaxed);
+    PEAK.store(0, Relaxed);
+    MEASURED.with(|m| m.set(true));
+    0
 }
 
 /// `n` in the layout's `W` bytes.
@@ -133,7 +145,8 @@ fn a_cyclic_text_reserves_room_once() {
     }
     let base = peak_from_now();
     let r = std::panic::catch_unwind(|| data::decode(&T, JSON, &b, 0));
-    let peak = PEAK.load(Relaxed) - base;
+    let peak = (PEAK.load(Relaxed) - base) as usize;
+    MEASURED.with(|m| m.set(false));
     let err = r.expect_err("a cyclic text traps");
     let msg = err.downcast_ref::<&str>().copied().unwrap_or_default();
     assert_eq!(msg, "a value nests too deep");

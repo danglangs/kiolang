@@ -3320,6 +3320,8 @@ impl<'m> FuncGen<'_, 'm> {
                     Builtin::IntToBeBytes => ("rt_int_to_be_bytes", Nothing, Some(lang::conv::TO_BE_COUNT)),
                     Builtin::BytesBeInt => ("rt_bytes_be_int", Nothing, Some(lang::conv::BE_INT_COUNT)),
                     Builtin::BytesReverse => ("rt_bytes_reverse", Nothing, None),
+                    Builtin::IntWithin => ("rt_int_within", Nothing, Some(lang::conv::WITHIN_EMPTY)),
+                    Builtin::StrIntoAlphabet => ("rt_str_into_alphabet", Nothing, Some(lang::conv::ALPHABET_EMPTY)),
                     Builtin::StrByteAt => unreachable!("bytes_get"),
                     Builtin::StrDecodeData => unreachable!("rt_decode"),
                     Builtin::IntIsoUtc => ("rt_int_iso_utc", Nothing, Some(ISO_RANGE)),
@@ -3383,6 +3385,9 @@ impl<'m> FuncGen<'_, 'm> {
                 }
                 if *b == Builtin::BytesBeInt {
                     sites.push(self.site(e.span, lang::conv::BE_INT_BOUNDS));
+                }
+                if *b == Builtin::StrIntoAlphabet {
+                    sites.push(self.site(e.span, lang::conv::ALPHABET_SIZE));
                 }
                 let xs: Vec<&ir::Expr> = std::iter::once(&**recv).chain(args).collect();
                 // These take their argument as a slot.

@@ -375,6 +375,60 @@ pub fn utf8_valid_up_to(b: &[u8]) -> usize {
     }
 }
 
+/// L48's errors. `within`: `{a}` is `lo`, `{b}` is `hi`.
+pub const WITHIN_EMPTY: &str = "Int.within({a}, {b}): the range is empty; give `within` a non-empty range `lo < hi`";
+pub const ALPHABET_EMPTY: &str =
+    "Str.into_alphabet(\"\"): the alphabet is empty; give `into_alphabet` at least one character";
+pub const ALPHABET_SIZE: &str =
+    "Str.into_alphabet: the result would be over 2147483624 bytes; map a shorter text, or use an ASCII alphabet";
+
+/// `x.within(lo, hi)` (L48): `lo + ((x - lo) mod (hi - lo))`, a Euclidean remainder, so every
+/// `x` gives a value in `lo..hi` and one already there is returned unchanged; `None` if
+/// `hi <= lo`. `x - lo` and the span may exceed `i64::MAX`, so they are taken in 128 bits
+/// unless both fit.
+pub fn within(x: i64, lo: i64, hi: i64) -> Option<i64> {
+    if hi <= lo {
+        return None;
+    }
+    // `r < n`, so `lo + r < hi`.
+    if let (Some(n), Some(d)) = (hi.checked_sub(lo), x.checked_sub(lo)) {
+        return Some(lo + d.rem_euclid(n));
+    }
+    let (x, lo, hi) = (i128::from(x), i128::from(lo), i128::from(hi));
+    Some((lo + (x - lo).rem_euclid(hi - lo)) as i64)
+}
+
+pub enum AlphabetErr {
+    Empty,
+    Size,
+}
+
+/// `s.into_alphabet(chars)` (L48): each char of `s` replaced by `chars`' char at (its code point
+/// mod `chars`' char count). The result has as many chars as `s`, at most `STR_MAX` bytes.
+pub fn into_alphabet(s: &str, chars: &str) -> Result<String, AlphabetErr> {
+    if chars.is_empty() {
+        return Err(AlphabetErr::Empty);
+    }
+    if chars.is_ascii() {
+        // One byte a char, so never longer than `s`; an ASCII `s` maps byte for byte.
+        let a = chars.as_bytes();
+        if s.is_ascii() {
+            let b: Vec<u8> = s.bytes().map(|c| a[usize::from(c) % a.len()]).collect();
+            return Ok(String::from_utf8(b).unwrap_or_default());
+        }
+        return Ok(s.chars().map(|c| char::from(a[c as usize % a.len()])).collect());
+    }
+    let a: Vec<char> = chars.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        out.push(a[c as usize % a.len()]);
+        if out.len() as i64 > STR_MAX {
+            return Err(AlphabetErr::Size);
+        }
+    }
+    Ok(out)
+}
+
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const BASE64_URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 

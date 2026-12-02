@@ -315,6 +315,8 @@ fn the_runtime_exports_every_operation() {
         "rt_int_to_be_bytes",
         "rt_bytes_be_int",
         "rt_bytes_reverse",
+        "rt_int_within",
+        "rt_str_into_alphabet",
         "rt_unwrap_err",
         "rt_json_with",
         "rt_json_get_str_u",

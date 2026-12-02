@@ -2020,6 +2020,8 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
         (Ty::Bytes, "be_int") => Some((vec![Ty::Int, Ty::Int], Ty::Int)),
         (Ty::Bytes, "reverse") => Some((vec![], Ty::Bytes)),
         (Ty::Str, "byte_at") => Some((vec![Ty::Int], Ty::Int)),
+        (Ty::Int, "within") => Some((vec![Ty::Int, Ty::Int], Ty::Int)),
+        (Ty::Str, "into_alphabet") => Some((vec![Ty::Str], Ty::Str)),
         (Ty::Result(_, e), "unwrap_err") => Some((vec![], (**e).clone())),
         (Ty::Int, "iso_utc") => Some((vec![], Ty::Str)),
         (Ty::Str, "parse_iso_utc") => Some((vec![], Ty::Option(Box::new(Ty::Int)))),
@@ -2176,6 +2178,7 @@ const METHODS: &[&str] = &[
     "get_str",
     "header",
     "insert",
+    "into_alphabet",
     "is_err",
     "is_finite",
     "is_infinite",
@@ -2243,6 +2246,7 @@ const METHODS: &[&str] = &[
     "url_encode",
     "utf8_valid_up_to",
     "with",
+    "within",
 ];
 
 /// L34: whether SQL written as a literal plainly writes: its first keyword, after comments and

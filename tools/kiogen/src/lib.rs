@@ -56,7 +56,7 @@ pub struct Features {
     /// `match` on literals, and `split`, `lines` and `chars` into `List<Str>` locals, indexed, counted,
     /// searched and iterated with `for`; `for b in (s).to_bytes()`; `url_encode`, `url_decode`,
     /// `form_decode`, `iso_utc` and `parse_iso_utc` (L29); `byte_at`, `reverse`,
-    /// `utf8_valid_up_to`, `to_be_bytes` and `be_int` (L46).
+    /// `utf8_valid_up_to`, `to_be_bytes` and `be_int` (L46); `within` and `into_alphabet` (L48).
     pub strings: bool,
     /// `HashMap<Int, Int>` and `HashMap<Str, Int>` locals, helper parameters and `main`
     /// results: `HashMap::new()`, copies, `insert`, `remove`, `get`, `len`, `keys`, `==`, and
@@ -1509,9 +1509,35 @@ impl Gen<'_> {
 
     /// L46: `byte_at` (sometimes out of range), `utf8_valid_up_to` of reversed bytes (a
     /// non-ASCII character reversed is not UTF-8), and `to_be_bytes` then `be_int`, reversed
-    /// too (a value that does not fit is an error both ways).
+    /// too (a value that does not fit is an error both ways); L48's `into_alphabet`, and
+    /// `within` mostly on a non-empty range, at times one spanning more than `i64::MAX` or an
+    /// empty one (an error).
     fn byte_int(&mut self, d: u32) -> String {
-        match self.rng.below(4) {
+        match self.rng.below(6) {
+            // `chars().len()` and `len()` of the mapped text (a non-ASCII alphabet changes the
+            // byte length, not the char count); an empty alphabet is an error both ways.
+            5 => {
+                let alpha = *self
+                    .rng
+                    .pick(&["\"abc\"", "\"z\"", "\"0123456789\"", "\"\u{e9}\u{20ac}x\"", "\"\""]);
+                let m = if self.rng.chance(50) { "chars().len" } else { "len" };
+                format!("({}).into_alphabet({alpha}).{m}()", self.str_read(d))
+            }
+            4 => {
+                let x = self.int(d);
+                let (lo, hi) = match self.rng.below(4) {
+                    0 => (
+                        "-9223372036854775807 - 1".to_string(),
+                        "9223372036854775807".to_string(),
+                    ),
+                    1 => (self.int(d), self.int(d)),
+                    _ => {
+                        let lo = *self.rng.pick(&["0", "-5", "3", "-9223372036854775807 - 1", "100"]);
+                        (lo.to_string(), format!("{lo} + {}", 1 + self.rng.below(50)))
+                    }
+                };
+                format!("({x}).within({lo}, {hi})")
+            }
             0 => format!("({}).byte_at((({}) % 4).abs())", self.str_read(d), self.int(d)),
             1 => format!("({}).to_bytes().reverse().utf8_valid_up_to()", self.str_read(d)),
             2 => {
@@ -2020,6 +2046,8 @@ mod tests {
             ".to_base64()",
             ".to_base64url()",
             ".from_base64()",
+            ".within(",
+            ".into_alphabet(",
             "\"a+b%20c\"",
             "\"%zz\"",
             "\"2026-02-30\"",

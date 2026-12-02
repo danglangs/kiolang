@@ -833,6 +833,8 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `s.byte_at(i % 16)`, as `b[i % 16]` with no `to_bytes` copy (L46) | 29; 29 |
 | `x.to_be_bytes(8)`, freed; `b.be_int(i % 8, 8)` (L46) | 370; 140 |
 | `b.reverse()` of 16 bytes, freed, then about 13 a byte; `b.utf8_valid_up_to()` of 16 ASCII bytes, then about 2.5 a byte (L46) | 540; 130 |
+| `x.within(lo, hi)` beyond `x % n`; on a span over `i64::MAX` (128-bit) (L48) | 56; 207 |
+| `s.into_alphabet("abc")` of 16 ASCII bytes, freed, then about 25 a byte; with a non-ASCII alphabet, then about 81 a byte (L48) | 940; 2,200 |
 | `b.sha256()` of 3 bytes (one 64-byte block, freed); then each byte of a long input (P22; was 9,600 and 130) | 6,600; 82 |
 | `xs.extend(ys)`, each element: `Int`, or `ys` a temporary (`xs.extend(parts(x))`, moved); `Str` from a list kept (each counted, then dropped); a `for y in ys { xs.push(y); }` loop instead (L42) | 8; 46; 65 to 110 |
 
@@ -1035,6 +1037,18 @@ A property's default `Rng` (one the grants file does not name) is seeded from `-
 A property may not take `Http` ("a property runs many times; `api: Http` would repeat real requests"; for a fake, "a property may not take `api: Http` yet; a fake's answers are counted per test, not per case"; hint "test the call in an example test, or pass the data as a parameter"), nor a `Dir`, `Kv` or `Db` the grants file names unless it is `:ro` (or `:memory:`), nor a `Log` to a file (`--log log=-` is allowed). A failing input is shown clipped at 4,096 bytes and `...`: the whole line in text, the literals together in `--json`. More than 90% of cases discarded by `assume` fails it ("`t` discarded 95 of 100 inputs").
 
 A generated `Str` is printable ASCII (space to `~`), with about one character in ten from `é ß λ ж 中 日 😀 🦀` and one in forty a control character, `\n`, `\r`, `\t` or `\0`; no other character. Shrinking turns a character into `a` only while the failure stays, so a minimal input keeps the control character it needs (`s = "\n"`). A property that needs control characters often (a parser's line ends) maps a printable stand-in to one (`s.replace("~", "\n")`).
+
+Map, don't assume (L48). A generated `Int` spans all of `i64`, so `assume(n >= 0 && n < 100)` discards nearly every case, and a hand mapping like `n.abs() % 100` stops the run on the smallest `Int`, which the generator includes. Map the input into the shape the test needs instead: `n.within(0, 100)` is in `0..100` for every `n` (`lo + ((n - lo) mod (hi - lo))`, any `lo < hi`, even `i64::MIN` to `i64::MAX`; an `n` already in range is kept); `s.into_alphabet("abc")` keeps `s`'s length in characters with every character from `"abc"` (a cookie value's octets, a name's characters); a list the test needs non-empty gets an element (`if xs.len() == 0 { xs = [x]; }`, with `x` another parameter). `assume` stays right where the condition is a relation between inputs that a mapping would distort, and holds for most cases (`assume(a != b)`). Shrinking moves `n` toward 0, and an `n` inside the range maps to itself, so a small failing input is shown as it is.
+
+```
+#[test]
+fn index_round_trips(xs: List<Int>, x: Int, at: Int) {
+    let mut ys = xs;
+    if ys.len() == 0 { ys = [x]; }
+    let i = at.within(0, ys.len());
+    assert_eq(ys.slice(0, i).len(), i);
+}
+```
 
 ```
 $ kio test app.kio

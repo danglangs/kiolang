@@ -421,6 +421,9 @@ pub enum Builtin {
     BytesBeInt,
     BytesReverse,
     StrByteAt,
+    /// L48 (lang/src/conv.rs).
+    IntWithin,
+    StrIntoAlphabet,
     /// P18: `text.decode_data(k)`, the value of the expression's type whose slot is slot `k` of
     /// `text`, in `prop::data_entry`'s layout (`prop::decode`; the runtime's `rt_decode`). Made
     /// only by `data_entry`: no method names it.

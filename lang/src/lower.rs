@@ -1144,6 +1144,8 @@ impl<'a> Lowerer<'a> {
                     (T::Bytes, "be_int") => Builtin::BytesBeInt,
                     (T::Bytes, "reverse") => Builtin::BytesReverse,
                     (T::Str, "byte_at") => Builtin::StrByteAt,
+                    (T::Int, "within") => Builtin::IntWithin,
+                    (T::Str, "into_alphabet") => Builtin::StrIntoAlphabet,
                     (T::Result(..), "unwrap_err") => Builtin::ResultUnwrapErr,
                     _ => unreachable!("checked method"),
                 };

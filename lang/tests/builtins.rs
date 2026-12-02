@@ -1092,7 +1092,7 @@ fn json_with_on_a_non_object() {
     }
     let (msg, hint) = rejects("fn main() -> Int { 1.with(\"a\", Json::Null) }");
     assert_eq!(msg, "no method `with` on Int");
-    assert!(!hint.unwrap().contains("with"));
+    assert!(!hint.unwrap().contains("`with`"));
     let (msg, hint) = rejects("fn main() -> Json { Json::obj().with(1, Json::Null) }");
     assert_eq!(msg, "expected Str, found Int");
     assert!(hint.is_none_or(|h| !h.is_empty()));
@@ -1704,6 +1704,120 @@ fn main() -> List<Int> {
     let (msg, hint) = rejects("fn main() -> Int { \"ab\".byte_at(\"0\") }");
     assert_eq!(msg, "expected Int, found Str");
     assert!(hint.is_some_and(|h| h.contains("byte_at(Int) -> Int")));
+}
+
+/// L48: `x.within(lo, hi)` is `lo + ((x - lo) mod (hi - lo))`, a Euclidean remainder: in range
+/// for every receiver, the smallest and largest `Int` included, for ranges spanning more than
+/// `i64::MAX`, and `x` itself whenever `lo <= x < hi`.
+#[test]
+fn int_within() {
+    let src = r#"
+fn main() -> List<List<Int>> {
+    let mn = -9223372036854775807 - 1;
+    let mx = 9223372036854775807;
+    let xs = [mn, mn + 1, -1, 0, 1, 7, mx - 1, mx];
+    let ranges = [[0, 10], [-5, 5], [mn, mx], [-1, mx], [mn, 0], [mn, mn + 1], [3, 4], [-100, -90], [mn + 5, mx]];
+    let mut out: List<List<Int>> = [];
+    for r in ranges {
+        let mut row: List<Int> = [];
+        for x in xs {
+            let v = x.within(r[0], r[1]);
+            if v < r[0] || v >= r[1] || (x >= r[0] && x < r[1] && v != x) { return [[x, r[0], r[1], v]]; }
+            row.push(v);
+        }
+        // At both ends of the range, and one past each: the ends are kept, the outside wraps.
+        for x in [r[0], r[1] - 1] {
+            if x.within(r[0], r[1]) != x { return [[x, r[0], r[1]]]; }
+        }
+        out.push(row);
+    }
+    let ends = [(-100).within(-100, -90), (-91).within(-100, -90), (-90).within(-100, -90), (-101).within(-100, -90),
+                (mx - 1).within(-1, mx), (-1).within(-1, mx), mx.within(-1, mx), mn.within(mn + 5, mx), (mn + 5).within(mn + 5, mx)];
+    out.push(ends);
+    out
+}"#;
+    assert_eq!(
+        shows(src),
+        "[[2, 3, 9, 0, 1, 7, 6, 7], [2, 3, -1, 0, 1, -3, -4, -3], \
+         [-9223372036854775808, -9223372036854775807, -1, 0, 1, 7, 9223372036854775806, -9223372036854775808], \
+         [0, 1, -1, 0, 1, 7, 9223372036854775806, -1], \
+         [-9223372036854775808, -9223372036854775807, -1, -9223372036854775808, -9223372036854775807, -9223372036854775801, -2, -1], \
+         [-9223372036854775808, -9223372036854775808, -9223372036854775808, -9223372036854775808, -9223372036854775808, -9223372036854775808, -9223372036854775808, -9223372036854775808], \
+         [3, 3, 3, 3, 3, 3, 3, 3], [-98, -97, -91, -100, -99, -93, -94, -93], \
+         [9223372036854775802, 9223372036854775803, -1, 0, 1, 7, 9223372036854775806, -9223372036854775803], \
+         [-100, -91, -100, -91, 9223372036854775806, -1, -1, 9223372036854775802, -9223372036854775803]]"
+    );
+    let cases = [
+        (
+            "fn main() -> Int { (3).within(5, 5) }",
+            "Int.within(5, 5): the range is empty; give `within` a non-empty range `lo < hi`",
+        ),
+        (
+            "fn main() -> Int { (3).within(10, -10) }",
+            "Int.within(10, -10): the range is empty; give `within` a non-empty range `lo < hi`",
+        ),
+        (
+            "fn main() -> Int { (3).within(9223372036854775807, -9223372036854775807 - 1) }",
+            "Int.within(9223372036854775807, -9223372036854775808): the range is empty; give `within` a non-empty range `lo < hi`",
+        ),
+    ];
+    for (src, msg) in cases {
+        let (m, at) = fails(src);
+        assert_eq!(m, msg, "{src}");
+        assert!(at.contains(").within("), "{src}: {at}");
+    }
+    let (msg, hint) = rejects("fn main() -> Int { (3).within(10) }");
+    assert_eq!(
+        (msg.as_str(), hint.as_deref()),
+        (
+            "`within` takes 2 arguments, found 1",
+            Some("`Int.within` is declared as `within(Int, Int) -> Int`")
+        )
+    );
+    let (msg, hint) = rejects("fn main() -> Int { (3).within(0, \"9\") }");
+    assert_eq!(msg, "expected Int, found Str");
+    assert!(hint.is_some_and(|h| h.contains("within(Int, Int) -> Int")));
+}
+
+/// L48: `s.into_alphabet(chars)` maps each char to `chars`' char at (code point mod count):
+/// the char count is kept and every char is in `chars`, for ASCII and multi-byte alphabets.
+#[test]
+fn str_into_alphabet() {
+    let src = r#"
+fn main() -> List<Str> {
+    let s = "héllo😀€";
+    [ "".into_alphabet("abc"), "hello world".into_alphabet("abc"), s.into_alphabet("abc"),
+      s.into_alphabet("é€😀x"), "anything!".into_alphabet("z"), "ab".into_alphabet("ab"),
+      "a\nb\tc".into_alphabet("0123456789"),
+      (s.into_alphabet("é€😀x").chars().len() == s.chars().len()).to_str(),
+      s.into_alphabet("é€😀x").chars().all(|c| "é€😀x".contains(c)).to_str() ]
+}"#;
+    assert_eq!(
+        shows(src),
+        r#"["", "ccaaaccaaab", "ccaaaba", "é€ééxéé", "zzzzzzzzz", "ba", "70899", "true", "true"]"#
+    );
+    assert_eq!(
+        fails("fn main() -> Str { \"ab\".into_alphabet(\"\") }"),
+        (
+            "Str.into_alphabet(\"\"): the alphabet is empty; give `into_alphabet` at least one character".into(),
+            "\"ab\".into_alphabet(\"\")".into()
+        )
+    );
+    assert_eq!(
+        fails("fn main() -> Str { \"\".into_alphabet(\"\") }").0,
+        "Str.into_alphabet(\"\"): the alphabet is empty; give `into_alphabet` at least one character"
+    );
+    let (msg, hint) = rejects("fn main() -> Str { \"ab\".into_alphabet(1) }");
+    assert_eq!(msg, "expected Str, found Int");
+    assert!(hint.is_some_and(|h| h.contains("into_alphabet(Str) -> Str")));
+    let (msg, hint) = rejects("fn main() -> Str { \"ab\".into_alphabet() }");
+    assert_eq!(
+        (msg.as_str(), hint.as_deref()),
+        (
+            "`into_alphabet` takes 1 arguments, found 0",
+            Some("`Str.into_alphabet` is declared as `into_alphabet(Str) -> Str`")
+        )
+    );
 }
 
 /// L42: `xs.extend(ys)` appends `ys` to a list place, in order; `ys` is unchanged, `xs.extend(xs)`

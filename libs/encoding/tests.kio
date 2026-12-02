@@ -9,9 +9,6 @@ fn bytes(xs: List<Int>) -> Bytes {
 
 fn b(s: Str) -> Bytes { s.to_bytes() }
 
-// An index in 0..m from any generated Int (`abs` overflows on the smallest).
-fn idx(at: Int, m: Int) -> Int { let r = at % m; if r < 0 { r + m } else { r } }
-
 fn err_at<T>(r: Result<T, encoding::DecodeErr>) -> Int {
   match r { Ok(_) => -1, Err(e) => e.at }
 }
@@ -214,7 +211,7 @@ fn base64url_agrees_with_builtin(s: Str, x: Bytes, cut: Int) {
   if let Err(e) = mine { assert(e.at >= 0 && e.at < t.len() && e.msg != "not base64url", encoding::err_text(e)); }
   // Near-valid text: a valid encoding with its end cut.
   let v = encoding::base64url(x);
-  let u = v.slice(0, if v.len() == 0 { 0 } else { idx(cut, v.len() + 1) });
+  let u = v.slice(0, cut.within(0, v.len() + 1));
   let r = encoding::from_base64url(u);
   assert_eq(r.ok(), u.from_base64url());
   if let Err(e) = r { assert(e.msg != "not base64url", encoding::err_text(e)); }
@@ -241,7 +238,7 @@ fn utf8_agrees_with_builtin(x: Bytes, s: Str, at: Int) {
   let t = s.to_bytes();
   let mut y = t;
   if t.len() > 0 {
-    let k = idx(at, t.len());
+    let k = at.within(0, t.len());
     y = t.slice(0, k);
     y.push(x.len() * 37 % 256);
     y.extend(t.slice(k + 1, t.len()));

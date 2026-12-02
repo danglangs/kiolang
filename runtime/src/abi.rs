@@ -1009,6 +1009,24 @@ pub unsafe extern "C" fn rt_bytes_be_int(b: u32, at: i64, n: i64, count: u32, bo
     }
 }
 
+/// `x.within(lo, hi)` (L48). Error: `hi <= lo` at `site`, with `lo` and `hi`.
+#[no_mangle]
+pub extern "C" fn rt_int_within(x: i64, lo: i64, hi: i64, site: u32) -> i64 {
+    conv::within(x, lo, hi).unwrap_or_else(|| rt_trap(site, lo, hi))
+}
+
+/// `s.into_alphabet(chars)` (L48), a new `Str`. Errors: an empty `chars` at `empty`; a result
+/// over `STR_MAX` bytes at `size`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_str_into_alphabet(s: u32, chars: u32, empty: u32, size: u32) -> u32 {
+    // SAFETY: the group's contract.
+    match unsafe { text::into_alphabet(ptr(s), ptr(chars)) } {
+        Ok(r) => addr(r),
+        Err(conv::AlphabetErr::Empty) => rt_trap(empty, 0, 0),
+        Err(conv::AlphabetErr::Size) => rt_trap(size, 0, 0),
+    }
+}
+
 /// `b.reverse()` (L46), a new `Bytes`.
 #[no_mangle]
 pub unsafe extern "C" fn rt_bytes_reverse(b: u32) -> u32 {

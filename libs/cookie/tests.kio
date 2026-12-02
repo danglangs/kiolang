@@ -25,6 +25,11 @@ fn set(name: Str, value: Str, a: cookie::Attrs) -> Str {
 
 fn pairs(cs: List<cookie::Cookie>) -> List<Str> { cs.map(|c| c.name + "=" + c.value) }
 
+// Generated text mapped onto a cookie name's token characters, and onto cookie-octets with
+// the separators `sign` and `sign_until` must not trip on (`.`, `~`, `@`, `=`).
+const TOKEN: Str = "abcXYZ019!#$%&'*+-.^_`|~";
+const OCTETS: Str = "abcXYZ019!#$%&'()*+-./:<=>?@[]^_`{|}~";
+
 // RFC 6265 section 3.1's examples (each with this library's SameSite, which it always sends).
 #[test]
 fn rfc6265_set_cookie_examples() {
@@ -283,7 +288,7 @@ fn verify_at_refuses(session: Hmac, other: Hmac) {
 #[test]
 fn set_then_parse_round_trips(name: Str, raw: Str, encode: Bool) {
   let value = if encode { raw.url_encode() } else { raw };
-  let n = if name.len() == 0 { "n" } else { name.url_encode().replace("%", "_") };
+  let n = if name.len() == 0 { "n" } else { name.into_alphabet(TOKEN) };
   match cookie::set(n, value, cookie::attrs()) {
     Ok(h) => {
       let pair = h.split(";")[0];
@@ -306,12 +311,12 @@ fn what_parse_gives_set_accepts(header: Str) {
 
 #[test]
 fn a_tampered_signed_value_never_verifies(session: Hmac, raw: Str, at: Int, delta: Int) -> Result<(), Str> {
-  let value = raw.url_encode();
+  let value = raw.into_alphabet(OCTETS);
   let signed = cookie::sign(session, "sid", value).map_err(cookie::err_text)?;
   assert_eq(cookie::verify(session, "sid", signed), Some(value));
   let b = signed.to_bytes();
-  let i = (at % b.len() + b.len()) % b.len();
-  let d = (delta % 255 + 255) % 255 + 1;
+  let i = at.within(0, b.len());
+  let d = delta.within(1, 256);
   let mut t = b.slice(0, i);
   t.push((b[i] + d) % 256);
   t.extend(b.slice(i + 1, b.len()));
@@ -322,14 +327,14 @@ fn a_tampered_signed_value_never_verifies(session: Hmac, raw: Str, at: Int, delt
 
 #[test]
 fn a_timed_value_verifies_until_its_expiry_and_never_tampered(session: Hmac, raw: Str, exp: Int, at: Int, delta: Int) -> Result<(), Str> {
-  let value = raw.url_encode();
-  let e = (exp % 4000000000000 + 4000000000000) % 4000000000000 + 1;
+  let value = raw.into_alphabet(OCTETS);
+  let e = exp.within(1, 4000000000001);
   let signed = cookie::sign_until(session, "sid", value, e).map_err(cookie::err_text)?;
   assert_eq(cookie::verify_at(session, "sid", signed, e - 1), Some(value));
   assert_eq(cookie::verify_at(session, "sid", signed, e), None);
   let b = signed.to_bytes();
-  let i = (at % b.len() + b.len()) % b.len();
-  let d = (delta % 255 + 255) % 255 + 1;
+  let i = at.within(0, b.len());
+  let d = delta.within(1, 256);
   let mut t = b.slice(0, i);
   t.push((b[i] + d) % 256);
   t.extend(b.slice(i + 1, b.len()));
