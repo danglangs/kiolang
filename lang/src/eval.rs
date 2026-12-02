@@ -1680,6 +1680,20 @@ fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
                 }
             }
         }
+        (B::BytesFindFrom, Value::Bytes(v)) => {
+            let (Some(Value::Bytes(n)), Some(Value::Int(at))) = (arg, arg2) else {
+                unreachable!("checked arguments")
+            };
+            match usize::try_from(at) {
+                Ok(i) if i <= v.len() => {
+                    crate::conv::find_from(v, &n, i).map_or_else(none, |i| some(Value::Int(i as i64)))
+                }
+                _ => {
+                    let text = crate::conv::FIND_FROM_AT.replace("{a}", &at.to_string());
+                    return Err(fail(span, &text.replace("{b}", &v.len().to_string())));
+                }
+            }
+        }
         (B::StrUrlEncode, Value::Str(s)) => Value::Str(crate::conv::url_encode(s.as_bytes()).into()),
         (B::StrUrlDecode | B::StrFormDecode, Value::Str(s)) => {
             let decode = if b == B::StrUrlDecode {

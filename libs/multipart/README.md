@@ -90,7 +90,7 @@ Names and filenames are what the browser sent: a filename may be `../../etc/pass
 
 ## Cost
 
-Linear in the body: one `Bytes.split` finds every delimiter, and a part's headers are searched only in their first 8 KB. A browser's two-field form parses in about 70,000 fuel; a 100 KB upload in 3.9 M (3.7 M of it the split, about 36 fuel a byte), so `--listen`'s 10 M fuel a request holds about 250 KB of upload: raise `--fuel` for larger files ([FRICTION.md](../FRICTION.md) 179). `build` of a 100 KB part is 3.7 M, most of it the search for the boundary in the data.
+Linear in the body: one `Bytes.split` finds every delimiter (a two-way search since P21), and a part's headers are searched only in their first 8 KB. A browser's two-field form parses in about 70,000 fuel; a 100 KB upload in about 0.61 M and `build` of one in about 0.35 M, so `--listen`'s 10 M fuel a request holds roughly 1.5 MB of upload.
 
 ## Tests
 

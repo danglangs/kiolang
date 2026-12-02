@@ -446,65 +446,194 @@ pub fn from_base64(s: &[u8], url: bool) -> Option<Vec<u8>> {
 pub const EMPTY_BYTES_SEPARATOR: &str = "`split` needs a non-empty separator";
 
 /// `Bytes.find` (H44): the offset of the first match of `n` in `h`, `Some(0)` for an empty `n`.
-/// Linear in both lengths whatever the bytes (Knuth-Morris-Pratt).
+/// Linear in both lengths whatever the bytes: `TwoWay`, as `Str.find` (P21).
 pub fn find(h: &[u8], n: &[u8]) -> Option<usize> {
     match n {
+        [] => Some(0),
         [c] => h.iter().position(|b| b == c),
-        _ => kmp(h.len(), n.len(), |i| h[i], |j| n[j]),
+        _ => TwoWay::new(n).find(h, n),
     }
 }
 
-/// `Bytes.rfind`: the offset of the last match, `Some(h.len())` for an empty `n`; `find` over
-/// both reversed.
+/// `Bytes.find_from(n, at)` (P21): `find` in `h[at..]`, as an offset in `h`; `at` is 0 to the
+/// length (`FIND_FROM_AT` otherwise, checked by the caller).
+pub fn find_from(h: &[u8], n: &[u8], at: usize) -> Option<usize> {
+    find(&h[at..], n).map(|i| at + i)
+}
+
+/// `Bytes.find_from` with `at` outside 0 to the length: `{a}` is `at`, `{b}` the length.
+pub const FIND_FROM_AT: &str = "find_from at {a} out of bounds for length {b}";
+
+/// `Bytes.rfind`: the offset of the last match, `Some(h.len())` for an empty `n`.
 pub fn rfind(h: &[u8], n: &[u8]) -> Option<usize> {
-    let (hl, nl) = (h.len(), n.len());
     match n {
+        [] => Some(h.len()),
         [c] => h.iter().rposition(|b| b == c),
-        _ => kmp(hl, nl, |i| h[hl - 1 - i], |j| n[nl - 1 - j]).map(|k| hl - k - nl),
+        _ => TwoWay::new(n).rfind(h, n),
     }
 }
 
-/// The first match of the needle (`nl` bytes, `n(j)`) in the haystack (`hl` bytes, `h(i)`).
-fn kmp(hl: usize, nl: usize, h: impl Fn(usize) -> u8, n: impl Fn(usize) -> u8) -> Option<usize> {
-    if nl == 0 {
-        return Some(0);
+/// Two-way string matching (Crochemore-Perrin), core's `str::find` searcher over bytes: no
+/// table, linear whatever the bytes, and a window whose far-end byte is not in the needle
+/// skipped whole. `crit`/`crit_back`: the critical factorization for each direction; `period`:
+/// the needle's period, exact unless `long`, then a lower bound and no memory is kept; `set`:
+/// one bit for each needle byte value mod 64.
+struct TwoWay {
+    crit: usize,
+    crit_back: usize,
+    period: usize,
+    set: u64,
+    long: bool,
+}
+
+impl TwoWay {
+    /// `n` is not empty.
+    fn new(n: &[u8]) -> TwoWay {
+        let fwd = |i: usize| n[i];
+        let (c0, p0) = max_suffix(n.len(), fwd, false, 0);
+        let (c1, p1) = max_suffix(n.len(), fwd, true, 0);
+        let (crit, period) = if c0 > c1 { (c0, p0) } else { (c1, p1) };
+        if n[..crit] == n[period..period + crit] {
+            let back = |i: usize| n[n.len() - 1 - i];
+            let (b0, _) = max_suffix(n.len(), back, false, period);
+            let (b1, _) = max_suffix(n.len(), back, true, period);
+            let set = byteset(&n[..period]);
+            TwoWay {
+                crit,
+                crit_back: n.len() - b0.max(b1),
+                period,
+                set,
+                long: false,
+            }
+        } else {
+            let period = crit.max(n.len() - crit) + 1;
+            TwoWay {
+                crit,
+                crit_back: crit,
+                period,
+                set: byteset(n),
+                long: true,
+            }
+        }
     }
-    if nl > hl {
-        return None;
+
+    fn has(&self, b: u8) -> bool {
+        self.set >> (b & 63) & 1 != 0
     }
-    // `border[j]`: the length of the longest proper prefix of `n[..=j]` that is also its suffix.
-    let mut border = alloc::vec![0usize; nl];
-    let mut k = 0;
-    for j in 1..nl {
-        while k > 0 && n(j) != n(k) {
-            k = border[k - 1];
+
+    /// The first match of `n` (the needle this was built for) in `h`.
+    fn find(&self, h: &[u8], n: &[u8]) -> Option<usize> {
+        // `mem`: a prefix of `n` this long is known to match at `pos` (not `long` only).
+        let (mut pos, mut mem) = (0, 0);
+        'search: while pos + n.len() <= h.len() {
+            let w = &h[pos..pos + n.len()];
+            if !self.has(w[n.len() - 1]) {
+                pos += n.len();
+                mem = 0;
+                continue;
+            }
+            let start = if self.long { self.crit } else { self.crit.max(mem) };
+            for i in start..n.len() {
+                if n[i] != w[i] {
+                    pos += i - self.crit + 1;
+                    mem = 0;
+                    continue 'search;
+                }
+            }
+            let stop = if self.long { 0 } else { mem };
+            for i in (stop..self.crit).rev() {
+                if n[i] != w[i] {
+                    pos += self.period;
+                    if !self.long {
+                        mem = n.len() - self.period;
+                    }
+                    continue 'search;
+                }
+            }
+            return Some(pos);
         }
-        if n(j) == n(k) {
-            k += 1;
-        }
-        border[j] = k;
+        None
     }
-    let mut k = 0;
-    for i in 0..hl {
-        while k > 0 && h(i) != n(k) {
-            k = border[k - 1];
+
+    /// The last match of `n` in `h`: `find` mirrored.
+    fn rfind(&self, h: &[u8], n: &[u8]) -> Option<usize> {
+        // `mem`: the window's bytes from here on are known to match (not `long` only).
+        let (mut end, mut mem) = (h.len(), n.len());
+        'search: while end >= n.len() {
+            let w = &h[end - n.len()..end];
+            if !self.has(w[0]) {
+                end -= n.len();
+                mem = n.len();
+                continue;
+            }
+            let crit = if self.long {
+                self.crit_back
+            } else {
+                self.crit_back.min(mem)
+            };
+            for i in (0..crit).rev() {
+                if n[i] != w[i] {
+                    end -= self.crit_back - i;
+                    mem = n.len();
+                    continue 'search;
+                }
+            }
+            let stop = if self.long { n.len() } else { mem };
+            for i in self.crit_back..stop {
+                if n[i] != w[i] {
+                    end -= self.period;
+                    mem = self.period;
+                    continue 'search;
+                }
+            }
+            return Some(end - n.len());
         }
-        if h(i) == n(k) {
-            k += 1;
+        None
+    }
+}
+
+/// One bit for each byte value mod 64 in `b`.
+fn byteset(b: &[u8]) -> u64 {
+    b.iter().fold(0, |s, &c| s | 1 << (c & 63))
+}
+
+/// The maximal suffix of `x(0)..x(len)` in lexical order (reversed if `greater`): its start and
+/// period, stopping once the period is `known` (core's `maximal_suffix`).
+fn max_suffix(len: usize, x: impl Fn(usize) -> u8, greater: bool, known: usize) -> (usize, usize) {
+    let (mut left, mut right, mut offset, mut period) = (0, 1, 0, 1);
+    while right + offset < len {
+        let (a, b) = (x(right + offset), x(left + offset));
+        if (a < b && !greater) || (a > b && greater) {
+            right += offset + 1;
+            offset = 0;
+            period = right - left;
+        } else if a == b {
+            if offset + 1 == period {
+                right += offset + 1;
+                offset = 0;
+            } else {
+                offset += 1;
+            }
+        } else {
+            left = right;
+            right += 1;
+            offset = 0;
+            period = 1;
         }
-        if k == nl {
-            return Some(i + 1 - nl);
+        if period == known {
+            break;
         }
     }
-    None
+    (left, period)
 }
 
 /// `Bytes.split(sep)`, `sep` not empty: the parts between non-overlapping matches, left to
-/// right, as `str::split`'s.
+/// right, as `str::split`'s; the searcher built once.
 pub fn split<'a>(h: &'a [u8], sep: &[u8]) -> Vec<&'a [u8]> {
+    let tw = TwoWay::new(sep);
     let mut parts = Vec::new();
     let mut start = 0;
-    while let Some(k) = find(&h[start..], sep) {
+    while let Some(k) = tw.find(&h[start..], sep) {
         parts.push(&h[start..start + k]);
         start += k + sep.len();
     }

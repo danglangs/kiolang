@@ -94,7 +94,7 @@ error: IoErr::InvalidPath
 The host promises one call at a time: a `read_range` is one file's bytes at that offset during the call, a `stat` one look. Between calls a writer may append, truncate or rotate; the protocol is the program's. Whole lines appended since the last run, with a cursor of inode and offset kept in a `Kv`:
 
 ```
-// Lines appended to access.log since the last run; the first run reads the 2,000-line log. Fuel: 7,456,478.
+// Lines appended to access.log since the last run; the first run reads the 2,000-line log. Fuel: 5,714,816.
 struct Cursor { inode: Int, offset: Int }
 struct Tail { lines: List<Bytes>, next: Cursor }
 const CHUNK: Int = 1048576;
@@ -811,6 +811,7 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `3.checked_pow(20)`, as `3.pow(20)` (L39) | 570 |
 | `"hello".repeat(2)`, freed (L39) | 520 |
 | `b.find_any(set, 2)` (`set` two bytes, built once) finding the byte after; then each byte scanned (a hand-written `while` with four `==`: about 70 a byte) (L39) | 200; 26 |
+| `b.find(n)` on a long haystack, each byte: `n` of 1-8 bytes; of 9 or more (two-way, as `Str.find`); `b.split(n)` the same; `b.rfind(n)`, `n` of 2 bytes; of 9 or more (P21) | 4.8; 2.7; 5.8; 3.8; 13.5; 2.5 |
 | `s.byte_at(i % 16)`, as `b[i % 16]` with no `to_bytes` copy (L46) | 29; 29 |
 | `x.to_be_bytes(8)`, freed; `b.be_int(i % 8, 8)` (L46) | 370; 140 |
 | `b.reverse()` of 16 bytes, freed, then about 13 a byte; `b.utf8_valid_up_to()` of 16 ASCII bytes, then about 2.5 a byte (L46) | 540; 130 |

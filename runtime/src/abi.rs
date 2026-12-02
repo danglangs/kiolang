@@ -966,6 +966,18 @@ pub unsafe extern "C" fn rt_bytes_find_any_u(b: u32, set: u32, from: i64, site: 
     }
 }
 
+/// `b.find_from(n, at)` (P21): the payload is the index. Error: `at` outside 0 to `b.len()` at
+/// `site`, with `at` and the length.
+#[no_mangle]
+pub unsafe extern "C" fn rt_bytes_find_from_u(b: u32, n: u32, at: i64, site: u32) -> u32 {
+    // SAFETY: the group's contract.
+    let (b, n) = unsafe { (obj::bytes(ptr(b)), obj::bytes(ptr(n))) };
+    match usize::try_from(at) {
+        Ok(i) if i <= b.len() => unboxed(text::bytes_find(&b[i..], n).map(|k| (i + k) as u64)),
+        _ => rt_trap(site, at, b.len() as i64),
+    }
+}
+
 /// `b.utf8_valid_up_to()` (L46).
 #[no_mangle]
 pub unsafe extern "C" fn rt_bytes_utf8_valid_up_to(b: u32) -> i64 {

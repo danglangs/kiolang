@@ -2,6 +2,12 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
+## Unreleased
+
+- `Bytes.find`, `rfind` and `split` with a needle of 9 or more bytes, and `rfind` with any, cost what `Str.find` does (P21: two-way search, about 2.7 fuel a byte for `find`, was 35; `rfind` 43 to 2.5-13.5); results unchanged. New built-in `Bytes.find_from(n, at)`: `find` from offset `at` on, without copying the rest.
+
+None breaking.
+
 ## 0.1.20
 
 - `kio check NEW --base OLD` (H60): the verdict line (`authority added (exit 3)`, `no change in authority`, ..) moves from the last line to the first; when no grant line adds but functions do (a helper reaching a method `main` already had, code moved into a dependency), it reads `grants unchanged; new functions reach: f, g (exit 3: review these)` (`no grant added; ..` when a grant line only removes). Exit codes are unchanged. `--json` `diff` gains `grants_changed` (whether a grant line printed); `added` is unchanged. A script reading the last line: `grep -rnE 'check .*--base|authority-diff|tail -1' --include='*.sh' --include='*.yml' --include='*.yaml' .`.

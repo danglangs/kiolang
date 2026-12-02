@@ -412,6 +412,8 @@ pub enum Builtin {
     StrCmp,
     StrRepeat,
     BytesFindAny,
+    /// P21 (lang/src/conv.rs `find_from`).
+    BytesFindFrom,
     ResultUnwrapErr,
     /// L46 (lang/src/conv.rs). `StrByteAt` is `b[i]` on the `Str`'s bytes.
     BytesUtf8ValidUpTo,

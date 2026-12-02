@@ -1762,3 +1762,110 @@ fn main() -> R {
         Some("append in place with `a.extend(ys)`, `a` a `let mut` list".into())
     );
 }
+
+/// P21: `find_from(n, at)`: `find` in the bytes from `at` on, as an offset in the whole; `at` is
+/// 0 to the length.
+#[test]
+fn find_from() {
+    let src = r#"
+fn main() -> List<Option<Int>> {
+    let b = "ab--xab--yab".to_bytes();
+    let d = "ab".to_bytes();
+    let long = "--xab--yab".to_bytes();
+    [b.find_from(d, 0), b.find_from(d, 1), b.find_from(d, 6), b.find_from(d, 11), b.find_from(d, 12),
+     b.find_from("".to_bytes(), 5), b.find_from(long, 2), b.find_from(long, 3), b.find_from("b".to_bytes(), 2),
+     b.find(long), b.rfind(d), b.rfind("ab--".to_bytes()), b.rfind("".to_bytes()), "".to_bytes().find_from(d, 0)]
+}"#;
+    assert_eq!(
+        shows(src),
+        "[Some(0), Some(5), Some(10), None, None, Some(5), Some(2), None, Some(6), Some(2), Some(10), Some(5), Some(12), None]"
+    );
+    assert_eq!(
+        fails("fn main() -> Option<Int> { \"ab\".to_bytes().find_from(\"b\".to_bytes(), 3) }"),
+        (
+            "find_from at 3 out of bounds for length 2".into(),
+            "\"ab\".to_bytes().find_from(\"b\".to_bytes(), 3)".into()
+        )
+    );
+    assert_eq!(
+        fails("fn main() -> Option<Int> { \"ab\".to_bytes().find_from(\"b\".to_bytes(), -1) }").0,
+        "find_from at -1 out of bounds for length 2"
+    );
+    let (msg, hint) = rejects("fn main() -> Option<Int> { \"ab\".to_bytes().find_from(\"b\".to_bytes()) }");
+    assert_eq!(
+        (msg.as_str(), hint.as_deref()),
+        (
+            "`find_from` takes 2 arguments, found 1",
+            Some("`Bytes.find_from` is declared as `find_from(Bytes, Int) -> Option<Int>`")
+        )
+    );
+    let (_, hint) = rejects("fn main() -> Option<Int> { \"ab\".to_bytes().find_from(\"b\", 0) }");
+    assert_eq!(
+        hint.as_deref(),
+        Some("`find_from` on Bytes takes Bytes: `\"b\".to_bytes()`")
+    );
+}
+
+/// P21: `conv::find`, `find_from`, `rfind` and `split` (two-way) agree with a naive search on
+/// every haystack up to 8 bytes and needle up to 4 over a 3-byte alphabet, where periodic
+/// needles abound, and on long periodic and long-period needles.
+#[test]
+fn two_way_matches_naive() {
+    use lang::conv::{find, find_from, rfind, split};
+    fn naive(h: &[u8], n: &[u8]) -> Vec<usize> {
+        (0..=h.len()).filter(|&i| h[i..].starts_with(n)).collect()
+    }
+    fn all(len: usize) -> Vec<Vec<u8>> {
+        let mut out = vec![vec![]];
+        for _ in 0..len {
+            out = out
+                .into_iter()
+                .flat_map(|v| (b'a'..=b'c').map(move |c| [v.clone(), vec![c]].concat()))
+                .collect();
+        }
+        out
+    }
+    let check = |h: &[u8], n: &[u8]| {
+        let at = naive(h, n);
+        assert_eq!(find(h, n), at.first().copied(), "find {h:?} {n:?}");
+        assert_eq!(rfind(h, n), at.last().copied(), "rfind {h:?} {n:?}");
+        for from in 0..=h.len() {
+            assert_eq!(
+                find_from(h, n, from),
+                at.iter().copied().find(|&i| i >= from),
+                "find_from {h:?} {n:?} {from}"
+            );
+        }
+        if !n.is_empty() {
+            let mut parts = vec![];
+            let mut start = 0;
+            for &i in &at {
+                if i >= start {
+                    parts.push(&h[start..i]);
+                    start = i + n.len();
+                }
+            }
+            parts.push(&h[start..]);
+            assert_eq!(split(h, n), parts, "split {h:?} {n:?}");
+        }
+    };
+    let needles: Vec<Vec<u8>> = (0..=4).flat_map(all).collect();
+    for hl in 0..=8 {
+        for h in all(hl) {
+            for n in &needles {
+                check(&h, n);
+            }
+        }
+    }
+    let periodic = b"abaabaabaabaabaabaab".repeat(3);
+    let mut h = b"abaabaabaabaaba".repeat(20);
+    h.extend_from_slice(&periodic);
+    h.extend_from_slice(b"abaabaab");
+    check(&h, &periodic);
+    let long = b"\r\n------WebKitFormBoundary7MA4YWxkTrZu0gW";
+    let mut h = b"\r\n----".repeat(50);
+    h.extend_from_slice(long);
+    h.extend_from_slice(&b"x\r\n------WebKit".repeat(9));
+    h.extend_from_slice(long);
+    check(&h, long);
+}

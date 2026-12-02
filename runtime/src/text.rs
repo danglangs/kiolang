@@ -461,19 +461,23 @@ pub unsafe fn bytes_lines(list: u32, b: *mut Header) -> *mut Header {
     obj::new_list(list, parts)
 }
 
-/// `Bytes.find(n)`'s payload (H44): `find_short` for a needle of 1 to `SHORT` bytes, else
-/// `lang::conv::find`.
+/// `Bytes.find(n)`'s payload (H44).
 ///
 /// # Safety
 /// The module's contract.
 pub unsafe fn bytes_find_opt(b: *mut Header, n: *mut Header) -> Option<u64> {
     // SAFETY: the caller's guarantee.
     let (h, n) = unsafe { (obj::bytes(b), obj::bytes(n)) };
-    let at = match n.len() {
+    bytes_find(h, n).map(|i| i as u64)
+}
+
+/// The first match of `n` in `h`: `find_short` for a needle of 1 to `SHORT` bytes, else
+/// `lang::conv::find` (two-way, as `str::find`; P21).
+pub fn bytes_find(h: &[u8], n: &[u8]) -> Option<usize> {
+    match n.len() {
         1..=SHORT => find_short(h, n),
         _ => crate::conv::find(h, n),
-    };
-    at.map(|i| i as u64)
+    }
 }
 
 /// `Bytes.rfind(n)`'s payload (H44).

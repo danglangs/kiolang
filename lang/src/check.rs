@@ -2014,6 +2014,7 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
         (Ty::Str, "cmp") => Some((vec![Ty::Str], Ty::Int)),
         (Ty::Str, "repeat") => Some((vec![Ty::Int], Ty::Str)),
         (Ty::Bytes, "find_any") => Some((vec![Ty::Bytes, Ty::Int], Ty::Option(Box::new(Ty::Int)))),
+        (Ty::Bytes, "find_from") => Some((vec![Ty::Bytes, Ty::Int], Ty::Option(Box::new(Ty::Int)))),
         (Ty::Bytes, "utf8_valid_up_to") => Some((vec![], Ty::Int)),
         (Ty::Int, "to_be_bytes") => Some((vec![Ty::Int], Ty::Bytes)),
         (Ty::Bytes, "be_int") => Some((vec![Ty::Int, Ty::Int], Ty::Int)),
@@ -2161,6 +2162,7 @@ const METHODS: &[&str] = &[
     "filter",
     "find",
     "find_any",
+    "find_from",
     "floor",
     "form_decode",
     "from_base64",
@@ -4000,7 +4002,7 @@ impl<'a> Checker<'a> {
             let found = self.expr(a, Some(param))?;
             want_expr(a, &found, param).map_err(|mut d| {
                 if recv_ty == Ty::Bytes
-                    && matches!(name, "find" | "rfind" | "split")
+                    && matches!(name, "find" | "rfind" | "split" | "find_from")
                     && found == Ty::Str
                     && d.hint.is_none()
                 {

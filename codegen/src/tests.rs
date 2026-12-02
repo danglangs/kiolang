@@ -310,6 +310,7 @@ fn the_runtime_exports_every_operation() {
         "rt_int_checked_pow_u",
         "rt_str_repeat",
         "rt_bytes_find_any_u",
+        "rt_bytes_find_from_u",
         "rt_bytes_utf8_valid_up_to",
         "rt_int_to_be_bytes",
         "rt_bytes_be_int",

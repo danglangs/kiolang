@@ -3314,6 +3314,7 @@ impl<'m> FuncGen<'_, 'm> {
                     Builtin::IntCheckedPow => ("rt_int_checked_pow_u", Nothing, Some(lang::conv::CHECKED_POW_NEGATIVE)),
                     Builtin::StrRepeat => ("rt_str_repeat", Nothing, Some(lang::conv::REPEAT_COUNT)),
                     Builtin::BytesFindAny => ("rt_bytes_find_any_u", Nothing, Some(lang::conv::FIND_ANY_FROM)),
+                    Builtin::BytesFindFrom => ("rt_bytes_find_from_u", Nothing, Some(lang::conv::FIND_FROM_AT)),
                     Builtin::IntCmp | Builtin::StrCmp => unreachable!("int_method, rt_str_cmp"),
                     Builtin::BytesUtf8ValidUpTo => ("rt_bytes_utf8_valid_up_to", Nothing, None),
                     Builtin::IntToBeBytes => ("rt_int_to_be_bytes", Nothing, Some(lang::conv::TO_BE_COUNT)),
