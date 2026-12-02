@@ -580,24 +580,33 @@ fn read_range_and_stat_under_a_swapped_symlink_stay_inside() {
   let mut inside = 0;
   let mut invalid = 0;
   let mut other = 0;
+  let mut denied = 0;
   for i in 0..3000 {
     match d.read_range("p", 0, 100) {
       Ok(b) => { if b.to_str_lossy() == "inside" { inside += 1; } else { other += 1; } },
       Err(IoErr::InvalidPath) | Err(IoErr::NotFound) => { invalid += 1; },
+      Err(IoErr::Denied) => { denied += 1; },
       Err(_) => { other += 1; },
     }
     match d.stat("p") {
       Ok(s) => { if s.size == 6 { inside += 1; } else { other += 1; } },
       Err(IoErr::InvalidPath) | Err(IoErr::NotFound) => { invalid += 1; },
+      Err(IoErr::Denied) => { denied += 1; },
       Err(_) => { other += 1; },
     }
   }
-  inside.to_str() + " " + invalid.to_str() + " " + other.to_str()
+  inside.to_str() + " " + invalid.to_str() + " " + other.to_str() + " " + denied.to_str()
 }"#;
     let value = with_writer(&root, swap, src);
     let n: Vec<u32> = value.split(' ').map(|x| x.parse().unwrap()).collect();
     assert_eq!(n[2], 0, "{value}");
-    assert_eq!(n[0] + n[1], 6000, "{value}");
+    // A refusal may be `Denied`: on macOS cap-std's walk can see `p` as a symlink, then
+    // `readlinkat` meets the regular file swapped back (EINVAL), about once in 100,000 calls
+    // under load. Still a refusal; outside bytes or size would land in `other`.
+    assert_eq!(n[0] + n[1] + n[3], 6000, "{value}");
+    if n[3] > 0 {
+        eprintln!("a lost rename race was refused as denied: {value}");
+    }
     if n[1] == 0 {
         eprintln!("the race did not interleave this run: {value}");
     }
