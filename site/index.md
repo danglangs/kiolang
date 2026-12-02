@@ -167,6 +167,10 @@ Still for a reader: the SQL text (the report says `db exec`, not which rows) and
 | [links](https://github.com/danglangs/kio-web/tree/main/examples/links) | a link shortener in 379 lines: hashed bearer tokens, a `Kv` that survives restarts, expiry, random slugs, a log, a webhook, HTML and static files |
 | [notes](https://github.com/danglangs/kio-web/tree/main/examples/notes), [kvnotes](https://github.com/danglangs/kio-web/tree/main/examples/kvnotes), [sqlnotes](https://github.com/danglangs/kio-web/tree/main/examples/sqlnotes) | one JSON API over a `Dir`, a `Kv` and a `Db`: the same routes, three different authority reports |
 | [ws](https://github.com/danglangs/kio-web/tree/main/examples/ws) | WebSockets, open only to clients holding a token stored in a `Kv` |
+| [monitor](https://github.com/danglangs/kio-web/tree/main/examples/monitor) | an uptime monitor on 12 of the [libraries](libs/README.md): cron-scheduled checks over one `Http` grant naming a set of origins, alerts as signed webhooks, a status page whose settings `init` parses once at startup |
+| [etl](https://github.com/danglangs/kio-web/tree/main/examples/etl) | a nightly CSV import on 8 libraries: each row checked against a JSON Schema, one transaction per table, a report of what changed since the last night; a fixed `--clock` replays a night |
+| [agent-tools](https://github.com/danglangs/kio-web/tree/main/examples/agent-tools) | five MCP tools an agent calls through `kio mcp --tools` (a CSV query, JSON Schema validation, Markdown, file diffs, cron times), each one kio program under its own grants file, its authority in the tool's description; no wrapper server |
+| [shortlinks](https://github.com/danglangs/kio-web/tree/main/examples/shortlinks) | a link shortener on 9 libraries: URLs normalized and checked (libs/url), bodies against a JSON Schema read once in `init`, deletes only with an admin's JWT over an `Hmac` that can verify, never sign, a rate limit per client, an access line per request |
 
 Two further held-out agent-built apps, built from the public docs alone, are local and unpublished; what they hit became diagnostics, review and docs fixes.
 
@@ -188,25 +192,28 @@ v0, working end to end.
 
 | | |
 |---|---|
-| Language | structs (with `priv` fields), enums, generics, closures, `match` with nested and `\|` patterns, `let`-else, constants, byte literals (`b'a'`), `Float`, `HashMap`, built-in JSON, SHA-256 |
+| Language | structs (with `priv` fields), enums, generics, closures, `match` with nested and `\|` patterns, `let`-else, constants, byte literals (`b'a'`), raw strings (`r#".."#`), modules that declare the modules they use, `Float`, `HashMap`, built-in JSON (objects keep insertion order), byte-level built-ins (UTF-8 validity, big-endian integers), SHA-256 |
 | Resources, each a grant | files (`Dir`: whole, or in ranges with `read_range` and `stat` for files past 10 MB), a key-value store (`Kv`), SQLite (`Db`), an HTTP client (`Http`: one host or a fixed set of origins, any granted method, headers, parallel `send_all`), `Rng`, `Clock`, `Log`, `Hmac` (sign and verify under a key the program never holds), `Secret` (a value the program can compare, never read), `Value` (a setting the operator gives on the command line); serving HTTP and WebSockets, with an `init` run once before the socket listens (settings parsed once, not per request) |
+| Agents | `kio mcp`: `kio_check` for an agent writing kio; `--tools` serves the operator's kio programs as MCP tools, each under its own grants file, every call audited |
 | Safety | the authority report before a run; a Wasm sandbox with fuel, memory, time, call and I/O limits; an audit log |
-| Review | `kio review`: a change's authority diff, tests on both sides, fuel and memory per test, mutants of the changed code (generated, or written by the reviewer) and the tests that caught them, and what no check covers, on one page; dependencies listed in `kio.deps`, pinned by sha256 |
-| Tests | `#[test]` functions with `assert`/`assert_eq`; `kio test` runs each compiled, with throwaway grants (a temp dir, in-memory stores, a fixed clock, a seeded random source). A test with data parameters is a property: 100 generated inputs, a failure shrunk to a minimal input. An `Http` grant can be answered from a file (a fake host) |
+| Review | `kio check --base`: the authority diff, verdict on the first line (exit 3 when authority is added); `kio review`: a change's authority diff, tests on both sides, fuel and memory per test, mutants of the changed code (generated, or written by the reviewer) and the tests that caught them, and what no check covers, on one page; dependencies listed in `kio.deps`, pinned by sha256 |
+| Tests | `#[test]` functions with `assert`/`assert_eq`; `kio test` runs each compiled, with throwaway grants (a temp dir, in-memory stores, a fixed clock, a seeded random source). A test with data parameters is a property: 100 generated inputs, a failure shrunk to a minimal input. An `Http` grant can be answered from a file (a fake host, text or base64 bodies) |
 
 ## Maturity and limits
 
 - **A good fit:** agent-written jobs and services where you want authority you can review and enforce: file processing, API integrations, webhooks, web services with state.
-- **Not yet:** work that leans on a large library ecosystem (19 libraries in [libs/](libs/README.md), local dependencies pinned by hash, no registry; no FFI by design), or that already runs in a maintained hardened sandbox. Agents spend about 2x the tokens writing kio as Python today.
+- **Not yet:** work that leans on a large library ecosystem (21 libraries in [libs/](libs/README.md), local dependencies pinned by hash, no registry; no FFI by design), or that already runs in a maintained hardened sandbox. Agents spend about 2x the tokens writing kio as Python today.
 - **Reviewed by authority, not proof.** A coding agent that read only kio's docs wrote [payhook](https://github.com/danglangs/kio-web/tree/main/examples/payhook) in five steps; a reviewer approved each from its authority diff and the tests (124 checks), without reading the code. The diffs said what it could touch (verify, never sign; POST to one host), not whether the signature result is acted on, what text goes to the chat, or which rows the SQL touches; the tests carried those, and one gap neither caught (a run that dies during an event's third attempt leaves it pending, never retried).
 
 ## Use from an agent
 
-`kio mcp` is an MCP server on stdio with two tools: `kio_primer` (idioms, then the language reference) and `kio_check` (errors come back as `{file, line, message, hint}`). There is no run tool: grants are the operator's decision.
+`kio mcp` is an MCP server on stdio. For an agent writing kio it serves `kio_primer` (idioms, then the language reference) and `kio_check` (errors as `{file, line, message, hint}`, the authority report as JSON; sent files may include a `kio.deps` and a grants file to bind). Checking runs nothing: grants are the operator's decision.
 
 ```json
 { "mcpServers": { "kio": { "command": "kio", "args": ["mcp"] } } }
 ```
+
+To give an agent kio programs as tools, the operator lists them, each with its own grants file: `kio mcp --tools tools.json --audit calls.jsonl`. The agent sees each tool's authority and grants and sends only its arguments (JSON, up to 1 MiB), which reach the program as a `Value`; each call is a fresh, audited run under that tool's grants and limits, compiled once per tool. No wrapper server is needed ([guide](docs/guide.md#mcp-kio-mcp); kio-web's [agent-tools](https://github.com/danglangs/kio-web/tree/main/examples/agent-tools)).
 
 Given the language reference, Haiku, Sonnet and Opus 5.5 pass 42-43 of 45 backend tasks first try (Python: 39-45) and all 45 by try 5 ([eval table](docs/roadmap.md#can-models-write-kio)); without it, models write full Rust and rarely finish.
 
@@ -218,6 +225,6 @@ Compiled to native code through Wasm, steady execution runs at 1.1-2x Rust on mo
 
 - **Available today:** everything under [What works](#what-works), in the [latest release](https://github.com/danglangs/kiolang/releases/latest).
 - **Being evaluated:** outside developers reviewing real changes (W1 in [product-todo](docs/product-todo.md)); a deterministic gate with generator and reviewer agents, simulated against Python at equal evidence ([G3](docs/proposals/g3-hybrid.md): 0 incorrect changes accepted in either arm; the gate alone accepted none).
-- **Next:** apps built from the [libraries](libs/README.md) (kio-web flow, monitor, etl) and what they surface: `Map` insert cost (P19) and the language questions still open (LIB13).
+- **Next:** apps built from the [libraries](libs/README.md) (kio-web flow, monitor, etl, agent-tools, shortlinks) and what they surface: the open [frictions](libs/FRICTION.md) and the language questions still open (LIB13).
 
 Docs: [review a change](docs/review-a-change.md), [every grant, flag and limit](docs/guide.md), [the language](docs/language.md), [kio by example](docs/primer.md).
