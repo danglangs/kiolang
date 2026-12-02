@@ -909,6 +909,16 @@ impl<'a> Interp<'a> {
             Rc::make_mut(m).insert(Key::Str(k.to_string()), v);
             return Ok(Value::Enum(en, i, p));
         }
+        if b == Builtin::ResultUnwrapErr {
+            let Value::Enum(_, i, payload) = self.expr(recv)? else {
+                unreachable!("checked Result");
+            };
+            let v = payload.into_iter().next().expect("a payload");
+            if i == 1 {
+                return Ok(v);
+            }
+            return Err(fail(span, &unwrap_err_error(&debug(self.m, &v))));
+        }
         if let Builtin::OptionUnwrap | Builtin::OptionExpect | Builtin::ResultUnwrap | Builtin::ResultExpect = b {
             let Value::Enum(en, i, payload) = self.expr(recv)? else {
                 unreachable!("checked Option or Result");
@@ -1189,6 +1199,11 @@ pub fn unwrap_error(msg: Option<&str>, err: Option<&str>) -> String {
         (Some(m), None) => clip(m).into_owned(),
         (Some(m), Some(e)) => format!("{}: {}", clip(m), clip(e)),
     }
+}
+
+/// `unwrap_err` on `Ok(v)`: `v` shown as `unwrap` shows an `Err`'s value.
+fn unwrap_err_error(v: &str) -> String {
+    format!("called `unwrap_err` on an `Ok` value: {}", clip(v))
 }
 
 fn success(en: EnumRef) -> usize {
@@ -1520,7 +1535,42 @@ fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
                 B::IntShr => Value::Int(a >> shift("shr")?),
                 B::IntPow if x < 0 => return Err(fail(span, &format!("Int.pow({x}): the exponent must be 0 or more"))),
                 B::IntPow => Value::Int(crate::conv::pow(*a, x).ok_or_else(|| fail(span, "Int overflow"))?),
+                B::IntCheckedPow if x < 0 => {
+                    return Err(fail(
+                        span,
+                        &crate::conv::CHECKED_POW_NEGATIVE.replace("{a}", &x.to_string()),
+                    ))
+                }
+                B::IntCheckedPow => opt(crate::conv::pow(*a, x)),
+                B::IntCmp => Value::Int(crate::conv::cmp(a, &x)),
                 _ => unreachable!("checked method"),
+            }
+        }
+        (B::StrCmp, Value::Str(s)) => Value::Int(crate::conv::cmp(s.as_bytes(), str_arg(arg).as_bytes())),
+        (B::StrRepeat, Value::Str(s)) => {
+            let Some(Value::Int(n)) = arg else {
+                unreachable!("checked argument")
+            };
+            use crate::conv::{RepeatErr, REPEAT_COUNT, REPEAT_SIZE};
+            let text = match crate::conv::repeat(s.as_bytes(), n) {
+                Ok(b) => return Ok(Value::Str(String::from_utf8(b).expect("repeated UTF-8").into())),
+                Err(RepeatErr::Count) => REPEAT_COUNT,
+                Err(RepeatErr::Size) => REPEAT_SIZE,
+            };
+            return Err(fail(span, &text.replace("{a}", &n.to_string())));
+        }
+        (B::BytesFindAny, Value::Bytes(v)) => {
+            let (Some(Value::Bytes(set)), Some(Value::Int(from))) = (arg, arg2) else {
+                unreachable!("checked arguments")
+            };
+            match usize::try_from(from) {
+                Ok(i) if i <= v.len() => {
+                    crate::conv::find_any(v, &set, i).map_or_else(none, |i| some(Value::Int(i as i64)))
+                }
+                _ => {
+                    let text = crate::conv::FIND_ANY_FROM.replace("{a}", &from.to_string());
+                    return Err(fail(span, &text.replace("{b}", &v.len().to_string())));
+                }
             }
         }
         (B::StrUrlEncode, Value::Str(s)) => Value::Str(crate::conv::url_encode(s.as_bytes()).into()),

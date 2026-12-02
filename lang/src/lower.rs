@@ -1129,6 +1129,12 @@ impl<'a> Lowerer<'a> {
                     (T::Option(_), "expect") => Builtin::OptionExpect,
                     (T::Result(..), "unwrap") => Builtin::ResultUnwrap,
                     (T::Result(..), "expect") => Builtin::ResultExpect,
+                    (T::Int, "checked_pow") => Builtin::IntCheckedPow,
+                    (T::Int, "cmp") => Builtin::IntCmp,
+                    (T::Str, "cmp") => Builtin::StrCmp,
+                    (T::Str, "repeat") => Builtin::StrRepeat,
+                    (T::Bytes, "find_any") => Builtin::BytesFindAny,
+                    (T::Result(..), "unwrap_err") => Builtin::ResultUnwrapErr,
                     _ => unreachable!("checked method"),
                 };
                 return ir::ExprKind::Builtin(b, Box::new(self.expr(recv)), self.exprs(args));

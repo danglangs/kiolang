@@ -1,2 +1,2 @@
 # csv from this repository; re-pin after csv.kio changes: kio deps pin totals.kio
-csv  ../csv.kio  sha256:48d6cd0630edf25c7aa506c0d2fd5d49e1675f4938d764805727cb40a7f75c55
+csv  ../csv.kio  sha256:6e5b7e16f9731bff8f9306a00aaa94cc32a7e9e0ffb2d75f0668c54d3b60ea72

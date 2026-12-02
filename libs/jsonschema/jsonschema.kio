@@ -170,14 +170,12 @@ pub fn compile(schema: Json) -> Result<Schema, List<SchemaErr>> {
   if errs.len() == 0 { Ok(Schema { root: schema, nodes: build([], schema).nodes }) } else { Err(errs) }
 }
 
-fn cmp_int(a: Int, b: Int) -> Int { if a < b { -1 } else if a > b { 1 } else { 0 } }
-
 // An `Int` against a `Float`, exactly (no rounding of large `Int`s).
 fn cmp_int_float(i: Int, f: Float) -> Int {
   if f >= 9223372036854775808.0 { return -1; }
   if f < -9223372036854775808.0 { return 1; }
   let t = f.to_int().unwrap_or(0);
-  if i != t { return cmp_int(i, t); }
+  if i != t { return i.cmp(t); }
   let frac = f - t.to_float();
   if frac > 0.0 { -1 } else if frac < 0.0 { 1 } else { 0 }
 }
@@ -186,7 +184,7 @@ fn cmp_int_float(i: Int, f: Float) -> Int {
 fn num_cmp(a: Json, b: Json) -> Int {
   match a {
     Json::Num(x) => match b {
-      Json::Num(y) => cmp_int(x, y),
+      Json::Num(y) => x.cmp(y),
       Json::Float(y) => cmp_int_float(x, y),
       _ => 0,
     },

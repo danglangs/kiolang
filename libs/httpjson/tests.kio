@@ -147,7 +147,7 @@ fn empty_bodies_are_null(api: Http) {
 
 #[test]
 fn a_4xx_is_status_with_its_body(api: Http) {
-  let Err(e) = httpjson::get(api, c(), "/missing") else { assert(false, "expected an error"); return; };
+  let e = httpjson::get(api, c(), "/missing").unwrap_err();
   assert_eq(httpjson::err_to_str(e), "status 404: {\"error\":\"no such item\"}");
   assert_eq(httpjson::err_json(e).and_then(|j| j.get_str("error")), Some("no such item"));
   assert(!httpjson::retryable(e), "404 is final");
@@ -157,7 +157,7 @@ fn a_4xx_is_status_with_its_body(api: Http) {
 
 #[test]
 fn a_5xx_is_status_and_retryable(api: Http) {
-  let Err(e) = httpjson::get(api, c(), "/broken") else { assert(false, "expected an error"); return; };
+  let e = httpjson::get(api, c(), "/broken").unwrap_err();
   assert_eq(httpjson::err_to_str(e), "status 500: upstream down");
   assert_eq(httpjson::err_json(e), None);
   assert(httpjson::retryable(e), "500 may pass");
@@ -209,9 +209,9 @@ fn retryable_is_retrys_set() {
 
 #[test]
 fn long_bodies_are_cut_on_a_character_boundary() {
-  let body = "x".pad_start(199, "x") + "é tail";      // byte 200 is inside é
+  let body = "x".repeat(199) + "é tail";      // byte 200 is inside é
   let e = httpjson::Error::Status(httpjson::Failure { status: 502, headers: [], body: body });
-  assert_eq(httpjson::err_to_str(e), "status 502: " + "x".pad_start(199, "x") + "...");
+  assert_eq(httpjson::err_to_str(e), "status 502: " + "x".repeat(199) + "...");
   assert_eq(httpjson::err_to_str(httpjson::Error::Loop("/a")), "pagination repeats /a");
 }
 

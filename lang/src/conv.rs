@@ -248,10 +248,12 @@ pub enum PadErr {
     Cut,
 }
 
+/// The longest `Str` `pad_start` and `repeat` build: the largest 8-aligned allocation a 32-bit
+/// memory allows (2^31 - 8) less the runtime's 16-byte object header (runtime obj.rs asserts
+/// it), so a longer one is their size error rather than a refused allocation.
+pub const STR_MAX: i64 = 2147483624;
 /// `pad_start`'s errors; `{a}` is the width.
-/// The largest width `pad_start` takes: the largest `Str` a 32-bit memory can hold.
-pub const PAD_MAX: i64 = i32::MAX as i64;
-pub const PAD_WIDTH: &str = "Str.pad_start({a}, ..): the width must be 0 to 2147483647";
+pub const PAD_WIDTH: &str = "Str.pad_start({a}, ..): the width must be 0 to 2147483624";
 pub const PAD_FILL: &str = "Str.pad_start: the fill must not be empty";
 pub const PAD_CUT: &str = "Str.pad_start: the fill would be cut inside a character";
 
@@ -260,7 +262,7 @@ pub const PAD_CUT: &str = "Str.pad_start: the fill would be cut inside a charact
 /// when it is already that long. `fill` is UTF-8, so a cut is refused unless it falls on a
 /// character boundary.
 pub fn pad_start(s: &[u8], width: i64, fill: &[u8]) -> Result<Vec<u8>, PadErr> {
-    if !(0..=PAD_MAX).contains(&width) {
+    if !(0..=STR_MAX).contains(&width) {
         return Err(PadErr::Width);
     }
     if fill.is_empty() {
@@ -276,6 +278,53 @@ pub fn pad_start(s: &[u8], width: i64, fill: &[u8]) -> Result<Vec<u8>, PadErr> {
     let mut out: Vec<u8> = fill.iter().copied().cycle().take(n).collect();
     out.extend_from_slice(s);
     Ok(out)
+}
+
+/// L39's errors; `{a}` is the argument, `{b}` the receiver's length.
+pub const CHECKED_POW_NEGATIVE: &str = "Int.checked_pow({a}): the exponent must be 0 or more";
+pub const REPEAT_COUNT: &str = "Str.repeat({a}): the count must be 0 or more";
+pub const REPEAT_SIZE: &str = "Str.repeat({a}): the result would be over 2147483624 bytes";
+pub const FIND_ANY_FROM: &str = "find_any from {a} out of bounds for length {b}";
+
+pub enum RepeatErr {
+    Count,
+    Size,
+}
+
+/// `s.repeat(n)` (L39): `s` `n` times, at most `STR_MAX` bytes, as `pad_start`'s width.
+pub fn repeat(s: &[u8], n: i64) -> Result<Vec<u8>, RepeatErr> {
+    if n < 0 {
+        return Err(RepeatErr::Count);
+    }
+    if s.is_empty() {
+        return Ok(Vec::new());
+    }
+    match (s.len() as u64).checked_mul(n as u64) {
+        // `n` is then under 2^31, so it fits a 32-bit `usize`.
+        Some(len) if len <= STR_MAX as u64 => Ok(s.repeat(n as usize)),
+        _ => Err(RepeatErr::Size),
+    }
+}
+
+/// `b.find_any(set, from)` (L39): the first index at or after `from` whose byte is in `set`.
+/// `from` is 0 to `b.len()` (the caller checks).
+pub fn find_any(b: &[u8], set: &[u8], from: usize) -> Option<usize> {
+    // One bit a byte value: 32 bytes to clear, where a `[bool; 256]` costs 256 fuel to fill.
+    let mut bits = [0u64; 4];
+    for &c in set {
+        bits[usize::from(c >> 6)] |= 1 << (c & 63);
+    }
+    let hit = |c: u8| bits[usize::from(c >> 6)] >> (c & 63) & 1 == 1;
+    b[from..].iter().position(|&c| hit(c)).map(|i| from + i)
+}
+
+/// `a.cmp(b)` as -1, 0 or 1.
+pub fn cmp<T: Ord + ?Sized>(a: &T, b: &T) -> i64 {
+    match a.cmp(b) {
+        core::cmp::Ordering::Less => -1,
+        core::cmp::Ordering::Equal => 0,
+        core::cmp::Ordering::Greater => 1,
+    }
 }
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

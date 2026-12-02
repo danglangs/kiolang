@@ -733,14 +733,14 @@ fn scan(text: Str) -> Int {
   let b = text.to_bytes();
   let mut n = 0;
   let mut i = 0;
-  while i < b.len() { let c = b[i]; if c >= 48 && c <= 57 { n += 1; } i += 1; }
+  while i < b.len() { let c = b[i]; if c >= b'0' && c <= b'9' { n += 1; } i += 1; }
   n
 }
 
 fn fast(text: Str) -> Int {
   let b = text.to_bytes();
   let mut n = 0;
-  for i in 0..b.len() { let c = b[i]; if c >= 48 && c <= 57 { n += 1; } }
+  for i in 0..b.len() { let c = b[i]; if c >= b'0' && c <= b'9' { n += 1; } }
   n
 }
 
@@ -765,6 +765,10 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | a function returning a 3-`Int` struct, or an `Option<Int>` (unboxed) | 16; 18 |
 | a function returning `Result<V, Str>` holding a 3-`Int` struct (boxed), matched | 190 |
 | a list literal of three `Option<Int>`, or of three `Str` literals, freed | 700; 470 |
+| `i.cmp(5000)` (inline); `"hello".cmp("help")`, as `<` (L39) | 11; 140 |
+| `3.checked_pow(20)`, as `3.pow(20)` (L39) | 570 |
+| `"hello".repeat(2)`, freed (L39) | 520 |
+| `b.find_any(set, 2)` (`set` two bytes, built once) finding the byte after; then each byte scanned (a hand-written `while` with four `==`: about 70 a byte) (L39) | 200; 26 |
 
 So a `contains` guard before `replace` no longer pays; a case-insensitive compare of ASCII names through `to_lowercase` allocates only when a name has a capital; a `Json` object whose fields are read more than once is cheaper read once into a struct; and a list literal in a function called per item (`[a, b, c]` to loop over) allocates each call, where separate calls do not.
 

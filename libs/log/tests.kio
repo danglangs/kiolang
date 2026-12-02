@@ -167,8 +167,8 @@ fn request_ids() {
   assert_eq(log::pick_request_id(Some(""), rnd), "01abff");
   assert_eq(log::pick_request_id(Some("a b"), rnd), "01abff");
   assert_eq(log::pick_request_id(Some("x\ny"), rnd), "01abff");
-  assert_eq(log::pick_request_id(Some("a".pad_start(129, "a")), rnd), "01abff");
-  assert(log::valid_request_id("a".pad_start(128, "a")), "128 bytes is valid");
+  assert_eq(log::pick_request_id(Some("a".repeat(129)), rnd), "01abff");
+  assert(log::valid_request_id("a".repeat(128)), "128 bytes is valid");
   assert_eq(i(log::for_request(lf(), "r1"), "m", []), "level=info msg=m request_id=r1");
 }
 

@@ -1869,10 +1869,15 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
         (Ty::Int, "min" | "max" | "pow" | "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr") => {
             Some((vec![Ty::Int], Ty::Int))
         }
-        (Ty::Int, "checked_add" | "checked_sub" | "checked_mul") => {
+        (Ty::Int, "checked_add" | "checked_sub" | "checked_mul" | "checked_pow") => {
             Some((vec![Ty::Int], Ty::Option(Box::new(Ty::Int))))
         }
         (Ty::Int, "abs") => Some((vec![], Ty::Int)),
+        (Ty::Int, "cmp") => Some((vec![Ty::Int], Ty::Int)),
+        (Ty::Str, "cmp") => Some((vec![Ty::Str], Ty::Int)),
+        (Ty::Str, "repeat") => Some((vec![Ty::Int], Ty::Str)),
+        (Ty::Bytes, "find_any") => Some((vec![Ty::Bytes, Ty::Int], Ty::Option(Box::new(Ty::Int)))),
+        (Ty::Result(_, e), "unwrap_err") => Some((vec![], (**e).clone())),
         (Ty::Int, "iso_utc") => Some((vec![], Ty::Str)),
         (Ty::Str, "parse_iso_utc") => Some((vec![], Ty::Option(Box::new(Ty::Int)))),
         (Ty::Str, "url_decode" | "form_decode") => Some((vec![], Ty::Option(Box::new(Ty::Str)))),
@@ -2000,7 +2005,9 @@ const METHODS: &[&str] = &[
     "chars",
     "checked_add",
     "checked_mul",
+    "checked_pow",
     "checked_sub",
+    "cmp",
     "contains",
     "ct_eq",
     "ends_with",
@@ -2009,6 +2016,7 @@ const METHODS: &[&str] = &[
     "extend",
     "filter",
     "find",
+    "find_any",
     "floor",
     "form_decode",
     "from_base64",
@@ -2050,6 +2058,7 @@ const METHODS: &[&str] = &[
     "pow",
     "push",
     "remove",
+    "repeat",
     "replace",
     "rfind",
     "reverse",
@@ -2080,6 +2089,7 @@ const METHODS: &[&str] = &[
     "trim",
     "try_to_str",
     "unwrap",
+    "unwrap_err",
     "unwrap_or",
     "unwrap_or_else",
     "url_decode",
@@ -3630,7 +3640,7 @@ impl<'a> Checker<'a> {
         let Some((params, ret)) = method(self.caps, &recv_ty, name) else {
             let mut names = method_names(self.caps, &recv_ty);
             if !self.in_tests() {
-                names.retain(|n| !matches!(*n, "unwrap" | "expect"));
+                names.retain(|n| !matches!(*n, "unwrap" | "expect" | "unwrap_err"));
             }
             let fn_field = match &recv_ty {
                 Ty::Struct(..) => fields_of(self.fields, self.tparams, &recv_ty)
@@ -3674,6 +3684,11 @@ impl<'a> Checker<'a> {
                 "use `?`, `match`, `unwrap_or`, or `let {pat}(x) = .. else {{ return .. }}`; to stop on purpose, `assert(false, msg)`"
             );
             return Err(err(e.span, msg, Some(&hint)));
+        }
+        if matches!((&recv_ty, name), (Ty::Result(..), "unwrap_err")) && !self.in_tests() {
+            let msg = "`unwrap_err` is for tests; a stopped run is a 500";
+            let hint = "use `match`, `err()`, or `let Err(e) = .. else { return .. }`";
+            return Err(err(e.span, msg.to_string(), Some(hint)));
         }
         if args.len() != params.len() {
             let msg = format!("`{name}` takes {} arguments, found {}", params.len(), args.len());

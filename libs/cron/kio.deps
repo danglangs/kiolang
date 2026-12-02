@@ -1,2 +1,2 @@
 # tests.kio checks cron against libs/datetime
-datetime  ../datetime/datetime.kio  sha256:75d523161cafe83758997056551ef18eb8c1705fe1228d8a832b32f33ea510c3
+datetime  ../datetime/datetime.kio  sha256:c13cd98f05eb7dcd108fa2f16b7865463846a73ff88856ff61d914c9b712156c

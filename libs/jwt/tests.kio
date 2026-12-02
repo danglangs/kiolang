@@ -117,7 +117,7 @@ fn malformed_tokens(jwtio: Hmac) {
   assert_eq(v(jwtio, "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOiJzb29uIn0.yGVk0gKmLniGmoThAn9TGdu07GgVLRXquZ5UMqaRbxk"), "claim: `exp` must be a number of seconds");
   // An unsigned payload is never parsed: a bad signature first.
   assert_eq(v(jwtio, "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.bm90IGpzb24.AAAA"), "bad signature");
-  let long = "a".pad_start(jwt::MAX_TOKEN + 1, "a");
+  let long = "a".repeat(jwt::MAX_TOKEN + 1);
   assert_eq(v(jwtio, long), "malformed token: longer than 16384 bytes");
 }
 

@@ -46,13 +46,9 @@ pub fn start(clock: Clock) -> State {
 // base_ms * factor^(n-1), at most max_ms and MAX_WAIT_MS.
 pub fn backoff(p: Policy, n: Int) -> Int {
   let cap = p.max_ms.min(MAX_WAIT_MS).max(0);
-  let mut w = p.base_ms.max(0).min(cap);
-  let mut i = 1;
-  while i < n && w < cap {
-    w = match w.checked_mul(p.factor.max(1)) { Some(x) => x.min(cap), None => cap };
-    i += 1;
-  }
-  w
+  let w = p.base_ms.max(0).min(cap);
+  if w == 0 { return 0; }   // even where the power overflows
+  match p.factor.max(1).checked_pow(n.max(1) - 1).and_then(|g| w.checked_mul(g)) { Some(x) => x.min(cap), None => cap }
 }
 
 // `backoff` with the policy's jitter drawn from `rng`.

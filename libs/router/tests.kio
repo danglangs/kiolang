@@ -108,7 +108,7 @@ fn first_route_wins() {
 
 #[test]
 fn not_found_is_404_json() {
-    let Err(res) = router::route(table(), req("GET", "/nope")) else { return assert(false, "matched"); };
+    let res = router::route(table(), req("GET", "/nope")).unwrap_err();
     assert_eq(res.status, 404);
     assert_eq(body_str(res), "{\"error\":\"not found\"}");
     assert_eq(router::res_header(res, "content-type"), Some("application/json"));
@@ -116,7 +116,7 @@ fn not_found_is_404_json() {
 
 #[test]
 fn wrong_method_is_405_with_allow() {
-    let Err(res) = router::route(table(), req("DELETE", "/jobs")) else { return assert(false, "matched"); };
+    let res = router::route(table(), req("DELETE", "/jobs")).unwrap_err();
     assert_eq(res.status, 405);
     assert_eq(router::res_header(res, "allow"), Some("GET, HEAD, POST"));
     match router::dispatch(table(), req("PUT", "/jobs/1/cancel")) {
@@ -138,7 +138,7 @@ fn params_are_percent_decoded() {
 fn bad_percent_encoding_is_400() {
     assert_eq(status(router::route(table(), req("GET", "/jobs/%zz"))), 400);
     assert_eq(status(router::route(table(), req("GET", "/jobs/%ff"))), 400);   // not UTF-8
-    let Err(res) = router::route(table(), req("GET", "/jobs/%")) else { return assert(false, "matched"); };
+    let res = router::route(table(), req("GET", "/jobs/%")).unwrap_err();
     assert_eq(body_str(res), "{\"error\":\"path parameter `id` is not valid percent-encoding\"}");
 }
 
@@ -147,7 +147,7 @@ fn param_int() {
     let m = router::route(table(), req("GET", "/jobs/12")).unwrap();
     assert_eq(router::param_int(m, "id"), Ok(12));
     let bad = router::route(table(), req("GET", "/jobs/x")).unwrap();
-    let Err(res) = router::param_int(bad, "id") else { return assert(false, "parsed"); };
+    let res = router::param_int(bad, "id").unwrap_err();
     assert_eq(res.status, 400);
     assert_eq(body_str(res), "{\"error\":\"path parameter `id` must be an integer\"}");
 }
@@ -188,7 +188,7 @@ fn query_decodes_and_keeps_repeats() {
 
 #[test]
 fn query_bad_encoding_is_400() {
-    let Err(res) = router::query(req("GET", "/x?a=%ff")) else { return assert(false, "decoded"); };
+    let res = router::query(req("GET", "/x?a=%ff")).unwrap_err();
     assert_eq(res.status, 400);
     assert_eq(body_str(res), "{\"error\":\"query parameter `a` is not valid percent-encoding\"}");
 }
@@ -199,7 +199,7 @@ fn query_int_bounds() {
     assert_eq(router::query_int(q, "limit", 50, 1, 500), Ok(20));
     assert_eq(router::query_int(q, "absent", 50, 1, 500), Ok(50));
     assert_eq(router::query_int(q, "big", 50, 1, 500).is_err(), true);
-    let Err(res) = router::query_int(q, "word", 50, 1, 500) else { return assert(false, "parsed"); };
+    let res = router::query_int(q, "word", 50, 1, 500).unwrap_err();
     assert_eq(body_str(res), "{\"error\":\"query parameter `limit` must be an integer from 1 to 500\"}".replace("limit", "word"));
 }
 
@@ -241,7 +241,7 @@ fn json_body_and_fields() {
     assert_eq(router::str_field(j, "name"), Ok("a"));
     assert_eq(router::int_field(j, "n"), Ok(3));
     assert_eq(router::str_field(j, "n").is_err(), true);
-    let Err(res) = router::json_body(req_body("POST", "/jobs", "application/json", "{")) else { return assert(false, "parsed"); };
+    let res = router::json_body(req_body("POST", "/jobs", "application/json", "{")).unwrap_err();
     assert_eq(res.status, 400);
     assert(body_str(res).starts_with("{\"error\":\"body is not JSON: "), body_str(res));
     let mut bin = "".to_bytes();
@@ -272,7 +272,7 @@ fn tag(r: router::Request) -> Result<router::Request, router::Response> {
 fn before_runs_in_order_and_stops_early() {
     let s = router::before(router::before(router::stack(), tag), router::max_body(3));
     assert_eq(router::run_before(s, req("GET", "/a")).unwrap().path, "/a+tag");
-    let Err(res) = router::run_before(s, req_body("POST", "/a", "application/json", "{\"a\":1}")) else { return assert(false, "passed"); };
+    let res = router::run_before(s, req_body("POST", "/a", "application/json", "{\"a\":1}")).unwrap_err();
     assert_eq(res.status, 413);
     assert_eq(body_str(res), "{\"error\":\"body over 3 bytes\"}");
 }
@@ -310,7 +310,7 @@ fn trim_slash() {
 fn preflight_answers_options() {
     let pre = router::preflight("https://app.example", ["GET", "POST"]);
     let ask = router::parse("OPTIONS", "/jobs", ["origin", "access-control-request-method"], ["https://app.example", "POST"], "".to_bytes());
-    let Err(res) = pre(ask) else { return assert(false, "passed"); };
+    let res = pre(ask).unwrap_err();
     assert_eq(res.status, 204);
     assert_eq(router::res_header(res, "access-control-allow-methods"), Some("GET, POST"));
     assert_eq(router::res_header(res, "access-control-allow-origin"), Some("https://app.example"));

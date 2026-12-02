@@ -1238,6 +1238,39 @@ ok   some
     assert_eq!(out, want);
 }
 
+/// L39: compiled, `unwrap_err` gives an `Err`'s value (owned, a `Str` and an enum), or fails
+/// its test at the call showing the `Ok`'s, as the interpreter does (lang/tests/test_fns.rs).
+#[test]
+fn unwrap_err_fails_its_test() {
+    let c = Case::new(
+        r#"enum E { Bad(Int) }
+#[test]
+fn err() { let r: Result<Int, E> = Err(E::Bad(2)); assert_eq(r.unwrap_err(), E::Bad(2)); }
+#[test]
+fn owned() { let r: Result<Int, Str> = Err("e"); let s = r.unwrap_err() + "!"; assert_eq(s, "e!"); }
+#[test]
+fn ok() { let r: Result<Str, E> = Ok("fine \"x\""); let _ = r.unwrap_err(); }
+#[test]
+fn unit() { let r: Result<(), Str> = Ok(()); let _ = r.unwrap_err(); }
+fn main() {}
+"#,
+    );
+    let (code, out, err) = c.kio(&[]);
+    assert_eq!(code, 1, "{err}");
+    let app = &c.app;
+    let want = format!(
+        "ok   err
+FAIL ok
+  {app}:7:61: called `unwrap_err` on an `Ok` value: \"fine \\\"x\\\"\"
+ok   owned
+FAIL unit
+  {app}:9:54: called `unwrap_err` on an `Ok` value: ()
+2 passed, 2 failed
+"
+    );
+    assert_eq!(out, want);
+}
+
 /// LIB9: a root without `main` that declares modules (a `tests.kio` beside a library) is not
 /// called a module.
 #[test]

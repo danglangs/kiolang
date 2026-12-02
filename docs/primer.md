@@ -256,7 +256,7 @@ fn main(input: Dir) -> Result<Int, IoErr> {
 ## Characters and bytes
 
 ```
-fn is_digit(c: Int) -> Bool { c >= 48 && c <= 57 }
+fn is_digit(c: Int) -> Bool { c >= b'0' && c <= b'9' }
 
 fn main(input: Dir) -> Result<Str, IoErr> {
   let s = input.read("code.txt")?.to_str();

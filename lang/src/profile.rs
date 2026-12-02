@@ -185,6 +185,8 @@ pub fn profiled(b: Builtin) -> bool {
             | B::OptionExpect
             | B::ResultUnwrap
             | B::ResultExpect
+            | B::ResultUnwrapErr
+            | B::IntCmp
             | B::OptionUnwrapOr
             | B::ResultUnwrapOr
             | B::OptionIsSome

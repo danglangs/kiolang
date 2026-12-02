@@ -813,7 +813,7 @@ pub unsafe extern "C" fn rt_str_url_encode(s: u32) -> u32 {
     addr(text::new_str(&conv::url_encode(unsafe { obj::bytes(ptr(s)) })))
 }
 
-/// `s.pad_start(width, fill)` (L31b). Errors: a `width` outside 0 to `PAD_MAX` at `negative`, with it; an
+/// `s.pad_start(width, fill)` (L31b). Errors: a `width` outside 0 to `STR_MAX` at `negative`, with it; an
 /// empty `fill` at `empty`; a cut inside a character at `cut`.
 #[no_mangle]
 pub unsafe extern "C" fn rt_str_pad_start(s: u32, width: i64, fill: u32, negative: u32, empty: u32, cut: u32) -> u32 {
@@ -922,6 +922,40 @@ pub extern "C" fn rt_int_checked_sub_u(a: i64, b: i64) -> u32 {
 #[no_mangle]
 pub extern "C" fn rt_int_checked_mul_u(a: i64, b: i64) -> u32 {
     unboxed(a.checked_mul(b).map(|n| n as u64))
+}
+
+/// `a.checked_pow(b)` (L39): the payload is the `Int`. Error: a negative `b` at `negative`, with it.
+#[no_mangle]
+pub extern "C" fn rt_int_checked_pow_u(a: i64, b: i64, negative: u32) -> u32 {
+    if b < 0 {
+        rt_trap(negative, b, 0)
+    }
+    unboxed(conv::pow(a, b).map(|n| n as u64))
+}
+
+/// `s.repeat(n)` (L39). Errors, with `n`: a negative `n` at `count`; a result over `STR_MAX`
+/// bytes at `size`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_str_repeat(s: u32, n: i64, count: u32, size: u32) -> u32 {
+    // SAFETY: the group's contract.
+    let s = unsafe { obj::bytes(ptr(s)) };
+    match conv::repeat(s, n) {
+        Ok(b) => addr(obj::new_bytes(desc::STR, &b)),
+        Err(conv::RepeatErr::Count) => rt_trap(count, n, 0),
+        Err(conv::RepeatErr::Size) => rt_trap(size, n, 0),
+    }
+}
+
+/// `b.find_any(set, from)` (L39): the payload is the index. Error: `from` outside 0 to
+/// `b.len()` at `site`, with `from` and the length.
+#[no_mangle]
+pub unsafe extern "C" fn rt_bytes_find_any_u(b: u32, set: u32, from: i64, site: u32) -> u32 {
+    // SAFETY: the group's contract.
+    let (b, set) = unsafe { (obj::bytes(ptr(b)), obj::bytes(ptr(set))) };
+    match usize::try_from(from) {
+        Ok(i) if i <= b.len() => unboxed(conv::find_any(b, set, i).map(|i| i as u64)),
+        _ => rt_trap(site, from, b.len() as i64),
+    }
 }
 
 #[no_mangle]

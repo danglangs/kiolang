@@ -3097,7 +3097,8 @@ impl<'m> FuncGen<'_, 'm> {
                 | Builtin::IntBitXor
                 | Builtin::IntShl
                 | Builtin::IntShr
-                | Builtin::IntAbs),
+                | Builtin::IntAbs
+                | Builtin::IntCmp),
                 recv,
                 args,
             ) => {
@@ -3106,10 +3107,20 @@ impl<'m> FuncGen<'_, 'm> {
                 self.int_method(*b, e.span);
             }
             ExprKind::Builtin(
-                b @ (Builtin::OptionUnwrap | Builtin::OptionExpect | Builtin::ResultUnwrap | Builtin::ResultExpect),
+                b @ (Builtin::OptionUnwrap
+                | Builtin::OptionExpect
+                | Builtin::ResultUnwrap
+                | Builtin::ResultExpect
+                | Builtin::ResultUnwrapErr),
                 recv,
                 args,
             ) => self.unwrap(*b, recv, args, &e.ty, e.span),
+            // `a.cmp(b)` on `Str`: the runtime's -1, 0 or 1, as `<` uses it.
+            ExprKind::Builtin(Builtin::StrCmp, recv, args) => {
+                self.prof_op = self.builtin_row(Builtin::StrCmp);
+                self.rt_op("rt_str_cmp", &[&**recv, &args[0]], None);
+                self.sink().i64_extend_i32_s();
+            }
             ExprKind::Builtin(b, recv, _) if inline_builtin(*b) => {
                 self.expr(recv);
                 self.scalar_builtin(*b);
@@ -3255,6 +3266,10 @@ impl<'m> FuncGen<'_, 'm> {
                     Builtin::IntCheckedSub => ("rt_int_checked_sub_u", Nothing, None),
                     Builtin::IntCheckedMul => ("rt_int_checked_mul_u", Nothing, None),
                     Builtin::IntPow => ("rt_int_pow", Nothing, Some(POW_NEGATIVE)),
+                    Builtin::IntCheckedPow => ("rt_int_checked_pow_u", Nothing, Some(lang::conv::CHECKED_POW_NEGATIVE)),
+                    Builtin::StrRepeat => ("rt_str_repeat", Nothing, Some(lang::conv::REPEAT_COUNT)),
+                    Builtin::BytesFindAny => ("rt_bytes_find_any_u", Nothing, Some(lang::conv::FIND_ANY_FROM)),
+                    Builtin::IntCmp | Builtin::StrCmp => unreachable!("int_method, rt_str_cmp"),
                     Builtin::IntIsoUtc => ("rt_int_iso_utc", Nothing, Some(ISO_RANGE)),
                     Builtin::StrUrlDecode => ("rt_str_url_decode_u", Nothing, None),
                     Builtin::StrFormDecode => ("rt_str_form_decode_u", Nothing, None),
@@ -3269,9 +3284,11 @@ impl<'m> FuncGen<'_, 'm> {
                     | Builtin::IntShl
                     | Builtin::IntShr
                     | Builtin::IntAbs => unreachable!("int_method"),
-                    Builtin::OptionUnwrap | Builtin::OptionExpect | Builtin::ResultUnwrap | Builtin::ResultExpect => {
-                        unreachable!("unwrap")
-                    }
+                    Builtin::OptionUnwrap
+                    | Builtin::OptionExpect
+                    | Builtin::ResultUnwrap
+                    | Builtin::ResultExpect
+                    | Builtin::ResultUnwrapErr => unreachable!("unwrap"),
                     Builtin::OptionMap
                     | Builtin::OptionAndThen
                     | Builtin::ResultMap
@@ -3305,6 +3322,9 @@ impl<'m> FuncGen<'_, 'm> {
                 if *b == Builtin::StrPadStart {
                     sites.push(self.site(e.span, lang::conv::PAD_FILL));
                     sites.push(self.site(e.span, lang::conv::PAD_CUT));
+                }
+                if *b == Builtin::StrRepeat {
+                    sites.push(self.site(e.span, lang::conv::REPEAT_SIZE));
                 }
                 let xs: Vec<&ir::Expr> = std::iter::once(&**recv).chain(args).collect();
                 // These take their argument as a slot.
@@ -4279,6 +4299,14 @@ impl<'m> FuncGen<'_, 'm> {
             Builtin::IntBitXor => {
                 self.sink().i64_xor();
             }
+            Builtin::IntCmp => {
+                // `(x > n) - (x < n)`.
+                self.sink().local_set(n).local_set(x);
+                let mut s = self.sink();
+                s.local_get(x).local_get(n).i64_gt_s();
+                s.local_get(x).local_get(n).i64_lt_s();
+                s.i32_sub().i64_extend_i32_s();
+            }
             Builtin::IntShl | Builtin::IntShr => {
                 self.sink().local_set(n).local_set(x);
                 self.sink().local_get(n).i64_const(63).i64_gt_u();
@@ -4301,8 +4329,8 @@ impl<'m> FuncGen<'_, 'm> {
         }
     }
 
-    /// `unwrap` or `expect` (L29): the payload (+1) on `Some` or `Ok`; otherwise the run stops
-    /// with `lang::eval::unwrap_error`'s text.
+    /// `unwrap` or `expect` (L29): the payload (+1) on `Some` or `Ok`, or for `unwrap_err` (L39)
+    /// on `Err`; otherwise the run stops with `lang::eval::unwrap_error`'s text.
     fn unwrap(&mut self, b: Builtin, recv: &ir::Expr, args: &[ir::Expr], ty: &Ty, span: Span) {
         let xs: Vec<&ir::Expr> = std::iter::once(recv).chain(args).collect();
         let (mark, temps, borrowed) = self.operands_borrowing(&xs, |i| i == 0);
@@ -4311,7 +4339,8 @@ impl<'m> FuncGen<'_, 'm> {
             self.owned.truncate(mark);
             return;
         };
-        let success = matches!(recv.ty, Ty::Option(_)) as i32;
+        // `Some`, `Err` for `unwrap_err`, and `Ok` are variants 1, 1 and 0.
+        let success = (matches!(recv.ty, Ty::Option(_)) || b == Builtin::ResultUnwrapErr) as i32;
         self.sink().local_get(tag).i32_const(success).i32_eq();
         let bt = self.block_type(ty);
         self.open(Open::If, bt);
@@ -4331,6 +4360,16 @@ impl<'m> FuncGen<'_, 'm> {
                 self.get(&args[0], temps[1]);
                 self.sink().i32_const(site as i32);
                 self.call_rt("rt_assert_fail");
+            }
+            (Builtin::ResultUnwrapErr, Ty::Result(t, _)) => {
+                let desc = self.statics.desc(t);
+                let site = self.site(span, "called `unwrap_err` on an `Ok` value: {s0}");
+                self.sink()
+                    .i32_const(desc as i32)
+                    .local_get(pay)
+                    .i32_const(0)
+                    .i32_const(site as i32);
+                self.call_rt("rt_unwrap_err");
             }
             (_, Ty::Result(_, e)) => {
                 let desc = self.statics.desc(e);

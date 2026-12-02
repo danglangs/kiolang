@@ -452,7 +452,7 @@ fn main(input: Dir) -> Int { f(Env { d: input }) }";
     let (msg, hint, at) = reject(&bad);
     assert_eq!(
         (msg.as_str(), hint.as_str(), at.as_str()),
-        ("no method `read` on Int", "Int has: abs, bit_and, bit_or, bit_xor, checked_add, checked_mul, checked_sub, iso_utc, max, min, pow, shl, shr, to_float, to_str", "env.d.read(\"a\")")
+        ("no method `read` on Int", "Int has: abs, bit_and, bit_or, bit_xor, checked_add, checked_mul, checked_pow, checked_sub, cmp, iso_utc, max, min, pow, shl, shr, to_float, to_str", "env.d.read(\"a\")")
     );
 }
 

@@ -406,6 +406,13 @@ pub enum Builtin {
     /// L35: `req.header(name)` as this on `name`, with the arguments `req.header_names()` and
     /// `req.header_values()`.
     IncomingHeader,
+    /// L39 (lang/src/conv.rs). `unwrap_err` is checked to be in tests only, as `unwrap`.
+    IntCheckedPow,
+    IntCmp,
+    StrCmp,
+    StrRepeat,
+    BytesFindAny,
+    ResultUnwrapErr,
 }
 
 /// Every built-in method that changes its receiver.

@@ -275,16 +275,124 @@ fn bar_and_double_bar() {
 fn rejects_char_or_lifetime() {
     let msg = "kio has no chars or lifetimes";
     rejects("<'a>", (1, 2), msg, Some("use `Str`"));
-    // LIB9: a char or byte literal's hint names the byte's `Int` value; the span is the literal.
-    let char_hint = "for a byte, write its value as an `Int`: `97`; for text, a `Str`: `\"a\"`";
+    // L37: a char literal's hint is the byte literal (LIB9 gave its `Int`); the span is the literal.
+    let char_hint = "for a byte, write `b'a'`; for text, a `Str`: `\"a\"`";
     rejects("'a'", (0, 3), msg, Some(char_hint));
-    let quote = "for a byte, write its value as an `Int`: `34`; for text, a `Str`: `\"\\\"\"`";
+    let quote = "for a byte, write `b'\"'`; for text, a `Str`: `\"\\\"\"`";
     rejects("x == '\"'", (5, 8), msg, Some(quote));
-    let byte = "write the byte as an `Int`: `34`, or `\"\\\"\".to_bytes()[0]`";
-    rejects("b[i] == b'\"'", (8, 12), msg, Some(byte));
-    let newline = "write the byte as an `Int`: `10`, or `\"\\n\".to_bytes()[0]`";
-    rejects("b'\\n'", (0, 5), msg, Some(newline));
+    let apostrophe = "for a byte, write `b'\\''`; for text, a `Str`: `\"'\"`";
+    rejects("'\\''", (0, 4), msg, Some(apostrophe));
+    let newline = "for a byte, write `b'\\n'`; for text, a `Str`: `\"\\n\"`";
+    rejects("'\\n'", (0, 4), msg, Some(newline));
     rejects("'é'", (0, 4), msg, Some("use a `Str`: `\"é\"`"));
+}
+
+/// L37: `b'x'` is an `Int` token: an ASCII character or an escape.
+#[test]
+fn byte_literals() {
+    let int = |src: &str| match kinds(src).as_slice() {
+        [Kind::Int(n)] => *n,
+        k => panic!("{src}: {k:?}"),
+    };
+    let cases = [
+        ("b'a'", 97),
+        ("b'0'", 48),
+        ("b' '", 32),
+        ("b'\"'", 34),
+        ("b'~'", 126),
+        ("b'\\n'", 10),
+        ("b'\\r'", 13),
+        ("b'\\t'", 9),
+        ("b'\\\\'", 92),
+        ("b'\\''", 39),
+        ("b'\\\"'", 34),
+        ("b'\\0'", 0),
+        ("b'\\x00'", 0),
+        ("b'\\x7f'", 127),
+        ("b'\\xFF'", 255),
+        ("b'\\xa0'", 160),
+    ];
+    for (src, n) in cases {
+        assert_eq!(int(src), n, "{src}");
+    }
+    // The span is the whole literal; `b` alone and `ab'..'` are not byte literals.
+    let toks = lex("x == b'\"'").unwrap();
+    assert_eq!((toks[2].span.start, toks[2].span.end), (5, 9));
+    assert_eq!(kinds("b[i] == b'\"'")[0], ident("b"));
+    assert_eq!(kinds("b - b'0'"), [ident("b"), Kind::Sym("-"), Kind::Int(48)]);
+    assert_eq!(kinds("-b'0'"), [Kind::Sym("-"), Kind::Int(48)]);
+}
+
+/// L37: what a byte literal cannot hold, at the exact span, with the fix.
+#[test]
+fn rejects_byte_literal() {
+    let one = "a byte literal holds one ASCII character";
+    rejects(
+        "b'é'",
+        (0, 5),
+        one,
+        Some("`é` is 2 bytes in UTF-8: write `\"é\".to_bytes()`; one byte is `b'\\xHH'`"),
+    );
+    rejects(
+        "x = b'€' + 1",
+        (4, 10),
+        one,
+        Some("`€` is 3 bytes in UTF-8: write `\"€\".to_bytes()`; one byte is `b'\\xHH'`"),
+    );
+    let esc = "byte escapes are \\n \\r \\t \\0 \\' \\\" \\\\ \\xHH";
+    rejects("b'\\q'", (2, 4), "unknown escape `\\q`", Some(esc));
+    rejects("b'\\u{41}'", (2, 4), "unknown escape `\\u`", Some(esc));
+    let hex = "write two hex digits, `00` to `ff`: `b'\\x0a'`";
+    rejects("b'\\xg0'", (2, 4), "`\\x` takes two hex digits", Some(hex));
+    rejects("b'\\x1'", (2, 4), "`\\x` takes two hex digits", Some(hex));
+    rejects("b'\\x+1'", (2, 4), "`\\x` takes two hex digits", Some(hex));
+    let one_escape = "a byte literal is one character or one escape, as `b'\\x10'`";
+    rejects(
+        "b'\\x100'",
+        (0, 8),
+        "a byte literal holds one character",
+        Some(one_escape),
+    );
+    rejects(
+        "b''",
+        (0, 3),
+        "empty byte literal",
+        Some("write one character: `b'a'`; a quote is `b'\\''`"),
+    );
+    rejects(
+        "b'''",
+        (0, 4),
+        "a quote in a byte literal is escaped",
+        Some("write `b'\\''`"),
+    );
+    rejects(
+        "b'ab'",
+        (0, 5),
+        "a byte literal holds one character",
+        Some("for several bytes, write `\"ab\".to_bytes()`"),
+    );
+    rejects("b'a", (0, 3), "unterminated byte literal", Some("add a closing `'`"));
+    rejects("b'a\n'", (0, 3), "unterminated byte literal", Some("add a closing `'`"));
+    rejects(
+        "b'",
+        (0, 2),
+        "unterminated byte literal",
+        Some("write one character: `b'a'`"),
+    );
+    rejects("b'\\", (0, 3), "unterminated byte literal", Some(esc));
+    // Review F3: `\` before a line end is unterminated, not an unknown escape; a quote in the
+    // suggested `Str` is escaped.
+    rejects("b'\\\n'", (0, 3), "unterminated byte literal", Some(esc));
+    rejects("b'\\\r\n'", (0, 3), "unterminated byte literal", Some(esc));
+    rejects(
+        "b'abc\"d'",
+        (0, 8),
+        "a byte literal holds one character",
+        Some("for several bytes, write `\"abc\\\"d\".to_bytes()`"),
+    );
+    let tab = "a control character in a byte literal is escaped";
+    rejects("b'\t'", (2, 3), tab, Some("write `b'\\t'`"));
+    rejects("b'\u{7f}'", (2, 3), tab, Some("write `b'\\x7f'`"));
 }
 
 /// LIB9: `-9223372036854775808` cannot be one literal; the hint shows how to write it.

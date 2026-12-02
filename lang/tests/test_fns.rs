@@ -411,3 +411,43 @@ fn unwrap_and_expect_in_tests() {
         )
     );
 }
+
+/// L39: `unwrap_err` in a test gives an `Err`'s value, or stops at the call showing the `Ok`'s.
+const UNWRAP_ERRS: &str = r#"
+enum E { Bad(Int) }
+#[test]
+fn err() { let r: Result<Int, E> = Err(E::Bad(2)); assert_eq(r.unwrap_err(), E::Bad(2)); }
+#[test]
+fn ok() { let r: Result<Str, E> = Ok("fine \"x\""); let _ = r.unwrap_err(); }
+#[test]
+fn unit() { let r: Result<(), Str> = Ok(()); let _ = r.unwrap_err(); }
+fn main() {}
+"#;
+
+#[test]
+fn unwrap_err_in_tests() {
+    assert_eq!(exec(UNWRAP_ERRS, "err"), Ok(Value::Unit));
+    let ok = "called `unwrap_err` on an `Ok` value: \"fine \\\"x\\\"\"";
+    fails(UNWRAP_ERRS, "ok", ok, "r.unwrap_err()");
+    fails(
+        UNWRAP_ERRS,
+        "unit",
+        "called `unwrap_err` on an `Ok` value: ()",
+        "r.unwrap_err()",
+    );
+    rejects(
+        "fn main() { let r: Result<Int, Str> = Err(\"e\"); let _ = r.unwrap_err(); }",
+        "`unwrap_err` is for tests; a stopped run is a 500",
+        "use `match`, `err()`, or `let Err(e) = .. else { return .. }`",
+        "r.unwrap_err()",
+    );
+    // Outside tests it is not offered as a near name; `Option` has none.
+    rejects(
+        "fn main() { let r: Result<Int, Str> = Err(\"e\"); let _ = r.unwrap_er(); }",
+        "no method `unwrap_er` on Result<Int, Str>",
+        "did you mean `unwrap_or`?",
+        "r.unwrap_er()",
+    );
+    let (msg, _, _) = reject("#[test]\nfn t() { let o: Option<Int> = None; let _ = o.unwrap_err(); }\nfn main() {}");
+    assert_eq!(msg, "no method `unwrap_err` on Option<Int>");
+}

@@ -89,25 +89,124 @@ fn unescape(c: char) -> Option<char> {
     }
 }
 
-/// The hint for char literal `'c'`, or byte literal `b'c'` when `byte`: kio writes a byte as
-/// its `Int` value.
-fn char_hint(c: Option<char>, byte: bool) -> String {
-    let Some(c) = c else {
-        return "use `Str`".to_string();
-    };
-    let text = match c {
+/// How `c` is written between quotes `q` in kio source.
+fn escaped(c: char, q: char) -> String {
+    match c {
         '\n' => "\\n".to_string(),
         '\t' => "\\t".to_string(),
         '\r' => "\\r".to_string(),
         '\0' => "\\0".to_string(),
-        '"' | '\\' => format!("\\{c}"),
+        '\\' => "\\\\".to_string(),
+        _ if c == q => format!("\\{c}"),
+        _ if c.is_ascii_control() => format!("\\x{:02x}", c as u32),
         _ => c.to_string(),
+    }
+}
+
+/// The hint for char literal `'c'`: a byte literal for an ASCII character, else a `Str`.
+fn char_hint(c: Option<char>) -> String {
+    let Some(c) = c else {
+        return "use `Str`".to_string();
     };
-    let n = c as u32;
-    match (byte, c.is_ascii()) {
-        (true, true) => format!("write the byte as an `Int`: `{n}`, or `\"{text}\".to_bytes()[0]`"),
-        (false, true) => format!("for a byte, write its value as an `Int`: `{n}`; for text, a `Str`: `\"{text}\"`"),
-        (_, false) => format!("use a `Str`: `\"{text}\"`"),
+    let text = escaped(c, '"');
+    if c.is_ascii() {
+        format!(
+            "for a byte, write `b'{}'`; for text, a `Str`: `\"{text}\"`",
+            escaped(c, '\'')
+        )
+    } else {
+        format!("use a `Str`: `\"{text}\"`")
+    }
+}
+
+const BYTE_ESCAPES: &str = "byte escapes are \\n \\r \\t \\0 \\' \\\" \\\\ \\xHH";
+
+/// L37: the byte literal `b'..'` at `start`, as its value and the index after it: an ASCII
+/// character other than a control character, or an escape of `BYTE_ESCAPES`.
+fn byte_lit(src: &str, start: usize) -> Result<(i64, usize), Diag> {
+    let body = start + 2;
+    let mut cs = src[body..].chars();
+    let (value, end) = match (cs.next(), cs.next()) {
+        (None | Some('\n'), _) => {
+            let hint = "write one character: `b'a'`";
+            return Err(err(start, body, "unterminated byte literal", Some(hint)));
+        }
+        (Some('\''), Some('\'')) => {
+            let msg = "a quote in a byte literal is escaped";
+            return Err(err(start, body + 2, msg, Some("write `b'\\''`")));
+        }
+        (Some('\''), _) => {
+            let hint = "write one character: `b'a'`; a quote is `b'\\''`";
+            return Err(err(start, body + 1, "empty byte literal", Some(hint)));
+        }
+        (Some('\\'), Some('x')) => {
+            let hex = src.as_bytes().get(body + 2..body + 4);
+            match hex.filter(|h| h.iter().all(u8::is_ascii_hexdigit)) {
+                Some(h) => (
+                    u8::from_str_radix(std::str::from_utf8(h).expect("hex"), 16).expect("hex"),
+                    body + 4,
+                ),
+                None => {
+                    let hint = "write two hex digits, `00` to `ff`: `b'\\x0a'`";
+                    return Err(err(body, body + 2, "`\\x` takes two hex digits", Some(hint)));
+                }
+            }
+        }
+        // A line end after `\` is no escape: the literal is unterminated.
+        (Some('\\'), None | Some('\n' | '\r')) => {
+            return Err(err(start, body + 1, "unterminated byte literal", Some(BYTE_ESCAPES)));
+        }
+        (Some('\\'), Some(e)) => match unescape(e) {
+            Some(c) => (c as u8, body + 2),
+            None => {
+                let msg = format!("unknown escape `\\{e}`");
+                return Err(err(body, body + 1 + e.len_utf8(), &msg, Some(BYTE_ESCAPES)));
+            }
+        },
+        (Some(c), _) if !c.is_ascii() => {
+            let n = c.len_utf8();
+            let close = usize::from(src.as_bytes().get(body + n) == Some(&b'\''));
+            let msg = "a byte literal holds one ASCII character";
+            let hint = format!("`{c}` is {n} bytes in UTF-8: write `\"{c}\".to_bytes()`; one byte is `b'\\xHH'`");
+            return Err(err(start, body + n + close, msg, Some(&hint)));
+        }
+        (Some(c), _) if c.is_ascii_control() => {
+            let hint = format!("write `b'{}'`", escaped(c, '\''));
+            return Err(err(
+                body,
+                body + 1,
+                "a control character in a byte literal is escaped",
+                Some(&hint),
+            ));
+        }
+        (Some(c), _) => (c as u8, body + 1),
+    };
+    if src.as_bytes().get(end) == Some(&b'\'') {
+        return Ok((i64::from(value), end + 1));
+    }
+    // `b'ab'`: up to the closing quote on the line, if there is one.
+    let line = src[end..].find('\n').map_or(src.len(), |j| end + j);
+    match src[end..line].find('\'') {
+        Some(j) => {
+            let text = &src[body..end + j];
+            let hint = match text.contains('\\') {
+                true => format!(
+                    "a byte literal is one character or one escape, as `b'{}'`",
+                    &src[body..end]
+                ),
+                false => {
+                    let text: String = text.chars().map(|c| escaped(c, '"')).collect();
+                    format!("for several bytes, write `\"{text}\".to_bytes()`")
+                }
+            };
+            Err(err(
+                start,
+                end + j + 1,
+                "a byte literal holds one character",
+                Some(&hint),
+            ))
+        }
+        None => Err(err(start, end, "unterminated byte literal", Some("add a closing `'`"))),
     }
 }
 
@@ -208,15 +307,8 @@ pub fn lex_all(src: &str, errs: &mut Vec<Diag>) -> Result<Vec<Token>, Diag> {
                     }
                     continue;
                 };
-                // In `b'x'` the `b` is part of the literal.
-                let byte =
-                    (tokens.last()).is_some_and(|t: &Token| t.span.end == i && t.kind == Kind::Ident("b".into()));
-                if byte {
-                    tokens.pop();
-                }
-                let from = if byte { i - 1 } else { i };
-                step_over(errs, err(from, i + 1 + n, MSG, Some(&char_hint(ch, byte))))?;
-                // A char or byte literal reads on as a `Str`.
+                step_over(errs, err(i, i + 1 + n, MSG, Some(&char_hint(ch))))?;
+                // A char literal reads on as a `Str`.
                 i += 1 + n;
                 Kind::Str(String::new())
             }
@@ -277,6 +369,11 @@ pub fn lex_all(src: &str, errs: &mut Vec<Diag>) -> Result<Vec<Token>, Diag> {
                         }
                     }
                 }
+            }
+            b'b' if bytes.get(i + 1) == Some(&b'\'') => {
+                let (n, end) = byte_lit(src, i)?;
+                i = end;
+                Kind::Int(n)
             }
             b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {

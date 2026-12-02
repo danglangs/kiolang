@@ -97,7 +97,7 @@ fn check_names_what_is_wrong() {
     assert_eq(jobqueue::check(jobqueue::queue("jobs")), None);
     assert_eq(jobqueue::check(jobqueue::queue("_q2")), None);
     assert_eq(jobqueue::check(jobqueue::queue("")), Some("table name must be 1 to 64 bytes"));
-    assert_eq(jobqueue::check(jobqueue::queue("a".pad_start(65, "a"))), Some("table name must be 1 to 64 bytes"));
+    assert_eq(jobqueue::check(jobqueue::queue("a".repeat(65))), Some("table name must be 1 to 64 bytes"));
     for bad in ["2q", "jobs; DROP TABLE x", "jobs\"", "jöbs", "a-b"] {
         assert_eq(jobqueue::check(jobqueue::queue(bad)), Some("table name `" + bad + "` must be letters, digits and `_`, not starting with a digit"));
     }

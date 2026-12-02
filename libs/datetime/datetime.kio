@@ -122,9 +122,7 @@ pub fn add_months(d: Date, n: Int) -> Date {
 pub fn add_years(d: Date, n: Int) -> Date { add_months(d, n * 12) }
 
 pub fn cmp_date(a: Date, b: Date) -> Int {
-  let x = to_days(a);
-  let y = to_days(b);
-  if x < y { -1 } else if x > y { 1 } else { 0 }
+  to_days(a).cmp(to_days(b))
 }
 
 // ---- instants (Unix ms) ------------------------------------------------
@@ -190,9 +188,9 @@ fn push_num(b: Bytes, n: Int, width: Int) -> Bytes {
   let mut digits = 1;
   let mut p = 1;
   while n / p >= 10 { p = p * 10; digits += 1; }
-  for _i in digits..width { out.push(48); }
+  for _i in digits..width { out.push(b'0'); }
   while p > 0 {
-    out.push(48 + n / p % 10);
+    out.push(b'0' + n / p % 10);
     p = p / 10;
   }
   out
@@ -203,22 +201,22 @@ fn pad(n: Int, width: Int) -> Str { push_num("".to_bytes(), n, width).to_str() }
 // 4 digits for 0000..9999; outside, ISO 8601's expanded form: +10000, -0001.
 fn push_date(b: Bytes, d: Date) -> Bytes {
   let mut out = b;
-  if d.year > 9999 { out.push(43); } else if d.year < 0 { out.push(45); }
+  if d.year > 9999 { out.push(b'+'); } else if d.year < 0 { out.push(b'-'); }
   out = push_num(out, d.year.abs(), 4);
-  out.push(45);
+  out.push(b'-');
   out = push_num(out, d.month, 2);
-  out.push(45);
+  out.push(b'-');
   push_num(out, d.day, 2)
 }
 
 fn push_clock(b: Bytes, t: DateTime, millis: Bool) -> Bytes {
   let mut out = push_num(b, t.hour, 2);
-  out.push(58);
+  out.push(b':');
   out = push_num(out, t.minute, 2);
-  out.push(58);
+  out.push(b':');
   out = push_num(out, t.second, 2);
   if millis {
-    out.push(46);
+    out.push(b'.');
     out = push_num(out, t.milli, 3);
   }
   out
@@ -226,16 +224,16 @@ fn push_clock(b: Bytes, t: DateTime, millis: Bool) -> Bytes {
 
 fn push_offset(b: Bytes, off: Int) -> Bytes {
   let mut out = b;
-  if off == 0 { out.push(90); return out; }
-  out.push(if off < 0 { 45 } else { 43 });
+  if off == 0 { out.push(b'Z'); return out; }
+  out.push(if off < 0 { b'-' } else { b'+' });
   out = push_num(out, off.abs() / 60, 2);
-  out.push(58);
+  out.push(b':');
   push_num(out, off.abs() % 60, 2)
 }
 
 fn date_time_text(t: DateTime, millis: Bool, off: Int) -> Str {
   let mut b = push_date("".to_bytes(), civil(t));
-  b.push(84);
+  b.push(b'T');
   push_offset(push_clock(b, t, millis), off).to_str()
 }
 
@@ -261,7 +259,7 @@ pub fn format_zoned(z: Zoned) -> Option<Str> { format_offset(z.ms, z.offset_min)
 
 fn fail<T>(at: Int, msg: Str) -> Result<T, ParseErr> { Err(ParseErr { at: at, msg: msg }) }
 
-fn is_digit(c: Int) -> Bool { c >= 48 && c <= 57 }
+fn is_digit(c: Int) -> Bool { c >= b'0' && c <= b'9' }
 
 // Exactly `n` ASCII digits at `at`.
 fn digits_at(b: Bytes, at: Int, n: Int) -> Option<Int> {
@@ -269,7 +267,7 @@ fn digits_at(b: Bytes, at: Int, n: Int) -> Option<Int> {
   let mut v = 0;
   for i in at..at + n {
     if !is_digit(b[i]) { return None; }
-    v = v * 10 + (b[i] - 48);
+    v = v * 10 + (b[i] - b'0');
   }
   Some(v)
 }
@@ -283,8 +281,8 @@ fn date_at(b: Bytes, start: Int) -> Result<DateAt, ParseErr> {
   let mut i = start;
   let mut sign = 1;
   let mut ylen = 4;
-  if byte_is(b, i, 43) || byte_is(b, i, 45) {
-    if b[i] == 45 { sign = -1; }
+  if byte_is(b, i, b'+') || byte_is(b, i, b'-') {
+    if b[i] == b'-' { sign = -1; }
     i += 1;
     let mut j = i;
     while j < b.len() && is_digit(b[j]) { j += 1; }
@@ -294,10 +292,10 @@ fn date_at(b: Bytes, start: Int) -> Result<DateAt, ParseErr> {
   let Some(y) = digits_at(b, i, ylen) else { return fail(i, "expected a 4-digit year, as `2026-11-29`"); };
   if sign == -1 && y == 0 { return fail(start, "`-0000` is not a year: write `0000`"); }
   i += ylen;
-  if !byte_is(b, i, 45) { return fail(i, "expected `-` after the year"); }
+  if !byte_is(b, i, b'-') { return fail(i, "expected `-` after the year"); }
   let Some(month) = digits_at(b, i + 1, 2) else { return fail(i + 1, "expected a 2-digit month"); };
   if month < 1 || month > 12 { return fail(i + 1, "month " + month.to_str() + " is not 01 to 12"); }
-  if !byte_is(b, i + 3, 45) { return fail(i + 3, "expected `-` after the month"); }
+  if !byte_is(b, i + 3, b'-') { return fail(i + 3, "expected `-` after the month"); }
   let Some(day) = digits_at(b, i + 4, 2) else { return fail(i + 4, "expected a 2-digit day"); };
   let d = Date { year: sign * y, month: month, day: day };
   if d.year < MIN_YEAR || d.year > MAX_YEAR { return fail(start, "year outside " + MIN_YEAR.to_str() + " to " + MAX_YEAR.to_str()); }
@@ -335,28 +333,28 @@ pub fn parse_zoned(s: Str) -> Result<Zoned, ParseErr> {
     };
     return Ok(Zoned { ms: ms, offset_min: 0 });
   }
-  if !(b[i] == 84 || b[i] == 116 || b[i] == 32) { return fail(i, "expected `T` between the date and the time"); }
+  if !(b[i] == b'T' || b[i] == b't' || b[i] == b' ') { return fail(i, "expected `T` between the date and the time"); }
   i += 1;
   let Some(hour) = digits_at(b, i, 2) else { return fail(i, "expected a 2-digit hour"); };
   if hour == 24 { return fail(i, "24:00 is not accepted: write 00:00 of the next day"); }
   if hour > 23 { return fail(i, "hour " + hour.to_str() + " is not 00 to 23"); }
-  if !byte_is(b, i + 2, 58) { return fail(i + 2, "expected `:` after the hour"); }
+  if !byte_is(b, i + 2, b':') { return fail(i + 2, "expected `:` after the hour"); }
   let Some(minute) = digits_at(b, i + 3, 2) else { return fail(i + 3, "expected 2-digit minutes"); };
   if minute > 59 { return fail(i + 3, "minute " + minute.to_str() + " is not 00 to 59"); }
   i += 5;
   let mut second = 0;
   let mut milli = 0;
-  if byte_is(b, i, 58) {
+  if byte_is(b, i, b':') {
     let Some(sec) = digits_at(b, i + 1, 2) else { return fail(i + 1, "expected 2-digit seconds"); };
     if sec == 60 { return fail(i + 1, "second 60: Unix time has no leap seconds"); }
     if sec > 59 { return fail(i + 1, "second " + sec.to_str() + " is not 00 to 59"); }
     second = sec;
     i += 3;
-    if byte_is(b, i, 46) || byte_is(b, i, 44) {
+    if byte_is(b, i, b'.') || byte_is(b, i, b',') {
       i += 1;
       let start = i;
       while i < n && is_digit(b[i]) {
-        if i - start < 3 { milli = milli * 10 + (b[i] - 48); }
+        if i - start < 3 { milli = milli * 10 + (b[i] - b'0'); }
         i += 1;
       }
       let len = i - start;
@@ -366,14 +364,14 @@ pub fn parse_zoned(s: Str) -> Result<Zoned, ParseErr> {
   }
   if i == n { return fail(i, "expected `Z` or an offset such as `+01:00`: a time without one names no instant"); }
   let mut off = 0;
-  if b[i] == 90 || b[i] == 122 {
+  if b[i] == b'Z' || b[i] == b'z' {
     i += 1;
-  } else if b[i] == 43 || b[i] == 45 {
-    let sign = if b[i] == 45 { -1 } else { 1 };
+  } else if b[i] == b'+' || b[i] == b'-' {
+    let sign = if b[i] == b'-' { -1 } else { 1 };
     let Some(oh) = digits_at(b, i + 1, 2) else { return fail(i + 1, "expected a 2-digit offset hour"); };
     i += 3;
     let mut om = 0;
-    if byte_is(b, i, 58) {
+    if byte_is(b, i, b':') {
       let Some(m) = digits_at(b, i + 1, 2) else { return fail(i + 1, "expected 2-digit offset minutes"); };
       om = m;
       i += 3;
@@ -436,11 +434,11 @@ pub fn parse_duration(s: Str) -> Result<Int, ParseErr> {
   let n = b.len();
   let mut i = 0;
   let mut sign = 1;
-  if byte_is(b, 0, 45) || byte_is(b, 0, 43) {
-    if b[0] == 45 { sign = -1; }
+  if byte_is(b, 0, b'-') || byte_is(b, 0, b'+') {
+    if b[0] == b'-' { sign = -1; }
     i = 1;
   }
-  if !byte_is(b, i, 80) { return fail(i, "a duration starts with `P`, as `PT1H30M`"); }
+  if !byte_is(b, i, b'P') { return fail(i, "a duration starts with `P`, as `PT1H30M`"); }
   i += 1;
   let mut total = 0;
   let mut in_time = false;
@@ -448,7 +446,7 @@ pub fn parse_duration(s: Str) -> Result<Int, ParseErr> {
   let mut parts = 0;
   let mut last_rank = 0;
   while i < n {
-    if b[i] == 84 {
+    if b[i] == b'T' {
       if in_time { return fail(i, "`T` appears twice"); }
       in_time = true;
       i += 1;
@@ -457,19 +455,19 @@ pub fn parse_duration(s: Str) -> Result<Int, ParseErr> {
     let start = i;
     let mut v = 0;
     while i < n && is_digit(b[i]) {
-      let Some(x) = v.checked_mul(10).and_then(|x| x.checked_add(b[i] - 48)) else { return fail(start, "number too large"); };
+      let Some(x) = v.checked_mul(10).and_then(|x| x.checked_add(b[i] - b'0')) else { return fail(start, "number too large"); };
       v = x;
       i += 1;
     }
     if i == start { return fail(i, "expected a number"); }
     let mut frac = 0;
     let mut has_frac = false;
-    if byte_is(b, i, 46) || byte_is(b, i, 44) {
+    if byte_is(b, i, b'.') || byte_is(b, i, b',') {
       has_frac = true;
       i += 1;
       let fs = i;
       while i < n && is_digit(b[i]) {
-        if i - fs < 3 { frac = frac * 10 + (b[i] - 48); }
+        if i - fs < 3 { frac = frac * 10 + (b[i] - b'0'); }
         i += 1;
       }
       let len = i - fs;
@@ -481,16 +479,16 @@ pub fn parse_duration(s: Str) -> Result<Int, ParseErr> {
     let mut rank = 0;
     let mut unit = 0;
     if !in_time {
-      if u == 87 { rank = 1; unit = WEEK; }
-      else if u == 68 { rank = 2; unit = DAY; }
-      else if u == 89 { return fail(i, "years have no fixed length: use datetime::add_years on a date"); }
-      else if u == 77 { return fail(i, "months have no fixed length (minutes are `M` after `T`): use datetime::add_months on a date"); }
-      else if u == 72 || u == 83 { return fail(i, "hours, minutes and seconds come after `T`, as `PT1H`"); }
+      if u == b'W' { rank = 1; unit = WEEK; }
+      else if u == b'D' { rank = 2; unit = DAY; }
+      else if u == b'Y' { return fail(i, "years have no fixed length: use datetime::add_years on a date"); }
+      else if u == b'M' { return fail(i, "months have no fixed length (minutes are `M` after `T`): use datetime::add_months on a date"); }
+      else if u == b'H' || u == b'S' { return fail(i, "hours, minutes and seconds come after `T`, as `PT1H`"); }
       else { return fail(i, "expected a unit: W or D, or T then H, M or S"); }
     } else {
-      if u == 72 { rank = 3; unit = HOUR; }
-      else if u == 77 { rank = 4; unit = MINUTE; }
-      else if u == 83 { rank = 5; unit = SECOND; }
+      if u == b'H' { rank = 3; unit = HOUR; }
+      else if u == b'M' { rank = 4; unit = MINUTE; }
+      else if u == b'S' { rank = 5; unit = SECOND; }
       else { return fail(i, "expected H, M or S after `T`"); }
     }
     if rank <= last_rank { return fail(i, "units go in the order W, D, H, M, S, each at most once"); }

@@ -1180,7 +1180,7 @@ fn main() -> List<Str> {
     let cases: [(&'static str, &str, &str); 4] = [
         (
             "fn main() -> Str { \"7\".pad_start(-1, \"0\") }",
-            "Str.pad_start(-1, ..): the width must be 0 to 2147483647",
+            "Str.pad_start(-1, ..): the width must be 0 to 2147483624",
             "\"7\".pad_start(-1, \"0\")",
         ),
         (
@@ -1386,5 +1386,164 @@ fn main(req: Incoming, res: Outgoing) -> List<Option<Str>> {
     assert_eq!(
         (msg.as_str(), hint.as_deref()),
         ("no method `headr` on Incoming", Some("did you mean `header`?"))
+    );
+}
+
+/// L37: a byte literal is an `Int` wherever one goes: arithmetic, `==` on a `Bytes` element, a
+/// `match` pattern, a `const`, `push`.
+#[test]
+fn byte_literals() {
+    let src = r#"
+const QUOTE: Int = b'"';
+fn kind(c: Int) -> Str {
+    match c {
+        b',' => "comma",
+        b'\n' | b'\r' => "eol",
+        b'\x00' => "nul",
+        _ => if c >= b'0' && c <= b'9' { "digit" } else { "other" },
+    }
+}
+fn main() -> List<Str> {
+    let line = "7,\"x\"\r\n".to_bytes();
+    let mut out: List<Str> = [];
+    for c in line {
+        out.push(kind(c));
+    }
+    let mut b = "".to_bytes();
+    b.push(b'h');
+    b.push(b'\x69');
+    b.push(b'\\');
+    b.push(b'\'');
+    out.push(b.to_str());
+    out.push((b'7' - b'0').to_str());
+    out.push((line[2] == QUOTE).to_str());
+    out.push([b'\t', b'\xff', b'~'].map(|n| n.to_str()).join(" "));
+    out
+}"#;
+    assert_eq!(
+        shows(src),
+        r#"["digit", "comma", "other", "other", "other", "eol", "eol", "hi\\'", "7", "true", "9 255 126"]"#
+    );
+    let (msg, _) = rejects("fn main() -> Str { b'a' }");
+    assert_eq!(msg, "expected Str, found Int");
+}
+
+/// L39: `checked_pow` is `None` on overflow, as `checked_mul`; a negative exponent stops the
+/// run, as `pow`'s does.
+#[test]
+fn checked_pow() {
+    let src = r#"
+fn main() -> List<Option<Int>> {
+    let max = 9223372036854775807;
+    [2.checked_pow(10), 2.checked_pow(62), 2.checked_pow(63), (-2).checked_pow(63), 0.checked_pow(0),
+     1.checked_pow(max), (-1).checked_pow(max), 3.checked_pow(max), 10.checked_pow(18), 10.checked_pow(19)]
+}"#;
+    assert_eq!(
+        shows(src),
+        "[Some(1024), Some(4611686018427387904), None, Some(-9223372036854775808), Some(1), Some(1), Some(-1), None, Some(1000000000000000000), None]"
+    );
+    assert_eq!(
+        fails("fn main() -> Option<Int> { 2.checked_pow(-1) }"),
+        (
+            "Int.checked_pow(-1): the exponent must be 0 or more".into(),
+            "2.checked_pow(-1)".into()
+        )
+    );
+}
+
+/// L39: `cmp` is -1, 0 or 1; on `Str` by UTF-8 bytes, as `<`.
+#[test]
+fn cmp() {
+    let src = r#"
+fn main() -> List<Int> {
+    let max = 9223372036854775807;
+    let min = -max - 1;
+    [1.cmp(2), 2.cmp(1), 3.cmp(3), min.cmp(max), max.cmp(min), (-1).cmp(0),
+     "a".cmp("b"), "b".cmp("a"), "a".cmp("a"), "".cmp("a"), "ab".cmp("a"), "B".cmp("a"), "é".cmp("z"), "".cmp("")]
+}"#;
+    assert_eq!(shows(src), "[-1, 1, 0, -1, 1, -1, -1, 1, 0, -1, 1, -1, 1, 0]");
+    let src = r#"
+fn main() -> List<Str> {
+    let mut xs = ["pear", "apple", "fig", "apple"];
+    xs.sort_by(|a, b| a.len().cmp(b.len()) < 0 || (a.len() == b.len() && a.cmp(b) < 0));
+    xs
+}"#;
+    assert_eq!(shows(src), r#"["fig", "pear", "apple", "apple"]"#);
+    let (msg, hint) = rejects("fn main() -> Int { 1.cmp(\"a\") }");
+    assert_eq!(
+        (msg.as_str(), hint.as_deref()),
+        (
+            "expected Int, found Str",
+            Some("`Int.cmp` is declared as `cmp(Int) -> Int`")
+        )
+    );
+}
+
+/// L39: `repeat` of a `Str`; a negative count, or a result over 2^31 - 1 bytes (as
+/// `pad_start`'s width), stops the run.
+#[test]
+fn repeat() {
+    let src = r#"
+fn main() -> List<Str> {
+    ["ab".repeat(3), "x".repeat(0), "".repeat(9223372036854775807), "é".repeat(2), "-".repeat(1)]
+}"#;
+    assert_eq!(shows(src), r#"["ababab", "", "", "éé", "-"]"#);
+    assert_eq!(
+        fails("fn main() -> Str { \"a\".repeat(-1) }"),
+        (
+            "Str.repeat(-1): the count must be 0 or more".into(),
+            "\"a\".repeat(-1)".into()
+        )
+    );
+    let size = |n: &str| format!("Str.repeat({n}): the result would be over 2147483624 bytes");
+    assert_eq!(
+        fails("fn main() -> Str { \"ab\".repeat(1073741824) }"),
+        (size("1073741824"), "\"ab\".repeat(1073741824)".into())
+    );
+    assert_eq!(
+        fails("fn main() -> Str { \"abc\".repeat(9223372036854775807) }"),
+        (
+            size("9223372036854775807"),
+            "\"abc\".repeat(9223372036854775807)".into()
+        )
+    );
+}
+
+/// L39: `find_any(set, from)`: the first index at or after `from` whose byte is in `set`;
+/// `from` is 0 to the length.
+#[test]
+fn find_any() {
+    let src = r#"
+fn main() -> List<Option<Int>> {
+    let b = "a,b\"c\r\n".to_bytes();
+    let set = ",\"\r\n".to_bytes();
+    let mut hi = "x".to_bytes();
+    hi.push(b'\xff');
+    [b.find_any(set, 0), b.find_any(set, 1), b.find_any(set, 2), b.find_any(set, 4), b.find_any(set, 6),
+     b.find_any(set, 7), b.find_any("".to_bytes(), 0), b.find_any("z".to_bytes(), 0),
+     "".to_bytes().find_any(set, 0), hi.find_any(hi.slice(1, 2), 0), b.find_any("cba".to_bytes(), 1)]
+}"#;
+    assert_eq!(
+        shows(src),
+        "[Some(1), Some(1), Some(3), Some(5), Some(6), None, None, None, None, Some(1), Some(2)]"
+    );
+    assert_eq!(
+        fails("fn main() -> Option<Int> { \"ab\".to_bytes().find_any(\",\".to_bytes(), 3) }"),
+        (
+            "find_any from 3 out of bounds for length 2".into(),
+            "\"ab\".to_bytes().find_any(\",\".to_bytes(), 3)".into()
+        )
+    );
+    assert_eq!(
+        fails("fn main() -> Option<Int> { \"ab\".to_bytes().find_any(\",\".to_bytes(), -1) }").0,
+        "find_any from -1 out of bounds for length 2"
+    );
+    let (msg, hint) = rejects("fn main() -> Option<Int> { \"ab\".to_bytes().find_any(\",\".to_bytes()) }");
+    assert_eq!(
+        (msg.as_str(), hint.as_deref()),
+        (
+            "`find_any` takes 2 arguments, found 1",
+            Some("`Bytes.find_any` is declared as `find_any(Bytes, Int) -> Option<Int>`")
+        )
     );
 }

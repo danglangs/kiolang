@@ -1,2 +1,2 @@
 # semver from this repository; re-pin after semver.kio changes: kio deps pin outdated.kio
-semver  ../semver.kio  sha256:5bb0348abb34a869f78e23f156ea1981f0cab2830dae8c373cf58a5fcc591d0d
+semver  ../semver.kio  sha256:71ee4cdc122d3132b18a5355ce9b2f977d3222e79b80be9216d2a95d67e7839f

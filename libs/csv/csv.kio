@@ -27,7 +27,7 @@ fn err_at(text: Str, at: Int, msg: Str) -> CsvErr {
   let mut start = 0;
   let mut i = 0;
   while i < at {
-    if b[i] == 10 || (b[i] == 13 && !(i + 1 < b.len() && b[i + 1] == 10)) {
+    if b[i] == b'\n' || (b[i] == b'\r' && !(i + 1 < b.len() && b[i + 1] == b'\n')) {
       line += 1;
       start = i + 1;
     }
@@ -36,18 +36,20 @@ fn err_at(text: Str, at: Int, msg: Str) -> CsvErr {
   CsvErr { line: line, col: text.slice(start, at).chars().len() + 1, msg: msg }
 }
 
-fn is_end(c: Int) -> Bool { c == 44 || c == 10 || c == 13 }
+fn is_end(c: Int) -> Bool { c == b',' || c == b'\n' || c == b'\r' }
 
 fn scan(text: Str) -> Result<List<Scanned>, CsvErr> {
   let b = text.to_bytes();
   let n = b.len();
+  // What ends an unquoted field, or is an error in one.
+  let stops = ",\r\n\"".to_bytes();
   let mut out: List<Scanned> = [];
   let mut i = 0;
   let mut line = 1;
   while i < n {
-    if b[i] == 10 || b[i] == 13 {
+    if b[i] == b'\n' || b[i] == b'\r' {
       // A blank line is no record.
-      if b[i] == 13 && i + 1 < n && b[i + 1] == 10 { i += 1; }
+      if b[i] == b'\r' && i + 1 < n && b[i + 1] == b'\n' { i += 1; }
       i += 1;
       line += 1;
       continue;
@@ -58,7 +60,7 @@ fn scan(text: Str) -> Result<List<Scanned>, CsvErr> {
     let mut starts: List<Int> = [];
     loop {
       starts.push(i);
-      if i < n && b[i] == 34 {
+      if i < n && b[i] == b'"' {
         let open = i;
         i += 1;
         let mut seg = i;
@@ -68,8 +70,8 @@ fn scan(text: Str) -> Result<List<Scanned>, CsvErr> {
             return Err(err_at(text, open, "quoted field is never closed; end it with `\"`"));
           }
           let c = b[i];
-          if c == 34 {
-            if i + 1 < n && b[i + 1] == 34 {
+          if c == b'"' {
+            if i + 1 < n && b[i + 1] == b'"' {
               value += text.slice(seg, i + 1);
               i += 2;
               seg = i;
@@ -79,7 +81,7 @@ fn scan(text: Str) -> Result<List<Scanned>, CsvErr> {
               break;
             }
           } else {
-            if c == 10 || (c == 13 && !(i + 1 < n && b[i + 1] == 10)) { line += 1; }
+            if c == b'\n' || (c == b'\r' && !(i + 1 < n && b[i + 1] == b'\n')) { line += 1; }
             i += 1;
           }
         }
@@ -89,21 +91,19 @@ fn scan(text: Str) -> Result<List<Scanned>, CsvErr> {
         fields.push(value);
       } else {
         let start = i;
-        while i < n && !is_end(b[i]) {
-          if b[i] == 34 {
-            return Err(err_at(text, i, "`\"` inside an unquoted field; quote the whole field and write the quote as `\"\"`"));
-          }
-          i += 1;
+        i = b.find_any(stops, i).unwrap_or(n);
+        if i < n && b[i] == b'"' {
+          return Err(err_at(text, i, "`\"` inside an unquoted field; quote the whole field and write the quote as `\"\"`"));
         }
         fields.push(text.slice(start, i));
       }
-      if i < n && b[i] == 44 {
+      if i < n && b[i] == b',' {
         i += 1;
         continue;
       }
       // End of the record: a line end or the end of the text.
       if i < n {
-        if b[i] == 13 && i + 1 < n && b[i + 1] == 10 { i += 1; }
+        if b[i] == b'\r' && i + 1 < n && b[i + 1] == b'\n' { i += 1; }
         i += 1;
         line += 1;
       }
