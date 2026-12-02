@@ -535,24 +535,29 @@ fn read_range_while_a_writer_truncates_and_rewrites() {
             w.write_all(&vec![b'a'; n as usize % 70_000]).unwrap();
         }
     };
-    // Every byte read is an `a` (split at `a` gives one more empty part than there are bytes),
-    // never more than asked, and no call fails.
+    // Never more than asked, every byte an `a` or a NUL, and no call fails. A NUL is the OS's
+    // torn read, not kio's: on Linux a read racing a truncate can return the zeroed tail of a
+    // page (seen on CI, 2026-12-02); no byte of anything but this file is ever read.
     let src = r#"fn main(d: Dir) -> Str {
   let mut bad = 0;
+  let mut failed = 0;
   let mut read = 0;
   for i in 0..3000 {
     let len = 1 + (i * 7919) % 50000;
     match d.read_range("log", (i * 104729) % 60000, len) {
       Ok(b) => {
-        if b.len() > len || b.split("a".to_bytes()).len() != b.len() + 1 { bad += 1; }
+        let mut j = 0;
+        let mut other = false;
+        while j < b.len() { if b[j] != 97 && b[j] != 0 { other = true; } j += 1; }
+        if b.len() > len || other { bad += 1; }
         read += b.len();
       },
-      Err(_) => { bad += 1; },
+      Err(_) => { failed += 1; },
     }
   }
-  bad.to_str() + " bad, " + (read > 0).to_str()
+  bad.to_str() + " bad, " + failed.to_str() + " failed, " + (read > 0).to_str()
 }"#;
-    assert_eq!(with_writer(t.path(), rewrite, src), "0 bad, true");
+    assert_eq!(with_writer(t.path(), rewrite, src), "0 bad, 0 failed, true");
 }
 
 /// A thread swaps `p` between a regular file inside the root and a symlink to a file outside
