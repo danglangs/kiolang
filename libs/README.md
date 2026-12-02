@@ -21,7 +21,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [ratelimit](ratelimit) | token bucket and fixed window per key for `--listen`, exact `retry_after_ms`, atomic per key through `swap` | the `Kv` (`get swap`; `sweep`: `scan swap`) and `Clock` passed in |
 | [markdown](markdown) | CommonMark subset to HTML (479 spec examples exact), raw HTML shown as text, only http/https/mailto linked | none |
 | [jwt](jwt) | HS256 JSON Web Tokens: sign, issue with an expiry, verify `alg`, `exp`/`nbf`/`iat` with a leeway, `iss`, `aud`; the key stays in the host | the `Hmac` passed in (`sign` to issue, `verify` to check, so a checker runs on `:verify`) and the `Clock` |
-| [config](config) | TOML 1.0 to `Json` (every toml-test 1.0 case), errors at line and column, `format` back to TOML, `get_int`/`get_str`/`get_bool` (and `_opt`) naming the key, through arrays (`targets.1.name`), at its line with `parse_doc` | none |
+| [config](config) | TOML 1.0 to `Json` (every toml-test 1.0 case), errors at line and column, `format` back to TOML, `get_int`/`get_str`/`get_bool` (and `_opt`) naming the key, through arrays (`targets.1.name`), at its line and column with `parse_doc`, array elements included | none |
 | [diff](diff) | Myers line and word diffs, unified output as `diff -u` writes it, a patch apply that refuses any mismatch; an edit cap bounds the work | none |
 
 ## Layout

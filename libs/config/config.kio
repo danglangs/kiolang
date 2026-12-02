@@ -566,6 +566,10 @@ fn read(text: Str, track: Bool) -> Result<Doc, ConfigErr> {
       let mut p = steps(cur);
       for s in k.v { p.push(s); }
       pos = mark(pos, p, i, vs);
+      if at(src, vs) == 91 || at(src, vs) == 123 {
+        let base = if p.any(|x| x.contains(".")) { None } else { Some(p.join(".")) };
+        pos = inner(src, vs, base, pos)?.v;
+      }
     }
     i = line_end(src, v.i, "a value")?;
   }
@@ -583,6 +587,83 @@ fn mark(pos: Map<Str, Int>, p: List<Str>, first_at: Int, last_at: Int) -> Map<St
     if n == p.len() - 1 { m.insert(path, last_at); } else if m.get(path).is_none() { m.insert(path, first_at); }
   }
   m
+}
+
+// Records where each element of the array, or each key of the inline table, at `i` begins (its
+// value), at any depth, under `base`, the path of the value (`None` past a key holding `.`,
+// which no path names); returns `pos` so extended and the value's end. The value parsed
+// already: this only finds places.
+fn inner(src: Src, i: Int, base: Option<Str>, pos: Map<Str, Int>) -> Result<Tok<Map<Str, Int>>, ConfigErr> {
+  let mut m = pos;
+  if at(src, i) == 91 {
+    let mut j = skip_all(src, i + 1)?;
+    let mut n = 0;
+    while at(src, j) != 93 {
+      let mut path: Option<Str> = None;
+      if let Some(b) = base {
+        let q = b + "." + n.to_str();
+        m.insert(q, j);
+        path = Some(q);
+      }
+      let t = inner(src, j, path, m)?;
+      m = t.v;
+      j = skip_all(src, t.i)?;
+      if at(src, j) == 44 { j = skip_all(src, j + 1)?; }
+      n += 1;
+    }
+    return Ok(Tok { v: m, i: j + 1 });
+  }
+  if at(src, i) == 123 {
+    let mut j = skip_ws(src, i + 1);
+    while at(src, j) != 125 {
+      let k = key(src, j)?;
+      let vs = skip_ws(src, k.i + 1);
+      // As `mark`: the whole key at its value, each shorter one, when first seen, at the key.
+      let mut path = base;
+      for x in 0..k.v.len() {
+        if let Some(b) = path {
+          if k.v[x].contains(".") {
+            path = None;
+          } else {
+            let q = b + "." + k.v[x];
+            if x == k.v.len() - 1 { m.insert(q, vs); } else if m.get(q).is_none() { m.insert(q, j); }
+            path = Some(q);
+          }
+        }
+      }
+      let t = inner(src, vs, path, m)?;
+      m = t.v;
+      j = skip_ws(src, t.i);
+      if at(src, j) == 44 { j = skip_ws(src, j + 1); }
+    }
+    return Ok(Tok { v: m, i: j + 1 });
+  }
+  if at(src, i) == 34 || at(src, i) == 39 { return Ok(Tok { v: m, i: string_end(src, i) }); }
+  Ok(Tok { v: m, i: value(src, i, 0)?.i })
+}
+
+// The end of the string at `i`, which `string` read already: only its closing quotes are found.
+fn string_end(src: Src, i: Int) -> Int {
+  let q = at(src, i);
+  let triple = at(src, i + 1) == q && at(src, i + 2) == q;
+  let mut j = if triple { i + 3 } else { i + 1 };
+  loop {
+    let c = at(src, j);
+    if c < 0 { return j; }
+    if c == 92 && q == 34 {
+      j += 2;
+      continue;
+    }
+    if c == q && !triple { return j + 1; }
+    if c == q && at(src, j + 1) == q && at(src, j + 2) == q {
+      // A multi-line string may end in one or two quotes of its own before its closing three.
+      let mut e = j + 3;
+      if at(src, e) == q { e += 1; }
+      if at(src, e) == q { e += 1; }
+      return e;
+    }
+    j += 1;
+  }
 }
 
 // ---- writing ----

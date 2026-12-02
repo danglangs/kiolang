@@ -107,3 +107,31 @@ config::get_str_opt: a missing optional key is an error
 config::get_bool_opt: a present key reads as missing
 - if get(doc, path).is_none() { return Ok(None); }
 + if true { return Ok(None); }
+---
+config::inner: an element is recorded under the next index
+- let q = b + "." + n.to_str();
++ let q = b + "." + (n + 1).to_str();
+---
+config::inner: an inline table's key is placed at the key, not its value
+- if x == k.v.len() - 1 { m.insert(q, vs); }
++ if x == k.v.len() - 1 { m.insert(q, j); }
+---
+config::inner: a key holding `.` in an inline table gets a path anyway
+- path = None;
++ path = Some(b + "." + k.v[x]);
+---
+config::read: elements of arrays and inline tables are not placed
+- pos = inner(src, vs, base, pos)?.v;
++ pos = pos;
+---
+config::string_end: an escaped quote ends a basic string
+- j += 2;
++ j += 1;
+---
+config::string_end: a backslash escapes in a literal string too
+- if c == 92 && q == 34 {
++ if c == 92 {
+---
+config::string_end: a multi-line string's closing quotes are miscounted
+- let mut e = j + 3;
++ let mut e = j + 2;

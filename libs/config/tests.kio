@@ -241,8 +241,8 @@ fn doc_lookups_name_line_and_column() {
   assert_eq(derr(config::doc_str(d, "targets.1.path")), "line 7, column 1: missing key `targets.1.path`");
   assert_eq(derr(config::doc_str(d, "targets.0.path")), "line 3, column 1: missing key `targets.0.path`");
   assert_eq(derr(config::doc_str(d, "targets.2.name")), "line 3, column 1: missing key `targets.2.name`");
-  // Inside an inline table: the inline table's own line and column.
-  assert_eq(derr(config::doc_int(d, "targets.1.opts.retry.n")), "line 10, column 8: `targets.1.opts.retry.n` must be an integer, found a string");
+  // Inside an inline table: the key's value (LIB34; before, the inline table's `{`).
+  assert_eq(derr(config::doc_int(d, "targets.1.opts.retry.n")), "line 10, column 24: `targets.1.opts.retry.n` must be an integer, found a string");
   // A key holding `.` has no path: the line of what the path does reach.
   assert_eq(derr(config::doc_str(d, "targets.1.opts.x")), "line 10, column 8: missing key `targets.1.opts.x`");
   // A header written after a sub-table's names the table; dotted keys name their line.
@@ -348,4 +348,57 @@ fn errors_land_on_their_line(n: Int, m: Int, bad: Int) {
   for k in 0..idx(m, 5) { text = text + "z" + k.to_str() + " = 1\n"; }
   let Err(e) = config::parse(text) else { assert(before == 0 && idx(bad, 5) == 1, "parsed: " + text); return; };
   assert_eq(e.line, before + 1);
+}
+
+// LIB34: an array's elements, and an inline table's keys, have their own places.
+#[test]
+fn array_elements_have_their_place() {
+  let text = "[[sources]]\nname = \"a\"\ndates = [\"x\", 3]\nnested = [[1, 2], [3, \"q\"]]\npoints = [\n  {x = 1},  # one\n  {x = \"no\", y.z = true},\n]\nempty = []\n";
+  let d = config::parse_doc(text).unwrap();
+  assert_eq(Ok(d.json), config::parse(text));
+  assert_eq(derr(config::doc_str(d, "sources.0.dates.1")), "line 3, column 15: `sources.0.dates.1` must be a string, found an integer");
+  assert_eq(derr(config::doc_int(d, "sources.0.dates.0")), "line 3, column 10: `sources.0.dates.0` must be an integer, found a string");
+  assert_eq(derr(config::doc_str(d, "sources.0.nested.1.0")), "line 4, column 20: `sources.0.nested.1.0` must be a string, found an integer");
+  assert_eq(derr(config::doc_int(d, "sources.0.nested.1.1")), "line 4, column 23: `sources.0.nested.1.1` must be an integer, found a string");
+  assert_eq(derr(config::doc_str(d, "sources.0.nested.0")), "line 4, column 11: `sources.0.nested.0` must be a string, found an array");
+  assert_eq(derr(config::doc_int(d, "sources.0.points.1.x")), "line 7, column 8: `sources.0.points.1.x` must be an integer, found a string");
+  assert_eq(derr(config::doc_str(d, "sources.0.points.1.y.z")), "line 7, column 20: `sources.0.points.1.y.z` must be a string, found a boolean");
+  assert_eq(derr(config::doc_str(d, "sources.0.points.1.y")), "line 7, column 14: `sources.0.points.1.y` must be a string, found a table");
+  assert_eq(derr(config::doc_str(d, "sources.0.points.0.w")), "line 6, column 3: missing key `sources.0.points.0.w`");
+  // Past the end: the array's own place.
+  assert_eq(derr(config::doc_str(d, "sources.0.dates.2")), "line 3, column 9: missing key `sources.0.dates.2`");
+  assert_eq(derr(config::doc_str(d, "sources.0.empty.0")), "line 9, column 9: missing key `sources.0.empty.0`");
+  assert_eq(config::err_text(config::err_at(d, "sources.0.points.1", "bad point")), "line 7, column 3: bad point");
+}
+
+#[test]
+fn every_element_has_its_place(xs: List<Int>, deep: Bool) {
+  // A value per line in a multi-line array (or inside one more level): each element's error
+  // names its own line.
+  assume(xs.len() > 0);
+  let mut text = "a = [\n";
+  for x in xs { text = text + (if deep { "  [" + x.to_str() + "],\n" } else { "  " + x.to_str() + ",\n" }); }
+  text = text + "]\n";
+  let d = config::parse_doc(text).unwrap();
+  for i in 0..xs.len() {
+    let path = if deep { "a." + i.to_str() + ".0" } else { "a." + i.to_str() };
+    let e = config::doc_str(d, path).err().unwrap();
+    assert_eq(e.line, i + 2);
+    assert_eq(e.col, if deep { 4 } else { 3 });
+  }
+}
+
+#[test]
+fn elements_after_any_string_form() {
+  // Escaped quotes, multi-line strings ending in their own quotes, a literal ending in `\`.
+  let text = "a = [\"x\\\"y,\", 'l,', \"\"\"m\"\"\"\"\", '''n'''', 'p\\', 5]\no = {\"a.b\" = [1]}\n";
+  let d = config::parse_doc(text).unwrap();
+  assert_eq(config::doc_str(d, "a.3"), Ok("n'"));
+  assert_eq(derr(config::doc_int(d, "a.2")), "line 1, column 21: `a.2` must be an integer, found a string");
+  assert_eq(derr(config::doc_str(d, "a.5")), "line 1, column 48: `a.5` must be a string, found an integer");
+  // A key holding `.` inside an inline table has no path: its table's place.
+  assert_eq(derr(config::doc_str(d, "o.a.b")), "line 2, column 5: missing key `o.a.b`");
+  assert_eq(d.at.keys(), ["a", "a.0", "a.1", "a.2", "a.3", "a.4", "a.5", "o"]);
+  let m = config::parse_doc("b = [\"\"\"\nx\\\n  \"\"\", 'q']\n").unwrap();
+  assert_eq(derr(config::doc_int(m, "b.1")), "line 3, column 8: `b.1` must be an integer, found a string");
 }
