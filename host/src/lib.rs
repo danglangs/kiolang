@@ -2111,10 +2111,16 @@ impl State {
             };
             // One buffer of what the file holds there now (H45); a file that grows meanwhile is
             // still read to at most `len`.
-            let room = match file.metadata() {
-                Ok(m) => m.len().saturating_sub(offset).min(len),
+            let size = match file.metadata() {
+                Ok(m) => m.len(),
                 Err(e) => return (Err(io_err(&e)), 0),
             };
+            // At or past the end reads nothing; no seek, since a seek that far can fail
+            // (EINVAL on Linux past the file system's largest offset).
+            if offset >= size {
+                return (Ok(Vec::new()), 0);
+            }
+            let room = (size - offset).min(len);
             let mut data = Vec::new();
             data.reserve_exact(room as usize);
             if let Err(e) = file.seek(io::SeekFrom::Start(offset)) {
