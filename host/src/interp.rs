@@ -19,9 +19,9 @@ use crate::kio::caps::web::{HostIncoming, HostOutgoing, WebErr};
 use crate::kio::caps::ws::{HostWsMessage, HostWsSend, WsErr};
 use crate::ws::{WsEvent, WsFrame};
 use crate::{
-    end_audit, grants, main_calls, named, on_run_stack, push_grants, single, start_audit, state_limit, web_grants,
-    ws_grants, Diag, DirPaths, Handles, KvGrants, Limits, Origin, Outcome, Report, Request, Response, RunResult,
-    Sources, Stopped,
+    encoded_value, end_audit, grants, init_limit, init_trailer, main_calls, named, on_run_stack, push_grants, single,
+    start_audit, state_limit, web_grants, ws_grants, Buffer, Diag, DirPaths, Handles, InitAudit, InitFailed, KvGrants,
+    Limits, Origin, Outcome, Report, Request, Response, RunResult, Sources, Stopped,
 };
 use crate::{Bound, State};
 use cap_std::fs::Dir as RealDir;
@@ -200,13 +200,29 @@ impl Interp {
         let pairs: Vec<(&str, &str)> = files.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
         let caps = CapTable::v0();
         let checked = lang::check_files(&pairs, &caps);
+        // `init` first (L36), as `Kio` runs it.
+        let init = match &checked {
+            Ok(program) if program.has_init() => {
+                let copies = (dirs.iter())
+                    .map(|(n, d)| Ok((n.clone(), d.try_clone()?)))
+                    .collect::<Result<Vec<_>>>()?;
+                Some(self.init_here(program, copies, https.clone())?)
+            }
+            _ => None,
+        };
         let mut s = State::limited(&self.limits);
         let handles = handles(&mut s)?;
         let (kvs, sources) = (std::mem::take(&mut self.kvs), std::mem::take(&mut self.sources));
         let bound = push_grants(&mut s, dirs, https, handles, kvs, sources, None)?;
         if let Some((out, paths)) = self.audit.take() {
-            start_audit(&mut s, out, &paths, &self.limits, files, &[], &bound)?;
+            let audit = init.as_ref().map(|(_, a)| a);
+            start_audit(&mut s, out, &paths, &self.limits, files, &[], &bound, audit)?;
         }
+        let value = match init {
+            Some((Err(why), _)) => return Err(wasmtime::Error::new(InitFailed(why))),
+            Some((Ok(v), _)) => Some(v),
+            None => None,
+        };
         let result = match checked {
             Err(diags) => Ok(Err(diags.into_iter().map(Diag::from).collect())),
             Ok(program) => {
@@ -215,14 +231,22 @@ impl Interp {
                 if let Some(h) = &self.hidden {
                     s.allowed.remove(h);
                 }
-                let params = grants::main_params(&lang::lower::lower(&program, &caps));
-                match grants::bind(&params, &named(&bound)) {
+                let module = lang::lower::lower(&program, &caps);
+                match grants::bind(
+                    &grants::main_params(&module),
+                    &grants::entry_params(&module),
+                    program.has_init(),
+                    &named(&bound),
+                ) {
                     Err(diags) => Ok(Err(diags.into_iter().map(Diag::from).collect())),
                     Ok(_) => {
                         if self.profiling {
                             s.profile = Some(lang::profile::Profile::default());
                         }
-                        let r = interpret(&mut s, &bound, |c| lang::run(&program, c));
+                        let r = interpret(&mut s, &bound, |c| match value {
+                            Some(v) => lang::eval::run_main(&program, c, v),
+                            None => lang::run(&program, c),
+                        });
                         self.profile = s.profile.take();
                         match (r, state_limit(&s, &self.limits)) {
                             // A host call refused by a quota, the report check or the deadline
@@ -261,6 +285,66 @@ impl Interp {
         };
         end_audit(&mut s, 0, outcome)?;
         result
+    }
+}
+
+impl Interp {
+    /// `Kio::run_init` in the interpreter: `init`'s value (for `main`'s parameter, if it takes
+    /// one) or why it failed, and its part of the audit log.
+    fn init_here(
+        &mut self,
+        program: &lang::Program,
+        dirs: Vec<(String, RealDir)>,
+        https: Vec<(String, Origin)>,
+    ) -> Result<(std::result::Result<Option<Value>, String>, InitAudit)> {
+        let limits = Limits {
+            stack: self.limits.stack,
+            ..Limits::default()
+        };
+        let start = Instant::now();
+        let mut s = State::limited(&limits);
+        let (kvs, sources) = (self.kvs.clone(), self.sources.clone());
+        let bound = push_grants(&mut s, dirs, https, Handles::default(), kvs, sources, None)?;
+        let lines = Buffer::default();
+        if self.audit.is_some() {
+            let out: crate::SharedLog = std::sync::Arc::new(std::sync::Mutex::new(Box::new(lines.clone())));
+            let tag = r#""req":0,"#.to_string();
+            s.audit = Some(crate::Audit { out, seq: 0, tag });
+        }
+        s.allowed = main_calls(&lang::entry_report(program, "init"));
+        let module = lang::lower::lower_entry(program, &CapTable::v0(), "init");
+        let bind = grants::bind(
+            &grants::main_params(&module),
+            &grants::entry_params(&module),
+            true,
+            &named(&bound),
+        );
+        let (value, outcome) = match bind {
+            Err(diags) => {
+                let why: Vec<String> = diags.into_iter().map(|d| d.msg).collect();
+                (Err(why.join("; ")), "error")
+            }
+            Ok(_) => {
+                let r = interpret(&mut s, &bound, |c| {
+                    Ok(lang::eval::run_init(program, c)?.unwrap_or(Value::Unit))
+                });
+                match (r, state_limit(&s, &limits)) {
+                    (Err(_), Some(msg)) => (Err(init_limit(&msg)), "error"),
+                    (Err(e), None) => (Err(e.msg), "error"),
+                    (Ok(Value::Enum(EnumRef::Result, 0, ok)), _) => match encoded_value(&ok[0]) {
+                        Ok(text) => (Ok((text, ok[0].clone())), "ok"),
+                        Err(why) => (Err(why), "error"),
+                    },
+                    (Ok(Value::Enum(EnumRef::Result, 1, err)), _) => (Err(program.display(&err[0])), "failed"),
+                    (Ok(v), _) => (Err(format!("init gave {v:?}")), "error"),
+                }
+            }
+        };
+        let text = value.as_ref().map(|(t, _)| t);
+        let audit = init_trailer(&mut s, 0, start, text, outcome, &lines)?;
+        // `main` takes the value only if it has a plain parameter.
+        let takes = program.main_value_param().is_some();
+        Ok((value.map(|(_, v)| takes.then_some(v)), audit))
     }
 }
 

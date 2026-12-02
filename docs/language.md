@@ -235,7 +235,7 @@ A WebSocket server is `fn main(msg: WsMessage, conn: WsSend, ..)` under `--liste
 
 ## Rules the checker enforces
 
-1. **Capabilities are parameters only.** A capability is a capability type (`Dir`, `Db`, ..) or a **capability struct**: a `struct` with at least one field, every field a capability type. A capability can be received as a parameter, have a method called on it, or be passed whole as an argument; a capability struct can also have a field read, `env.db`, which is a capability wherever a capability name may stand. A capability struct is built only by a literal that is a whole argument, each value a capability parameter of the caller or a field of one: `handle(Env { db: db, now: now }, r)`, `save(Writer { db: env.db, audit: env.audit }, r)`. `main` takes capability types only (its parameters are the grants); a `#[test]` may take a capability struct, and each field is then a grant of the field's name and type. These are rejected, for both kinds:
+1. **Capabilities are parameters only.** A capability is a capability type (`Dir`, `Db`, ..) or a **capability struct**: a `struct` with at least one field, every field a capability type. A capability can be received as a parameter, have a method called on it, or be passed whole as an argument; a capability struct can also have a field read, `env.db`, which is a capability wherever a capability name may stand. A capability struct is built only by a literal that is a whole argument, each value a capability parameter of the caller or a field of one: `handle(Env { db: db, now: now }, r)`, `save(Writer { db: env.db, audit: env.audit }, r)`. `main` takes capability types only (its parameters are the grants), but for `init`'s value (rule 3); a `#[test]` may take a capability struct, and each field is then a grant of the field's name and type. These are rejected, for both kinds:
 
    ```
    let d = input;                     // bound to a local ("capability `input` bound to local `d`"; `let d = env.db;` the same)
@@ -259,7 +259,16 @@ A WebSocket server is `fn main(msg: WsMessage, conn: WsSend, ..)` under `--liste
 
 2. **Capabilities cannot be constructed.** There is no literal, constructor or cast that produces a `Dir`. Only the host provides them, as arguments to `main`.
 
-3. **`main` is the only entry point.** Its parameters are all capabilities and are the program's whole authority. Their names are what the operator binds with `--dir name=path`, `--http`, `--kv`, `--db`, `--rng`, `--clock`, `--log`; under `--listen`, `Incoming`, `Outgoing`, `WsMessage` and `WsSend` are bound by type, whatever the names. It may return any type: `kio run` prints it, and an `Err` exits 1. A test (`#[test]`) is not an entry point of the program; `kio test` runs it.
+3. **`main` is the entry point, and `init` runs once before it.** `main`'s capability parameters, with `init`'s, are the program's whole authority. Their names are what the operator binds with `--dir name=path`, `--http`, `--kv`, `--db`, `--rng`, `--clock`, `--log`; under `--listen`, `Incoming`, `Outgoing`, `WsMessage` and `WsSend` are bound by type, whatever the names. It may return any type: `kio run` prints it, and an `Err` exits 1. A test (`#[test]`) is not an entry point of the program; `kio test` runs it.
+
+   <a id="init"></a>`fn init(..) -> Result<T, E>` in the root file (L36) takes grants only (not `Incoming`, `Outgoing`, `WsMessage` or `WsSend`: no request exists yet), is not generic and not a test. The host runs it once (under `--listen`, before the socket listens; under `kio run`, before `main`), and `main` takes its `Ok` value as its one parameter that is not a capability, of type `T` exactly; `main` may also leave it out. `T` is data: no capability, no `fn` value inside it. An `Err` stops the program before `main` runs. A grant both take has one type. Elsewhere `init` is a function like any other: a test calls it. A module's `init` is not an entry.
+
+   ```
+   fn init(conf: Dir) -> Result<Settings, Str> { .. }                  // once
+   fn main(req: Incoming, res: Outgoing, s: Settings) -> Result<(), WebErr> { .. }
+   ```
+
+   Refused: `fn main(s: Settings)` with no `init` ("`main` takes `s: Settings`: add `fn init(..) -> Result<Settings, E>`"), two plain parameters, a plain parameter of another type than `T`, `init` returning anything but a `Result`, a `T` holding a capability or a function ("init's value is passed to every request: no capability inside it").
 
 4. **`?` needs matching error types.** `d.read(x)?` inside a function returning `Result<_, IoErr>` is fine. Inside one returning `Option` or a different error type it is rejected. No implicit conversion.
 
@@ -267,7 +276,7 @@ A WebSocket server is `fn main(msg: WsMessage, conn: WsSend, ..)` under `--liste
 
 One line per function: each capability parameter with the methods it may call, including through helpers and recursion. A capability passed to a helper is charged with the helper's calls. The report describes possible authority, not an execution trace. An `Http` call names its method when it is a literal or a constant (`api send PUT`, `api send_all POST`) and `*` when the checker cannot see it (`api send *`); a helper's `Str` parameter used as the method shows each caller's literal on that caller's line; [guide.md](guide.md#http) has the rules.
 
-`kio check` shows `main`, then each function `main` reaches that uses a capability; then, under `reached only from tests:`, each one only a `#[test]` reaches (a helper in `mod tests`); then a count of the rest: reached functions that use no capability, and unreached ones (with how many of those use a capability). A function is reached when a reached body names it at all, as the checker resolves the name (`web::f` is never the root's `f`): called, passed or stored as a value, in a closure, in dead code, in any generic instance. Test functions themselves are left out. `kio check --all` prints every function's line, as below; `--base` compares only what `main` reaches.
+`kio check` shows `init` (if any) and `main`, then each function they reach that uses a capability; then, under `reached only from tests:`, each one only a `#[test]` reaches (a helper in `mod tests`); then a count of the rest: reached functions that use no capability, and unreached ones (with how many of those use a capability). A function is reached when a reached body names it at all, as the checker resolves the name (`web::f` is never the root's `f`): called, passed or stored as a value, in a closure, in dead code, in any generic instance. Test functions themselves are left out. `kio check --all` prints every function's line, as below; `--base` compares only what `main` and `init` reach, and each grant's methods across both.
 
 ```
 $ kio check app.kio

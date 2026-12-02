@@ -86,7 +86,7 @@ pub fn split_spec(spec: &str) -> (&str, bool) {
 
 /// The first write (`set`, `delete`, `swap`, `add`) an authority report's `main` line shows on `name`.
 pub fn write_in_report(report: &str, name: &str) -> Option<&'static str> {
-    let calls = crate::main_calls(report);
+    let calls = crate::entry_calls(report);
     ["set", "delete", "swap", "add"]
         .into_iter()
         .find(|m| calls.contains(&(name.to_string(), m.to_string())))

@@ -207,16 +207,18 @@ pub fn shown_report(p: &Program) -> String {
     shown(p).text()
 }
 
-/// `main`, each function it reaches that uses a capability, each only a test reaches that uses
-/// one, and counts of the rest.
+/// `init` (L36) and `main`, each function they reach that uses a capability, each only a test
+/// reaches that uses one, and counts of the rest.
 pub fn shown(p: &Program) -> Shown {
     let a = authority(p);
-    let from_main = reachable(p, ["main"]);
+    let from_main = reachable(p, ENTRIES);
     let from_tests = reachable(p, p.funcs.iter().filter(|(_, f)| f.test).map(|(k, _)| k.as_str()));
     let (mut main, mut tests, mut s) = (Vec::new(), Vec::new(), Shown::default());
+    let entries = usize::from(p.has_init());
     for line @ (k, params) in &a.funcs {
         match (from_main.contains(k), from_tests.contains(k)) {
-            _ if k == "main" => main.insert(0, line),
+            _ if k == "init" && p.has_init() => main.insert(0, line),
+            _ if k == "main" => main.insert(entries, line),
             (false, false) => {
                 s.unreached += 1;
                 s.unreached_with_capability += usize::from(!params.is_empty());
@@ -231,6 +233,10 @@ pub fn shown(p: &Program) -> Shown {
     s.tests = lines(tests.into_iter(), width);
     s
 }
+
+/// The functions the host calls: `main`, and `init` before it (L36). A root `init` that is not
+/// an entry (a test) is no function `authority` lists, so it reaches nothing here.
+const ENTRIES: [&str; 2] = ["init", "main"];
 
 /// Every function a call of `roots` may run, `roots` included. A function counts once a reached
 /// body names it, called or not: as a value passed, returned or stored in a struct, list or map,
@@ -722,7 +728,7 @@ pub fn report_diff(old_p: &Program, new_p: &Program) -> AuthorityDiff {
             }
         }
         // (c) The origins of each leaf `main` reaches, against its matched leaf's in the base.
-        if name == "main" {
+        if ENTRIES.contains(&name.as_str()) {
             continue;
         }
         for (leaf, old_leaf) in &matched {
@@ -781,18 +787,18 @@ pub fn report_diff(old_p: &Program, new_p: &Program) -> AuthorityDiff {
 pub fn origins(p: &Program) -> BTreeMap<(String, String), BTreeSet<String>> {
     let e = edges(p);
     let mut out: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
-    for d in p.funcs.get("main").map_or(&[][..], |f| f.params.as_slice()) {
-        for leaf in passed_in(&e, &d.name) {
-            out.entry(leaf).or_default().insert(d.name.clone());
+    for (d, _) in grants(p) {
+        for leaf in passed_in(&e, &d) {
+            out.entry(leaf).or_default().insert(d.clone());
         }
     }
     out
 }
 
-/// `authority` of the functions `main` reaches (P8).
+/// `authority` of the functions `main` and `init` reach (P8).
 fn main_authority(p: &Program) -> Authority {
     let mut a = authority(p);
-    let from_main = reachable(p, ["main"]);
+    let from_main = reachable(p, ENTRIES);
     a.funcs.retain(|k, _| from_main.contains(k));
     a
 }
@@ -820,7 +826,7 @@ fn passed(p: &Program, grant: &str) -> BTreeSet<(String, String)> {
 
 fn passed_in(e: &Edges, grant: &str) -> BTreeSet<(String, String)> {
     let mut seen = BTreeSet::new();
-    let mut todo = vec![("main".to_string(), grant.to_string())];
+    let mut todo: Vec<(String, String)> = ENTRIES.map(|f| (f.to_string(), grant.to_string())).to_vec();
     while let Some(fd) = todo.pop() {
         if !seen.insert(fd.clone()) {
             continue;
@@ -851,13 +857,12 @@ fn callee_key(name: &str, callee: &Expr) -> Option<String> {
     }
 }
 
-/// The methods `main` reaches on its parameter `d`, through any function.
+/// The methods `main` and `init` reach on grant `d`, through any function.
 fn reached(a: &Authority, d: &str) -> BTreeSet<String> {
-    let main = a.funcs.get("main").map_or(&[][..], Vec::as_slice);
-    main.iter()
-        .find(|(e, _)| e == d)
-        .map(|(_, ms)| ms.clone())
-        .unwrap_or_default()
+    (ENTRIES.iter().flat_map(|f| a.funcs.get(*f)).flatten())
+        .filter(|(e, _)| e == d)
+        .flat_map(|(_, ms)| ms.iter().cloned())
+        .collect()
 }
 
 /// ` (a b)`, or nothing for no items.
@@ -878,10 +883,22 @@ pub fn authority(p: &Program) -> Authority {
     for name in p.funcs.iter().filter(|(_, f)| !f.test).map(|(k, _)| k) {
         a.funcs.insert(name.clone(), own_uses(&mut uses, p, name));
     }
-    if let Some(f) = p.funcs.get("main") {
-        a.main = f.params.iter().map(|d| (d.name.clone(), type_str(&d.ty))).collect();
-    }
+    a.main = grants(p);
     a
+}
+
+/// The grants: `main`'s capability parameters, then each of `init`'s that `main` does not take.
+fn grants(p: &Program) -> Vec<(String, String)> {
+    if !p.funcs.contains_key("main") {
+        return Vec::new();
+    }
+    let mut out = p.main_params();
+    for g in p.init_params() {
+        if !out.iter().any(|(n, _)| *n == g.0) {
+            out.push(g);
+        }
+    }
+    out
 }
 
 /// The authority of function `entry` (a test's key, or `main`) as `authority` gives `main`'s:
@@ -979,18 +996,6 @@ fn uses(p: &Program, e: &Edges) -> Uses {
         }
     }
     uses
-}
-
-/// `Http`, `List<Int>`, `web::Point`, as the source writes it.
-fn type_str(t: &Type) -> String {
-    let list = |ts: &[Type]| ts.iter().map(type_str).collect::<Vec<_>>().join(", ");
-    match &t.kind {
-        TypeKind::Unit => "()".into(),
-        TypeKind::Named(n, a) if a.is_empty() => n.clone(),
-        TypeKind::Named(n, a) => format!("{n}<{}>", list(a)),
-        TypeKind::Module(m, t) => format!("{m}::{}", type_str(t)),
-        TypeKind::Fn(a, r) => format!("fn({}) -> {}", list(a), type_str(r)),
-    }
 }
 
 /// The verb `e` names when the checker can see it, a string literal or a constant, else `*`.
@@ -1317,9 +1322,8 @@ fn carries(p: &Program, t: &Ty, seen: &mut BTreeSet<String>) -> bool {
 /// `main`'s literal HTTP verbs, as `(parameter, verb)` in report order: what the host checks
 /// against `--http-methods` at start (P7). `*` is left to the per-request check.
 pub fn main_http_verbs(a: &Authority) -> Vec<(String, String)> {
-    let main = a.funcs.get("main").map_or(&[][..], Vec::as_slice);
     let mut out = Vec::new();
-    for (d, ms) in main {
+    for (d, ms) in ENTRIES.iter().flat_map(|f| a.funcs.get(*f)).flatten() {
         for m in ms {
             if let (_, Some(v)) = split_verb(m) {
                 if v != "*" {

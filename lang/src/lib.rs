@@ -7,6 +7,7 @@ pub mod conv;
 pub mod digest;
 pub mod eval;
 pub mod hmap;
+pub mod init;
 pub mod ir;
 pub mod json;
 pub mod lex;

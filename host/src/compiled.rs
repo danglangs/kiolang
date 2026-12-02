@@ -11,11 +11,12 @@ use crate::bindings::{Compiled as World, CompiledImports, Grant};
 use crate::state_limit;
 use crate::ws::{WsEvent, WsFrame};
 use crate::{
-    audit_header, config, dir_id, end_audit, entry_report, grants, limit_message, main_calls, named, new_store,
-    on_run_stack, places_of, push_grants, read_only_refusal, set_stack, single, source_places, source_refusal,
-    spawn_ticker, start_audit, web_grants, write_line, ws_grants, Audit, Bound, Dep, Diag, DirPaths, FileId, Handles,
-    KvGrants, Limits, Origin, Outcome, Refused, Report, Request, Response, RunResult, SharedLog, Sources, State,
-    Stopped, Used, ValueText,
+    audit_header, config, dir_id, encoded_value, end_audit, entry_report, grants, init_limit, init_trailer,
+    limit_message, main_calls, named, new_store, on_run_stack, places_of, push_grants, read_only_refusal, set_stack,
+    single, source_places, source_refusal, spawn_ticker, start_audit, too_deep, too_large, web_grants, write_line,
+    ws_grants, Audit, Bound, Buffer, Dep, Diag, DirPaths, FileId, Handles, InitAudit, InitFailed, KvGrants, Limits,
+    Origin, Outcome, Refused, Report, Request, Response, RunResult, SharedLog, Sources, State, Stopped, Used,
+    ValueText,
 };
 use cap_std::fs::Dir as RealDir;
 use codegen::Site;
@@ -112,6 +113,12 @@ struct Program {
     /// `(parameter, method)` pairs on `main`'s report line: every call the program may make.
     allowed: HashSet<(String, String)>,
     params: grants::Params,
+    /// The other entry's parameters (L36), whose grants a run of this one leaves unbound.
+    also: grants::Params,
+    /// For `init`'s program, the type of its value and the types that type names.
+    value: Option<ValueType>,
+    /// For `main`'s program, whether the program has an `init` to run first.
+    init: bool,
     pre: InstancePre<State>,
     sites: Vec<Site>,
     /// The profile's row names when compiled with hooks (`codegen::Wasm::profile`).
@@ -123,11 +130,20 @@ struct Lowered {
     report: String,
     shown: String,
     params: grants::Params,
+    also: grants::Params,
+    value: Option<ValueType>,
+    init: bool,
     wasm: codegen::Wasm,
 }
 
+/// `init`'s value type and the module's structs and enums, which `lang::init::value` reads it by.
+struct ValueType {
+    ty: lang::ir::Ty,
+    module: (Vec<lang::ir::StructDef>, Vec<lang::ir::EnumDef>),
+}
+
 /// Check, lower and compile `files` (root first) for `engine`, with function `entry` (`main`,
-/// or a test's key) as the program's `main`: the program, or the checker's diagnostics. `edit`
+/// `init` (L36), or a test's key) as the program's `main`: the program, or the checker's diagnostics. `edit`
 /// changes the lowered program before codegen (tests only).
 fn compile(
     engine: &Engine,
@@ -157,19 +173,35 @@ fn lower(
     let pairs: Vec<(&str, &str)> = files.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
     let caps = lang::CapTable::v0();
     let checked = match entry {
-        "main" => lang::check_files(&pairs, &caps),
+        "main" | "init" => lang::check_files(&pairs, &caps),
         _ => lang::check_files_for_tests(&pairs, &caps),
     };
     let program = match checked {
         Ok(p) => p,
         Err(diags) => return Ok(Err(diags.into_iter().map(Diag::from).collect())),
     };
+    let mut value = None;
     let (report, shown, mut module) = match entry {
-        "main" => (
-            lang::report(&program),
-            lang::shown_report(&program),
-            lang::lower::lower(&program, &caps),
-        ),
+        "main" => {
+            let mut module = lang::lower::lower(&program, &caps);
+            // `main` takes `init`'s value: an entry decodes it from a `Value` only the host grants.
+            if program.main_value_param().is_some() {
+                lang::prop::data_entry(&mut module);
+            }
+            (lang::report(&program), lang::shown_report(&program), module)
+        }
+        // `init` alone, as a test is run: held to its own line, which names it `main`.
+        "init" if program.has_init() => {
+            let report = lang::entry_report(&program, entry);
+            let mut module = lang::lower::lower_entry(&program, &caps, entry);
+            let lang::ir::Ty::Result(ty, _) = module.funcs[module.main.0 as usize].ret.clone() else {
+                unreachable!("the checker made init return a Result")
+            };
+            lang::init::entry(&mut module);
+            let types = (module.structs.clone(), module.enums.clone());
+            value = Some(ValueType { ty: *ty, module: types });
+            (report.clone(), report, module)
+        }
         _ if !program.tests().iter().any(|t| t.name == entry) => wasmtime::bail!("no test `{entry}`"),
         _ => {
             let report = lang::entry_report(&program, entry);
@@ -189,10 +221,18 @@ fn lower(
         return Err(wasmtime::Error::msg(Stopped(msg)));
     }
     let params = grants::main_params(&module);
+    // A test's grants are its own: `main`'s and `init`'s are no business of its run.
+    let also = match entry {
+        "main" | "init" => grants::entry_params(&module),
+        _ => Vec::new(),
+    };
     Ok(Ok(Lowered {
         report,
         shown,
         params,
+        also,
+        value,
+        init: entry == "main" && program.has_init(),
         wasm,
     }))
 }
@@ -204,6 +244,9 @@ fn link(engine: &Engine, files: &[(String, String)], lowered: Lowered) -> Result
         report,
         shown,
         params,
+        also,
+        value,
+        init,
         wasm,
     } = lowered;
     let component = Component::new(engine, &wasm.component)?;
@@ -219,6 +262,9 @@ fn link(engine: &Engine, files: &[(String, String)], lowered: Lowered) -> Result
         report,
         shown,
         params,
+        also,
+        value,
+        init,
         pre: linker.instantiate_pre(&component)?,
         sites: wasm.sites,
         profile: wasm.profile,
@@ -299,7 +345,12 @@ fn instantiate(
     program: &Program,
     bound: &[Bound],
 ) -> Result<std::result::Result<Started, Vec<Diag>>> {
-    let order = match grants::bind(&program.params, &named(bound)) {
+    let order = match grants::bind(
+        &program.params,
+        &program.also,
+        !program.also.is_empty() && (program.init || program.value.is_some()),
+        &named(bound),
+    ) {
         Ok(order) => order,
         Err(diags) => return Ok(Err(diags.into_iter().map(Diag::from).collect())),
     };
@@ -387,6 +438,34 @@ fn call(
             // or the report check.
             None => stopped(e, store.data()),
         },
+    }
+}
+
+/// `init`'s run (L36, H58): its value, `lang::prop::encode`d for `main`'s entry, or why it
+/// failed; and its part of the audit log.
+pub(crate) struct InitRun {
+    pub(crate) value: std::result::Result<String, String>,
+    pub(crate) audit: InitAudit,
+}
+
+/// Whether `program`'s `main` takes `init`'s value: its entry reads it from the host's `Value`.
+fn takes_value(program: &Program) -> bool {
+    program.params.iter().any(|(n, _, _)| n == lang::prop::CASE_INPUT)
+}
+
+/// `init`'s value from its program's shown outcome, `Ok("text")` (`lang::init::entry`), encoded
+/// as a property's case is; at most `INIT_VALUE_MAX` bytes.
+fn init_value(program: &Program, shown: &str) -> std::result::Result<String, String> {
+    let lost = || "its value did not come back from the compiled program (a kio bug)".to_string();
+    let text = (shown.strip_prefix("Ok(\"").and_then(|t| t.strip_suffix("\")")))
+        .filter(|t| !t.contains(['"', '\\']))
+        .ok_or_else(lost)?;
+    let ValueType { ty, module } = program.value.as_ref().ok_or_else(lost)?;
+    match lang::init::value(&module.0, &module.1, ty, text) {
+        Ok(value) => encoded_value(&value),
+        Err(lang::init::Unread::Deep) => Err(too_deep()),
+        Err(lang::init::Unread::Large) => Err(too_large(None)),
+        Err(lang::init::Unread::Malformed) => Err(lost()),
     }
 }
 
@@ -877,6 +956,21 @@ impl Kio {
                 self.case_program(files, edit)?
             }
         };
+        // `init` first (L36), in its own store and instance; `main` gets its value.
+        let init = match &checked {
+            Ok(program) if program.init => {
+                let copies = (dirs.iter())
+                    .map(|(n, d)| Ok((n.clone(), d.try_clone()?)))
+                    .collect::<Result<Vec<_>>>()?;
+                let run = self.run_init(files, copies, https.clone(), None, self.audit.is_some())?;
+                if let (Ok(text), true) = (&run.value, takes_value(program)) {
+                    let value = ValueText::case_input(text.clone());
+                    self.sources.values.push((lang::prop::CASE_INPUT.into(), value));
+                }
+                Some(run)
+            }
+            _ => None,
+        };
         let start = std::time::Instant::now();
         let mut bound_ok = false;
         let mut store = new_store(&self.engine, &self.limits)?;
@@ -888,7 +982,21 @@ impl Kio {
         let (kvs, sources) = (std::mem::take(&mut self.kvs), std::mem::take(&mut self.sources));
         let bound = push_grants(store.data_mut(), dirs, https, handles, kvs, sources, None)?;
         if let Some((out, paths)) = self.audit.take() {
-            start_audit(store.data_mut(), out, &paths, &self.limits, files, &self.deps, &bound)?;
+            let init = init.as_ref().map(|i| &i.audit);
+            start_audit(
+                store.data_mut(),
+                out,
+                &paths,
+                &self.limits,
+                files,
+                &self.deps,
+                &bound,
+                init,
+            )?;
+        }
+        // `main` does not run: the audit log ends with `init`'s trailer.
+        if let Some(InitRun { value: Err(why), .. }) = init {
+            return Err(wasmtime::Error::new(InitFailed(why)));
         }
         let result = match &checked {
             Err(diags) => Ok(Err(diags.clone())),
@@ -948,6 +1056,62 @@ impl Kio {
 }
 
 impl Kio {
+    /// Runs `init` (L36) of `files` once: compiled on this runner's engine, in its own store and
+    /// instance, under `kio run`'s default limits whatever this runner's are (with its stack,
+    /// which its engine has), with `dirs`, `https` and this runner's other grants, which stay for
+    /// `main`. `req` numbers its grants as `push_grants` does. With an audit log, its lines are
+    /// tagged `"req":0` and kept for the start line to precede (H58).
+    pub(crate) fn run_init(
+        &mut self,
+        files: &[(String, String)],
+        dirs: Vec<(String, RealDir)>,
+        https: Vec<(String, Origin)>,
+        req: Option<u64>,
+        audit: bool,
+    ) -> Result<InitRun> {
+        let limits = Limits {
+            stack: self.limits.stack,
+            ..Limits::default()
+        };
+        let program = match compile(&self.engine, files, "init", &limits, false, |_| {})? {
+            Ok(p) => p,
+            Err(d) => wasmtime::bail!("init does not check: {}", d[0].message),
+        };
+        let start = std::time::Instant::now();
+        let mut store = new_store(&self.engine, &limits)?;
+        let (kvs, sources) = (self.kvs.clone(), self.sources.clone());
+        let bound = push_grants(store.data_mut(), dirs, https, Handles::default(), kvs, sources, req)?;
+        let lines = Buffer::default();
+        if audit {
+            let out: SharedLog = Arc::new(Mutex::new(Box::new(lines.clone())));
+            let tag = r#""req":0,"#.to_string();
+            store.data_mut().audit = Some(Audit { out, seq: 0, tag });
+        }
+        store.data_mut().allowed = program.allowed.clone();
+        let result = match instantiate(&mut store, &program, &bound)? {
+            Ok((world, grants)) => call(&mut store, &world, &grants, &program, &limits),
+            Err(diags) => Ok(Err(diags)),
+        };
+        let (value, outcome) = match result {
+            Ok(Ok(o)) if o.failed => (Err(o.value), "failed"),
+            Ok(Ok(o)) => match init_value(&program, &o.value) {
+                Ok(v) => (Ok(v), "ok"),
+                Err(why) => (Err(why), "error"),
+            },
+            Ok(Err(diags)) => {
+                let why: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+                (Err(why.join("; ")), "error")
+            }
+            Err(e) => match crate::explain(&e) {
+                Some(msg) => (Err(init_limit(&msg)), "error"),
+                None => return Err(e),
+            },
+        };
+        let fuel = limits.fuel.saturating_sub(store.get_fuel().unwrap_or(0));
+        let audit = init_trailer(store.data_mut(), fuel, start, value.as_ref(), outcome, &lines)?;
+        Ok(InitRun { value, audit })
+    }
+
     /// The program of property `self.entry` with `lang::prop::data_entry`, compiled on the first
     /// of its cases and taken from `self.cases` after. Diagnostics and errors are not kept.
     fn case_program(
@@ -1014,11 +1178,11 @@ impl Kio {
         let (kvs, sources) = (std::mem::take(&mut self.kvs), std::mem::take(&mut self.sources));
         let bound = push_grants(&mut s, dirs, https, Handles::default(), kvs, sources, None)?;
         if let Some((out, paths)) = self.audit.take() {
-            start_audit(&mut s, out, &paths, &self.limits, files, &self.deps, &bound)?;
+            start_audit(&mut s, out, &paths, &self.limits, files, &self.deps, &bound, None)?;
         }
         s.allowed = main_calls(&report);
         let mut bound_ok = false;
-        let result = match grants::bind(&grants::main_params(&module), &named(&bound)) {
+        let result = match grants::bind(&grants::main_params(&module), &vec![], false, &named(&bound)) {
             Err(diags) => Ok(Err(diags.into_iter().map(Diag::from).collect())),
             Ok(_) => {
                 bound_ok = true;
@@ -1112,6 +1276,10 @@ pub struct Server {
     places: Vec<(FileId, String)>,
     /// The dependencies the audit log's header names (PK1).
     deps: Vec<Dep>,
+    /// The audit log's start line until `init` has run (L36): its grants, `(name, kind, target)`.
+    header: Option<Vec<(String, &'static str, Option<String>)>>,
+    /// Whether `start` ran `init`, or there is none.
+    started: bool,
 }
 
 /// Requests `--listen` runs at once by default (`ListenLimits::workers`): two per core.
@@ -1216,6 +1384,8 @@ impl Server {
             requests: AtomicU64::new(0),
             places: source_places(&files).0,
             deps: vec![],
+            header: None,
+            started: false,
         }))
     }
 
@@ -1228,11 +1398,60 @@ impl Server {
         let shown = |n: &String, p: String| if ro.contains(n) { format!("{p}:ro") } else { p };
         let grants = self.grant_list(dir_paths.into_iter().map(|(n, p)| (n.clone(), Some(shown(&n, p)))));
         let out: SharedLog = Arc::new(Mutex::new(Box::new(out)));
-        write_line(
-            &out,
-            &audit_header(&self.program.files, &self.deps, &self.limits, &grants),
-        )?;
+        // With `init`, the start line holds its value's hash: written once it has run (`start`).
+        if self.program.init {
+            self.header = Some(grants);
+        } else {
+            write_line(
+                &out,
+                &audit_header(&self.program.files, &self.deps, &self.limits, &grants, None),
+            )?;
+        }
         self.audit = Some(out);
+        Ok(())
+    }
+
+    /// Runs `init` (L36, H58), if the program has one, once, before any request: in its own
+    /// instance on an engine of its own, under `kio run`'s default limits (not the requests'),
+    /// with `dirs` and every other grant, its calls in the audit log as `"req":0`. Its value
+    /// reaches every request; `Err` (`InitFailed`'s text) if it failed, and nothing may be
+    /// served. Call before serving, once the grants and the audit log are given; again, it
+    /// does nothing.
+    pub fn start(&mut self, dirs: &[(String, RealDir)]) -> std::result::Result<(), String> {
+        if self.started || !self.program.init {
+            self.started = true;
+            return Ok(());
+        }
+        let cannot = |e: wasmtime::Error| format!("init: cannot run: {e:#}");
+        let mut k = Kio::new(Limits {
+            stack: self.limits.stack,
+            ..Limits::default()
+        })
+        .map_err(cannot)?;
+        k.kvs = self.kvs.clone();
+        k.sources = self.sources.clone();
+        let copies = (dirs.iter())
+            .map(|(n, d)| Ok((n.clone(), d.try_clone()?)))
+            .collect::<Result<Vec<_>>>()
+            .map_err(cannot)?;
+        let files = self.program.files.clone();
+        let audit = self.audit.is_some();
+        let run = on_run_stack(|| k.run_init(&files, copies, self.https.clone(), Some(0), audit)).map_err(cannot)?;
+        if let (Some(out), Some(grants)) = (&self.audit, self.header.take()) {
+            let header = audit_header(&files, &self.deps, &self.limits, &grants, Some(&run.audit));
+            let written = write_line(out, &header).and_then(|()| {
+                let mut out = out.lock().unwrap_or_else(PoisonError::into_inner);
+                out.write_all(&run.audit.lines)?;
+                out.flush()
+            });
+            written.map_err(|e| format!("audit: cannot write the log: {e}"))?;
+        }
+        let text = run.value.map_err(|why| InitFailed(why).to_string())?;
+        if takes_value(&self.program) {
+            let value = ValueText::case_input(text);
+            self.sources.values.push((lang::prop::CASE_INPUT.into(), value));
+        }
+        self.started = true;
         Ok(())
     }
 
@@ -1241,7 +1460,10 @@ impl Server {
     pub fn check_grants(&self, dirs: &[String]) -> std::result::Result<(), Vec<Diag>> {
         let grants = self.grant_list(dirs.iter().map(|n| (n.clone(), None)));
         let named: Vec<(String, &str)> = grants.into_iter().map(|(n, k, _)| (n, k)).collect();
-        match grants::bind(&self.program.params, &named) {
+        // `init`'s value is granted by `start`.
+        let mut params = self.program.params.clone();
+        params.retain(|(n, _, _)| n != lang::prop::CASE_INPUT);
+        match grants::bind(&params, &self.program.also, self.program.init, &named) {
             Ok(_) => Ok(()),
             Err(diags) => Err(diags.into_iter().map(Diag::from).collect()),
         }
@@ -1269,7 +1491,8 @@ impl Server {
         grants.extend(src.dbs.iter().map(|(n, d)| (n.clone(), "Db", Some(d.label()))));
         grants.extend(src.hmacs.iter().map(|(n, k)| (n.clone(), "Hmac", Some(k.label()))));
         grants.extend(src.secrets.iter().map(|(n, v)| (n.clone(), "Secret", Some(v.label()))));
-        grants.extend(src.values.iter().map(|(n, v)| (n.clone(), "Value", Some(v.label()))));
+        let values = src.values.iter().filter(|(n, _)| n != lang::prop::CASE_INPUT);
+        grants.extend(values.map(|(n, v)| (n.clone(), "Value", Some(v.label()))));
         grants
     }
 
@@ -1430,8 +1653,16 @@ impl Server {
         // number. A run whose instance cannot be made (the pool is full) takes a number the
         // audit log then lacks.
         let req = self.requests.fetch_add(1, Relaxed) + 1;
-        let (kvs, sources) = (self.kvs.clone(), self.sources.clone());
-        let https = self.https.clone();
+        let (mut kvs, mut sources) = (self.kvs.clone(), self.sources.clone());
+        let (mut dirs, mut https) = (dirs, self.https.clone());
+        // A grant only `init` takes (L36) is not placed in a request's handle table.
+        if self.program.init {
+            let takes = |n: &str| self.program.params.iter().any(|(p, _, _)| p == n);
+            dirs.retain(|(n, _)| takes(n));
+            https.retain(|(n, _)| takes(n));
+            kvs.retain(|(n, _)| takes(n));
+            sources.retain(takes);
+        }
         let bound = push_grants(store.data_mut(), dirs, https, handles, kvs, sources, Some(req)).map_err(start)?;
         let diags = |d: Vec<Diag>| d.iter().map(|d| d.message.as_str()).collect::<Vec<_>>().join("; ");
         let started = instantiate(&mut store, &self.program, &bound).map_err(start)?;

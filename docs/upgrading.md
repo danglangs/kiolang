@@ -12,8 +12,9 @@ What a program, a grants file or a script must change for each release, newest f
 - Byte literals (L37): `b'a'` is an `Int` (97), so `b[i] == 34` can read `b[i] == b'"'`; nothing to change. A char literal `'a'` is still an error, its hint now `b'a'`; a script matching the old hint text: `grep -rn "byte as an" --include='*.sh' --include='*.py' .`.
 - New built-ins (L39): `Int.checked_pow`, `Int.cmp`, `Str.cmp`, `Str.repeat`, `Bytes.find_any(set, from)` and, in tests, `Result.unwrap_err`. Hand-written versions keep working; to find them: `grep -rnE "fn (cmp|compare|cmp_int|cmp_str)\b|pad_start\(([0-9]+), \"(.)\"|else \{ (return )?assert\(false" --include='*.kio' .`.
 - `pad_start`'s largest width is 2147483624, was 2147483647 (L39 review): a width between them, which could not be built anyway, is now the width error ("the width must be 0 to 2147483624") rather than out of memory; a script matching the old text: `grep -rn 2147483647 --include='*.sh' --include='*.py' .`.
+- **`init` is an entry** (L36, H58): a function named `init` in the root file now runs once before `main` (under `--listen`, before the socket listens), so it must take capabilities only and return `Result<T, E>`, and its `Err` stops the program. A root `init` that was a plain helper is refused or, if it fits, runs once more at start: rename it (`setup`). A module's `init` is unaffected. Find them: `grep -rnE '^\s*(pub )?fn init\b' --include='*.kio' .`. `kio check`'s report shows its line first (`init : ..`), and `--base` diffs it. A `main` parameter that is not a capability, refused before, is now `init`'s value: the error's hint changed. The audit log of a program with `init` gains its lines (`"req":0`) and an `init` field on the start line.
 
-None breaking in the language; a program using libs/csv or libs/datetime: the `priv` line above.
+None breaking in the language but one: a root `fn init` (above); a program using libs/csv or libs/datetime: the `priv` line above.
 
 ## 0.1.14
 

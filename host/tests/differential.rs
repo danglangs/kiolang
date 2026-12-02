@@ -253,7 +253,7 @@ fn differential() {
             continue;
         }
         let Ok(program) = lang::check(src, &caps) else { continue };
-        let params = program.main_params();
+        let params = grants(&program);
         let c = compiled(src, &params);
         // Only IR codegen does not handle yet (its `unimplemented!`) is a skip; any other codegen
         // panic is an "internal compiler error", which fails as a mismatch.
@@ -300,6 +300,58 @@ fn differential() {
     );
     assert!(agreed > 20, "only {agreed} programs agreed");
     assert!(with_caps > 20, "only {with_caps} programs with capabilities agreed");
+}
+
+/// The grants a run of `program` gets: `main`'s, then `init`'s (L36) that `main` lacks.
+fn grants(program: &lang::Program) -> Vec<(String, String)> {
+    let mut params = program.main_params();
+    for p in program.init_params() {
+        if !params.iter().any(|q| q.0 == p.0) {
+            params.push(p);
+        }
+    }
+    params
+}
+
+/// L36: `init` then `main` give the same value, failure and audit log both ways: its value of
+/// every kind of data, read from a `Dir`, and each way it fails.
+#[test]
+fn init_agrees() {
+    let types = "struct P { a: Int, b: Float, c: Bool, d: Str, e: Bytes, f: () }
+enum Tree { Leaf, Node(Int, List<Tree>) }
+struct All { p: P, xs: List<Option<Int>>, m: Map<Str, List<Int>>, h: HashMap<Int, Str>, t: Tree, r: Result<Str, Int>, j: Json }
+";
+    let all = r#"All {
+    p: P { a: -9223372036854775807 - 1, b: -0.0, c: true, d: notes, e: "00ff80".from_hex().unwrap_or("".to_bytes()), f: () },
+    xs: [Some(1), None, Some(-3)],
+    m: { let mut m: Map<Str, List<Int>> = Map::new(); m.insert("z", [1, 2]); m.insert("a", []); m },
+    h: { let mut h: HashMap<Int, Str> = HashMap::new(); h.insert(3, "c"); h.insert(1, "a"); h },
+    t: Tree::Node(1, [Tree::Leaf, Tree::Node(2, [])]),
+    r: Err(5),
+    j: "[1, {\"a\": null}, 2.5e300, \"\\u00e9\"]".parse_json().unwrap_or(Json::Null),
+  }"#;
+    let read = r#"let notes = d.read("notes.txt").map_err(|e| e.to_str())?.to_str();"#;
+    let programs = [
+        format!(
+            r#"{types}fn init(d: Dir) -> Result<All, Str> {{ {read} Ok({all}) }}
+fn main(a: All, k: Kv) -> Str {{ let _ = k.set("x", a.p.d.to_bytes()); a.p.d + a.xs.len().to_str() }}"#
+        ),
+        format!("{types}fn init(d: Dir) -> Result<All, Str> {{ {read} Ok({all}) }}\nfn main(a: All) -> All {{ a }}"),
+        format!(
+            r#"fn init(d: Dir) -> Result<Int, Str> {{ {read} Err("no: " + notes) }}
+fn main(n: Int) -> Int {{ n }}"#
+        ),
+        "fn init(d: Dir) -> Result<Int, Str> { let xs = [1]; Ok(xs[2]) }\nfn main(d: Dir, n: Int) -> Int { n }"
+            .to_string(),
+        "fn init() -> Result<(), Str> { Ok(()) }\nfn main(d: Dir) -> Int { 1 }".to_string(),
+    ];
+    let caps = CapTable::v0();
+    for src in &programs {
+        let params = grants(&lang::check(src, &caps).unwrap_or_else(|d| panic!("{d:?}\n{src}")));
+        let (c, i) = (compiled(src, &params), interpreted(src, &params));
+        assert_eq!(c, i, "{src}");
+        assert!(matches!(c.0, End::Done(_)), "{src}");
+    }
 }
 
 /// H13-H15: programs on `Rng` (seeded), `Clock` (fixed) and `Log` give the same values, the same

@@ -84,11 +84,12 @@ pub struct TestFn {
     pub ret: Ty,
 }
 
-/// Name and type name of each parameter of `main`, whose parameters are all capabilities.
-fn cap_params(f: &Fn) -> Vec<(String, String)> {
-    (f.params.iter())
-        .filter_map(|p| match &p.ty.kind {
-            TypeKind::Named(ty, _) => Some((p.name.clone(), ty.clone())),
+/// Name and type name of each capability parameter of entry `f` (`main` or `init`), whose
+/// signature is `sig`: all its parameters but `main`'s value from `init`.
+fn cap_params(f: &Fn, sig: &Sig) -> Vec<(String, String)> {
+    (f.params.iter().zip(&sig.params))
+        .filter_map(|(p, t)| match t {
+            Ty::Cap(c) => Some((p.name.clone(), c.clone())),
             _ => None,
         })
         .collect()
@@ -98,7 +99,29 @@ impl Program {
     /// Name and capability type of each `main` parameter, in order. The host uses it to
     /// validate grants before running.
     pub fn main_params(&self) -> Vec<(String, String)> {
-        cap_params(&self.funcs["main"])
+        cap_params(&self.funcs["main"], &self.sigs["main"])
+    }
+
+    /// Whether the program has an `init` (L36): the host runs it once before `main` and passes
+    /// its `Ok` value to every run of `main`.
+    pub fn has_init(&self) -> bool {
+        self.funcs.get("init").is_some_and(|f| !f.test)
+    }
+
+    /// Name and capability type of each `init` parameter, in order; none without `init`.
+    pub fn init_params(&self) -> Vec<(String, String)> {
+        match self.has_init() {
+            true => cap_params(&self.funcs["init"], &self.sigs["init"]),
+            false => Vec::new(),
+        }
+    }
+
+    /// The name of `main`'s parameter that takes `init`'s value, if it has one.
+    pub fn main_value_param(&self) -> Option<String> {
+        let (f, sig) = (self.funcs.get("main")?, &self.sigs.get("main")?.params);
+        (f.params.iter().zip(sig))
+            .find(|(_, t)| !matches!(t, Ty::Cap(_)))
+            .map(|(p, _)| p.name.clone())
     }
 
     /// What the checker warns about without refusing the program, in source order.
@@ -1378,6 +1401,88 @@ fn cap_type_ok(ty: &Ty, span: Span, place: Place) -> Result<(), Diag> {
     Err(err(span, msg, Some(&hint)))
 }
 
+/// `init`'s return type (L36): `Result<T, E>`, `T` plain data, since the host encodes it once
+/// and every request decodes it.
+fn init_ret_ok(ret: &Ty, span: Span, types: Option<(&Fields, &Variants)>) -> Result<(), Diag> {
+    let Ty::Result(t, _) = ret else {
+        let hint = "return `Ok(value)` to pass `value` to every request, or `Err(e)` to stop before serving";
+        return Err(err(
+            span,
+            format!("`init` returns `Result<T, E>`, not `{ret}`"),
+            Some(hint),
+        ));
+    };
+    let hint = "init's value is passed to every request: no capability inside it";
+    if cap_in(t).is_some() {
+        return Err(err(
+            span,
+            format!("`init`'s value `{t}` holds a capability"),
+            Some(hint),
+        ));
+    }
+    if let Some((fields, variants)) = types {
+        if has_fn(t, fields, variants, &mut HashSet::new()) {
+            let hint = "init's value is passed to every request as data: no function value inside it";
+            return Err(err(span, format!("`init`'s value `{t}` holds a function"), Some(hint)));
+        }
+    }
+    Ok(())
+}
+
+/// The rules `main` and `init` follow together (L36): `main`'s only plain parameter is
+/// `init`'s value, of its type; a grant both take has one type.
+fn entry_rules(fns: &[(&str, Fn)], sigs: &HashMap<String, Sig>, shape: TypeShapes) -> Vec<Diag> {
+    let root = |name: &str| fns.iter().find(|(m, f)| m.is_empty() && f.name == name).map(|(_, f)| f);
+    let (Some(main), Some(main_sig)) = (root("main"), sigs.get("main")) else {
+        return Vec::new();
+    };
+    let plain: Vec<(&Param, &Ty)> = (main.params.iter().zip(&main_sig.params))
+        .filter(|(_, t)| !matches!(t, Ty::Cap(_) | Ty::Group(_)))
+        .collect();
+    let mut diags = Vec::new();
+    let Some((init, init_sig)) = root("init").zip(sigs.get("init")) else {
+        if let Some((p, t)) = plain.first() {
+            let msg = format!("`main` parameter `{}` is not a capability", p.name);
+            let hint = format!("`main` takes `{}: {t}`: add `fn init(..) -> Result<{t}, E>`", p.name);
+            diags.push(err(p.span, msg, Some(&hint)));
+        }
+        return diags;
+    };
+    let Ty::Result(value, _) = &init_sig.ret else {
+        return diags;
+    };
+    // A value `init` could never return: `main`'s decoder would have no variant to build.
+    if let Some(empty) = uninhabited_in(shape, value, &mut Vec::new()) {
+        let msg = match empty == **value {
+            true => format!("`init`'s value `{value}` has no values"),
+            false => format!("`init`'s value `{value}`: `{empty}` has no values"),
+        };
+        let hint = "return a type `init` can build: give the enum a variant";
+        diags.push(err(init.ret.span, msg, Some(hint)));
+    }
+    if let Some((p, _)) = plain.get(1) {
+        let msg = format!("`main` takes {} plain parameters; at most one", plain.len());
+        let hint = format!("its one plain parameter is `init`'s value: put what `main` needs in `{value}`");
+        diags.push(err(p.span, msg, Some(&hint)));
+    }
+    if let Some((p, t)) = plain.first().filter(|(_, t)| *t != &**value) {
+        let msg = format!("`main` takes `{}: {t}` but `init` returns `{}`", p.name, init_sig.ret);
+        let hint = format!(
+            "`main`'s plain parameter is `init`'s value: write `{}: {value}`",
+            p.name
+        );
+        diags.push(err(p.ty.span, msg, Some(&hint)));
+    }
+    for (p, t) in init.params.iter().zip(&init_sig.params) {
+        let other = (main.params.iter().zip(&main_sig.params)).find(|(q, _)| q.name == p.name);
+        if let Some((_, u)) = other.filter(|(_, u)| *u != t) {
+            let msg = format!("`{}` is `{t}` in `init` and `{u}` in `main`", p.name);
+            diags.push(err(p.span, msg, Some("a grant has one type: rename one of them")));
+        }
+    }
+    diags
+}
+
 /// The most parameters a function takes, captures included for a closure: Wasm allows 1,000,
 /// and a function used as a value takes one more, itself.
 const MAX_PARAMS: usize = 999;
@@ -1406,10 +1511,12 @@ fn signature(
         let msg = format!("duplicate function `{}`", f.name);
         return Err(err(f.span, msg, Some("rename one of them")));
     }
-    if f.test && scope.module.is_empty() && f.name == "main" {
+    // `main` and `init` in the root are entries (L36): the host calls them with grants.
+    let entry = scope.module.is_empty() && (f.name == "main" || f.name == "init");
+    if f.test && entry {
         return Err(err(
             f.span,
-            "`main` cannot be a test".to_string(),
+            format!("`{}` cannot be a test", f.name),
             Some("rename the test"),
         ));
     }
@@ -1421,9 +1528,9 @@ fn signature(
         let what = format!("`{}` takes {} parameters", f.name, f.params.len());
         return Err(too_many_params(p.span, what));
     }
-    if let (true, Some(t)) = (scope.module.is_empty() && f.name == "main", f.tparams.first()) {
-        let hint = "remove `<..>`: `main` takes only capabilities";
-        return Err(err(t.span, "`main` cannot be generic".to_string(), Some(hint)));
+    if let (true, Some(t)) = (entry, f.tparams.first()) {
+        let hint = format!("remove `<..>`: `{}` takes only capabilities", f.name);
+        return Err(err(t.span, format!("`{}` cannot be generic", f.name), Some(&hint)));
     }
     check_tparams(&f.tparams, caps, structs, enums, scope.module)?;
     let mut params = Vec::new();
@@ -1435,20 +1542,32 @@ fn signature(
         }
         let ty = resolve(&p.ty, caps, structs, enums, scope)?;
         cap_type_ok(&ty, p.ty.span, Place::Param)?;
-        if scope.module.is_empty() && f.name == "main" && !matches!(ty, Ty::Cap(_)) {
+        if let (true, Ty::Cap(c)) = (entry && f.name == "init", &ty) {
+            if ["Incoming", "Outgoing", "WsMessage", "WsSend"].contains(&c.as_str()) {
+                let msg = format!("`init` cannot take `{}: {c}`", p.name);
+                let hint = "`init` runs once, before any request: take the request in `main`";
+                return Err(err(p.span, msg, Some(hint)));
+            }
+        }
+        if entry && !matches!(ty, Ty::Cap(_)) {
             if let (Ty::Group(g), Some((fields, _))) = (&ty, scope.types) {
                 let grants: Vec<String> = fields[g].iter().map(|(n, t)| format!("{n}: {t}")).collect();
-                let msg = format!("`main` cannot take capability struct `{}`", bare(g));
+                let msg = format!("`{}` cannot take capability struct `{}`", f.name, bare(g));
                 let hint = format!(
-                    "main's parameters are the grants: write `{}` and build `{} {{ .. }}` where it is passed",
+                    "{}'s parameters are the grants: write `{}` and build `{} {{ .. }}` where it is passed",
+                    f.name,
                     grants.join(", "),
                     bare(g)
                 );
                 return Err(err(p.ty.span, msg, Some(&hint)));
             }
-            let msg = format!("`main` parameter `{}` is not a capability", p.name);
-            let hint = "`main` parameters must be capabilities, like `input: Dir`";
-            return Err(err(p.span, msg, Some(hint)));
+            // `main`'s one plain parameter, `init`'s value, is checked with the whole program
+            // (`entry_rules`).
+            if f.name == "init" {
+                let msg = format!("`init` parameter `{}` is not a capability", p.name);
+                let hint = "`init` takes only grants, like `conf: Dir`";
+                return Err(err(p.span, msg, Some(hint)));
+            }
         }
         params.push(ty);
     }
@@ -1502,6 +1621,9 @@ fn signature(
         .map(|(p, ty)| format!("{}: {ty}", p.name))
         .collect();
     let ret = resolve(&f.ret, caps, structs, enums, scope)?;
+    if entry && f.name == "init" {
+        init_ret_ok(&ret, f.ret.span, scope.types)?;
+    }
     cap_type_ok(&ret, f.ret.span, Place::Return(&f.name))?;
     let unit_or_result = match &ret {
         Ty::Unit => true,
@@ -2674,6 +2796,7 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
         warnings.extend(c.warnings);
     }
     let has_main = fns.iter().any(|(m, f)| m.is_empty() && f.name == "main");
+    diags.extend(entry_rules(&fns, &sigs, (&fields, &variants, &tparams)));
     if need_main && !has_main {
         let hint = "add `fn main() { .. }`";
         diags.push(err(Span::default(), "no `main` function".to_string(), Some(hint)));

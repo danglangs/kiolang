@@ -149,8 +149,9 @@ pub fn explain(e: &wasmtime::Error) -> Option<String> {
 /// Bind `grants` (`(name, kind)` each) to `program`'s `main` parameters as a run does, without
 /// running it (`kio check --grants`): the grant errors, if any.
 pub fn bind_grants(program: &lang::Program, grants: &[(String, &str)]) -> std::result::Result<(), Vec<Diag>> {
-    let params = grants::main_params(&lang::lower::lower(program, &lang::CapTable::v0()));
-    match grants::bind(&params, grants) {
+    let module = lang::lower::lower(program, &lang::CapTable::v0());
+    // `init`'s grants are bound too (L36): each is a grant of the program.
+    match grants::bind(&grants::entry_params(&module), &vec![], program.has_init(), grants) {
         Ok(_) => Ok(()),
         Err(diags) => Err(diags.into_iter().map(Diag::from).collect()),
     }
@@ -1652,9 +1653,31 @@ fn json(s: &str) -> String {
 /// The `(parameter, method)` pairs on `main`'s line of an authority report, such as
 /// `main : input read, out create`.
 fn main_calls(report: &str) -> HashSet<(String, String)> {
+    line_calls(report, "main")
+}
+
+/// `main_calls` of both entries, `main` and `init` (L36): what a grant's refusal reads, since
+/// both runs get the grant.
+pub(crate) fn entry_calls(report: &str) -> HashSet<(String, String)> {
+    let mut calls = main_calls(report);
+    calls.extend(line_calls(report, "init"));
+    calls
+}
+
+/// The entry whose report line has `cap method`: `main`, or `init` when only its line has it.
+pub fn calling_entry(report: &str, cap: &str, method: &str) -> &'static str {
+    let call = (cap.to_string(), method.to_string());
+    match main_calls(report).contains(&call) {
+        true => "main",
+        false => "init",
+    }
+}
+
+/// The `(parameter, method)` pairs on function `name`'s line of an authority report.
+fn line_calls(report: &str, name: &str) -> HashSet<(String, String)> {
     let line = report
         .lines()
-        .find_map(|l| l.strip_prefix("main")?.trim_start().strip_prefix(':'));
+        .find_map(|l| l.strip_prefix(name)?.trim_start().strip_prefix(':'));
     let mut pairs = HashSet::new();
     for part in line.map(str::trim).filter(|&l| l != "none").unwrap_or("").split(',') {
         let mut words = part.split_whitespace();
@@ -3035,6 +3058,19 @@ pub struct Sources {
     pub read_only_dirs: Vec<String>,
 }
 
+impl Sources {
+    /// Keeps the grants whose name `keep` accepts.
+    fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.rngs.retain(|(n, _)| keep(n));
+        self.clocks.retain(|(n, _)| keep(n));
+        self.logs.retain(|(n, _)| keep(n));
+        self.dbs.retain(|(n, _)| keep(n));
+        self.hmacs.retain(|(n, _)| keep(n));
+        self.secrets.retain(|(n, _)| keep(n));
+        self.values.retain(|(n, _)| keep(n));
+    }
+}
+
 /// An `--hmac` grant: the key, and whether `sign` is refused (`:verify`). Its `Debug` never
 /// shows the key.
 #[derive(Clone, Debug)]
@@ -3158,7 +3194,7 @@ impl ValueText {
 /// The first write (`write`, `create`, `append`, `remove`, `create_dir`) an authority report's
 /// `main` line shows on the `Dir` `name`: a `:ro` grant of `name` is then refused (H27).
 pub fn dir_write_in_report(report: &str, name: &str) -> Option<&'static str> {
-    let calls = main_calls(report);
+    let calls = entry_calls(report);
     ["write", "create", "append", "remove", "create_dir"]
         .into_iter()
         .find(|m| calls.contains(&(name.to_string(), m.to_string())))
@@ -3166,7 +3202,7 @@ pub fn dir_write_in_report(report: &str, name: &str) -> Option<&'static str> {
 
 /// Whether `main`'s report line has `name sign`: a `:verify` grant of `name` is then refused.
 pub fn signs_in_report(report: &str, name: &str) -> bool {
-    main_calls(report).contains(&(name.to_string(), "sign".to_string()))
+    entry_calls(report).contains(&(name.to_string(), "sign".to_string()))
 }
 
 /// HMAC-SHA256 (RFC 2104) of `msg` under `key`, over lang's SHA-256.
@@ -3834,8 +3870,125 @@ fn push_grants(
     Ok(bound)
 }
 
-/// Write the audit header (H8) for a run of `files` with `bound` grants to `out`, and arm the
-/// per-call log.
+/// `init`'s part of an audit log (H58): the start line's `init` field, and `init`'s own lines
+/// (`"req":0`), which follow the start line.
+pub(crate) struct InitAudit {
+    pub(crate) field: String,
+    pub(crate) lines: Vec<u8>,
+}
+
+/// The most bytes `init`'s value takes encoded (`lang::prop::encode`): a `Kv` value's cap.
+pub const INIT_VALUE_MAX: usize = lang::init::MAX_BYTES;
+
+/// `init` (L36) failed: returned `Err`, stopped at a runtime error or a limit, or gave a value
+/// over `INIT_VALUE_MAX`. `main` does not run and a server does not start.
+#[derive(Debug)]
+pub struct InitFailed(pub String);
+
+impl std::fmt::Display for InitFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "init: {}", self.0)
+    }
+}
+
+impl std::error::Error for InitFailed {}
+
+/// A limit's message for `init`, whose limits are fixed: "raise it with --fuel" becomes what
+/// they are.
+pub(crate) fn init_limit(msg: &str) -> String {
+    let Some(i) = msg.find("raise it with --") else {
+        return msg.to_string();
+    };
+    let end = msg[i..].find(')').map_or(msg.len(), |j| i + j);
+    format!(
+        "{}init runs under kio run's default limits, which no flag raises{}",
+        &msg[..i],
+        &msg[end..]
+    )
+}
+
+/// An audit log kept in memory: `init`'s lines until the start line is written.
+#[derive(Clone, Default)]
+pub(crate) struct Buffer(pub(crate) Arc<Mutex<Vec<u8>>>);
+
+impl Write for Buffer {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(b);
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `value`, `init`'s, encoded for `main`'s entry (`lang::prop::encode`): at most
+/// `INIT_VALUE_MAX` bytes.
+pub(crate) fn encoded_value(value: &lang::Value) -> std::result::Result<String, String> {
+    // Checked with a stack of its own: encoding recurses on the host's.
+    if lang::init::too_deep(value) {
+        return Err(too_deep());
+    }
+    let encoded = lang::prop::encode(std::slice::from_ref(value));
+    if encoded.len() > INIT_VALUE_MAX {
+        return Err(too_large(Some(encoded.len())));
+    }
+    Ok(encoded)
+}
+
+/// `init`'s value over `INIT_VALUE_MAX` encoded: `n` bytes, or more than the cap when it was not
+/// read to the end.
+pub(crate) fn too_large(n: Option<usize>) -> String {
+    let size = n.map_or(format!("over {INIT_VALUE_MAX}"), |n| n.to_string());
+    format!(
+        "its value is {size} bytes encoded; at most {INIT_VALUE_MAX} (1 MB)\n  hint: keep large data in a file or a store, and read what a request needs"
+    )
+}
+
+/// `init`'s value nesting past `lang::init::MAX_DEPTH`.
+pub(crate) fn too_deep() -> String {
+    format!(
+        "its value nests more than {} deep\n  hint: each struct, enum, Option, Result, List and map is a level; keep a deep structure flat (a List with indexes)",
+        lang::init::MAX_DEPTH
+    )
+}
+
+/// Ends `init`'s run in `s`, started at `start`, that used `fuel` and gave `value` (encoded) with
+/// `outcome`: its trailer, with the value's size and SHA-256, and its part of the audit log, the
+/// lines `s` wrote to `lines` (H58).
+pub(crate) fn init_trailer(
+    s: &mut State,
+    fuel: u64,
+    start: std::time::Instant,
+    value: std::result::Result<&String, &String>,
+    outcome: &str,
+    lines: &Buffer,
+) -> Result<InitAudit> {
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    let (bytes, sha) = match value {
+        Ok(t) => (
+            t.len().to_string(),
+            format!("\"{}\"", lang::digest::to_hex(&lang::digest::sha256(t.as_bytes()))),
+        ),
+        Err(_) => ("null".into(), "null".into()),
+    };
+    end_audit_with(
+        s,
+        fuel,
+        outcome,
+        &format!(r#","value_bytes":{bytes},"value_sha256":{sha}"#),
+    )?;
+    let field = format!(r#"{{"value_bytes":{bytes},"value_sha256":{sha},"ms":{ms:.1},"fuel":{fuel}}}"#);
+    let lines = std::mem::take(&mut *lines.0.lock().unwrap_or_else(PoisonError::into_inner));
+    Ok(InitAudit { field, lines })
+}
+
+/// Write the audit header (H8) for a run of `files` with `bound` grants to `out`, then `init`'s
+/// lines if it ran, and arm the per-call log.
+#[allow(clippy::too_many_arguments)]
 fn start_audit(
     s: &mut State,
     out: Box<dyn Write + Send>,
@@ -3844,6 +3997,7 @@ fn start_audit(
     files: &[(String, String)],
     deps: &[Dep],
     bound: &[Bound],
+    init: Option<&InitAudit>,
 ) -> Result<()> {
     let grants: Vec<_> = (bound.iter())
         .filter(|b| b.name != lang::prop::CASE_INPUT)
@@ -3860,7 +4014,8 @@ fn start_audit(
         })
         .collect();
     let out: SharedLog = Arc::new(Mutex::new(out));
-    write_line(&out, &audit_header(files, deps, l, &grants))?;
+    write_line(&out, &audit_header(files, deps, l, &grants, init))?;
+    write_init_lines(&out, init)?;
     s.audit = Some(Audit {
         out,
         seq: 0,
@@ -3876,6 +4031,7 @@ fn audit_header(
     deps: &[Dep],
     l: &Limits,
     grants: &[(String, &str, Option<String>)],
+    init: Option<&InitAudit>,
 ) -> String {
     let grant_json: Vec<String> = grants
         .iter()
@@ -3894,8 +4050,9 @@ fn audit_header(
             )
         })
         .collect();
+    let init_field = init.map_or(String::new(), |i| format!(r#","init":{}"#, i.field));
     format!(
-        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}"}}"#,
+        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}"{init_field}}}"#,
         program_hash(files),
         dep_json.join(","),
         grant_json.join(","),
@@ -3910,14 +4067,27 @@ fn audit_header(
     )
 }
 
+/// Write `init`'s lines (`InitAudit`) to `out`, after the start line.
+fn write_init_lines(out: &SharedLog, init: Option<&InitAudit>) -> io::Result<()> {
+    let Some(i) = init else { return Ok(()) };
+    let mut out = out.lock().unwrap_or_else(PoisonError::into_inner);
+    out.write_all(&i.lines)?;
+    out.flush()
+}
+
 /// Write the audit trailer, even when the run stopped. `outcome` is `ok`, `failed` or `error`.
 /// Once a response was sent, `after_send` counts the calls made after it: the last that many
 /// `seq` numbers (H18).
 fn end_audit(d: &mut State, fuel_used: u64, outcome: &str) -> Result<()> {
+    end_audit_with(d, fuel_used, outcome, "")
+}
+
+/// `end_audit`, with `extra` (`,"key":value..`) added to the trailer.
+fn end_audit_with(d: &mut State, fuel_used: u64, outcome: &str, extra: &str) -> Result<()> {
     let Some(a) = d.audit.as_mut() else { return Ok(()) };
     let after = (d.sent_at).map_or(String::new(), |n| format!(r#","after_send":{}"#, d.calls - n));
     let line = format!(
-        r#"{{"event":"end","outcome":"{outcome}","calls":{},"io":{},"peak_memory":{},"fuel_used":{fuel_used}{after}}}"#,
+        r#"{{"event":"end","outcome":"{outcome}","calls":{},"io":{},"peak_memory":{},"fuel_used":{fuel_used}{after}{extra}}}"#,
         d.calls, d.io, d.peak_memory
     );
     a.line(&line)?;

@@ -761,7 +761,7 @@ fn hints_for_declarations_and_match() {
     assert_eq!(hint("fn f() {}"), "add `fn main() { .. }`");
     assert_eq!(
         hint("fn main(a: Int) {}"),
-        "`main` parameters must be capabilities, like `input: Dir`"
+        "`main` takes `a: Int`: add `fn init(..) -> Result<Int, E>`"
     );
     let q = "struct P { a: Int, b: Int } ";
     assert_eq!(hint(&format!("{q}fn main() {{ P {{ a: 1 }}; }}")), "add `b: ..`");
@@ -1113,7 +1113,7 @@ fn rule3_main_parameters() {
     assert_rejected(
         "fn main(n: Int) {}",
         "`main` parameter `n` is not a capability",
-        "`main` parameters must be capabilities, like `input: Dir`",
+        "`main` takes `n: Int`: add `fn init(..) -> Result<Int, E>`",
         "n: Int",
     );
     assert_rejected(

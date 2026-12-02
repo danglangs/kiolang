@@ -375,7 +375,7 @@ Ok("ran 0; columns id,guest,nights; booking 2; 2 bookings, 8 nights")
 
 A fourth step appended later runs once on each file: `ran 1`.
 
-**Migrating a server's file.** `--listen` has no startup step. Run the migration as a job before starting or restarting the server, `kio run migrate.kio --db db=app.db`, with `migrate` as above; a second run finds nothing to do (`ran 0`). The server then assumes the schema; with migrations kept in their own program, the server's grant can be the same file with no `CREATE` or `ALTER` in its code.
+**Migrating a server's file.** Run the migration as a job before starting or restarting the server, `kio run migrate.kio --db db=app.db`, with `migrate` as above; a second run finds nothing to do (`ran 0`). The server then assumes the schema; with migrations kept in their own program, the server's grant can be the same file with no `CREATE` or `ALTER` in its code. A server's [`init`](#startup-init) could migrate, but only with a writable grant for the server's whole life (`init`'s grants are `main`'s too), which a server that only reads (`:ro`) refuses: keep the migration its own program.
 
 **A server and a job on one file.** A `--listen` server and a `kio run` job may grant the same database: SQLite takes one write at a time across processes (WAL: reads go on during a write), and a statement that waits over 2 s is `Busy`, so keep each `transaction` short and retry a `Busy`. Grant a process that only reads with `:ro`. A job that makes many calls (an `Http` request per row) raises `--timeout` (10 s) and `--calls` (10,000) to fit ([Limits](#limits)).
 
@@ -417,6 +417,34 @@ listening on ws://127.0.0.1:8080
 | `--ws-origin https://app.example` | a browser may open a WebSocket only from the server's own host; this allows another origin. Clients that send no `Origin` (websocat) are not browsers and are accepted |
 
 Throughput: 73,800 requests/s with keep-alive (kio-web hello, roadmap.md "Speed today"), 17,800-20,200 without ([perf.md](perf.md)), a fresh sandbox per request.
+
+#### Startup: `init`
+
+Work every request would repeat (parsing a settings file, a template) goes in `init`: a function of the root file beside `main` that takes grants and returns `Result<T, E>`. The host runs it once, after the grants are opened and before the socket listens, in its own sandbox; `main` takes its `Ok` value as its one plain parameter, the same value in every request ([language.md](language.md#init)).
+
+```
+struct Settings { title: Str, page: template::Template }
+
+fn init(conf: Dir) -> Result<Settings, Str> {
+  let text = conf.read("page.html").map_err(|e| e.to_str())?.to_str();
+  Ok(Settings { title: "Status", page: template::parse(text).map_err(template::err_to_str)? })
+}
+
+fn main(req: Incoming, res: Outgoing, s: Settings, db: Db) -> Result<(), WebErr> { .. }
+```
+```
+$ kio run server.kio --dir conf=conf:ro --db db=app.db:ro --listen 127.0.0.1:8080
+init : conf read
+main : req .., res send, db query
+listening on http://127.0.0.1:8080
+```
+
+- **Limits.** `init` runs under `kio run`'s defaults (10 G fuel, 10 s, 256 MB, 10,000 calls), whatever `--fuel`, `--timeout`, `--memory` and `--calls` say: those stay per request.
+- **Failure.** An `Err`, a runtime error or a limit: `init: <message>` on stderr, exit 1, and the server never listens (a connection is refused, not queued).
+- **The value.** Data only (no capability, no `fn` value, a type with values), at most 1 MB encoded (`init: its value is N bytes encoded; at most 1048576 (1 MB)`) and 1,000 levels deep, each struct, enum, `Option`, `Result`, `List` and map a level (`init: its value nests more than 1000 deep`); every request decodes it, which costs fuel in proportion to its size (about 360 K for the 7.8 KB value of kio-web's monitor). Computed once per start: a changed file applies on restart.
+- **Grants.** `init`'s parameters are grants as `main`'s are, by name; a grant both take is one grant. The report shows its line, `init : ..`, apart from `main`'s, and `kio check --base` diffs it as a function (`+ init: conf read`). A `:ro` refusal or `:verify` refusal reads both lines.
+- **Audit.** `init`'s calls and trailer carry `"req":0` (requests start at 1); the trailer adds `value_bytes` and `value_sha256`, and the start line adds `"init":{"value_bytes":..,"value_sha256":..,"ms":..,"fuel":..}`.
+- **Without `--listen`,** `kio run` runs `init`, then `main` once with its value, so one program runs both ways. `kio test` never runs `init` on its own: it is a function, and a test calls it with a test `Dir`.
 
 ## Capability structs
 

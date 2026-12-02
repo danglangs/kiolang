@@ -9,30 +9,61 @@ use std::collections::HashSet;
 pub(crate) type Params = Vec<(String, String, Span)>;
 
 /// The parameters of `m`'s `main`.
+/// `main`'s value from `init` (L36) is no grant: it reaches the run through `data_entry`'s entry.
 pub(crate) fn main_params(m: &Module) -> Params {
-    let main = &m.funcs[m.main.0 as usize];
-    main.locals[..main.params as usize]
-        .iter()
-        .map(|l| {
-            let Ty::Cap(c) = l.ty else {
-                unreachable!("main takes capabilities only")
-            };
-            (l.name.clone(), m.caps[c.0 as usize].name.clone(), l.span)
+    params_of(m, &m.funcs[m.main.0 as usize])
+}
+
+fn params_of(m: &Module, f: &lang::ir::Func) -> Params {
+    (f.locals[..f.params as usize].iter())
+        .filter_map(|l| match l.ty {
+            Ty::Cap(c) => Some((l.name.clone(), m.caps[c.0 as usize].name.clone(), l.span)),
+            _ => None,
         })
         .collect()
 }
 
+/// The parameters of the program's other entries, `main` and `init` (L36), whose grants a run of
+/// one entry is given and leaves unbound.
+pub(crate) fn entry_params(m: &Module) -> Params {
+    let mut out: Params = Vec::new();
+    for f in m.funcs.iter().filter(|f| f.name == "main" || f.name == "init") {
+        for p in params_of(m, f) {
+            if !out.iter().any(|q| q.0 == p.0) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
 /// For each parameter, the index in `grants` (`(name, kind)` each) of the grant bound to it.
+/// A grant to one of `also`, the other entry's parameters (L36), is left unbound; `init` says
+/// the program has an `init`, which the messages then name.
 /// Errors: every grant that is not a parameter or is given twice, or
 /// else the first parameter without a grant of its type.
-pub(crate) fn bind(params: &Params, grants: &[(String, &str)]) -> Result<Vec<usize>, Vec<Diag>> {
-    let names: Vec<&str> = params.iter().map(|(n, _, _)| n.as_str()).collect();
+pub(crate) fn bind(
+    params: &Params,
+    also: &Params,
+    init: bool,
+    grants: &[(String, &str)],
+) -> Result<Vec<usize>, Vec<Diag>> {
+    let mut names: Vec<&str> = params.iter().map(|(n, _, _)| n.as_str()).collect();
+    for (n, _, _) in also {
+        if !names.contains(&n.as_str()) {
+            names.push(n);
+        }
+    }
     let mut seen = HashSet::new();
     let mut errs = Vec::new();
     for (name, _) in grants {
         if !names.contains(&name.as_str()) {
-            let hint = format!("grant only `main`'s parameters: {}", names.join(", "));
-            errs.push(diag(format!("grant `{name}` is not a parameter of `main`"), hint));
+            let (of, whose) = match init {
+                true => ("`main` or `init`", "the parameters of `main` and `init`"),
+                false => ("`main`", "`main`'s parameters"),
+            };
+            let hint = format!("grant only {whose}: {}", names.join(", "));
+            errs.push(diag(format!("grant `{name}` is not a parameter of {of}"), hint));
         } else if !seen.insert(name) {
             let hint = "give each grant one name".to_string();
             errs.push(diag(format!("grant `{name}` is given more than once"), hint));

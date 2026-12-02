@@ -156,8 +156,32 @@ pub fn cap_arg_error(cap: &str, method: &str, args: &[Value]) -> Option<String> 
 /// Evaluates `main`. Calls nest at most `MAX_CALLS` deep, which natively needs up to about 2 MB
 /// of stack in release builds and 9 MB in debug ones, more with deep nesting in each call.
 /// Callers provide that stack.
+/// With `init` (L36), runs it first, and `main` with its `Ok` value; its `Err` is the run's value.
 pub fn run(p: &Program, caps: &mut dyn Caps) -> Result<Value, RunErr> {
-    run_module(&p.ir, caps)
+    let value = match run_init(p, caps)? {
+        None => None,
+        Some(Value::Enum(EnumRef::Result, 0, mut ok)) => ok.pop(),
+        Some(failed) => return Ok(failed),
+    };
+    run_main(p, caps, value)
+}
+
+/// `init`'s `Result`, if the program has an `init` (L36).
+pub fn run_init(p: &Program, caps: &mut dyn Caps) -> Result<Option<Value>, RunErr> {
+    if !p.has_init() {
+        return Ok(None);
+    }
+    let init =
+        p.ir.funcs
+            .iter()
+            .position(|f| f.name == "init")
+            .expect("init is lowered");
+    run_func(&p.ir, FuncId(init as u32), caps, None).map(Some)
+}
+
+/// `main`, given `value` for its plain parameter when it takes `init`'s value.
+pub fn run_main(p: &Program, caps: &mut dyn Caps, value: Option<Value>) -> Result<Value, RunErr> {
+    run_func(&p.ir, p.ir.main, caps, value)
 }
 
 /// Evaluates function `entry` of `p`, as `run` evaluates `main`: `main` or a test's key from
@@ -172,11 +196,18 @@ pub fn run_entry(p: &Program, table: &CapTable, entry: &str, caps: &mut dyn Caps
 
 /// Evaluates `m`'s entry function (`Module::main`), whose parameters are capabilities.
 pub fn run_module(m: &Module, caps: &mut dyn Caps) -> Result<Value, RunErr> {
-    let main = &m.funcs[m.main.0 as usize];
+    run_func(m, m.main, caps, None)
+}
+
+/// Evaluates entry `entry` of `m`, whose parameters are capabilities but for one that takes
+/// `value` (`main`'s value from `init`).
+fn run_func(m: &Module, entry: FuncId, caps: &mut dyn Caps, mut value: Option<Value>) -> Result<Value, RunErr> {
+    let main = &m.funcs[entry.0 as usize];
     let mut stack = Vec::new();
     for param in &main.locals[..main.params as usize] {
         let Ty::Cap(c) = param.ty else {
-            unreachable!("checked parameter");
+            stack.push(value.take().expect("init's value for main's plain parameter"));
+            continue;
         };
         let ty = &m.caps[c.0 as usize].name;
         if !caps.has(&param.name, ty) {
@@ -190,6 +221,7 @@ pub fn run_module(m: &Module, caps: &mut dyn Caps) -> Result<Value, RunErr> {
     stack.resize(main.locals.len(), Value::Unit);
     let mut it = Interp {
         m,
+        entry,
         caps,
         stack,
         base: 0,
@@ -284,6 +316,8 @@ fn entries<'v>(m: &Module, entries: impl Iterator<Item = (&'v Key, &'v Value)>) 
 
 struct Interp<'a> {
     m: &'a Module,
+    /// The function the run started in, whose parameters the capabilities are.
+    entry: FuncId,
     caps: &'a mut dyn Caps,
     /// The locals of every running call, innermost last, each frame indexed by `LocalId`.
     stack: Vec<Value>,
@@ -800,8 +834,8 @@ impl<'a> Interp<'a> {
         let Value::Cap(name) = self.local(cap).clone() else {
             unreachable!("checked capability");
         };
-        // A capability is always one of `main`'s parameters, perhaps passed down.
-        let main = &self.m.funcs[self.m.main.0 as usize];
+        // A capability is always one of the entry's parameters, perhaps passed down.
+        let main = &self.m.funcs[self.entry.0 as usize];
         let param = main.locals[..main.params as usize].iter().find(|l| l.name == name);
         let Some(Ty::Cap(c)) = param.map(|l| &l.ty) else {
             unreachable!("Value::Cap names a main parameter");

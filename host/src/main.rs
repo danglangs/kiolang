@@ -878,6 +878,27 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
     let mut sources = Sources::default();
     // `(name, path, :json)` of each `--log` to a file, opened once the paths are checked.
     let mut log_paths: Vec<(String, String, bool)> = Vec::new();
+    // A grant is named as its parameter: an identifier (the host's own grants, such as `init`'s
+    // value, are not). Only the name is echoed: what follows `=` may be a key.
+    for pair in flags.chunks(2) {
+        let [flag, spec] = pair else { continue };
+        if !NAMED.iter().any(|(f, _)| f == flag) {
+            continue;
+        }
+        // A spec without `=` is a name only for `--rng` and `--clock`; elsewhere it may be a key
+        // given by mistake, and each flag's own "expected name=.." message names no part of it.
+        let name = match spec.split_once('=') {
+            Some((n, _)) => n,
+            None if matches!(*flag, "--rng" | "--clock") => spec,
+            None => continue,
+        };
+        if !name.is_empty() && !is_ident(name) {
+            return fail(format!(
+                "{flag}: `{}` is not a grant name\n  hint: name the parameter it grants (letters, digits, _): `{flag} name=..`",
+                kio_host::escape_line(name)
+            ));
+        }
+    }
     for pair in flags.chunks(2) {
         let (name, dir) = match pair {
             ["--http", spec] => {
@@ -1215,7 +1236,8 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         }
         if let Some(m) = write_in_report(&report, name) {
             return refuse(format!(
-                "`{name}` is granted read-only but `main` can call `{name} {m}`\n  hint: drop `:ro` or remove the writes"
+                "`{name}` is granted read-only but `{}` can call `{name} {m}`\n  hint: drop `:ro` or remove the writes",
+                kio_host::calling_entry(&report, name, m)
             ));
         }
     }
@@ -1559,6 +1581,7 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
     });
     match result {
         Err(e) if e.downcast_ref::<kio_host::Refused>().is_some() => refuse(format!("{e}")),
+        Err(e) if e.downcast_ref::<kio_host::InitFailed>().is_some() => init_failed(&format!("{e}")),
         Err(e) => {
             // A limit or trap is the program failing, not a usage error.
             match kio.explain(&e) {
@@ -3055,12 +3078,32 @@ fn serve(
             return refuse(format!("--audit {path}: {e}"));
         }
     }
+    // `init` runs before the socket listens: a failure serves nothing (H58).
+    if let Err(e) = server.start(&dirs) {
+        return init_failed(&e);
+    }
     // A failure from here (the runtime, `listen` on Linux, where two sockets can bind one port
     // with `SO_REUSEADDR`) leaves the files opened, as a failed open does (open_questions #403).
     match listen::serve(server, dirs, listener, ws_origins, hosts) {
         Ok(()) => 0,
         Err(e) => fail(e),
     }
+}
+
+/// `init` (L36) failed, `msg` naming it: `main` did not run, and a server does not start; exit 1.
+fn init_failed(msg: &str) -> i32 {
+    if json_out() {
+        let (message, hint) = match msg.split_once("\n  hint: ") {
+            Some((m, h)) => (m, Some(h)),
+            None => (msg, None),
+        };
+        push_error("init", message, hint, None);
+    } else {
+        // The program's own text (its `Err`), each line escaped as `error` escapes a message.
+        let lines: Vec<String> = msg.lines().map(kio_host::escape_shown).collect();
+        eprintln!("{}", lines.join("\n"));
+    }
+    1
 }
 
 /// `open_all`'s refusals for `flag`'s (`--kv`, `--db`) grants that need no file opened (H50),

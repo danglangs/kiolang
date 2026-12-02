@@ -165,12 +165,14 @@ pub fn serve_with(
 }
 
 fn serve_on(
-    server: Server,
+    mut server: Server,
     dirs: Vec<(String, Dir)>,
     (socket, addr): (tokio::net::TcpSocket, SocketAddr),
     limits: ListenLimits,
     bound: impl FnOnce(SocketAddr),
 ) -> Result<(), String> {
+    // `init` (L36), unless `kio run` ran it: before the socket listens.
+    server.start(&dirs)?;
     // A full `send_all` per worker fits the HTTP pool: a live run never sees `busy` (#164).
     crate::size_http_pool(limits.workers);
     // Requests run compiled code on `Pool`'s threads (`with_permit`), which have `RUN_STACK`.
