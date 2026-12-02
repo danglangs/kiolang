@@ -52,7 +52,7 @@ Copy or check out the library file (a submodule, a vendored copy, a sibling chec
 $ cat kio.deps
 csv  ../kiolang/libs/csv/csv.kio
 $ kio deps pin app.kio
-csv  none -> sha256:7692de2bead6..
+csv  none -> sha256:43e7b46f818e..
 ```
 
 and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again. Modules are flat: a library that uses another needs that one declared (`mod`) in your root and listed too ([guide](../docs/guide.md#dependencies)). Such a library cannot be checked on its own (`kio check lib.kio`: "unknown module"), so step 3 below fails for it; until that changes ([FRICTION.md](FRICTION.md) 94), a library here uses another only in its tests, through a `kio.deps` beside tests.kio ([cron](cron/README.md#depending-on-libsdatetime)).

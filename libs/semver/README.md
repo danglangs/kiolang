@@ -65,4 +65,4 @@ Ok("left-pad ^1.1 -> 1.3.0\nkio-web ~0.4.2 -> 0.4.7  (latest release 0.5.0 is ou
 
 ## Cost
 
-About 10,700 fuel per `parse` of `1.22.333-rc.1+b5`, 43,000 per `parse_range` of `^1.2.3 || >=2.0.0-rc.1 <3`, 730 per `satisfies`: parse a range once and test many versions. Under `--listen`'s 10M fuel per request, that is about 900 version parses.
+About 10,700 fuel per `parse` of `1.22.333-rc.1+b5`, 43,000 per `parse_range` of `^1.2.3 || >=2.0.0-rc.1 <3`, 730 per `satisfies`: parse a range once (under `--listen`, in `init`) and test many versions. Under `--listen`'s 10M fuel per request, that is about 900 version parses.

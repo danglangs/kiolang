@@ -164,16 +164,18 @@ Still for a reader: the SQL text (the report says `db exec`, not which rows) and
 | [links](https://github.com/danglangs/kio-web/tree/main/examples/links) | a link shortener in 379 lines: hashed bearer tokens, a `Kv` that survives restarts, expiry, random slugs, a log, a webhook, HTML and static files |
 | [notes](https://github.com/danglangs/kio-web/tree/main/examples/notes), [kvnotes](https://github.com/danglangs/kio-web/tree/main/examples/kvnotes), [sqlnotes](https://github.com/danglangs/kio-web/tree/main/examples/sqlnotes) | one JSON API over a `Dir`, a `Kv` and a `Db`: the same routes, three different authority reports |
 | [ws](https://github.com/danglangs/kio-web/tree/main/examples/ws) | WebSockets, open only to clients holding a token stored in a `Kv` |
+| [monitor](https://github.com/danglangs/kio-web/tree/main/examples/monitor) | an uptime monitor on 12 of the [libraries](#libraries): cron-scheduled checks over one `Http` grant naming a set of origins, alerts as signed webhooks, a status page whose settings `init` parses once at startup |
+| [etl](https://github.com/danglangs/kio-web/tree/main/examples/etl) | a nightly CSV import on 8 libraries: each row checked against a JSON Schema, one transaction per table, a report of what changed since the last night; a fixed `--clock` replays a night |
 
 Two further held-out agent-built apps, built from the public docs alone, are local and unpublished; what they hit became diagnostics, review and docs fixes.
 
 ## Libraries
 
-[libs/](libs/README.md) holds 13 libraries, each one kio file written from the public docs and checked in CI: csv, datetime, retry, router, template, sqlmigrate, semver, jsonschema, httpjson, log, encoding, cron, jobqueue. A library takes capabilities only as parameters, so it adds no authority of its own: `kio check csv.kio` prints `none` for every `pub fn`. A program lists it in `kio.deps`, pinned by sha256 ([libs/csv/examples](libs/csv/examples)):
+[libs/](libs/README.md) holds 19 libraries, each one kio file written from the public docs and checked in CI with its tests and mutants: csv, datetime, retry, router, template, sqlmigrate, semver, jsonschema, httpjson, log, encoding, cron, jobqueue, uuid, ratelimit, markdown, jwt, config, diff. A library takes capabilities only as parameters, so it adds no authority of its own: `kio check csv.kio` prints `none` for every `pub fn`. A program lists it in `kio.deps`, pinned by sha256 ([libs/csv/examples](libs/csv/examples)):
 
 ```
 $ cat kio.deps
-csv  ../csv.kio  sha256:7692de2bead65a31ffada093187e009ddef0bf17ec2449deb4e909dfbef414dc
+csv  ../csv.kio  sha256:43e7b46f818ea9ea846bca3575821e7f85c3f8d0e515d032d34c4f18b342da2f
 ```
 
 ```rust
@@ -188,7 +190,7 @@ fn main(input: Dir, out: Dir) -> Result<Str, Failed> {
 $ kio check totals.kio
 main : input read, out write
 ...
-dep csv ../csv.kio sha256:7692de2bead6...
+dep csv ../csv.kio sha256:43e7b46f818e...
 ```
 
 An edited library is refused by `kio check`, `test`, `run` and `review` until it is re-pinned (`kio deps pin`), so a dependency change is a reviewed change. There is no registry yet; copy or check out the file.
@@ -211,8 +213,8 @@ v0, working end to end.
 
 | | |
 |---|---|
-| Language | structs, enums, generics, closures, `match` with nested and `\|` patterns, `let`-else, constants, `Float`, `HashMap`, built-in JSON, SHA-256 |
-| Resources, each a grant | files (`Dir`), a key-value store (`Kv`), SQLite (`Db`), an HTTP client (`Http`: any granted method, headers, parallel `send_all`), `Rng`, `Clock`, `Log`, `Hmac` (sign and verify under a key the program never holds), `Secret` (a value the program can compare, never read), `Value` (a setting the operator gives on the command line); serving HTTP and WebSockets |
+| Language | structs (with `priv` fields), enums, generics, closures, `match` with nested and `\|` patterns, `let`-else, constants, byte literals (`b'a'`), `Float`, `HashMap`, built-in JSON, SHA-256 |
+| Resources, each a grant | files (`Dir`: whole, or in ranges with `read_range` and `stat` for files past 10 MB), a key-value store (`Kv`), SQLite (`Db`), an HTTP client (`Http`: one host or a fixed set of origins, any granted method, headers, parallel `send_all`), `Rng`, `Clock`, `Log`, `Hmac` (sign and verify under a key the program never holds), `Secret` (a value the program can compare, never read), `Value` (a setting the operator gives on the command line); serving HTTP and WebSockets, with an `init` run once before the socket listens (settings parsed once, not per request) |
 | Safety | the authority report before a run; a Wasm sandbox with fuel, memory, time, call and I/O limits; an audit log |
 | Review | `kio review`: a change's authority diff, tests on both sides, fuel and memory per test, mutants of the changed code (generated, or written by the reviewer) and the tests that caught them, and what no check covers, on one page; dependencies listed in `kio.deps`, pinned by sha256 |
 | Tests | `#[test]` functions with `assert`/`assert_eq`; `kio test` runs each compiled, with throwaway grants (a temp dir, in-memory stores, a fixed clock, a seeded random source). A test with data parameters is a property: 100 generated inputs, a failure shrunk to a minimal input. An `Http` grant can be answered from a file (a fake host) |
@@ -220,7 +222,7 @@ v0, working end to end.
 ## Maturity and limits
 
 - **A good fit:** agent-written jobs and services where you want authority you can review and enforce: file processing, API integrations, webhooks, web services with state.
-- **Not yet:** work that leans on a large library ecosystem (13 libraries in [libs/](libs/README.md), local dependencies pinned by hash, no registry; no FFI by design), or that already runs in a maintained hardened sandbox. Agents spend about 2x the tokens writing kio as Python today.
+- **Not yet:** work that leans on a large library ecosystem (19 libraries in [libs/](libs/README.md), local dependencies pinned by hash, no registry; no FFI by design), or that already runs in a maintained hardened sandbox. Agents spend about 2x the tokens writing kio as Python today.
 - **Reviewed by authority, not proof.** A coding agent that read only kio's docs wrote [payhook](https://github.com/danglangs/kio-web/tree/main/examples/payhook) in five steps; a reviewer approved each from its authority diff and the tests (124 checks), without reading the code. The diffs said what it could touch (verify, never sign; POST to one host), not whether the signature result is acted on, what text goes to the chat, or which rows the SQL touches; the tests carried those, and one gap neither caught (a run that dies during an event's third attempt leaves it pending, never retried).
 
 ## Threat model
@@ -234,7 +236,7 @@ v0, working end to end.
 | G1 | No ambient authority: no I/O except through capability values | Checker, and Wasm links only the kio imports |
 | G2 | Unforgeable capabilities: only as `main` parameters granted by the host | Checker, and the host handle table |
 | G3 | Filesystem confinement: a `Dir` reaches only paths beneath its root | Host, via cap-std (`openat2` with `RESOLVE_BENEATH` on Linux) |
-| G4 | Network allowlist: an `Http` reaches only granted hosts and methods | Host: rechecked on every redirect, IP literals refused, DNS pinned per run |
+| G4 | Network allowlist: an `Http` reaches only granted origins and methods | Host: rechecked on every redirect, IP literals refused, DNS pinned per origin |
 | G5 | Bounded execution: fuel, memory, host calls, I/O and wall-clock | Wasmtime fuel and epochs, per-call timeouts in the host |
 
 ## Use from an agent
@@ -255,7 +257,7 @@ Compiled to native code through Wasm, steady execution runs at 1.1-2x Rust on mo
 
 - **Available today:** everything under [What works](#what-works), in the [latest release](https://github.com/danglangs/kiolang/releases/latest).
 - **Being evaluated:** outside developers reviewing real changes (W1 in [product-todo](docs/product-todo.md)); a deterministic gate with generator and reviewer agents, simulated against Python at equal evidence ([G3](docs/proposals/g3-hybrid.md): 0 incorrect changes accepted in either arm; the gate alone accepted none).
-- **Next:** more [libraries](libs/README.md) and the language questions writing them raised (LIB13).
+- **Next:** apps built from the [libraries](libs/README.md) (kio-web flow, monitor, etl) and what they surface: `Map` insert cost (P19) and the language questions still open (LIB13).
 
 Where work stands: [docs/status.md](docs/status.md).
 
