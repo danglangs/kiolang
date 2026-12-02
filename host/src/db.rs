@@ -23,7 +23,7 @@ use std::ffi::{c_int, c_void, CStr};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, Once, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 use wasmtime::component::Resource;
 use wasmtime::Result;
@@ -109,18 +109,41 @@ pub fn write_in_report(report: &str, name: &str) -> Option<&'static str> {
         .find(|m| calls.contains(&(name.to_string(), m.to_string())))
 }
 
-/// Open every `(name, spec)` grant, each at most `mb` MB, or say which one cannot be and why. A
-/// database's file must not be one of `own` (the program's files and the grants file, by device
-/// and inode) once SQLite has opened it, before any statement runs (H53).
+/// Open every `(name, spec)` grant, each at most `mb` MB, or say which one cannot be and why:
+/// `check_all`, then `commit`.
 pub fn open_all(
     specs: &[(String, String)],
     mb: u64,
     own: &[crate::FileId],
 ) -> std::result::Result<Vec<(String, Arc<Db>)>, String> {
-    let mut out: Vec<(String, Arc<Db>)> = Vec::new();
+    check_all(specs, mb, own)?.commit()
+}
+
+/// Every grant open and fenced, no database switched to WAL yet (H55).
+pub struct Checked(Vec<(String, String, Db)>);
+
+impl Checked {
+    /// Switch each writable database file to WAL, in grant order: the first change kio makes to
+    /// an existing database, run once every other open has succeeded.
+    pub fn commit(self) -> std::result::Result<Vec<(String, Arc<Db>)>, String> {
+        let mut out = Vec::new();
+        for (name, flag, db) in self.0 {
+            db.to_wal().map_err(|e| format!("{flag}: {e}"))?;
+            out.push((name, Arc::new(db)));
+        }
+        Ok(out)
+    }
+}
+
+/// Open every `(name, spec)` grant, each at most `mb` MB, or say which one cannot be and why,
+/// changing no existing database (a new file is created empty). A database's file must not be
+/// one of `own` (the program's files and the grants file, by device and inode) once SQLite has
+/// opened it, before any statement runs (H53).
+pub fn check_all(specs: &[(String, String)], mb: u64, own: &[crate::FileId]) -> std::result::Result<Checked, String> {
+    let mut out: Vec<(String, String, Db)> = Vec::new();
     for (name, spec) in specs {
         let flag = format!("--db {name}={spec}");
-        if out.iter().any(|(n, _)| n == name) {
+        if out.iter().any(|(n, ..)| n == name) {
             return Err(format!(
                 "{flag}: `{name}` is granted twice\n  hint: give each database one name"
             ));
@@ -133,17 +156,17 @@ pub fn open_all(
         }
         let db = match spec.as_str() {
             ":memory:" => Db::memory(mb),
-            _ => Db::open(Path::new(path), ro, mb, own),
+            _ => Db::check(Path::new(path), ro, mb, own),
         };
         let db = db.map_err(|e| format!("{flag}: {e}"))?;
-        if let Some((other, _)) = out.iter().find(|(_, d)| db.id.is_some() && d.id == db.id) {
+        if let Some((other, ..)) = out.iter().find(|(_, _, d)| db.id.is_some() && d.id == db.id) {
             return Err(format!(
                 "{flag}: the same file as --db {other}\n  hint: grant one database once, or give each grant its own file"
             ));
         }
-        out.push((name.clone(), Arc::new(db)));
+        out.push((name.clone(), flag, db));
     }
-    Ok(out)
+    Ok(Checked(out))
 }
 
 /// Once per process, before the first connection opens: cap SQLite's heap (SQLite keeps memory
@@ -240,6 +263,33 @@ impl Db {
     /// `ro`, which needs the file to exist. Never through a symlink. Errors name the file and say
     /// what to do. A file that is one of `own` once open is refused before any statement runs.
     pub fn open(path: &Path, ro: bool, mb: u64, own: &[crate::FileId]) -> std::result::Result<Self, String> {
+        let db = Db::check(path, ro, mb, own)?;
+        db.to_wal()?;
+        Ok(db)
+    }
+
+    /// Switch a writable database file to WAL (H55: after every grant's `check`). Nothing for
+    /// `:memory:` or a read-only grant.
+    fn to_wal(&self) -> std::result::Result<(), String> {
+        if self.read_only || self.target == ":memory:" {
+            return Ok(());
+        }
+        let conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let fail = |e: rusqlite::Error| format!("{}: {}", self.target, message(&e));
+        // The authorizer refuses a PRAGMA with a value to the program, not to the host.
+        self.host.store(true, Relaxed);
+        let r = conn.execute_batch("PRAGMA journal_mode = WAL;");
+        self.host.store(false, Relaxed);
+        r.map_err(fail)?;
+        // Every open succeeded: closing checkpoints again, as SQLite does by default.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
+            .map(drop)
+            .map_err(fail)
+    }
+
+    /// `open` up to its first change to the file: SQLite has opened it (creating it empty if
+    /// new), it is compared with `own` and the connection fenced, still in its journal mode.
+    fn check(path: &Path, ro: bool, mb: u64, own: &[crate::FileId]) -> std::result::Result<Self, String> {
         let shown = path.display();
         if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(format!(
@@ -276,6 +326,13 @@ impl Db {
             return Err(format!(
                 "{shown} changed while kio was starting: the file opened is the program's or the grants file\n  hint: run again once nothing is changing it"
             ));
+        }
+        // A WAL left with frames would be checkpointed into the file, and removed, when this
+        // connection closes after a later open fails: kept until `to_wal` (H55). Without a `-wal`
+        // there is nothing to checkpoint, and closing removes the `-wal`/`-shm` a read made.
+        if !ro && std::fs::symlink_metadata(format!("{shown}-wal")).is_ok() {
+            conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+                .map_err(|e| format!("{shown}: {}", message(&e)))?;
         }
         Db::fence(conn, shown.to_string(), ro, id, mb).map_err(|e| format!("{shown}: {e}"))
     }
@@ -318,9 +375,6 @@ impl Db {
             }
             // Before the authorizer, which refuses every PRAGMA with a value.
             conn.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON;")?;
-            if !read_only && target != ":memory:" {
-                conn.execute_batch("PRAGMA journal_mode = WAL;")?;
-            }
             // SQLite keeps the larger of this and the pages the file already has.
             let page: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
             let pages = (mb.saturating_mul(1 << 20) / page.max(512) as u64).clamp(1, 0xFFFF_FFFE);

@@ -616,7 +616,8 @@ fn holds(id: FileId, path: &str) -> bool {
 /// Apply one `--http-header name=Header:env:VAR` or `name=Header:file:PATH` to the grant `name`:
 /// the value is read now, once. A file's one trailing newline is dropped. The file must be a
 /// regular file outside every granted `dirs` (the program could read it) and not the file of a
-/// flag in `files` (`--audit`, `--log`). Errors never hold the value.
+/// flag in `files` (`--audit`, `--log`, `--fuel-profile`, each store file). Errors never hold
+/// the value.
 fn http_header(
     spec: &str,
     https: &mut [(String, Origin)],
@@ -735,8 +736,9 @@ fn secret(
 
 /// The value in the file `path` for `--http-header` or `--hmac`, its one trailing newline
 /// dropped. The file must be a regular file outside every granted `dirs` (the program could
-/// read it) and not the file of a flag in `files` (`--audit`, `--log`). At most `SECRET_MAX` + 2
-/// bytes are read: a longer value is refused by `Origin::inject` and `HmacKey::new`.
+/// read it) and not the file of a flag in `files` (`--audit`, `--log`, `--fuel-profile`, each
+/// store file). At most `SECRET_MAX` + 2 bytes are read: a longer value is refused by
+/// `Origin::inject` and `HmacKey::new`.
 fn read_secret(path: &str, dirs: &[Granted], files: &[(String, &str)]) -> Result<String, String> {
     let cannot =
         |e: &dyn std::fmt::Display| format!("cannot read {path}: {e}\n  hint: the file holds the secret alone");
@@ -1135,14 +1137,14 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         .chain(grants_file.and_then(|g| kio_host::path_id(g.as_ref()).ok()))
         .collect();
     for spec in http_headers {
-        if let Err(e) = http_header(spec, &mut https, &granted, &written, dry) {
+        if let Err(e) = http_header(spec, &mut https, &granted, &every_write, dry) {
             return refuse(flag_error("--http-header", header_label(spec), &e));
         }
     }
     // An error names the grant only: a key given inline by mistake would follow the `=`, or be
     // the whole spec when there is none.
     for spec in hmac_specs {
-        match hmac(spec, &granted, &written, dry) {
+        match hmac(spec, &granted, &every_write, dry) {
             Ok(grant) => sources.hmacs.push(grant),
             Err(e) => {
                 let name = spec.split_once('=').map_or("", |(n, _)| n);
@@ -1151,7 +1153,7 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
         }
     }
     for spec in secret_specs {
-        match secret_grant(spec, &granted, &written, dry) {
+        match secret_grant(spec, &granted, &every_write, dry) {
             Ok(grant) => sources.secrets.push(grant),
             Err(e) => {
                 let name = spec.split_once('=').map_or("", |(n, _)| n);
@@ -1405,14 +1407,15 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
             Err(e) => return refuse(format!("--fuel-profile {path}: {e}")),
         }
     }
-    let kvs = match kio_host::kv::open_all(&kv_specs, kv_mb, &own_ids) {
+    // Open and locked, each store and database unchanged until every open below succeeds (H55).
+    let kvs = match kio_host::kv::check_all(&kv_specs, kv_mb, &own_ids) {
         Ok(kvs) => kvs,
         Err(e) => return refuse(e),
     };
-    match kio_host::db::open_all(&db_specs, db_mb, &own_ids) {
-        Ok(dbs) => sources.dbs = dbs,
+    let dbs = match kio_host::db::check_all(&db_specs, db_mb, &own_ids) {
+        Ok(dbs) => dbs,
         Err(e) => return refuse(e),
-    }
+    };
     for (name, path, json) in &log_paths {
         match open_append(path) {
             Ok(f) => {
@@ -1437,6 +1440,16 @@ fn run_program(prog: &Program, flags: &[&str], grants_file: Option<&str>, dry: b
             Err(e) => return refuse(format!("--audit {path}: {e}")),
         }
     }
+    // Every open succeeded: now the WAL switches (which can find another process's lock), then
+    // the stores' header, cut tail or compaction, each under the lock its check took.
+    match dbs.commit() {
+        Ok(dbs) => sources.dbs = dbs,
+        Err(e) => return refuse(e),
+    }
+    let kvs = match kvs.commit() {
+        Ok(kvs) => kvs,
+        Err(e) => return refuse(e),
+    };
     if let Some((server, socket)) = server {
         let audit = audit.zip(audit_file).map(|(path, f)| (path, f, dir_paths));
         return serve(

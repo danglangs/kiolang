@@ -92,19 +92,38 @@ pub fn write_in_report(report: &str, name: &str) -> Option<&'static str> {
         .find(|m| calls.contains(&(name.to_string(), m.to_string())))
 }
 
-/// Open every `(name, spec)` grant with `mb` megabytes each, or say which one cannot be and why.
-/// A writer's file must not be one of `own` (the program's files and the grants file, by device
-/// and inode), compared on the open file before anything is written (H53).
+/// Open every `(name, spec)` grant with `mb` megabytes each, or say which one cannot be and why:
+/// `check_all`, then `commit`.
 pub fn open_all(
     specs: &[(String, String)],
     mb: u64,
     own: &[crate::FileId],
 ) -> std::result::Result<Vec<(String, Arc<Store>)>, String> {
+    check_all(specs, mb, own)?.commit()
+}
+
+/// Every grant open, each writer's file locked and replayed, nothing written (H55); and what
+/// `commit` writes to each writer's file before its first use.
+pub struct Checked(Vec<(String, String, Store, Option<Fix>)>);
+
+/// What a writer's file needs before its first write: a header (new, or its header cut short),
+/// its cut tail dropped, or a compaction.
+enum Fix {
+    Header,
+    Trim(u64),
+    Compact,
+}
+
+/// Open and lock every `(name, spec)` grant with `mb` megabytes each, or say which one cannot be
+/// and why, writing nothing (a new file is created empty). A writer's file must not be one of
+/// `own` (the program's files and the grants file, by device and inode), compared on the open
+/// file (H53).
+pub fn check_all(specs: &[(String, String)], mb: u64, own: &[crate::FileId]) -> std::result::Result<Checked, String> {
     let limit = mb.saturating_mul(1 << 20);
-    let mut out: Vec<(String, Arc<Store>)> = Vec::new();
+    let mut out: Vec<(String, String, Store, Option<Fix>)> = Vec::new();
     for (name, spec) in specs {
         let flag = format!("--kv {name}={spec}");
-        if out.iter().any(|(n, _)| n == name) {
+        if out.iter().any(|(n, ..)| n == name) {
             return Err(format!(
                 "{flag}: `{name}` is granted twice\n  hint: give each store one name"
             ));
@@ -116,22 +135,38 @@ pub fn open_all(
             ));
         }
         if spec == ":memory:" {
-            out.push((name.clone(), Arc::new(Store::memory(limit))));
+            out.push((name.clone(), flag, Store::memory(limit), None));
             continue;
         }
         let id = std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
-        if let Some((other, _)) = out.iter().find(|(_, s)| id.is_some() && s.id == id) {
+        if let Some((other, ..)) = out.iter().find(|(_, _, s, _)| id.is_some() && s.id == id) {
             return Err(format!(
                 "{flag}: the same file as --kv {other}\n  hint: grant one store once, or give each grant its own file"
             ));
         }
         let store = match ro {
-            true => Store::open_read_only(Path::new(path), limit),
-            false => Store::open_unless(Path::new(path), limit, own),
+            true => Store::open_read_only(Path::new(path), limit).map(|s| (s, None)),
+            false => Store::check(Path::new(path), limit, own),
         };
-        out.push((name.clone(), Arc::new(store.map_err(|e| format!("{flag}: {e}"))?)));
+        let (store, fix) = store.map_err(|e| format!("{flag}: {e}"))?;
+        out.push((name.clone(), flag, store, fix));
     }
-    Ok(out)
+    Ok(Checked(out))
+}
+
+impl Checked {
+    /// Write what each writer's file needs, in grant order, still under its lock: the first
+    /// change kio makes to an existing store, run once every other open has succeeded.
+    pub fn commit(self) -> std::result::Result<Vec<(String, Arc<Store>)>, String> {
+        let mut out = Vec::new();
+        for (name, flag, mut store, fix) in self.0 {
+            if let Some(fix) = fix {
+                store.fix(fix).map_err(|e| format!("{flag}: {e}"))?;
+            }
+            out.push((name, Arc::new(store)));
+        }
+        Ok(out)
+    }
 }
 
 impl Store {
@@ -187,6 +222,16 @@ impl Store {
     /// `open`, refusing a file that is one of `own` (by device and inode) once it is open and
     /// locked, before anything is written.
     pub fn open_unless(path: &Path, limit: u64, own: &[crate::FileId]) -> std::result::Result<Self, String> {
+        let (mut store, fix) = Store::check(path, limit, own)?;
+        if let Some(fix) = fix {
+            store.fix(fix)?;
+        }
+        Ok(store)
+    }
+
+    /// `open_unless` up to its first write: the file opened (created empty if new), locked,
+    /// compared with `own` and replayed, unchanged; and what `fix` must write before it is used.
+    fn check(path: &Path, limit: u64, own: &[crate::FileId]) -> std::result::Result<(Self, Option<Fix>), String> {
         let shown = path.display();
         let io = |e: io::Error| format!("{shown}: {e}");
         if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -206,45 +251,62 @@ impl Store {
                 "{shown} changed while kio was starting: the file opened is the program's or the grants file\n  hint: run again once nothing is changing it"
             ));
         }
-        let mut len = m.len();
+        let len = m.len();
+        let mut map = BTreeMap::new();
         let mut head = Vec::new();
         (&file).take(8).read_to_end(&mut head).map_err(io)?;
-        if head.len() < MAGIC.len() && MAGIC.starts_with(&head) {
+        let fix = if head.len() < MAGIC.len() && MAGIC.starts_with(&head) {
             // New, or its header was cut short: nothing was ever stored.
-            file.set_len(0).map_err(io)?;
-            file.write_all_at(MAGIC, 0).map_err(io)?;
-            len = MAGIC.len() as u64;
+            Some(Fix::Header)
         } else if head != MAGIC {
             return Err(format!(
                 "{shown} is not a kio store (no `kio-kv1` header)\n  hint: grant a new file; `--kv` creates it"
             ));
-        }
-        file.seek(SeekFrom::Start(MAGIC.len() as u64)).map_err(io)?;
-        let mut map = BTreeMap::new();
-        let (end, bad) = replay(&mut BufReader::new(&mut file), &mut map, MAGIC.len() as u64).map_err(io)?;
-        // A tail of zeros is what a power loss leaves after a record whose length was written:
-        // drop it like a record cut short.
-        if bad && !zeros(&file, end, len).map_err(io)? {
-            return Err(format!(
-                "{shown} is corrupt at byte {end}\n  hint: restore it from a backup, or move it away to start empty"
-            ));
-        }
-        let file = if end > 2 * compacted(&map) {
-            rewrite(path, &map).map_err(io)?
         } else {
-            if end < len {
-                file.set_len(end).map_err(io)?; // the truncated tail
+            file.seek(SeekFrom::Start(MAGIC.len() as u64)).map_err(io)?;
+            let (end, bad) = replay(&mut BufReader::new(&mut file), &mut map, MAGIC.len() as u64).map_err(io)?;
+            // A tail of zeros is what a power loss leaves after a record whose length was
+            // written: drop it like a record cut short.
+            if bad && !zeros(&file, end, len).map_err(io)? {
+                return Err(format!(
+                    "{shown} is corrupt at byte {end}\n  hint: restore it from a backup, or move it away to start empty"
+                ));
             }
-            file
+            if end > 2 * compacted(&map) {
+                Some(Fix::Compact)
+            } else if end < len {
+                Some(Fix::Trim(end)) // the truncated tail
+            } else {
+                None
+            }
         };
-        let m = file.metadata().map_err(io)?;
         let log = Log {
             file,
-            len: m.len(),
+            len,
             path: path.to_path_buf(),
             id: (m.dev(), m.ino()),
         };
-        Ok(Store::new(shown.to_string(), limit, map, Some(log), false))
+        Ok((Store::new(shown.to_string(), limit, map, Some(log), false), fix))
+    }
+
+    /// Write what `check` found the file needs, under the lock `check` took.
+    fn fix(&mut self, fix: Fix) -> std::result::Result<(), String> {
+        let io = |e: io::Error| format!("{}: {e}", self.target);
+        let Inner { map, log, .. } = self.inner.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let log = log.as_mut().expect("a writer's store has a log");
+        match fix {
+            Fix::Header => {
+                log.file.set_len(0).map_err(io)?;
+                log.file.write_all_at(MAGIC, 0).map_err(io)?;
+            }
+            Fix::Trim(end) => log.file.set_len(end).map_err(io)?,
+            Fix::Compact => log.file = rewrite(&log.path, map).map_err(io)?,
+        }
+        let m = log.file.metadata().map_err(io)?;
+        log.len = m.len();
+        log.id = (m.dev(), m.ino());
+        self.id = Some(log.id);
+        Ok(())
     }
 
     /// The file, or `:memory:`, for the audit log and errors.
@@ -552,7 +614,19 @@ fn read_log(path: &Path) -> std::result::Result<(Log, BTreeMap<String, Vec<u8>>)
         return Err((format!("{shown}: not a regular file"), None));
     }
     let mut head = [0u8; 8];
-    if file.read_at(&mut head, 0).map_err(io)? < head.len() || &head != MAGIC {
+    let n = file.read_at(&mut head, 0).map_err(io)?;
+    if n < head.len() && MAGIC.starts_with(&head[..n]) {
+        // Empty or a header cut short, as a writer's open leaves it until its header is
+        // written (H55): nothing stored yet. `follow` replays it whole once it has records.
+        let log = Log {
+            file,
+            len: 0,
+            path: path.to_path_buf(),
+            id: (m.dev(), m.ino()),
+        };
+        return Ok((log, BTreeMap::new()));
+    }
+    if &head != MAGIC {
         return Err((
             format!("{shown} is not a kio store (no `kio-kv1` header)\n  hint: grant a store a kio program writes, or drop `:ro`"),
             Some(seen(&m)),
@@ -959,6 +1033,29 @@ mod tests {
         // A tail of zeros (a writer's power loss) waits too.
         append(&db, &[0; 16]);
         assert_eq!(get(&r, "c").unwrap().as_deref(), Some("4"));
+    }
+
+    /// H55: an empty file or a header cut short (what a writer's open leaves until its header is
+    /// written, and what a run refused after its `--kv` check leaves) is an empty store to a
+    /// reader, which then follows the writer.
+    #[test]
+    fn a_reader_of_an_unwritten_store_sees_it_empty_then_follows() {
+        let t = tempfile::tempdir().unwrap();
+        for start in [&b""[..], &MAGIC[..3]] {
+            let db = t.path().join(format!("s{}.kv", start.len()));
+            std::fs::write(&db, start).unwrap();
+            let r = Store::open_read_only(&db, 1 << 20).unwrap();
+            assert_eq!(get(&r, "a").unwrap(), None);
+            assert_eq!(std::fs::read(&db).unwrap(), start, "the reader wrote");
+            let w = Store::open(&db, 1 << 20).unwrap();
+            assert_eq!(get(&r, "a").unwrap(), None);
+            w.set("a", b"1".to_vec()).unwrap().unwrap();
+            assert_eq!(get(&r, "a").unwrap().as_deref(), Some("1"));
+        }
+        let db = t.path().join("x.kv");
+        std::fs::write(&db, b"kio-x").unwrap();
+        let e = Store::open_read_only(&db, 1 << 20).err().unwrap();
+        assert!(e.contains("is not a kio store"), "{e}");
     }
 
     /// H12 review: a reader whose full replay failed does not read the file again until the path

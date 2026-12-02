@@ -504,6 +504,8 @@ fn bad_keys_are_refused_at_start_and_never_shown() {
     let huge = write(t.path(), "huge", &format!("{FILE_KEY}{}", "k".repeat(9000)));
     let audit = write(t.path(), "audit.log", "");
     let logf = write(t.path(), "app.log", "");
+    let wal = write(t.path(), "x.db-wal", FILE_KEY);
+    let tmp = write(t.path(), "s.kv.tmp", FILE_KEY);
     let linked = write(t.path(), "linked", FILE_KEY);
     std::fs::hard_link(&linked, granted.join("linked")).unwrap();
     let cases: Vec<(Vec<String>, &str)> = vec![
@@ -540,6 +542,23 @@ fn bad_keys_are_refused_at_start_and_never_shown() {
         (
             vec![format!("k=file:{logf}"), "--log".into(), format!("l={logf}")],
             "is the `--log l` file\n  hint:",
+        ),
+        // A store's side files are its own (H55): SQLite would write the key file.
+        (
+            vec![
+                format!("k=file:{wal}"),
+                "--db".into(),
+                format!("d={}", wal.strip_suffix("-wal").unwrap()),
+            ],
+            "is the `--db d` file\n  hint: keep the key in a file of its own",
+        ),
+        (
+            vec![
+                format!("k=file:{tmp}"),
+                "--kv".into(),
+                format!("s={}", tmp.strip_suffix(".tmp").unwrap()),
+            ],
+            "is the `--kv s` file\n  hint: keep the key in a file of its own",
         ),
         (
             vec![format!("k={KEY}")],
