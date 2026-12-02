@@ -1,0 +1,328 @@
+// kio test tests.kio. Every test gets kio test's defaults: a `:memory:` Kv, the clock fixed at
+// 2026-01-01T00:00:00Z (sleep_ms moves it without waiting) and the `seed:1` Rng.
+mod session;
+
+const T0: Int = 1767225600000;
+const MIN: Int = 60000;
+const IDLE: Int = 1800000;      // store()'s 30 minutes
+const ABS: Int = 43200000;      // store()'s 12 hours
+
+fn st() -> session::Store { session::store() }
+
+fn user(name: Str) -> Json { Json::obj().with("user", Json::Str(name)) }
+
+// Moves the clock `ms` forward, a minute at a time (sleep_ms takes at most 60,000).
+fn wait(clock: Clock, ms: Int) {
+  let mut left = ms;
+  while left > 0 {
+    let n = left.min(MIN);
+    clock.sleep_ms(n);
+    left -= n;
+  }
+}
+
+// What a browser sends back: the `name=value` before the first `;`, among its other cookies.
+fn sent(set_cookie: Str) -> Str { "theme=dark; " + set_cookie.split(";")[0] + "; lang=en" }
+
+fn key(id: Str) -> Str { "session:" + id.sha256().to_hex() }
+
+fn new(kv: Kv, clock: Clock, rng: Rng, data: Json) -> session::Created {
+  session::create(kv, st(), clock, rng, data).map_err(session::err_to_str).unwrap()
+}
+
+fn load(kv: Kv, clock: Clock, header: Str) -> Option<session::Session> {
+  session::load(kv, st(), clock, header).map_err(session::err_to_str).unwrap()
+}
+
+fn data_of(s: Option<session::Session>) -> Option<Json> { s.map(|x| x.data) }
+
+#[test]
+fn create_then_load(kv: Kv, clock: Clock, rng: Rng) {
+  let c = new(kv, clock, rng, user("ada"));
+  assert_eq(c.set_cookie, "__Host-session=" + c.session.id + "; Path=/; Secure; HttpOnly; SameSite=Lax");
+  assert_eq(c.session.created_ms, T0);
+  assert_eq(c.session.seen_ms, T0);
+  let s = load(kv, clock, sent(c.set_cookie));
+  assert_eq(s, Some(c.session));
+  assert_eq(data_of(s), Some(user("ada")));
+  // Nested data comes back as stored.
+  let d = Json::obj().with("cart", Json::Arr([Json::Num(1), Json::Str("two")])).with("n", Json::Null);
+  let c2 = new(kv, clock, rng, d);
+  assert_eq(data_of(load(kv, clock, sent(c2.set_cookie))), Some(d));
+}
+
+#[test]
+fn ids_are_random_and_only_their_hash_is_a_key(kv: Kv, clock: Clock, rng: Rng) -> Result<(), KvErr> {
+  let a = new(kv, clock, rng, Json::Null).session.id;
+  let b = new(kv, clock, rng, Json::Null).session.id;
+  assert(a != b, a);
+  assert_eq(a.len(), 22);
+  assert_eq(a.from_base64url().map(|x| x.len()), Some(16));
+  let ks = kv.keys("")?;
+  assert_eq(ks.len(), 2);
+  assert(ks.contains(key(a)) && ks.contains(key(b)), ks.join(" "));
+  for k in ks { assert(!k.contains(a) && !k.contains(b), k); }
+  Ok(())
+}
+
+#[test]
+fn no_cookie_or_a_forged_id_is_none(kv: Kv, clock: Clock, rng: Rng) -> Result<(), KvErr> {
+  let c = new(kv, clock, rng, user("ada"));
+  let id = c.session.id;
+  assert_eq(load(kv, clock, ""), None);
+  assert_eq(load(kv, clock, "theme=dark"), None);
+  // An id of the right shape that was never issued.
+  assert_eq(load(kv, clock, "__Host-session=" + rng.bytes(16).to_base64url()), None);
+  // Not an id: too short, too long, padded, not base64url; the id under another name.
+  assert_eq(load(kv, clock, "__Host-session=" + id.slice(0, 21)), None);
+  assert_eq(load(kv, clock, "__Host-session=" + id + "A"), None);
+  assert_eq(load(kv, clock, "__Host-session=" + id + "=="), None);
+  assert_eq(load(kv, clock, "__Host-session=" + id.slice(0, 21) + "*"), None);
+  assert_eq(load(kv, clock, "session=" + id), None);
+  // The hash of the id is not an id.
+  assert_eq(load(kv, clock, "__Host-session=" + id.sha256().to_hex()), None);
+  // None of these wrote anything; the real one still loads.
+  assert_eq(kv.keys("")?, [key(id)]);
+  assert_eq(data_of(load(kv, clock, "__Host-session=" + id)), Some(user("ada")));
+  Ok(())
+}
+
+#[test]
+fn idle_sessions_expire_and_are_deleted(kv: Kv, clock: Clock, rng: Rng) -> Result<(), KvErr> {
+  let c = new(kv, clock, rng, user("ada"));
+  let h = sent(c.set_cookie);
+  wait(clock, IDLE - 1);
+  assert_eq(data_of(load(kv, clock, h)), Some(user("ada")));
+  // That load touched it: a full idle period from now.
+  wait(clock, IDLE - 1);
+  assert(load(kv, clock, h).is_some(), "touched at idle - 1");
+  wait(clock, IDLE);
+  assert_eq(load(kv, clock, h), None);
+  assert_eq(kv.get(key(c.session.id))?, None);
+  Ok(())
+}
+
+#[test]
+fn idle_ends_exactly_at_idle_ms(kv: Kv, clock: Clock, rng: Rng) {
+  let c = new(kv, clock, rng, Json::Null);
+  wait(clock, IDLE);
+  assert_eq(load(kv, clock, sent(c.set_cookie)), None);
+}
+
+#[test]
+fn a_load_writes_seen_at_most_once_a_minute(kv: Kv, clock: Clock, rng: Rng) -> Result<(), KvErr> {
+  let c = new(kv, clock, rng, user("ada"));
+  let h = sent(c.set_cookie);
+  let k = key(c.session.id);
+  let before = kv.get(k)?;
+  wait(clock, MIN - 1);
+  let s = load(kv, clock, h);
+  assert_eq(s.map(|x| x.seen_ms), Some(T0));
+  assert_eq(kv.get(k)?, before);
+  wait(clock, 1);
+  let t = load(kv, clock, h);
+  assert_eq(t.map(|x| x.seen_ms), Some(T0 + MIN));
+  assert_eq(t.map(|x| x.created_ms), Some(T0));
+  assert(kv.get(k)? != before, "touched");
+  // What load returned is what is stored, so a save right after succeeds.
+  assert_eq(kv.get(k)?, t.map(|x| x.stored));
+  Ok(())
+}
+
+#[test]
+fn absolute_expiry_ends_a_busy_session(kv: Kv, clock: Clock, rng: Rng) -> Result<(), KvErr> {
+  let c = new(kv, clock, rng, user("ada"));
+  let h = sent(c.set_cookie);
+  // A load every 20 minutes keeps it from going idle, for 11 h 40 min.
+  for _ in 0..35 {
+    wait(clock, 20 * MIN);
+    assert(load(kv, clock, h).is_some(), "busy");
+  }
+  wait(clock, 20 * MIN - 1);
+  assert(load(kv, clock, h).is_some(), "12 h less 1 ms");
+  wait(clock, 1);
+  assert_eq(load(kv, clock, h), None);
+  assert_eq(kv.get(key(c.session.id))?, None);
+  Ok(())
+}
+
+#[test]
+fn absolute_ends_exactly_at_absolute_ms(kv: Kv, clock: Clock, rng: Rng) -> Result<(), session::SessionErr> {
+  let st = session::Store { idle_ms: 2 * MIN, absolute_ms: 2 * MIN, ..session::store() };
+  let c = session::create(kv, st, clock, rng, Json::Null)?;
+  let h = sent(c.set_cookie);
+  wait(clock, 2 * MIN - 1);
+  assert(session::load(kv, st, clock, h)?.is_some(), "touched at 2 min less 1 ms");
+  wait(clock, 1);
+  assert_eq(session::load(kv, st, clock, h)?, None);
+  Ok(())
+}
+
+#[test]
+fn save_stores_the_data(kv: Kv, clock: Clock, rng: Rng) -> Result<(), session::SessionErr> {
+  let c = new(kv, clock, rng, user("ada"));
+  let h = sent(c.set_cookie);
+  let s = session::save(kv, st(), c.session, user("bob"))?;
+  assert_eq(s.data, user("bob"));
+  // The session save returned saves again.
+  let s2 = session::save(kv, st(), s, user("cy"))?;
+  assert_eq(data_of(load(kv, clock, h)), Some(user("cy")));
+  assert_eq(s2.created_ms, T0);
+  // A save keeps the times the session was loaded with.
+  wait(clock, 2 * MIN);
+  let Some(t) = load(kv, clock, h) else { return Err(session::SessionErr::Invalid("no session")); };
+  session::save(kv, st(), t, user("di"))?;
+  let u = load(kv, clock, h);
+  assert_eq(u.map(|x| x.created_ms), Some(T0));
+  assert_eq(u.map(|x| x.seen_ms), Some(T0 + 2 * MIN));
+  assert_eq(data_of(u), Some(user("di")));
+  Ok(())
+}
+
+#[test]
+fn a_concurrent_save_is_a_conflict(kv: Kv, clock: Clock, rng: Rng) -> Result<(), session::SessionErr> {
+  let c = new(kv, clock, rng, Json::obj().with("n", Json::Num(0)));
+  let h = sent(c.set_cookie);
+  let Some(a) = load(kv, clock, h) else { return Err(session::SessionErr::Invalid("no session")); };
+  let Some(b) = load(kv, clock, h) else { return Err(session::SessionErr::Invalid("no session")); };
+  session::save(kv, st(), a, Json::obj().with("n", Json::Num(1)))?;
+  assert_eq(session::save(kv, st(), b, Json::obj().with("n", Json::Num(2))), Err(session::SessionErr::Conflict));
+  assert_eq(data_of(load(kv, clock, h)), Some(Json::obj().with("n", Json::Num(1))));
+  // A save of a destroyed session is a conflict too, and writes nothing.
+  let Some(d) = load(kv, clock, h) else { return Err(session::SessionErr::Invalid("no session")); };
+  session::destroy(kv, st(), d)?;
+  assert_eq(session::save(kv, st(), d, Json::Null), Err(session::SessionErr::Conflict));
+  assert_eq(load(kv, clock, h), None);
+  Ok(())
+}
+
+#[test]
+fn rotate_moves_the_session_to_a_new_id(kv: Kv, clock: Clock, rng: Rng) -> Result<(), session::SessionErr> {
+  let c = new(kv, clock, rng, Json::obj().with("cart", Json::Num(3)));
+  let old = sent(c.set_cookie);
+  wait(clock, 10 * MIN);
+  let Some(s) = load(kv, clock, old) else { return Err(session::SessionErr::Invalid("no session")); };
+  let r = session::rotate(kv, st(), clock, rng, s, user("ada"))?;
+  assert(r.session.id != c.session.id, "a new id");
+  assert_eq(r.set_cookie, "__Host-session=" + r.session.id + "; Path=/; Secure; HttpOnly; SameSite=Lax");
+  assert_eq(r.session.created_ms, T0);
+  assert_eq(r.session.seen_ms, T0 + 10 * MIN);
+  assert_eq(data_of(load(kv, clock, sent(r.set_cookie))), Some(user("ada")));
+  // Only the new id is stored.
+  assert_eq(kv.keys("").map_err(|e| session::SessionErr::Kv(e))?, [key(r.session.id)]);
+  // The creation time carried over: rotating does not extend the 12 hours.
+  wait(clock, ABS - 10 * MIN);
+  assert_eq(load(kv, clock, sent(r.set_cookie)), None);
+  Ok(())
+}
+
+#[test]
+fn a_stolen_id_is_none_after_rotate(kv: Kv, clock: Clock, rng: Rng) -> Result<(), session::SessionErr> {
+  // An attacker plants (or copies) the pre-login id; the login rotates it.
+  let c = new(kv, clock, rng, Json::Null);
+  let stolen = sent(c.set_cookie);
+  let r = session::rotate(kv, st(), clock, rng, c.session, user("ada"))?;
+  assert_eq(load(kv, clock, stolen), None);
+  assert_eq(data_of(load(kv, clock, sent(r.set_cookie))), Some(user("ada")));
+  Ok(())
+}
+
+#[test]
+fn rotate_of_a_changed_session_changes_nothing(kv: Kv, clock: Clock, rng: Rng) -> Result<(), session::SessionErr> {
+  let c = new(kv, clock, rng, Json::Num(1));
+  let h = sent(c.set_cookie);
+  session::save(kv, st(), c.session, Json::Num(2))?;
+  let r = session::rotate(kv, st(), clock, rng, c.session, user("ada"));
+  assert_eq(r.map(|x| x.set_cookie), Err(session::SessionErr::Conflict));
+  assert_eq(data_of(load(kv, clock, h)), Some(Json::Num(2)));
+  assert_eq(kv.keys("").map_err(|e| session::SessionErr::Kv(e))?.len(), 1);
+  Ok(())
+}
+
+#[test]
+fn destroy_deletes_and_clears_the_cookie(kv: Kv, clock: Clock, rng: Rng) -> Result<(), session::SessionErr> {
+  let c = new(kv, clock, rng, user("ada"));
+  let other = new(kv, clock, rng, user("bob"));
+  let gone = session::destroy(kv, st(), c.session)?;
+  assert_eq(gone, "__Host-session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax");
+  assert_eq(session::clear_cookie(st()), Ok(gone));
+  assert_eq(load(kv, clock, sent(c.set_cookie)), None);
+  assert_eq(data_of(load(kv, clock, sent(other.set_cookie))), Some(user("bob")));
+  Ok(())
+}
+
+#[test]
+fn an_unreadable_record_is_none_and_deleted(kv: Kv, clock: Clock, rng: Rng) -> Result<(), KvErr> {
+  // Times that are live now, so only the missing or mistyped field makes each unreadable.
+  let n = T0.to_str();
+  let bad: List<Bytes> = ["not json".to_bytes(), ("{\"c\":" + n + ",\"s\":" + n + "}").to_bytes(),
+    ("{\"c\":" + n + ",\"d\":1}").to_bytes(), ("{\"s\":" + n + ",\"d\":1}").to_bytes(),
+    ("{\"c\":\"" + n + "\",\"s\":" + n + ",\"d\":1}").to_bytes(), ("{\"c\":" + n + ",\"s\":\"" + n + "\",\"d\":1}").to_bytes(), "ff".from_hex().unwrap()];
+  for b in bad {
+    let c = new(kv, clock, rng, Json::Null);
+    kv.set(key(c.session.id), b)?;
+    assert_eq(load(kv, clock, sent(c.set_cookie)), None);
+    assert_eq(kv.get(key(c.session.id))?, None);
+  }
+  // The same with every field is a session.
+  let c = new(kv, clock, rng, Json::Null);
+  kv.set(key(c.session.id), ("{\"c\":" + n + ",\"s\":" + n + ",\"d\":1}").to_bytes())?;
+  assert_eq(data_of(load(kv, clock, sent(c.set_cookie))), Some(Json::Num(1)));
+  Ok(())
+}
+
+#[test]
+fn prefixes_keep_stores_apart(kv: Kv, clock: Clock, rng: Rng) -> Result<(), session::SessionErr> {
+  let admin = session::Store { name: "__Host-admin", prefix: "admin:", ..session::store() };
+  let c = session::create(kv, admin, clock, rng, user("root"))?;
+  assert(c.set_cookie.starts_with("__Host-admin="), c.set_cookie);
+  assert_eq(session::clear_cookie(admin), Ok("__Host-admin=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"));
+  assert_eq(kv.keys("admin:").map_err(|e| session::SessionErr::Kv(e))?.len(), 1);
+  // The same id under the default store's name and prefix is not a session there.
+  assert_eq(load(kv, clock, "__Host-session=" + c.session.id), None);
+  assert_eq(data_of(session::load(kv, admin, clock, sent(c.set_cookie))?), Some(user("root")));
+  Ok(())
+}
+
+fn why(st: session::Store) -> Str { session::check(st).unwrap_or("ok") }
+
+#[test]
+fn check_names_each_bad_setting(kv: Kv, clock: Clock, rng: Rng) {
+  let d = session::store();
+  assert_eq(why(d), "ok");
+  assert_eq(why(session::Store { name: "sid", ..d }), "the cookie name must start with `__Host-`, not `sid`");
+  assert_eq(why(session::Store { name: "__Host-a b", ..d }), "cookie name has 0x20, not a token character (at byte 8)");
+  assert_eq(why(session::Store { prefix: "", ..d }), "the prefix must not be empty: it keeps sessions apart in the Kv");
+  assert_eq(why(session::Store { idle_ms: 119999, ..d }), "idle_ms must be 120000 (2 minutes) to 31536000000 (365 days), not 119999");
+  assert_eq(why(session::Store { idle_ms: 120000, absolute_ms: 120000, ..d }), "ok");
+  assert_eq(why(session::Store { idle_ms: 31536000001, ..d }), "idle_ms must be 120000 (2 minutes) to 31536000000 (365 days), not 31536000001");
+  assert_eq(why(session::Store { absolute_ms: IDLE - 1, ..d }), "absolute_ms must be idle_ms to 31536000000 (365 days), not 1799999");
+  assert_eq(why(session::Store { idle_ms: 31536000000, absolute_ms: 31536000000, ..d }), "ok");
+  assert_eq(why(session::Store { absolute_ms: 31536000001, ..d }), "absolute_ms must be idle_ms to 31536000000 (365 days), not 31536000001");
+  // Every call refuses a bad store before touching the Kv.
+  let bad = session::Store { prefix: "", ..d };
+  let e = session::SessionErr::Invalid("the prefix must not be empty: it keeps sessions apart in the Kv");
+  assert_eq(session::create(kv, bad, clock, rng, Json::Null).map(|c| c.set_cookie), Err(e));
+  let c = new(kv, clock, rng, Json::Null);
+  assert_eq(session::load(kv, bad, clock, sent(c.set_cookie)), Err(e));
+  assert_eq(session::save(kv, bad, c.session, Json::Null).map(|s| s.id), Err(e));
+  assert_eq(session::rotate(kv, bad, clock, rng, c.session, Json::Null).map(|r| r.set_cookie), Err(e));
+  assert_eq(session::destroy(kv, bad, c.session), Err(e));
+  assert(load(kv, clock, sent(c.set_cookie)).is_some(), "untouched");
+}
+
+#[test]
+fn error_texts() {
+  assert_eq(session::err_to_str(session::SessionErr::Kv(KvErr::Full)), "session store: store full");
+  assert_eq(session::err_to_str(session::SessionErr::Invalid("x")), "session: x");
+  assert_eq(session::err_to_str(session::SessionErr::Conflict), "session: changed by another request since it was loaded; load it again");
+  assert_eq(session::err_to_str(session::SessionErr::Busy), "session: the record changed under 8 tries in a row; try again");
+}
+
+#[test]
+fn too_much_data_is_a_store_error(kv: Kv, clock: Clock, rng: Rng) -> Result<(), KvErr> {
+  let big = Json::Str("x".repeat(1048576));
+  assert_eq(session::create(kv, st(), clock, rng, big).map(|c| c.set_cookie), Err(session::SessionErr::Kv(KvErr::TooLarge)));
+  assert_eq(kv.keys("")?, []);
+  Ok(())
+}

@@ -26,6 +26,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [url](url) | RFC 3986 parse, format and `resolve` (every section 5.4 example), `normalize` (section 6.2.2), `parse_http` (http(s), a host, no user info), percent and form encoding, query parameters in order with repeats; errors at the byte | none |
 | [cookie](cookie) | RFC 6265 `Cookie` headers parsed, `Set-Cookie` values built with the `__Host-`/`__Secure-` prefix and SameSite rules checked, IMF-fixdate `Expires` (uses datetime), values signed and verified through an `Hmac`, with an expiry inside the signed text (`sign_until`, `verify_at`) | the `Hmac` passed to `sign`/`sign_until` (`sign`) or `verify`/`verify_at` (`verify`, so a reader runs on `:verify`) |
 | [multipart](multipart) | RFC 7578 `multipart/form-data`: the boundary of a `Content-Type`, parts (name, filename with `filename*`, content type, headers, exact bytes) parsed linearly with errors at the byte, `field`/`files`, `display_name` (WHATWG escapes undone, last path segment, no control bytes), `build` for a client refusing a boundary found in the data | none |
+| [session](session) | server-side sessions: a random 128-bit id in a `__Host-` cookie (only its hash a Kv key), data and times in the store, idle and absolute timeouts, a touch at most once a minute, `save` and `rotate` against concurrent change (`Conflict`), rotate at login, destroy at logout; uses cookie | the `Kv` (`create`, `rotate`, `save`: `swap`; `load`: `get swap delete`; `destroy`: `delete`), `Clock` and `Rng` passed in |
 
 ## Layout
 
@@ -58,7 +59,7 @@ $ kio deps pin app.kio
 csv  none -> sha256:43e7b46f818e..
 ```
 
-and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again (`kio deps repin DIR` for every program under DIR). A library stays one file and may declare the libraries it uses (`mod datetime;` in cron.kio and cookie.kio; log uses router, router url, jobqueue sqlmigrate, httpjson retry and url, each named in its README); `libs/<name>/kio.deps` pins them for `kio check <name>.kio` and `kio test tests.kio` alike. Your program loads them too, pinned in your root's `kio.deps`: `kio deps pin app.kio` adds the line from beside the library, `datetime  added ../kiolang/libs/datetime/datetime.kio sha256:ad2c132f1823.. (declared by cron)` ([guide](../docs/guide.md#dependencies)).
+and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again (`kio deps repin DIR` for every program under DIR). A library stays one file and may declare the libraries it uses (`mod datetime;` in cron.kio and cookie.kio; session uses cookie, log router, router url, jobqueue sqlmigrate, httpjson retry and url, each named in its README); `libs/<name>/kio.deps` pins them for `kio check <name>.kio` and `kio test tests.kio` alike. Your program loads them too, pinned in your root's `kio.deps`: `kio deps pin app.kio` adds the line from beside the library, `datetime  added ../kiolang/libs/datetime/datetime.kio sha256:ad2c132f1823.. (declared by cron)` ([guide](../docs/guide.md#dependencies)).
 
 ## What is checked
 

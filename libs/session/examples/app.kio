@@ -1,0 +1,142 @@
+// Login and logout over server-side sessions. A visitor gets an anonymous session on the first
+// `POST /visit` (a counter in it); `POST /login` rotates it to a new id holding the user, so an
+// id seen before login is worthless after; `GET /me` reads it; `POST /logout` deletes it.
+// The password check is a stand-in: a real app compares a hash from its own store.
+//   kio run app.kio --listen 127.0.0.1:8080 --kv sessions=/tmp/sessions.kv --clock clock --rng rng
+mod session;
+
+struct Reply { status: Int, names: List<Str>, values: List<Str>, body: Str }
+
+fn text(status: Int, body: Str) -> Reply { Reply { status: status, names: [], values: [], body: body + "\n" } }
+
+fn with_cookie(r: Reply, set_cookie: Str) -> Reply {
+  Reply { names: ["set-cookie"], values: [set_cookie], ..r }
+}
+
+fn failed(e: session::SessionErr) -> Reply { text(503, session::err_to_str(e)) }
+
+// `user=..&password=..` as a form body sends it.
+fn form(body: Str, name: Str) -> Option<Str> {
+  for pair in body.split("&") {
+    let Some(eq) = pair.find("=") else { continue; };
+    if pair.slice(0, eq) == name { return pair.slice(eq + 1, pair.len()).form_decode(); }
+  }
+  None
+}
+
+fn visit(kv: Kv, clock: Clock, rng: Rng, cookie: Str) -> Result<Reply, session::SessionErr> {
+  let st = session::store();
+  match session::load(kv, st, clock, cookie)? {
+    Some(s) => {
+      let n = s.data.get_int("visits").unwrap_or(0) + 1;
+      session::save(kv, st, s, s.data.with("visits", Json::Num(n)))?;
+      Ok(text(200, "visit " + n.to_str()))
+    }
+    None => {
+      let c = session::create(kv, st, clock, rng, Json::obj().with("visits", Json::Num(1)))?;
+      Ok(with_cookie(text(200, "visit 1"), c.set_cookie))
+    }
+  }
+}
+
+fn login(kv: Kv, clock: Clock, rng: Rng, cookie: Str, body: Str) -> Result<Reply, session::SessionErr> {
+  let st = session::store();
+  let Some(user) = form(body, "user") else { return Ok(text(400, "user is missing")); };
+  if form(body, "password") != Some("demo") { return Ok(text(401, "wrong user or password")); }
+  // A new id either way: an anonymous session keeps its data under it, the old id is deleted.
+  let c = match session::load(kv, st, clock, cookie)? {
+    Some(s) => session::rotate(kv, st, clock, rng, s, s.data.with("user", Json::Str(user)))?,
+    None => session::create(kv, st, clock, rng, Json::obj().with("user", Json::Str(user)))?,
+  };
+  Ok(with_cookie(text(200, "logged in as " + user), c.set_cookie))
+}
+
+fn me(kv: Kv, clock: Clock, cookie: Str) -> Result<Reply, session::SessionErr> {
+  match session::load(kv, session::store(), clock, cookie)? {
+    Some(s) => match s.data.get_str("user") {
+      Some(u) => Ok(text(200, "you are " + u)),
+      None => Ok(text(401, "not logged in")),
+    },
+    None => Ok(text(401, "not logged in")),
+  }
+}
+
+fn logout(kv: Kv, clock: Clock, cookie: Str) -> Result<Reply, session::SessionErr> {
+  let st = session::store();
+  let clear = match session::load(kv, st, clock, cookie)? {
+    Some(s) => session::destroy(kv, st, s)?,
+    None => session::clear_cookie(st)?,
+  };
+  Ok(with_cookie(text(200, "logged out"), clear))
+}
+
+fn handle(kv: Kv, clock: Clock, rng: Rng, method: Str, path: Str, cookie: Str, body: Str) -> Reply {
+  let r = match method + " " + path {
+    "POST /visit" => visit(kv, clock, rng, cookie),
+    "POST /login" => login(kv, clock, rng, cookie, body),
+    "GET /me" => me(kv, clock, cookie),
+    "POST /logout" => logout(kv, clock, cookie),
+    _ => Ok(text(404, "not found")),
+  };
+  match r { Ok(x) => x, Err(e) => failed(e) }
+}
+
+fn main(req: Incoming, res: Outgoing, sessions: Kv, clock: Clock, rng: Rng) -> Result<(), WebErr> {
+  let body = req.body().try_to_str().unwrap_or("");
+  let r = handle(sessions, clock, rng, req.method(), req.target(), req.header("cookie").unwrap_or(""), body);
+  res.send(r.status, r.names, r.values, r.body.to_bytes())
+}
+
+// What a browser sends back for a `Set-Cookie`: its `name=value`.
+fn jar(r: Reply) -> Str {
+  let mut out = "";
+  for v in r.values { out = v.split(";")[0]; }
+  out
+}
+
+#[test]
+fn login_then_me_then_logout(kv: Kv, clock: Clock, rng: Rng) {
+  let r = handle(kv, clock, rng, "POST", "/login", "", "user=ada&password=demo");
+  assert_eq(r.body, "logged in as ada\n");
+  assert_eq(r.names, ["set-cookie"]);
+  assert(r.values[0].ends_with("; Path=/; Secure; HttpOnly; SameSite=Lax"), r.values[0]);
+  let c = jar(r);
+  assert_eq(handle(kv, clock, rng, "GET", "/me", c, "").body, "you are ada\n");
+  let out = handle(kv, clock, rng, "POST", "/logout", c, "");
+  assert_eq(out.values, ["__Host-session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"]);
+  // A copy of the cookie kept after logout is worth nothing.
+  assert_eq(handle(kv, clock, rng, "GET", "/me", c, "").status, 401);
+}
+
+#[test]
+fn login_rotates_an_anonymous_session(kv: Kv, clock: Clock, rng: Rng) {
+  let v = handle(kv, clock, rng, "POST", "/visit", "", "");
+  let anon = jar(v);
+  assert_eq(handle(kv, clock, rng, "POST", "/visit", anon, "").body, "visit 2\n");
+  let r = handle(kv, clock, rng, "POST", "/login", anon, "user=ada&password=demo");
+  let c = jar(r);
+  assert(c != anon, c);
+  // The data came along; the id from before login (one an attacker could have planted) did not.
+  assert_eq(handle(kv, clock, rng, "POST", "/visit", c, "").body, "visit 3\n");
+  assert_eq(handle(kv, clock, rng, "GET", "/me", anon, "").status, 401);
+  assert_eq(handle(kv, clock, rng, "GET", "/me", c, "").body, "you are ada\n");
+}
+
+#[test]
+fn a_wrong_password_sets_no_cookie(kv: Kv, clock: Clock, rng: Rng) {
+  let r = handle(kv, clock, rng, "POST", "/login", "", "user=ada&password=nope");
+  assert_eq(r.status, 401);
+  assert_eq(r.names, []);
+  assert_eq(handle(kv, clock, rng, "POST", "/logout", "", "").values,
+    ["__Host-session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"]);
+}
+
+#[test]
+fn an_idle_login_ends_after_30_minutes(kv: Kv, clock: Clock, rng: Rng) {
+  let c = jar(handle(kv, clock, rng, "POST", "/login", "", "user=ada&password=demo"));
+  for _ in 0..29 { clock.sleep_ms(60000); }
+  clock.sleep_ms(59999);
+  assert_eq(handle(kv, clock, rng, "GET", "/me", c, "").status, 200);
+  for _ in 0..30 { clock.sleep_ms(60000); }
+  assert_eq(handle(kv, clock, rng, "GET", "/me", c, "").status, 401);
+}

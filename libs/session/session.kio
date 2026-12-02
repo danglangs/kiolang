@@ -1,0 +1,161 @@
+// session: server-side sessions in a passed `Kv`. The cookie carries only a random id; the
+// data, the times and revocation live in the store, under `prefix` + the id's SHA-256.
+
+mod cookie;
+
+// `name`: the cookie, a `__Host-` name. `prefix`: the Kv keys' start. A session ends `idle_ms`
+// after the last load that touched it, or `absolute_ms` after it was created, whichever is first.
+pub struct Store { name: Str, prefix: Str, idle_ms: Int, absolute_ms: Int }
+
+// What `load` gives. `data` is the caller's; change it with `save`. `stored` is the record as
+// last read or written, which `save` and `rotate` swap against.
+pub struct Session { id: Str, created_ms: Int, seen_ms: Int, data: Json, stored: Bytes }
+
+// A new session and the `Set-Cookie` value that hands its id to the browser.
+pub struct Created { session: Session, set_cookie: Str }
+
+pub enum SessionErr { Kv(KvErr), Invalid(Str), Conflict, Busy }
+
+// A load writes `seen_ms` only when it is this old, so a busy session writes at most once a minute.
+pub const TOUCH_MS: Int = 60000;
+const MIN_IDLE_MS: Int = 120000;
+const MAX_MS: Int = 31536000000;
+const ID_BYTES: Int = 16;
+const TRIES: Int = 8;
+
+// `__Host-session`, keys under `session:`, 30 minutes idle, 12 hours at most.
+pub fn store() -> Store {
+  Store { name: "__Host-session", prefix: "session:", idle_ms: 1800000, absolute_ms: 43200000 }
+}
+
+pub fn check(st: Store) -> Option<Str> {
+  if !st.name.starts_with("__Host-") { return Some("the cookie name must start with `__Host-`, not `" + st.name + "`"); }
+  if let Err(e) = cookie::set(st.name, "x", cookie::attrs()) { return Some(cookie::err_text(e)); }
+  if st.prefix == "" { return Some("the prefix must not be empty: it keeps sessions apart in the Kv"); }
+  if st.idle_ms < MIN_IDLE_MS || st.idle_ms > MAX_MS {
+    return Some("idle_ms must be 120000 (2 minutes) to 31536000000 (365 days), not " + st.idle_ms.to_str());
+  }
+  if st.absolute_ms < st.idle_ms || st.absolute_ms > MAX_MS {
+    return Some("absolute_ms must be idle_ms to 31536000000 (365 days), not " + st.absolute_ms.to_str());
+  }
+  None
+}
+
+pub fn err_to_str(e: SessionErr) -> Str {
+  match e {
+    SessionErr::Kv(k) => "session store: " + k.to_str(),
+    SessionErr::Invalid(m) => "session: " + m,
+    SessionErr::Conflict => "session: changed by another request since it was loaded; load it again",
+    SessionErr::Busy => "session: the record changed under " + TRIES.to_str() + " tries in a row; try again",
+  }
+}
+
+fn valid(st: Store) -> Result<(), SessionErr> {
+  match check(st) { Some(why) => Err(SessionErr::Invalid(why)), None => Ok(()) }
+}
+
+fn kv_err(e: KvErr) -> SessionErr { SessionErr::Kv(e) }
+
+// The id never reaches a Kv key (an audit log records keys): its hash does.
+fn key_of(st: Store, id: Str) -> Str { st.prefix + id.sha256().to_hex() }
+
+fn record(created_ms: Int, seen_ms: Int, data: Json) -> Bytes {
+  Json::obj().with("c", Json::Num(created_ms)).with("s", Json::Num(seen_ms)).with("d", data).to_json().to_bytes()
+}
+
+fn read(id: Str, stored: Bytes) -> Option<Session> {
+  let Some(text) = stored.try_to_str() else { return None; };
+  let Ok(j) = text.parse_json() else { return None; };
+  let Some(c) = j.get_int("c") else { return None; };
+  let Some(s) = j.get_int("s") else { return None; };
+  let Some(d) = j.get("d") else { return None; };
+  Some(Session { id: id, created_ms: c, seen_ms: s, data: d, stored: stored })
+}
+
+fn cookie_for(st: Store, id: Str) -> Result<Str, SessionErr> {
+  cookie::set(st.name, id, cookie::attrs()).map_err(|e| SessionErr::Invalid(cookie::err_text(e)))
+}
+
+// A new id stored with `created_ms` (now when negative) and `data`, seen now; `Conflict` if the
+// key is taken.
+fn put_new(kv: Kv, st: Store, clock: Clock, rng: Rng, created_ms: Int, data: Json) -> Result<Created, SessionErr> {
+  let id = rng.bytes(ID_BYTES).to_base64url();
+  let now = clock.now_ms();
+  let created = if created_ms < 0 { now } else { created_ms };
+  let stored = record(created, now, data);
+  if !kv.swap(key_of(st, id), None, Some(stored)).map_err(kv_err)? { return Err(SessionErr::Conflict); }
+  let s = Session { id: id, created_ms: created, seen_ms: now, data: data, stored: stored };
+  Ok(Created { session: s, set_cookie: cookie_for(st, id)? })
+}
+
+// A new session holding `data`: a 128-bit id from `rng`.
+pub fn create(kv: Kv, st: Store, clock: Clock, rng: Rng, data: Json) -> Result<Created, SessionErr> {
+  valid(st)?;
+  put_new(kv, st, clock, rng, -1, data)
+}
+
+// An id as `create` makes it: 16 bytes in unpadded base64url.
+fn is_id(v: Str) -> Bool {
+  if v.len() != 22 { return false; }
+  match v.from_base64url() { Some(b) => b.len() == ID_BYTES, None => false }
+}
+
+// `s` unless it is unreadable (`None`) or expired at `now`.
+fn live(st: Store, s: Option<Session>, now: Int) -> Option<Session> {
+  let Some(x) = s else { return None; };
+  if now - x.created_ms >= st.absolute_ms || now - x.seen_ms >= st.idle_ms { return None; }
+  Some(x)
+}
+
+// The session a request's `Cookie` header names: `None` for no cookie, an id that is not one,
+// an unknown id, an unreadable record or an expired session (the last two are deleted).
+pub fn load(kv: Kv, st: Store, clock: Clock, cookie_header: Str) -> Result<Option<Session>, SessionErr> {
+  valid(st)?;
+  let Some(id) = cookie::get(cookie::parse(cookie_header), st.name) else { return Ok(None); };
+  if !is_id(id) { return Ok(None); }
+  let k = key_of(st, id);
+  let now = clock.now_ms();
+  for _ in 0..TRIES {
+    let Some(stored) = kv.get(k).map_err(kv_err)? else { return Ok(None); };
+    let Some(s) = live(st, read(id, stored), now) else {
+      kv.delete(k).map_err(kv_err)?;
+      return Ok(None);
+    };
+    if now - s.seen_ms < TOUCH_MS { return Ok(Some(s)); }
+    let touched = record(s.created_ms, now, s.data);
+    if kv.swap(k, Some(stored), Some(touched)).map_err(kv_err)? {
+      return Ok(Some(Session { seen_ms: now, stored: touched, ..s }));
+    }
+  }
+  Err(SessionErr::Busy)
+}
+
+// Stores `data` for `s`; `Conflict` when the record changed since `s` was read (another request
+// saved, rotated or destroyed it), so no write is lost silently. The session as written.
+pub fn save(kv: Kv, st: Store, s: Session, data: Json) -> Result<Session, SessionErr> {
+  valid(st)?;
+  let stored = record(s.created_ms, s.seen_ms, data);
+  if !kv.swap(key_of(st, s.id), Some(s.stored), Some(stored)).map_err(kv_err)? { return Err(SessionErr::Conflict); }
+  Ok(Session { data: data, stored: stored, ..s })
+}
+
+// Moves `s` to a new id holding `data` and removes the old one (after a login, against session
+// fixation). The creation time is kept, so rotating never extends `absolute_ms`. `Conflict`, and
+// nothing changed, when the record changed since `s` was read.
+pub fn rotate(kv: Kv, st: Store, clock: Clock, rng: Rng, s: Session, data: Json) -> Result<Created, SessionErr> {
+  valid(st)?;
+  if !kv.swap(key_of(st, s.id), Some(s.stored), None).map_err(kv_err)? { return Err(SessionErr::Conflict); }
+  put_new(kv, st, clock, rng, s.created_ms, data)
+}
+
+// Deletes `s`; the `Set-Cookie` value that clears the cookie (logout).
+pub fn destroy(kv: Kv, st: Store, s: Session) -> Result<Str, SessionErr> {
+  valid(st)?;
+  kv.delete(key_of(st, s.id)).map_err(kv_err)?;
+  clear_cookie(st)
+}
+
+// The `Set-Cookie` value that clears the cookie, for a request with no session to destroy.
+pub fn clear_cookie(st: Store) -> Result<Str, SessionErr> {
+  cookie::clear(st.name, cookie::attrs()).map_err(|e| SessionErr::Invalid(cookie::err_text(e)))
+}

@@ -1,0 +1,105 @@
+# Written mutants of session.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+session::check: a cookie name without `__Host-` passes, so a subdomain can set or read it
+- if !st.name.starts_with("__Host-") {
++ if st.name.starts_with("__Host-x") {
+---
+session::check: an empty prefix passes
+- if st.prefix == "" {
++ if st.prefix == "-" {
+---
+session::check: an idle time under two minutes passes, shorter than a touch can keep alive
+- st.idle_ms < MIN_IDLE_MS
++ st.idle_ms < MIN_IDLE_MS - 1
+---
+session::check: an absolute time shorter than the idle time passes
+- st.absolute_ms < st.idle_ms ||
++
+---
+session::valid: a bad store is used anyway
+- Some(why) => Err(SessionErr::Invalid(why))
++ Some(why) => Ok(())
+---
+session::key_of: the id itself is the Kv key, so the audit log and a store dump hold live ids
+- st.prefix + id.sha256().to_hex()
++ st.prefix + id
+---
+session::key_of: the prefix is left out, so two stores share keys
+- st.prefix + id.sha256().to_hex()
++ id.sha256().to_hex()
+---
+session::read: a record without data reads as a session
+- let Some(d) = j.get("d") else { return None; };
++ let d = j.get("d").unwrap_or(Json::Null);
+---
+session::put_new: ids are 64 bits
+- rng.bytes(ID_BYTES)
++ rng.bytes(8)
+---
+session::put_new: a rotated session gets a new creation time, so rotating extends the absolute limit
+- let created = if created_ms < 0 { now } else { created_ms };
++ let created = now;
+---
+session::cookie_for: the cookie is readable from scripts
+- cookie::set(st.name, id, cookie::attrs())
++ cookie::set(st.name, id, cookie::Attrs { http_only: false, ..cookie::attrs() })
+---
+session::live: a session lives one ms past its idle time
+- now - x.seen_ms >= st.idle_ms
++ now - x.seen_ms > st.idle_ms
+---
+session::live: a session lives one ms past its absolute time
+- now - x.created_ms >= st.absolute_ms
++ now - x.created_ms > st.absolute_ms
+---
+session::live: the absolute limit is never checked
+- now - x.created_ms >= st.absolute_ms ||
++
+---
+session::load: the cookie is looked up under the default name, whatever the store's
+- cookie::get(cookie::parse(cookie_header), st.name)
++ cookie::get(cookie::parse(cookie_header), "__Host-session")
+---
+session::load: an expired or unreadable record is left in the store
+- kv.delete(k).map_err(kv_err)?;
++
+---
+session::load: a load touches when seen is exactly a minute old only after a second minute
+- if now - s.seen_ms < TOUCH_MS {
++ if now - s.seen_ms <= TOUCH_MS {
+---
+session::load: the touch writes the old seen time, so an active session goes idle
+- let touched = record(s.created_ms, now, s.data);
++ let touched = record(s.created_ms, s.seen_ms, s.data);
+---
+session::load: the session returned after a touch holds the old record, so its save conflicts
+- stored: touched, ..s
++ ..s
+---
+session::save: a concurrent change is overwritten silently
+- { return Err(SessionErr::Conflict); }
++ { return Ok(s); }
+---
+session::save: the returned session keeps the old record, so a second save conflicts
+- Ok(Session { data: data, stored: stored, ..s })
++ Ok(Session { data: data, ..s })
+---
+session::save: the record's creation time becomes the seen time
+- record(s.created_ms, s.seen_ms, data)
++ record(s.seen_ms, s.seen_ms, data)
+---
+session::rotate: the old id is kept, so a stolen pre-login id stays logged in
+- Some(s.stored), None)
++ Some(s.stored), Some(s.stored))
+---
+session::rotate: a changed session is rotated anyway, losing the change
+- { return Err(SessionErr::Conflict); }
++ { kv.delete(key_of(st, s.id)).map_err(kv_err)?; }
+---
+session::destroy: logout leaves the session in the store
+- kv.delete(key_of(st, s.id)).map_err(kv_err)?;
++
+---
+session::clear_cookie: the clearing cookie names the default cookie, not the store's
+- cookie::clear(st.name, cookie::attrs())
++ cookie::clear("__Host-session", cookie::attrs())

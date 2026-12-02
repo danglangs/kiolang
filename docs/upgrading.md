@@ -2,6 +2,12 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
+## Unreleased
+
+- libs/ (LIB48): a new library, session: server-side sessions over a `Kv` grant (a random id in a `__Host-` cookie; idle and absolute timeouts; `rotate` at login, `destroy` at logout; a stale `save` is `Conflict`). It uses cookie and datetime, so a program adding it pins three lines (`kio deps pin app.kio` adds the two it declares). No other library changed.
+
+None breaking.
+
 ## 0.1.23
 
 - `is_empty() -> Bool` on `Str`, `Bytes`, `List`, `Map` and `HashMap` (L50), exactly `len() == 0`; a struct field or function named `is_empty` is unaffected. `grep -rn 'len() == 0' --include='*.kio' .` finds code that may switch.
