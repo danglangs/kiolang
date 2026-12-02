@@ -41,6 +41,8 @@ const SYMBOLS: &[&str] = &[
 
 const HINT_STR: &str = "add a closing `\"`";
 
+const STR_ESCAPES: &str = "escapes are \\n \\r \\t \\0 \\\" \\\\ \\xHH (to 7f) \\u{..}";
+
 /// The error for `^`, `~`, `<<`, `>>`, and `&` or `|` between operands.
 pub(crate) const BITWISE: &str = "kio has no bitwise operators";
 
@@ -119,6 +121,82 @@ fn char_hint(c: Option<char>) -> String {
     }
 }
 
+/// The value of the two hex digits after the `\x` at `at`, if two are there.
+fn hex2(src: &str, at: usize) -> Option<u8> {
+    let h = src.get(at + 2..at + 4)?;
+    match h.bytes().all(|c| c.is_ascii_hexdigit()) {
+        true => u8::from_str_radix(h, 16).ok(),
+        false => None,
+    }
+}
+
+/// L49: the `\xHH` escape at `at` in a `Str` literal, 00 to 7f so that a `Str` stays UTF-8, as
+/// its character and the index after it.
+fn str_hex_escape(src: &str, at: usize) -> Result<(char, usize), Diag> {
+    let Some(v) = hex2(src, at) else {
+        let hint = "write two hex digits, `00` to `7f`: `\\x1b`";
+        return Err(err(at, at + 2, "`\\x` takes two hex digits", Some(hint)));
+    };
+    if v > 0x7f {
+        let text = &src[at..at + 4];
+        let msg = format!("`{text}` is not ASCII, and a `Str` is UTF-8 text");
+        let hint =
+            format!("for the code point, write `\\u{{{v:x}}}`; for the byte, a byte literal `b'{text}'` or `Bytes`");
+        return Err(err(at, at + 4, &msg, Some(&hint)));
+    }
+    Ok((char::from(v), at + 4))
+}
+
+const U_HINT: &str = "write 1 to 6 hex digits in braces: `\\u{e9}`";
+const LAST_CODE_POINT: &str = "the last code point is `\\u{10ffff}`";
+
+/// L49: the `\u{H..H}` escape at `at`, a Unicode scalar value, as its character and the index
+/// after it.
+fn unicode_escape(src: &str, at: usize) -> Result<(char, usize), Diag> {
+    let b = src.as_bytes();
+    if b.get(at + 2) != Some(&b'{') {
+        return Err(err(at, at + 2, "`\\u` takes hex digits in braces", Some(U_HINT)));
+    }
+    let digits = at + 3;
+    let mut j = digits;
+    while b.get(j).is_some_and(u8::is_ascii_hexdigit) {
+        j += 1;
+    }
+    match src[j..].chars().next() {
+        Some('}') => {}
+        None | Some('"' | '\'' | '\n' | '\r') => {
+            let hint = "add a closing `}`: `\\u{e9}`";
+            return Err(err(at, j, "unterminated `\\u{` escape", Some(hint)));
+        }
+        Some(c) => {
+            let msg = format!("`{}` is not a hex digit", escaped(c, '"'));
+            return Err(err(j, j + c.len_utf8(), &msg, Some(U_HINT)));
+        }
+    }
+    let end = j + 1;
+    let text = &src[at..end];
+    let v = match j - digits {
+        0 => return Err(err(at, end, "`\\u{}` needs a hex digit", Some(U_HINT))),
+        7.. => {
+            let msg = "`\\u{..}` takes at most 6 hex digits";
+            return Err(err(at, end, msg, Some(LAST_CODE_POINT)));
+        }
+        _ => u32::from_str_radix(&src[digits..j], 16).expect("hex"),
+    };
+    if (0xd800..=0xdfff).contains(&v) {
+        let msg = format!("`{text}` is a surrogate, not a character");
+        let hint = "a `Str` holds Unicode scalar values: write the code point a UTF-16 pair encodes, as `\\u{1f600}`";
+        return Err(err(at, end, &msg, Some(hint)));
+    }
+    match char::from_u32(v) {
+        Some(c) => Ok((c, end)),
+        None => {
+            let msg = format!("`{text}` is above the last code point");
+            Err(err(at, end, &msg, Some(LAST_CODE_POINT)))
+        }
+    }
+}
+
 const BYTE_ESCAPES: &str = "byte escapes are \\n \\r \\t \\0 \\' \\\" \\\\ \\xHH";
 
 /// L37: the byte literal `b'..'` at `start`, as its value and the index after it: an ASCII
@@ -139,18 +217,29 @@ fn byte_lit(src: &str, start: usize) -> Result<(i64, usize), Diag> {
             let hint = "write one character: `b'a'`; a quote is `b'\\''`";
             return Err(err(start, body + 1, "empty byte literal", Some(hint)));
         }
-        (Some('\\'), Some('x')) => {
-            let hex = src.as_bytes().get(body + 2..body + 4);
-            match hex.filter(|h| h.iter().all(u8::is_ascii_hexdigit)) {
-                Some(h) => (
-                    u8::from_str_radix(std::str::from_utf8(h).expect("hex"), 16).expect("hex"),
-                    body + 4,
-                ),
-                None => {
-                    let hint = "write two hex digits, `00` to `ff`: `b'\\x0a'`";
-                    return Err(err(body, body + 2, "`\\x` takes two hex digits", Some(hint)));
-                }
+        (Some('\\'), Some('x')) => match hex2(src, body) {
+            Some(v) => (v, body + 4),
+            None => {
+                let hint = "write two hex digits, `00` to `ff`: `b'\\x0a'`";
+                return Err(err(body, body + 2, "`\\x` takes two hex digits", Some(hint)));
             }
+        },
+        // L49: a code point is not one byte.
+        (Some('\\'), Some('u')) => {
+            let (hint, end) = match unicode_escape(src, body) {
+                Ok((c, end)) if c.is_ascii() => (format!("write `b'\\x{:02x}'`", c as u32), end),
+                Ok((c, end)) => {
+                    let text = &src[body..end];
+                    let n = c.len_utf8();
+                    let hint = format!(
+                        "`{text}` is {n} bytes in UTF-8: write `\"{text}\".to_bytes()`; one byte is `b'\\xHH'`"
+                    );
+                    (hint, end)
+                }
+                Err(_) => ("one byte is `b'\\xHH'`, `00` to `ff`".to_string(), body + 2),
+            };
+            let msg = "a byte literal holds one byte, not a `\\u{..}` code point";
+            return Err(err(body, end, msg, Some(&hint)));
         }
         // A line end after `\` is no escape: the literal is unterminated.
         (Some('\\'), None | Some('\n' | '\r')) => {
@@ -301,6 +390,15 @@ pub fn lex_all(src: &str, errs: &mut Vec<Diag>) -> Result<Vec<Token>, Diag> {
                 let mut cs = src[i + 1..].chars();
                 let lit = match (cs.next(), cs.next(), cs.next()) {
                     (Some('\\'), Some(c), Some('\'')) => Some((2 + c.len_utf8(), unescape(c))),
+                    (Some('\\'), Some(e @ ('u' | 'x')), _) => {
+                        let lit = match e {
+                            'u' => unicode_escape(src, i + 1),
+                            _ => str_hex_escape(src, i + 1),
+                        };
+                        lit.ok()
+                            .filter(|&(_, end)| bytes.get(end) == Some(&b'\''))
+                            .map(|(c, end)| (end - i, Some(c)))
+                    }
                     (Some(c), Some('\''), _) if c != '\\' && c != '\'' => Some((c.len_utf8() + 1, Some(c))),
                     _ => None,
                 };
@@ -436,14 +534,19 @@ pub fn lex_all(src: &str, errs: &mut Vec<Diag>) -> Result<Vec<Token>, Diag> {
                                 '0' => text.push('\0'),
                                 '"' => text.push('"'),
                                 '\\' => text.push('\\'),
+                                // L49: `\u{..}` and `\xHH`; the `\` and the letter are ASCII.
+                                'u' | 'x' => {
+                                    let (c, end) = match esc {
+                                        'u' => unicode_escape(src, i - 2)?,
+                                        _ => str_hex_escape(src, i - 2)?,
+                                    };
+                                    text.push(c);
+                                    i = end;
+                                    chars = src[i..].chars();
+                                }
                                 _ => {
                                     let msg = format!("unknown escape `\\{esc}`");
-                                    return Err(err(
-                                        i - 1 - esc.len_utf8(),
-                                        i,
-                                        &msg,
-                                        Some("escapes are \\n \\r \\t \\0 \\\" \\\\"),
-                                    ));
+                                    return Err(err(i - 1 - esc.len_utf8(), i, &msg, Some(STR_ESCAPES)));
                                 }
                             }
                         }

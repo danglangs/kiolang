@@ -30,10 +30,7 @@ fn json_lines_exact() {
 
 #[test]
 fn json_escapes_del_and_controls() {
-  let mut b = "a".to_bytes();
-  b.push(127);
-  b.push(1);
-  assert_eq(i(js(), b.to_str(), []), "{\"level\":\"info\",\"msg\":\"a\\u007f\\u0001\"}");
+  assert_eq(i(js(), "a\x7f\x01", []), "{\"level\":\"info\",\"msg\":\"a\\u007f\\u0001\"}");
 }
 
 #[test]
@@ -64,10 +61,7 @@ fn logfmt_quoting() {
   assert_eq(i(lf(), "m", [log::str("q", "a\nb\rc\td")]), "level=info msg=m q=\"a\\nb\\rc\\td\"");
   // A backslash alone needs no quotes; inside quotes it is doubled.
   assert_eq(i(lf(), "m", [log::str("p", "C:\\x"), log::str("q", "C:\\x y")]), "level=info msg=m p=C:\\x q=\"C:\\\\x y\"");
-  let mut b = "a".to_bytes();
-  b.push(0);
-  b.push(127);
-  assert_eq(i(lf(), "m", [log::str("c", b.to_str())]), "level=info msg=m c=\"a\\u0000\\u007f\"");
+  assert_eq(i(lf(), "m", [log::str("c", "a\x00\x7f")]), "level=info msg=m c=\"a\\u0000\\u007f\"");
   // Non-ASCII text is written as is.
   assert_eq(i(lf(), "m", [log::str("who", "Zoë")]), "level=info msg=m who=Zoë");
 }
@@ -235,9 +229,7 @@ fn clean(s: Str) -> Bool {
 }
 
 fn del_mapped(s: Str) -> Str {
-  let mut d = "".to_bytes();
-  d.push(127);
-  s.replace("~", d.to_str())
+  s.replace("~", "\x7f")
 }
 
 #[test]

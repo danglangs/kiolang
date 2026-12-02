@@ -73,10 +73,7 @@ fn a_document() {
   assert_eq(html(""), "");
   assert_eq(html("\n\n"), "");
   assert_eq(html("a\r\nb\rc"), "<p>a\nb\nc</p>\n");
-  let mut nul = "<p>a".to_bytes();
-  nul.push(239); nul.push(191); nul.push(189);       // U+FFFD
-  nul.extend("b</p>\n".to_bytes());
-  assert_eq(html("a\0b"), nul.to_str());
+  assert_eq(html("a\0b"), "<p>a\u{fffd}b</p>\n");
 }
 
 #[test]

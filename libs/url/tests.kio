@@ -17,14 +17,6 @@ fn res(base: Str, r: Str) -> Str {
   match url::resolve(u(base), r) { Ok(x) => url::to_str(x), Err(e) => url::err_text(e) }
 }
 
-fn fffd() -> Str {
-  let mut b = "".to_bytes();
-  b.push(239);
-  b.push(191);
-  b.push(189);
-  b.to_str()
-}
-
 // ---- RFC 3986 section 5.4
 
 #[test]
@@ -240,7 +232,7 @@ fn forms() {
 fn query_params() {
   let q = url::query_parse("a=1&b=x+y&&a=2&c&=v&d=%zz&e=%ff&f=a=b&%C3%A9=%E2%82%AC&g=%zz+1");
   let p = |n: Str, v: Str| url::Param { name: n, value: v };
-  assert_eq(q, [p("a", "1"), p("b", "x y"), p("a", "2"), p("c", ""), p("", "v"), p("d", "%zz"), p("e", fffd()), p("f", "a=b"), p("é", "€"), p("g", "%zz 1")]);
+  assert_eq(q, [p("a", "1"), p("b", "x y"), p("a", "2"), p("c", ""), p("", "v"), p("d", "%zz"), p("e", "\u{fffd}"), p("f", "a=b"), p("é", "€"), p("g", "%zz 1")]);
   assert_eq(url::query_parse(""), []);
   assert_eq(url::query_get(q, "a"), Some("1"));
   assert_eq(url::query_get(q, "c"), Some(""));

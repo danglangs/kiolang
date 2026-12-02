@@ -373,10 +373,7 @@ fn unauthorized_because_says_why() {
     assert_eq(challenge(router::unauthorized_because("Basic", "a b", "")), "Basic realm=\"a b\"");
     assert_eq(challenge(router::unauthorized_because("Bearer", "", "no")), "Bearer error_description=\"no\"");
     // `"` and `\` are escaped; a control character, which no header may hold, is a space; a tab and UTF-8 stay.
-    let mut why = "x\r\ny\tz".to_bytes();
-    why.push(127);
-    why.extend("é".to_bytes());
-    assert_eq(challenge(router::unauthorized_because("Bearer", "a\"b\\c", why.to_str())),
+    assert_eq(challenge(router::unauthorized_because("Bearer", "a\"b\\c", "x\r\ny\tz\x7fé")),
         "Bearer realm=\"a\\\"b\\\\c\", error_description=\"x  y\tz é\"");
 }
 

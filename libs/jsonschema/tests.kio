@@ -327,10 +327,7 @@ fn pattern_classes_and_escapes() {
   assert(m("^[\\]]$", "]") && m("^[.]$", ".") && !m("^[.]$", "a") && m("^[\\d_]+$", "1_2"), "class escapes");
   assert(m("^\\d{4}-\\d{2}$", "2026-01") && !m("^\\d$", "a"), "\\d");
   assert(m("^\\w+$", "a_Z9") && !m("^\\w$", "-") && !m("^\\w$", "é"), "\\w is ASCII");
-  let mut nb = "".to_bytes();
-  nb.push(194);
-  nb.push(160);
-  assert(m("^\\s$", " ") && m("^\\s$", "\t") && m("^\\s$", nb.to_str()) && !m("^\\s$", "a"), "\\s");
+  assert(m("^\\s$", " ") && m("^\\s$", "\t") && m("^\\s$", "\u{a0}") && !m("^\\s$", "a"), "\\s");
   assert(m("^\\D\\W\\S$", "a-x") && !m("^\\D$", "5") && !m("^\\S$", " "), "negated escapes");
   assert(m("^\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|\\^\\$\\\\\\/$", ".*+?()[]{}|^$\\/"), "escaped punctuation");
   assert(m("^\\t\\n\\r$", "\t\n\r") && m("^\\u0041\\u00e9$", "Aé"), "control escapes and \\u");

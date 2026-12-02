@@ -22,7 +22,6 @@ fn set(name: Str, value: Str, a: cookie::Attrs) -> Str {
   match cookie::set(name, value, a) { Ok(s) => s, Err(e) => "error: " + cookie::err_text(e) }
 }
 
-fn byte(b: Int) -> Str { let mut x = "".to_bytes(); x.push(b); x.to_str() }
 
 fn pairs(cs: List<cookie::Cookie>) -> List<Str> { cs.map(|c| c.name + "=" + c.value) }
 
@@ -69,7 +68,7 @@ fn parse_skips_invalid_pairs() {
   // no `=`, an empty name, a separator or space in the name, a space, comma, `"` or `\` in the value
   let h = "flag; =x; a b=1; a(b=1; ok=1; v=a b; w=a,b; x=a\"b; y=a\\b; z=café; last=2";
   assert_eq(pairs(cookie::parse(h)), ["ok=1", "last=2"]);
-  assert_eq(pairs(cookie::parse("ok=1; t=a" + byte(1) + "b")), ["ok=1"]);
+  assert_eq(pairs(cookie::parse("ok=1; t=a\x01b")), ["ok=1"]);
 }
 
 #[test]
@@ -84,7 +83,7 @@ fn set_refuses_names_and_values_with_the_byte() {
   assert_eq(set("n", "\"x\"", plain()), "error: cookie value has `\"`; encode the value (url_encode, base64url) (at byte 0)");
   assert_eq(set("n", "a,b", plain()), "error: cookie value has `,`; encode the value (url_encode, base64url) (at byte 1)");
   assert_eq(set("n", "a\\b", plain()), "error: cookie value has `\\`; encode the value (url_encode, base64url) (at byte 1)");
-  assert_eq(set("n", "a" + byte(127), plain()), "error: cookie value has 0x7f; encode the value (url_encode, base64url) (at byte 1)");
+  assert_eq(set("n", "a\x7f", plain()), "error: cookie value has 0x7f; encode the value (url_encode, base64url) (at byte 1)");
   // Every token separator is refused in a name, and allowed visible ASCII is kept.
   for s in ["(", ")", "<", ">", "@", ",", ";", ":", "\\", "\"", "/", "[", "]", "?", "=", "{", "}"] {
     assert(set("a" + s, "v", plain()).starts_with("error: cookie name has"), s);

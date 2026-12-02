@@ -533,11 +533,11 @@ fn an_expect_shaped_like_assert_eq_stays_one_line() {
 /// newline and ESC are still escaped (H30).
 #[test]
 fn backslashes_are_not_doubled() {
-    let c = Case::new("fn main() -> Str {\n  \"\\u{feff}\" }\n");
+    let c = Case::new("fn main() -> Str {\n  \"\\u{d800}\" }\n");
     let tmp = c.dir.path().join("tmp");
     let (code, _, err) = kio_in(&tmp, &["check", &c.app]);
     assert_eq!(code, 1);
-    let want = "error: unknown escape `\\u`\n  hint: escapes are \\n \\r \\t \\0 \\\" \\\\\n";
+    let want = "error: `\\u{d800}` is a surrogate, not a character\n  hint: a `Str` holds Unicode scalar values: write the code point a UTF-16 pair encodes, as `\\u{1f600}`\n";
     assert_eq!(err, format!("{}:2:4: {want}", c.app));
 
     let src = "#[test]\nfn quotes() { assert_eq(\"x\\\"y\", \"x\\\\y\"); }\n#[test]\nfn says() { let mut b = \"\".to_bytes(); b.push(27);\n  assert(false, \"a\\\\b\\n\" + b.to_str()); }\n";

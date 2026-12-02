@@ -94,9 +94,10 @@ fn bad_escape() {
         }
     );
     assert_eq!(d.msg, "unknown escape `\\q`");
-    assert_eq!(d.hint.as_deref(), Some("escapes are \\n \\r \\t \\0 \\\" \\\\"));
-    let d = lex(r#""\u{41}""#).unwrap_err();
-    assert_eq!(d.msg, "unknown escape `\\u`");
+    assert_eq!(
+        d.hint.as_deref(),
+        Some("escapes are \\n \\r \\t \\0 \\\" \\\\ \\xHH (to 7f) \\u{..}")
+    );
 }
 
 #[test]
@@ -285,6 +286,14 @@ fn rejects_char_or_lifetime() {
     let newline = "for a byte, write `b'\\n'`; for text, a `Str`: `\"\\n\"`";
     rejects("'\\n'", (0, 4), msg, Some(newline));
     rejects("'é'", (0, 4), msg, Some("use a `Str`: `\"é\"`"));
+    // L49: a char literal written as a `\u{..}` or `\xHH` escape.
+    rejects("'\\u{e9}'", (0, 8), msg, Some("use a `Str`: `\"é\"`"));
+    rejects(
+        "'\\x41'",
+        (0, 6),
+        msg,
+        Some("for a byte, write `b'A'`; for text, a `Str`: `\"A\"`"),
+    );
 }
 
 /// L37: `b'x'` is an `Int` token: an ASCII character or an escape.
@@ -341,7 +350,6 @@ fn rejects_byte_literal() {
     );
     let esc = "byte escapes are \\n \\r \\t \\0 \\' \\\" \\\\ \\xHH";
     rejects("b'\\q'", (2, 4), "unknown escape `\\q`", Some(esc));
-    rejects("b'\\u{41}'", (2, 4), "unknown escape `\\u`", Some(esc));
     let hex = "write two hex digits, `00` to `ff`: `b'\\x0a'`";
     rejects("b'\\xg0'", (2, 4), "`\\x` takes two hex digits", Some(hex));
     rejects("b'\\x1'", (2, 4), "`\\x` takes two hex digits", Some(hex));
@@ -457,4 +465,101 @@ fn rejects_raw_string() {
     rejects(r###"r##"a"# b"###, (0, 9), msg, Some("add a closing `\"##`"));
     let hint = "rename it; `r#` starts a raw string only as `r#\"..\"#`";
     rejects("let r#fn = 1;", (4, 6), "kio has no raw identifiers", Some(hint));
+}
+
+/// L49: `\u{..}` is a Unicode scalar value and `\xHH` an ASCII character, in a `Str` literal.
+#[test]
+fn unicode_and_hex_escapes() {
+    assert_eq!(kinds(r#""\u{e9}""#), [str_kind("é")]);
+    assert_eq!(
+        kinds(r#""\u{0}\u{7F}\u{1F600}\u{10ffff}""#),
+        [str_kind("\0\x7f\u{1f600}\u{10ffff}")]
+    );
+    assert_eq!(kinds(r#""\u{000041}b""#), [str_kind("Ab")]);
+    assert_eq!(kinds(r#""\u{d7ff}\u{e000}""#), [str_kind("\u{d7ff}\u{e000}")]);
+    assert_eq!(kinds(r#""a\x00\x1b[2J\x7F""#), [str_kind("a\0\x1b[2J\x7f")]);
+    assert_eq!(
+        kinds(r#""\x41\u{42}" + "c""#),
+        [str_kind("AB"), Kind::Sym("+"), str_kind("c")]
+    );
+    // A raw string takes no escapes.
+    assert_eq!(kinds(r#"r"\u{41}\x41""#), [str_kind(r"\u{41}\x41")]);
+    let toks = lex(r#"x("é\u{e9}")"#).unwrap();
+    assert_eq!((toks[2].span.start, toks[2].span.end), (2, 12));
+    assert_eq!(toks[3].kind, Kind::Sym(")"));
+}
+
+/// L49: each malformed escape at its span, with the fix.
+#[test]
+fn rejects_unicode_and_hex_escapes() {
+    let u = Some("write 1 to 6 hex digits in braces: `\\u{e9}`");
+    rejects(r#""a\u41""#, (2, 4), "`\\u` takes hex digits in braces", u);
+    rejects(r#""a\u{}""#, (2, 6), "`\\u{}` needs a hex digit", u);
+    rejects(r#""\u{g1}""#, (4, 5), "`g` is not a hex digit", u);
+    rejects(r#""\u{1_000}""#, (5, 6), "`_` is not a hex digit", u);
+    rejects(r#""\u{1 }""#, (5, 6), "` ` is not a hex digit", u);
+    rejects(r#""\u{é}""#, (4, 6), "`é` is not a hex digit", u);
+    let close = Some("add a closing `}`: `\\u{e9}`");
+    rejects(r#"x = "\u{41""#, (5, 10), "unterminated `\\u{` escape", close);
+    rejects("\"\\u{41\nb\"", (1, 6), "unterminated `\\u{` escape", close);
+    rejects("\"\\u{4", (1, 5), "unterminated `\\u{` escape", close);
+    let last = Some("the last code point is `\\u{10ffff}`");
+    rejects(
+        r#""\u{0000041}""#,
+        (1, 12),
+        "`\\u{..}` takes at most 6 hex digits",
+        last,
+    );
+    rejects(
+        r#""\u{110000}""#,
+        (1, 11),
+        "`\\u{110000}` is above the last code point",
+        last,
+    );
+    let pair = Some("a `Str` holds Unicode scalar values: write the code point a UTF-16 pair encodes, as `\\u{1f600}`");
+    rejects(
+        r#""\u{D800}""#,
+        (1, 9),
+        "`\\u{D800}` is a surrogate, not a character",
+        pair,
+    );
+    rejects(
+        r#""ok\u{dfff}""#,
+        (3, 11),
+        "`\\u{dfff}` is a surrogate, not a character",
+        pair,
+    );
+    let x = Some("write two hex digits, `00` to `7f`: `\\x1b`");
+    rejects(r#""\x4""#, (1, 3), "`\\x` takes two hex digits", x);
+    rejects(r#""\xg0""#, (1, 3), "`\\x` takes two hex digits", x);
+    rejects("\"\\xé1\"", (1, 3), "`\\x` takes two hex digits", x);
+    rejects(
+        r#""a\x80""#,
+        (2, 6),
+        "`\\x80` is not ASCII, and a `Str` is UTF-8 text",
+        Some("for the code point, write `\\u{80}`; for the byte, a byte literal `b'\\x80'` or `Bytes`"),
+    );
+    rejects(
+        r#""\xFF""#,
+        (1, 5),
+        "`\\xFF` is not ASCII, and a `Str` is UTF-8 text",
+        Some("for the code point, write `\\u{ff}`; for the byte, a byte literal `b'\\xFF'` or `Bytes`"),
+    );
+}
+
+/// L49: a byte literal takes `\xHH` to ff and refuses `\u{..}`: a code point is not one byte.
+#[test]
+fn byte_literal_refuses_unicode_escape() {
+    assert_eq!(kinds(r"b'\xff' b'\x80'"), [Kind::Int(255), Kind::Int(128)]);
+    let msg = "a byte literal holds one byte, not a `\\u{..}` code point";
+    rejects(r"b'\u{41}'", (2, 8), msg, Some("write `b'\\x41'`"));
+    rejects(
+        r"b'\u{e9}'",
+        (2, 8),
+        msg,
+        Some("`\\u{e9}` is 2 bytes in UTF-8: write `\"\\u{e9}\".to_bytes()`; one byte is `b'\\xHH'`"),
+    );
+    let one = Some("one byte is `b'\\xHH'`, `00` to `ff`");
+    rejects(r"b'\u41'", (2, 4), msg, one);
+    rejects(r"b'\u{d800}'", (2, 4), msg, one);
 }

@@ -302,6 +302,19 @@ fn raw_strings_agree() {
     assert_eq!(value("fn main() -> Bool { r\"a\\tb\" == \"a\\\\tb\" }"), "true");
 }
 
+/// L49: `\u{..}` and `\xHH` escapes are decoded by the lexer, so both paths see the same value.
+#[test]
+fn unicode_and_hex_escapes_agree() {
+    let src = r#"fn main() -> Str { "\u{e9}\x41\u{1F600}" + "\x7e" }"#;
+    assert_eq!(value(src), "éA\u{1f600}~");
+    let src = r#"fn main() -> Int { "\u{e9}\x00\u{10ffff}".len() * 1000 + "\x1b".to_bytes()[0] }"#;
+    assert_eq!(value(src), "7027");
+    assert_eq!(
+        value(r#"fn main() -> Bool { "\u{e9}" == "é" && "\x0a" == "\n" }"#),
+        "true"
+    );
+}
+
 /// P9: `chars()` shares a pinned `Str` per ASCII character, `==` on `Str` has its own path
 /// (inline against a one-byte literal), and an `Int`-keyed `insert` searches once.
 #[test]
