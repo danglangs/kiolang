@@ -123,6 +123,8 @@ fn an_unused_module_costs_no_fuel() {
         let mut files = vec![("app.kio".to_string(), app.to_string())];
         if with_router {
             files.push(("router.kio".into(), include_str!("../../libs/router/router.kio").into()));
+            // router declares `mod url;` (LIB40).
+            files.push(("url.kio".into(), include_str!("../../libs/url/url.kio").into()));
         }
         let mut kio = Kio::new(Limits::default()).unwrap();
         let out = kio.run_files(&files, vec![], vec![]).unwrap().unwrap();
