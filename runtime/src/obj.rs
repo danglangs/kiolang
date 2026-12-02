@@ -224,7 +224,7 @@ pub struct MapBody {
 }
 
 pub(crate) const HEADER: usize = 8;
-const ENUM_SLOTS: usize = 16;
+pub(crate) const ENUM_SLOTS: usize = 16;
 pub(crate) const BYTES_DATA: usize = 16;
 // conv::STR_MAX is the longest `Str` whose object `layout` accepts on a 32-bit memory.
 const _: () = assert!(crate::conv::STR_MAX as usize + BYTES_DATA == (i32::MAX as usize) & !7);

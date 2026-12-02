@@ -311,7 +311,8 @@ pub const MAX_BYTES: usize = 1 << 20;
 const SLOT: usize = 10;
 
 /// The most levels a value of `init` nests (each struct, enum, `Option`, `Result`, `List` and
-/// map one): the host reads, encodes and drops it recursively, on its own stack.
+/// map one): the host reads, encodes and drops it recursively, on its own stack; compiled
+/// `main`'s decoder (runtime/src/data.rs) keeps the same bound on its open containers.
 pub const MAX_DEPTH: usize = 1_000;
 
 /// Whether `v` nests more than `MAX_DEPTH` levels, as `value` counts them; walked with a stack of

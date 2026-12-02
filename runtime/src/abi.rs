@@ -12,7 +12,7 @@
 use crate::desc::{RawTable, Table};
 use crate::entry::{rt_trap, trap3, trap_texts};
 use crate::obj::{self, Header};
-use crate::{coll, conv, desc, display, float, json, text};
+use crate::{coll, conv, data, desc, display, float, json, text};
 use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 
@@ -585,6 +585,14 @@ pub unsafe extern "C" fn rt_result_is_ok(r: u32) -> bool {
 pub unsafe extern "C" fn rt_result_is_err(r: u32) -> bool {
     // SAFETY: the group's contract.
     unsafe { variant(r) == 1 }
+}
+
+/// `text.decode_data(k)` (P18, runtime/src/data.rs): the value of descriptor `desc` whose slot
+/// is slot `k` of the `Str` `text`, as a slot.
+#[no_mangle]
+pub unsafe extern "C" fn rt_decode(desc: u32, text: u32, k: i64) -> i64 {
+    // SAFETY: the group's contract; `text` is a `Str`, which outlives the call.
+    unsafe { data::decode(table(), desc, obj::bytes(ptr(text)), k as u64) as i64 }
 }
 
 // Built-in JSON (runtime/src/json.rs).

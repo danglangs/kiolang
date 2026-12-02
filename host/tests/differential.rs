@@ -354,6 +354,60 @@ fn main(n: Int) -> Int {{ n }}"#
     }
 }
 
+/// P18: a property's case reaches the test compiled (`rt_decode`, building objects from
+/// descriptors) as the interpreter's oracle gives it (`case_entry`'s constants): every generable
+/// kind of data, a recursive enum, nested maps, special floats and multi-byte text, 200 cases.
+#[test]
+fn cases_decode_alike() {
+    let src = "enum Tree { Leaf, Node(Int, List<Tree>) }
+enum E { A, B(Str), C(Float, Bool) }
+struct All { i: Int, f: Float, b: Bool, s: Str, by: Bytes, u: (), xs: List<Option<Int>>, m: Map<Str, Int>, h: HashMap<Int, Bool>, t: Tree, r: Result<Str, Int>, e: List<E>, mm: Map<Int, List<Str>>, hs: HashMap<Str, Option<Bytes>> }
+struct W { n: Int, x: All, l: List<Float> }
+#[test]
+fn t(n: Int, x: All, l: List<Float>) -> Result<(), W> { Err(W { n: n, x: x, l: l }) }
+fn main() {}";
+    let caps = CapTable::v0();
+    let p = lang::check_files_for_tests(&[("main", src)], &caps).unwrap_or_else(|d| panic!("{d:?}"));
+    let m = lang::lower::lower_entry(&p, &caps, "t");
+    let tys: Vec<lang::ir::Ty> = lang::prop::inputs(&m).into_iter().map(|(_, t)| t).collect();
+    let files = vec![("main".to_string(), src.to_string())];
+    let mut specials = vec![
+        f64::NAN,
+        -0.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MIN_POSITIVE / 8.0,
+        0.1,
+    ];
+    for i in 0..200 {
+        let mut rng = lang::prop::Rng::for_case(11, i as u64);
+        let size = lang::prop::size_of_case(i);
+        let mut values: Vec<lang::Value> = tys
+            .iter()
+            .map(|t| lang::prop::generate(&m, t, &mut rng, size))
+            .collect();
+        if let lang::Value::Struct(_, fields) = &mut values[1] {
+            if let Some(x) = specials.pop() {
+                fields[1] = lang::Value::Float(x);
+            }
+            if i == 0 {
+                fields[3] = lang::Value::Str("h\u{e9}llo \u{1f600};\"\\".into());
+            }
+        }
+        let case = lang::prop::Case::new(&values);
+        let mut c = Kio::new(limits()).unwrap();
+        let compiled = c.run_case(&files, "t", &case, vec![], vec![]).unwrap().unwrap();
+        let mut k = Kio::new(limits()).unwrap();
+        let interpreted = k.interpret_case(&files, "t", &case, vec![], vec![]).unwrap().unwrap();
+        assert!(
+            interpreted.failed && interpreted.value.starts_with("W { n: "),
+            "{}",
+            interpreted.value
+        );
+        assert_eq!((compiled.value, compiled.failed), (interpreted.value, true), "case {i}");
+    }
+}
+
 /// H13-H15: programs on `Rng` (seeded), `Clock` (fixed) and `Log` give the same values, the same
 /// log lines and the same audit log both ways, runtime errors included.
 #[test]

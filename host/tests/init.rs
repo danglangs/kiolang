@@ -350,24 +350,28 @@ fn kio_test_calls_init_as_a_function() {
 /// stack: each level of `T::N([..])` is two (the enum and the list).
 #[test]
 fn deep_value_is_refused() {
-    let run = |depth: usize| {
+    let run = |depth: usize, stack: &str| {
         let src = format!(
             "enum T {{ L, N(List<T>) }}
 fn init() -> Result<T, Str> {{ let mut t = T::L; for i in 0..{depth} {{ t = T::N([t]); }} Ok(t) }}
 fn main(t: T) -> Int {{ let mut n = 0; let mut c = t; loop {{ match c {{ T::L => break, T::N(xs) => {{ n += 1; c = xs[0]; }} }} }} n }}"
         );
         let (_t, app) = app(&src, "");
-        kio().arg("run").arg(&app).args(["--stack", "8192"]).output().unwrap()
+        kio().arg("run").arg(&app).args(["--stack", stack]).output().unwrap()
     };
-    let ok = run(499);
-    assert_eq!(
-        String::from_utf8_lossy(&ok.stdout),
-        "499\n",
-        "{}",
-        String::from_utf8_lossy(&ok.stderr)
-    );
+    // 998 levels decode in `main` at a 128 KB stack, as LIB14's IR decoders did: the runtime's
+    // decoder keeps its open containers off the Wasm stack (P18 review F1).
+    for stack in ["8192", "128"] {
+        let ok = run(499, stack);
+        assert_eq!(
+            String::from_utf8_lossy(&ok.stdout),
+            "499\n",
+            "{stack}: {}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+    }
     for depth in [500, 17000] {
-        let out = run(depth);
+        let out = run(depth, "8192");
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{depth}: {err}");
         assert!(

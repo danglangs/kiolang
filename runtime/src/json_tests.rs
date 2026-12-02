@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 
-const JSON: u32 = 6;
+pub(crate) const JSON: u32 = 6;
 const LIST_JSON: u32 = 7;
 const MAP_JSON: u32 = 8;
 const RESULT: u32 = 9; // Result<Json, Str>
@@ -114,7 +114,7 @@ const VARIANTS: [Variant; 23] = {
     v
 };
 
-const T: Table = Table {
+pub(crate) const T: Table = Table {
     descs: &DESCS,
     slots: &SLOTS,
     fields: &FIELDS,

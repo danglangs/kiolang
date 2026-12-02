@@ -6,6 +6,7 @@
 //! - `heap`: the allocator, size-class free lists over dlmalloc.
 //! - `hmap`: `HashMap`'s table, lang/src/hmap.rs itself (one source for both paths).
 //! - `json`: built-in JSON, parsed into and encoded from kio objects.
+//! - `data`: a property's case or `init`'s value, read from the host's text (P18).
 //! - `sort`, `digest`: `sort_by`'s merge sort; SHA-256, hex and `ct_eq`. lang's own files.
 //! - `conv`: `Int.pow`, URL encoding and ISO dates; lang's own file too.
 //! - `obj`: object layout, allocation, `inc`, `dec`, `unique`; the safe-to-call Rust layer.
@@ -27,6 +28,7 @@ extern crate std;
 pub mod coll;
 #[path = "../../lang/src/conv.rs"]
 pub mod conv;
+pub mod data;
 pub mod desc;
 #[path = "../../lang/src/digest.rs"]
 pub mod digest;
@@ -50,6 +52,8 @@ mod entry;
 
 #[cfg(test)]
 mod coll_tests;
+#[cfg(test)]
+mod data_tests;
 #[cfg(test)]
 mod display_tests;
 #[cfg(test)]

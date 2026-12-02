@@ -2102,6 +2102,19 @@ impl<'m> FuncGen<'_, 'm> {
         }
     }
 
+    /// Turns an owned slot (`i64`) on the stack into a value of type `t` that holds its
+    /// reference: an enum or struct object unboxed (its parts' references taken, the object
+    /// dropped).
+    fn owned_slot_out(&mut self, t: &Ty) {
+        match self.sh.rep(t) {
+            Rep::Two | Rep::Fields(_) => {
+                self.sink().i32_wrap_i64();
+                self.unbox_owned_top(t);
+            }
+            rep => slot_out(&mut self.sink(), rep),
+        }
+    }
+
     /// Turns a slot on the stack into a value of type `t`, which gains a reference when `own`
     /// (a pointer +1; an unboxed enum's payload or an unboxed struct's pointer fields +1, the
     /// object untouched). Without `own`, a pointer is the slot's reference and an enum or
@@ -3121,6 +3134,14 @@ impl<'m> FuncGen<'_, 'm> {
                 self.rt_op("rt_str_cmp", &[&**recv, &args[0]], None);
                 self.sink().i64_extend_i32_s();
             }
+            // A value read from a case's text (P18): built by the runtime from its descriptor,
+            // an owned slot.
+            ExprKind::Builtin(Builtin::StrDecodeData, recv, args) => {
+                let desc = self.statics.desc(&e.ty);
+                self.prof_op = self.builtin_row(Builtin::StrDecodeData);
+                self.rt_op_slots("rt_decode", &[desc], &[&**recv, &args[0]], &[], false, false);
+                self.owned_slot_out(&e.ty);
+            }
             ExprKind::Builtin(b, recv, _) if inline_builtin(*b) => {
                 self.expr(recv);
                 self.scalar_builtin(*b);
@@ -3270,6 +3291,7 @@ impl<'m> FuncGen<'_, 'm> {
                     Builtin::StrRepeat => ("rt_str_repeat", Nothing, Some(lang::conv::REPEAT_COUNT)),
                     Builtin::BytesFindAny => ("rt_bytes_find_any_u", Nothing, Some(lang::conv::FIND_ANY_FROM)),
                     Builtin::IntCmp | Builtin::StrCmp => unreachable!("int_method, rt_str_cmp"),
+                    Builtin::StrDecodeData => unreachable!("rt_decode"),
                     Builtin::IntIsoUtc => ("rt_int_iso_utc", Nothing, Some(ISO_RANGE)),
                     Builtin::StrUrlDecode => ("rt_str_url_decode_u", Nothing, None),
                     Builtin::StrFormDecode => ("rt_str_form_decode_u", Nothing, None),

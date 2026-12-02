@@ -674,6 +674,7 @@ impl<'a> Interp<'a> {
                 Ok(Value::Closure(*f, vals))
             }
             ExprKind::CapCall(cap, method, args) => self.cap_call(*cap, *method, args, e.span),
+            ExprKind::Builtin(Builtin::StrDecodeData, recv, args) => self.decode_data(recv, &args[0], e),
             ExprKind::Builtin(b, recv, args) if self.profiling(*b) => {
                 // The row is entered once the operands are evaluated, as compiled code's hook is.
                 let row = Some(
@@ -896,6 +897,28 @@ impl<'a> Interp<'a> {
     #[inline(never)]
     fn builtin(&mut self, b: Builtin, recv: &'a Expr, args: &'a [Expr], span: Span) -> Res {
         self.builtin_with(b, recv, args, span, None)
+    }
+
+    /// `text.decode_data(k)` (P18), a value of `e`'s type read from a case's text: its own
+    /// profile row, as compiled code's `rt_decode` call.
+    fn decode_data(&mut self, text: &'a Expr, k: &'a Expr, e: &'a Expr) -> Res {
+        let (Value::Str(s), Value::Int(k)) = (self.expr(text)?, self.expr(k)?) else {
+            unreachable!("made by prop::data_entry")
+        };
+        let b = Builtin::StrDecodeData;
+        let row = match self.profiling(b) {
+            true => Some(
+                self.caps
+                    .profile()
+                    .expect("profiling")
+                    .row(&crate::profile::builtin_name(b)),
+            ),
+            false => None,
+        };
+        self.enter_at(row);
+        let v = crate::prop::decode(self.m, &e.ty, &s, k).map_err(|msg| fail(e.span, msg));
+        self.exit_row(row);
+        v
     }
 
     /// Whether a call to `b` is a profile row now (P10).
