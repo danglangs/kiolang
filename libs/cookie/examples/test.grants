@@ -1,0 +1,3 @@
+# kio test session.kio --grants test.grants, from libs/cookie/examples/
+--hmac key=file:../testdata/session.key
+--hmac reader=file:../testdata/session.key:verify

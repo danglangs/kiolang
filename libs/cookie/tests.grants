@@ -1,0 +1,5 @@
+# kio test tests.kio --grants tests.grants, from libs/cookie/. The keys stay in the host.
+# session: the signing key; ro: the same, verify only; other: another key.
+--hmac session=file:testdata/session.key
+--hmac ro=file:testdata/session.key:verify
+--hmac other=file:testdata/other.key

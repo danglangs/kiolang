@@ -1,0 +1,69 @@
+// A signed session cookie: `login` sets one for a user, `whoami` reads a request's `Cookie`
+// header, `logout` clears it. The key stays in the host; a program that only reads sessions
+// (no `login`) runs on `:verify`. The value carries its expiry: a signature never expires.
+//   KEY=... kio run session.kio --hmac key=env:KEY --clock clock --value header=
+//   KEY=... kio run session.kio --hmac key=env:KEY --clock clock --value 'header=__Host-session=..'
+mod cookie;
+
+const NAME: Str = "__Host-session";
+const TTL_S: Int = 3600;
+
+// `Set-Cookie` for `user`: the value `user~expiry`, signed, and the browser told the same expiry.
+fn login(key: Hmac, clock: Clock, user: Str) -> Result<Str, Str> {
+  let exp_s = clock.now_ms() / 1000 + TTL_S;
+  let signed = cookie::sign(key, NAME, user.url_encode() + "~" + exp_s.to_str()).map_err(cookie::err_text)?;
+  cookie::set(NAME, signed, cookie::Attrs { max_age: Some(TTL_S), ..cookie::attrs() }).map_err(cookie::err_text)
+}
+
+// The user of a request's `Cookie` header.
+fn whoami(key: Hmac, clock: Clock, header: Str) -> Result<Str, Str> {
+  let Some(signed) = cookie::get(cookie::parse(header), NAME) else { return Err("no session"); };
+  let Some(value) = cookie::verify(key, NAME, signed) else { return Err("bad session"); };
+  let Some(tilde) = value.rfind("~") else { return Err("bad session"); };
+  let Some(exp_s) = value.slice(tilde + 1, value.len()).parse_int() else { return Err("bad session"); };
+  if clock.now_ms() >= exp_s * 1000 { return Err("session expired"); }
+  value.slice(0, tilde).url_decode().ok_or("bad session")
+}
+
+fn logout() -> Result<Str, Str> { cookie::clear(NAME, cookie::attrs()).map_err(cookie::err_text) }
+
+// An empty `header` logs in as `demo` (the key must be able to sign); otherwise reads it.
+fn main(key: Hmac, clock: Clock, header: Value) -> Result<Str, Str> {
+  let h = header.get();
+  if h == "" { login(key, clock, "demo") } else { whoami(key, clock, h) }
+}
+
+// What a browser sends back: the `name=value` before the first `;`, among its other cookies.
+fn sent(set_cookie: Str) -> Str { "theme=dark; " + set_cookie.split(";")[0] }
+
+#[test]
+fn a_session_lasts_an_hour(key: Hmac, clock: Clock) -> Result<(), Str> {
+  let h = login(key, clock, "ada lovelace")?;
+  assert(h.starts_with("__Host-session=ada%20lovelace~"), h);
+  assert(h.ends_with("; Path=/; Max-Age=3600; Secure; HttpOnly; SameSite=Lax"), h);
+  assert_eq(whoami(key, clock, sent(h)), Ok("ada lovelace"));
+  for _ in 0..59 { clock.sleep_ms(60000); }
+  clock.sleep_ms(59999);
+  assert_eq(whoami(key, clock, sent(h)), Ok("ada lovelace"));
+  clock.sleep_ms(1);
+  assert_eq(whoami(key, clock, sent(h)), Err("session expired"));
+  Ok(())
+}
+
+#[test]
+fn a_reader_refuses_forged_sessions(key: Hmac, reader: Hmac, clock: Clock) -> Result<(), Str> {
+  let h = login(key, clock, "ada")?;
+  assert_eq(whoami(reader, clock, sent(h)), Ok("ada"));
+  assert_eq(whoami(reader, clock, "theme=dark"), Err("no session"));
+  // Another user, or a later expiry, under the same signature.
+  assert_eq(whoami(reader, clock, sent(h.replace("ada~", "eve~"))), Err("bad session"));
+  let v = cookie::get(cookie::parse(sent(h)), NAME).unwrap_or("");
+  let exp = v.slice(4, v.find(".").unwrap_or(4));
+  assert_eq(whoami(reader, clock, sent(h.replace(exp, (exp.parse_int().unwrap_or(0) + 1).to_str()))), Err("bad session"));
+  Ok(())
+}
+
+#[test]
+fn logout_clears_the_cookie() {
+  assert_eq(logout(), Ok("__Host-session=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"));
+}

@@ -1,0 +1,198 @@
+// cookie: HTTP cookies (RFC 6265): a request's `Cookie` header, `Set-Cookie` values with the
+// RFC 6265bis prefix and SameSite rules, and values signed through a passed `Hmac`.
+
+mod datetime;
+
+pub struct Cookie { name: Str, value: Str }
+
+pub enum SameSite { Strict, Lax, None }
+
+// `path` and `domain`: `None` leaves the attribute out. `max_age` in seconds; `expires_ms` a
+// Unix time in milliseconds, sent as an IMF-fixdate (whole seconds).
+pub struct Attrs {
+  path: Option<Str>, domain: Option<Str>, max_age: Option<Int>, expires_ms: Option<Int>,
+  secure: Bool, http_only: Bool, same_site: SameSite,
+}
+
+// `Path=/; Secure; HttpOnly; SameSite=Lax`, a session cookie.
+pub fn attrs() -> Attrs {
+  Attrs { path: Some("/"), domain: None, max_age: None, expires_ms: None, secure: true, http_only: true, same_site: SameSite::Lax }
+}
+
+// `at`: the byte offset in the name or value, -1 when the error is not at a byte.
+pub struct Error { at: Int, msg: Str }
+
+pub fn err_text(e: Error) -> Str {
+  if e.at < 0 { e.msg } else { e.msg + " (at byte " + e.at.to_str() + ")" }
+}
+
+// Browsers keep a cookie only when its name and value together fit (RFC 6265 section 6.1).
+pub const MAX_PAIR: Int = 4096;
+
+fn fail<T>(at: Int, msg: Str) -> Result<T, Error> { Err(Error { at: at, msg: msg }) }
+
+fn show(b: Int) -> Str {
+  let mut x = "".to_bytes();
+  x.push(b);
+  if b > b' ' && b < 127 { "`" + x.to_str() + "`" } else { "0x" + x.to_hex() }
+}
+
+// RFC 9110 token: visible ASCII but the separators "(),/:;<=>?@[\]{}.
+fn token_byte(b: Int) -> Bool {
+  b > b' ' && b < 127 && b != b'"' && b != b'(' && b != b')' && b != b',' && b != b'/'
+    && !(b >= b':' && b <= b'@') && !(b >= b'[' && b <= b']') && b != b'{' && b != b'}'
+}
+
+// RFC 6265 cookie-octet: visible ASCII but `"` `,` `;` `\`.
+fn octet(b: Int) -> Bool {
+  b > b' ' && b < 127 && b != b'"' && b != b',' && b != b';' && b != b'\\'
+}
+
+fn is_token(s: Str) -> Bool {
+  if s.len() == 0 { return false; }
+  for b in s.to_bytes() { if !token_byte(b) { return false; } }
+  true
+}
+
+fn check_name(name: Str) -> Result<(), Error> {
+  if name.len() == 0 { return fail(-1, "cookie name is empty"); }
+  let b = name.to_bytes();
+  let mut i = 0;
+  while i < b.len() {
+    if !token_byte(b[i]) { return fail(i, "cookie name has " + show(b[i]) + ", not a token character"); }
+    i += 1;
+  }
+  Ok(())
+}
+
+fn check_value(value: Str) -> Result<(), Error> {
+  let b = value.to_bytes();
+  let mut i = 0;
+  while i < b.len() {
+    if !octet(b[i]) { return fail(i, "cookie value has " + show(b[i]) + "; encode the value (url_encode, base64url)"); }
+    i += 1;
+  }
+  Ok(())
+}
+
+// RFC 6265 av-value: no control character and no `;`.
+fn check_attr(what: Str, v: Str) -> Result<(), Error> {
+  for b in v.to_bytes() {
+    if b < b' ' || b == 127 || b == b';' { return fail(-1, what + " has " + show(b)); }
+  }
+  Ok(())
+}
+
+fn has_prefix(name: Str, p: Str) -> Bool {
+  name.len() >= p.len() && name.slice(0, p.len()).to_lowercase() == p.to_lowercase()
+}
+
+fn two(n: Int) -> Str { n.to_str().pad_start(2, "0") }
+
+// IMF-fixdate (RFC 9110 section 5.6.7): `Sun, 06 Nov 1994 08:49:37 GMT`.
+fn http_date(ms: Int) -> Result<Str, Error> {
+  let t = datetime::from_unix_ms(ms);
+  if t.year < 1601 || t.year > 9999 { return fail(-1, "expires_ms is outside the years 1601 to 9999"); }
+  let wd = datetime::weekday_name(datetime::weekday_of(ms)).slice(0, 3);
+  let mon = datetime::month_name(t.month).slice(0, 3);
+  Ok(wd + ", " + two(t.day) + " " + mon + " " + t.year.to_str() + " " + two(t.hour) + ":" + two(t.minute) + ":" + two(t.second) + " GMT")
+}
+
+// One `Set-Cookie` header value, or why a browser would refuse or misread it.
+pub fn set(name: Str, value: Str, a: Attrs) -> Result<Str, Error> {
+  check_name(name)?;
+  check_value(value)?;
+  if name.len() + value.len() > MAX_PAIR { return fail(-1, "name and value are over 4096 bytes together; browsers drop the cookie"); }
+  let none = match a.same_site { SameSite::None => true, _ => false };
+  if none && !a.secure { return fail(-1, "SameSite=None needs Secure; browsers refuse it without"); }
+  if has_prefix(name, "__Secure-") && !a.secure { return fail(-1, "a `__Secure-` cookie needs Secure"); }
+  if has_prefix(name, "__Host-") {
+    if !a.secure { return fail(-1, "a `__Host-` cookie needs Secure"); }
+    if a.path != Some("/") { return fail(-1, "a `__Host-` cookie needs Path=/"); }
+    if a.domain.is_some() { return fail(-1, "a `__Host-` cookie may not have a Domain"); }
+  }
+  let mut out = name + "=" + value;
+  if let Some(p) = a.path {
+    check_attr("path", p)?;
+    if !p.starts_with("/") { return fail(-1, "path must start with `/`; browsers ignore one that does not"); }
+    out = out + "; Path=" + p;
+  }
+  if let Some(d) = a.domain {
+    let host = d.strip_prefix(".").unwrap_or(d);
+    if host.len() == 0 { return fail(-1, "domain is empty"); }
+    for b in host.to_bytes() {
+      if !(b == b'-' || b == b'.' || (b >= b'0' && b <= b'9') || (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z')) {
+        return fail(-1, "domain has " + show(b) + "; a host name is letters, digits, `-` and `.`");
+      }
+    }
+    out = out + "; Domain=" + host;
+  }
+  if let Some(n) = a.max_age {
+    if n < 0 { return fail(-1, "max_age is negative; 0 deletes the cookie"); }
+    out = out + "; Max-Age=" + n.to_str();
+  }
+  if let Some(ms) = a.expires_ms { out = out + "; Expires=" + http_date(ms)?; }
+  if a.secure { out = out + "; Secure"; }
+  if a.http_only { out = out + "; HttpOnly"; }
+  let ss = match a.same_site { SameSite::Strict => "Strict", SameSite::Lax => "Lax", SameSite::None => "None" };
+  Ok(out + "; SameSite=" + ss)
+}
+
+// A `Set-Cookie` value that deletes `name`: empty value, `Max-Age=0`. Pass the attributes it
+// was set with (a browser deletes only the cookie with the same name, path and domain).
+pub fn clear(name: Str, a: Attrs) -> Result<Str, Error> {
+  set(name, "", Attrs { max_age: Some(0), expires_ms: None, ..a })
+}
+
+fn ows(b: Int) -> Bool { b == b' ' || b == b'\t' }
+
+fn trim_ows(s: Str) -> Str {
+  let b = s.to_bytes();
+  let mut i = 0;
+  let mut j = b.len();
+  while i < j && ows(b[i]) { i += 1; }
+  while j > i && ows(b[j - 1]) { j -= 1; }
+  s.slice(i, j)
+}
+
+// A request's `Cookie` header: `name=value` pairs split on `;`, in order, repeats kept. A
+// quoted value loses its quotes. A pair without `=`, with a name that is not a token, or with
+// a value that is not cookie-octets is skipped.
+pub fn parse(header: Str) -> List<Cookie> {
+  let mut out: List<Cookie> = [];
+  for part in header.split(";") {
+    let Some(eq) = part.find("=") else { continue; };
+    let name = trim_ows(part.slice(0, eq));
+    let mut value = trim_ows(part.slice(eq + 1, part.len()));
+    if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") { value = value.slice(1, value.len() - 1); }
+    if !is_token(name) || check_value(value).is_err() { continue; }
+    out.push(Cookie { name: name, value: value });
+  }
+  out
+}
+
+// The first value of `name`.
+pub fn get(cs: List<Cookie>, name: Str) -> Option<Str> {
+  for c in cs { if c.name == name { return Some(c.value); } }
+  None
+}
+
+// `value.sig`: `sig` the unpadded base64url HMAC-SHA256 of `name=value`, so a value signed
+// for one cookie does not verify as another.
+pub fn sign(key: Hmac, name: Str, value: Str) -> Result<Str, Error> {
+  check_name(name)?;
+  check_value(value)?;
+  match key.sign((name + "=" + value).to_bytes()) {
+    Ok(mac) => Ok(value + "." + mac.to_base64url()),
+    Err(_) => fail(-1, "this Hmac grant may only verify (:verify)"),
+  }
+}
+
+// The value `sign` gave `signed` for `name`, or `None`; the MAC is compared in the host.
+pub fn verify(key: Hmac, name: Str, signed: Str) -> Option<Str> {
+  let Some(dot) = signed.rfind(".") else { return None; };
+  let value = signed.slice(0, dot);
+  let Some(mac) = signed.slice(dot + 1, signed.len()).from_base64url() else { return None; };
+  if !is_token(name) || !key.verify((name + "=" + value).to_bytes(), mac) { return None; }
+  Some(value)
+}

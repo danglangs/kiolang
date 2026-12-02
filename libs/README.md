@@ -24,6 +24,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [config](config) | TOML 1.0 to `Json` (every toml-test 1.0 case), errors at line and column, `format` back to TOML, `get_int`/`get_str`/`get_bool` (and `_opt`) naming the key, through arrays (`targets.1.name`), at its line and column with `parse_doc`, array elements included | none |
 | [diff](diff) | Myers line and word diffs, unified output as `diff -u` writes it, a patch apply that refuses any mismatch; an edit cap bounds the work | none |
 | [url](url) | RFC 3986 parse, format and `resolve` (every section 5.4 example), `normalize` (section 6.2.2), `parse_http` (http(s), a host, no user info), percent and form encoding, query parameters in order with repeats; errors at the byte | none |
+| [cookie](cookie) | RFC 6265 `Cookie` headers parsed, `Set-Cookie` values built with the `__Host-`/`__Secure-` prefix and SameSite rules checked, IMF-fixdate `Expires` (uses datetime), values signed and verified through an `Hmac` | the `Hmac` passed to `sign` (`sign`) or `verify` (`verify`, so a reader runs on `:verify`) |
 
 ## Layout
 
@@ -56,7 +57,7 @@ $ kio deps pin app.kio
 csv  none -> sha256:43e7b46f818e..
 ```
 
-and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again. A library stays one file and may declare the libraries it uses (`mod datetime;` in cron.kio; log uses router, router url, jobqueue sqlmigrate, httpjson retry and url, each named in its README); `libs/<name>/kio.deps` pins them for `kio check <name>.kio` and `kio test tests.kio` alike. Your program loads them too, pinned in your root's `kio.deps`: `kio deps pin app.kio` adds the line from beside the library, `datetime  added ../kiolang/libs/datetime/datetime.kio sha256:ad2c132f1823.. (declared by cron)` ([guide](../docs/guide.md#dependencies)).
+and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test`, `run` and `review` refuse the file once it no longer matches the pin; review the change, then `kio deps pin` again. A library stays one file and may declare the libraries it uses (`mod datetime;` in cron.kio and cookie.kio; log uses router, router url, jobqueue sqlmigrate, httpjson retry and url, each named in its README); `libs/<name>/kio.deps` pins them for `kio check <name>.kio` and `kio test tests.kio` alike. Your program loads them too, pinned in your root's `kio.deps`: `kio deps pin app.kio` adds the line from beside the library, `datetime  added ../kiolang/libs/datetime/datetime.kio sha256:ad2c132f1823.. (declared by cron)` ([guide](../docs/guide.md#dependencies)).
 
 ## What is checked
 

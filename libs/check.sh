@@ -60,7 +60,7 @@ mutants() {
         if (!start) { print lib ".kio has no function " fn; exit 1 }
         if (!stop) stop = NR
         for (i = start; i <= stop; i++) { s = l[i]; while ((j = index(s, from)) > 0) { c++; hit = i; s = substr(s, j + length(from)) } }
-        if (c != 1) { print "the `-` text occurs " c " times in " lib "::" fn " (lengthen it until it occurs once)"; exit 1 }
+        if (c != 1) { print "the `-` text occurs " (c + 0) " times in " lib "::" fn " (lengthen it until it occurs once)"; exit 1 }
         j = index(l[hit], from); l[hit] = substr(l[hit], 1, j - 1) to substr(l[hit], j + length(from))
         for (i = 1; i <= NR; i++) print l[i] > out
         print hit

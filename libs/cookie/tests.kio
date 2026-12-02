@@ -1,0 +1,256 @@
+// kio test tests.kio --grants tests.grants (the keys: testdata/*.key, through --hmac)
+mod cookie;
+
+// HMAC-SHA256 under testdata/session.key, by Python's hmac, unpadded base64url.
+const MAC_SID: Str = "lTLJ_TpuKXTZ971Nn8gWujepVJayvt65SyrBqwF6MHU";      // sid=user-42
+const MAC_SID_EMPTY: Str = "kmovRvmc_VOgBkxcBKjhTmUD8MgTGd5MedYJloGmU7I"; // sid=
+const MAC_UID: Str = "dg2bv1cPqNUfT5k709zMFsE6b3-pw2cddTSDUJS1sok";      // uid=user-42
+const MAC_DOTTED: Str = "wNqStRMCx8mpmfWuXgSW5371th4JVPDw571UO_T5Fh4";   // sid=a.b
+
+fn plain() -> cookie::Attrs {
+  cookie::Attrs { path: None, secure: false, http_only: false, ..cookie::attrs() }
+}
+
+fn set(name: Str, value: Str, a: cookie::Attrs) -> Str {
+  match cookie::set(name, value, a) { Ok(s) => s, Err(e) => "error: " + cookie::err_text(e) }
+}
+
+fn byte(b: Int) -> Str { let mut x = "".to_bytes(); x.push(b); x.to_str() }
+
+fn pairs(cs: List<cookie::Cookie>) -> List<Str> { cs.map(|c| c.name + "=" + c.value) }
+
+// RFC 6265 section 3.1's examples (each with this library's SameSite, which it always sends).
+#[test]
+fn rfc6265_set_cookie_examples() {
+  assert_eq(set("SID", "31d4d96e407aad42", plain()), "SID=31d4d96e407aad42; SameSite=Lax");
+  assert_eq(set("SID", "31d4d96e407aad42", cookie::Attrs { path: Some("/"), domain: Some("example.com"), ..plain() }),
+    "SID=31d4d96e407aad42; Path=/; Domain=example.com; SameSite=Lax");
+  assert_eq(set("SID", "31d4d96e407aad42", cookie::attrs()), "SID=31d4d96e407aad42; Path=/; Secure; HttpOnly; SameSite=Lax");
+  assert_eq(set("lang", "en-US", cookie::Attrs { expires_ms: Some(1623233894000), ..plain() }),
+    "lang=en-US; Expires=Wed, 09 Jun 2021 10:18:14 GMT; SameSite=Lax");
+  assert_eq(set("lang", "", cookie::Attrs { expires_ms: Some(784111777000), ..plain() }),
+    "lang=; Expires=Sun, 06 Nov 1994 08:49:37 GMT; SameSite=Lax");
+}
+
+#[test]
+fn rfc6265_cookie_headers() {
+  assert_eq(pairs(cookie::parse("SID=31d4d96e407aad42")), ["SID=31d4d96e407aad42"]);
+  let cs = cookie::parse("SID=31d4d96e407aad42; lang=en-US");
+  assert_eq(pairs(cs), ["SID=31d4d96e407aad42", "lang=en-US"]);
+  assert_eq(cookie::get(cs, "lang"), Some("en-US"));
+  assert_eq(cookie::get(cs, "sid"), None);
+}
+
+#[test]
+fn parse_keeps_order_and_repeats() {
+  let cs = cookie::parse("a=1; b=2; a=3");
+  assert_eq(pairs(cs), ["a=1", "b=2", "a=3"]);
+  assert_eq(cookie::get(cs, "a"), Some("1"));
+  assert_eq(cookie::get(cs, "b"), Some("2"));
+  assert_eq(cookie::parse(""), []);
+}
+
+#[test]
+fn parse_is_lenient_about_spacing_and_quotes() {
+  assert_eq(pairs(cookie::parse("a=1;b=2;  c = 3 ;\td=4\t")), ["a=1", "b=2", "c=3", "d=4"]);
+  assert_eq(pairs(cookie::parse("q=\"quoted\"; e=; f==x")), ["q=quoted", "e=", "f==x"]);
+  assert_eq(pairs(cookie::parse("q=\"\"; r=\"")), ["q="]);
+}
+
+#[test]
+fn parse_skips_invalid_pairs() {
+  // no `=`, an empty name, a separator or space in the name, a space, comma, `"` or `\` in the value
+  let h = "flag; =x; a b=1; a(b=1; ok=1; v=a b; w=a,b; x=a\"b; y=a\\b; z=café; last=2";
+  assert_eq(pairs(cookie::parse(h)), ["ok=1", "last=2"]);
+  assert_eq(pairs(cookie::parse("ok=1; t=a" + byte(1) + "b")), ["ok=1"]);
+}
+
+#[test]
+fn set_refuses_names_and_values_with_the_byte() {
+  assert_eq(set("", "v", plain()), "error: cookie name is empty");
+  assert_eq(set("a b", "v", plain()), "error: cookie name has 0x20, not a token character (at byte 1)");
+  assert_eq(set("a=b", "v", plain()), "error: cookie name has `=`, not a token character (at byte 1)");
+  assert_eq(set("ab;", "v", plain()), "error: cookie name has `;`, not a token character (at byte 2)");
+  assert_eq(set("café", "v", plain()), "error: cookie name has 0xc3, not a token character (at byte 3)");
+  assert_eq(set("n", "a b", plain()), "error: cookie value has 0x20; encode the value (url_encode, base64url) (at byte 1)");
+  assert_eq(set("n", "ab;c", plain()), "error: cookie value has `;`; encode the value (url_encode, base64url) (at byte 2)");
+  assert_eq(set("n", "\"x\"", plain()), "error: cookie value has `\"`; encode the value (url_encode, base64url) (at byte 0)");
+  assert_eq(set("n", "a,b", plain()), "error: cookie value has `,`; encode the value (url_encode, base64url) (at byte 1)");
+  assert_eq(set("n", "a\\b", plain()), "error: cookie value has `\\`; encode the value (url_encode, base64url) (at byte 1)");
+  assert_eq(set("n", "a" + byte(127), plain()), "error: cookie value has 0x7f; encode the value (url_encode, base64url) (at byte 1)");
+  // Every token separator is refused in a name, and allowed visible ASCII is kept.
+  for s in ["(", ")", "<", ">", "@", ",", ";", ":", "\\", "\"", "/", "[", "]", "?", "=", "{", "}"] {
+    assert(set("a" + s, "v", plain()).starts_with("error: cookie name has"), s);
+  }
+  assert_eq(set("!#$%&'*+-.^_`|~09AZaz", "!#$%&'()*+-./09:<=>?@AZ[]^_`az{|}~", plain()),
+    "!#$%&'*+-.^_`|~09AZaz=!#$%&'()*+-./09:<=>?@AZ[]^_`az{|}~; SameSite=Lax");
+}
+
+#[test]
+fn set_caps_name_and_value_at_4096_bytes() {
+  let v = "x".repeat(4094);
+  assert_eq(set("ab", v, plain()), "ab=" + v + "; SameSite=Lax");
+  assert_eq(set("abc", v, plain()), "error: name and value are over 4096 bytes together; browsers drop the cookie");
+}
+
+#[test]
+fn same_site() {
+  let a = cookie::attrs();
+  assert_eq(set("s", "1", cookie::Attrs { same_site: cookie::SameSite::Strict, ..a }), "s=1; Path=/; Secure; HttpOnly; SameSite=Strict");
+  assert_eq(set("s", "1", cookie::Attrs { same_site: cookie::SameSite::None, ..a }), "s=1; Path=/; Secure; HttpOnly; SameSite=None");
+  assert_eq(set("s", "1", cookie::Attrs { same_site: cookie::SameSite::None, secure: false, ..a }),
+    "error: SameSite=None needs Secure; browsers refuse it without");
+  assert_eq(set("s", "1", cookie::Attrs { secure: false, ..a }), "s=1; Path=/; HttpOnly; SameSite=Lax");
+}
+
+#[test]
+fn prefixes() {
+  let a = cookie::attrs();
+  assert_eq(set("__Secure-id", "1", cookie::Attrs { path: Some("/app"), domain: Some("example.com"), ..a }),
+    "__Secure-id=1; Path=/app; Domain=example.com; Secure; HttpOnly; SameSite=Lax");
+  assert_eq(set("__Secure-id", "1", cookie::Attrs { secure: false, ..a }), "error: a `__Secure-` cookie needs Secure");
+  assert_eq(set("__Host-id", "1", a), "__Host-id=1; Path=/; Secure; HttpOnly; SameSite=Lax");
+  assert_eq(set("__Host-id", "1", cookie::Attrs { secure: false, ..a }), "error: a `__Host-` cookie needs Secure");
+  assert_eq(set("__Host-id", "1", cookie::Attrs { path: Some("/app"), ..a }), "error: a `__Host-` cookie needs Path=/");
+  assert_eq(set("__Host-id", "1", cookie::Attrs { path: None, ..a }), "error: a `__Host-` cookie needs Path=/");
+  assert_eq(set("__Host-id", "1", cookie::Attrs { domain: Some("example.com"), ..a }), "error: a `__Host-` cookie may not have a Domain");
+  // Browsers match the prefixes ignoring case (RFC 6265bis 4.1.3), so these are held to them too.
+  assert_eq(set("__host-id", "1", cookie::Attrs { secure: false, ..a }), "error: a `__Host-` cookie needs Secure");
+  assert_eq(set("__SECURE-id", "1", cookie::Attrs { secure: false, ..a }), "error: a `__Secure-` cookie needs Secure");
+  // Not a prefix: no dash, or not at the start.
+  assert_eq(set("__Host", "1", plain()), "__Host=1; SameSite=Lax");
+  assert_eq(set("x__Host-id", "1", plain()), "x__Host-id=1; SameSite=Lax");
+}
+
+#[test]
+fn attributes() {
+  let p = plain();
+  assert_eq(set("a", "1", cookie::Attrs { max_age: Some(3600), ..p }), "a=1; Max-Age=3600; SameSite=Lax");
+  assert_eq(set("a", "1", cookie::Attrs { max_age: Some(0), ..p }), "a=1; Max-Age=0; SameSite=Lax");
+  assert_eq(set("a", "1", cookie::Attrs { max_age: Some(-1), ..p }), "error: max_age is negative; 0 deletes the cookie");
+  assert_eq(set("a", "1", cookie::Attrs { max_age: Some(60), expires_ms: Some(0), ..p }),
+    "a=1; Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax");
+  assert_eq(set("a", "1", cookie::Attrs { path: Some("/a b"), ..p }), "a=1; Path=/a b; SameSite=Lax");
+  assert_eq(set("a", "1", cookie::Attrs { path: Some("/a;b"), ..p }), "error: path has `;`");
+  assert_eq(set("a", "1", cookie::Attrs { path: Some("/a\nb"), ..p }), "error: path has 0x0a");
+  assert_eq(set("a", "1", cookie::Attrs { path: Some("app"), ..p }), "error: path must start with `/`; browsers ignore one that does not");
+  assert_eq(set("a", "1", cookie::Attrs { domain: Some(".Example.com"), ..p }), "a=1; Domain=Example.com; SameSite=Lax");
+  assert_eq(set("a", "1", cookie::Attrs { domain: Some("."), ..p }), "error: domain is empty");
+  assert_eq(set("a", "1", cookie::Attrs { domain: Some("ex ample.com"), ..p }), "error: domain has 0x20; a host name is letters, digits, `-` and `.`");
+  assert_eq(set("a", "1", cookie::Attrs { domain: Some("a;b"), ..p }), "error: domain has `;`; a host name is letters, digits, `-` and `.`");
+  assert_eq(set("a", "1", cookie::Attrs { domain: Some("xn--bcher-kva.example"), ..p }), "a=1; Domain=xn--bcher-kva.example; SameSite=Lax");
+}
+
+fn e(ms: Int) -> Str { set("a", "1", cookie::Attrs { expires_ms: Some(ms), ..plain() }) }
+
+#[test]
+fn expires_is_an_imf_fixdate() {
+  let p = plain();
+  // Whole seconds: the milliseconds are dropped, also before 1970.
+  assert_eq(e(784111777999), "a=1; Expires=Sun, 06 Nov 1994 08:49:37 GMT; SameSite=Lax");
+  assert_eq(e(-1), "a=1; Expires=Wed, 31 Dec 1969 23:59:59 GMT; SameSite=Lax");
+  assert_eq(e(951782400000), "a=1; Expires=Tue, 29 Feb 2000 00:00:00 GMT; SameSite=Lax");
+  assert_eq(e(-11644473600000), "a=1; Expires=Mon, 01 Jan 1601 00:00:00 GMT; SameSite=Lax");
+  assert_eq(e(253402300799000), "a=1; Expires=Fri, 31 Dec 9999 23:59:59 GMT; SameSite=Lax");
+  assert_eq(e(-11644473600001), "error: expires_ms is outside the years 1601 to 9999");
+  assert_eq(e(253402300800000), "error: expires_ms is outside the years 1601 to 9999");
+  assert_eq(e(-9223372036854775807 - 1), "error: expires_ms is outside the years 1601 to 9999");
+  assert_eq(set("a", "1", cookie::Attrs { expires_ms: Some(0), ..p }), "a=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax");
+}
+
+#[test]
+fn clear_deletes_with_the_same_attributes() {
+  let a = cookie::Attrs { path: Some("/app"), max_age: Some(3600), expires_ms: Some(1623233894000), ..cookie::attrs() };
+  assert_eq(cookie::clear("sid", a).map_err(cookie::err_text), Ok("sid=; Path=/app; Max-Age=0; Secure; HttpOnly; SameSite=Lax"));
+  assert_eq(cookie::clear("__Host-sid", a).map_err(cookie::err_text), Err("a `__Host-` cookie needs Path=/"));
+  assert_eq(cookie::clear("a b", a).map_err(cookie::err_text), Err("cookie name has 0x20, not a token character (at byte 1)"));
+}
+
+#[test]
+fn sign_matches_an_independent_hmac(session: Hmac) -> Result<(), Str> {
+  let s = cookie::sign(session, "sid", "user-42").map_err(cookie::err_text)?;
+  assert_eq(s, "user-42." + MAC_SID);
+  assert_eq(cookie::sign(session, "sid", "").map_err(cookie::err_text), Ok("." + MAC_SID_EMPTY));
+  assert_eq(cookie::sign(session, "uid", "user-42").map_err(cookie::err_text), Ok("user-42." + MAC_UID));
+  assert_eq(cookie::sign(session, "sid", "a.b").map_err(cookie::err_text), Ok("a.b." + MAC_DOTTED));
+  assert_eq(cookie::sign(session, "s d", "x").map_err(cookie::err_text), Err("cookie name has 0x20, not a token character (at byte 1)"));
+  assert_eq(cookie::sign(session, "sid", "a;b").map_err(cookie::err_text), Err("cookie value has `;`; encode the value (url_encode, base64url) (at byte 1)"));
+  // The signed value is a cookie value.
+  assert_eq(set("sid", s, plain()), "sid=user-42." + MAC_SID + "; SameSite=Lax");
+  Ok(())
+}
+
+#[test]
+fn verify_gives_the_value_back(session: Hmac, ro: Hmac) {
+  assert_eq(cookie::verify(session, "sid", "user-42." + MAC_SID), Some("user-42"));
+  assert_eq(cookie::verify(ro, "sid", "user-42." + MAC_SID), Some("user-42"));
+  assert_eq(cookie::verify(ro, "sid", "." + MAC_SID_EMPTY), Some(""));
+  assert_eq(cookie::verify(ro, "sid", "a.b." + MAC_DOTTED), Some("a.b"));
+}
+
+#[test]
+fn verify_refuses(session: Hmac, other: Hmac) {
+  let good = "user-42." + MAC_SID;
+  assert_eq(cookie::verify(other, "sid", good), None);
+  // Signed for `uid`, presented as `sid`; and the other way round.
+  assert_eq(cookie::verify(session, "sid", "user-42." + MAC_UID), None);
+  assert_eq(cookie::verify(session, "uid", good), None);
+  assert_eq(cookie::verify(session, "sid", "user-43." + MAC_SID), None);
+  assert_eq(cookie::verify(session, "sid", "user-42"), None);
+  assert_eq(cookie::verify(session, "sid", ""), None);
+  assert_eq(cookie::verify(session, "sid", "user-42."), None);
+  assert_eq(cookie::verify(session, "sid", good + "="), None);
+  assert_eq(cookie::verify(session, "sid", good + "x"), None);
+  assert_eq(cookie::verify(session, "sid", good.slice(0, good.len() - 1)), None);
+  assert_eq(cookie::verify(session, "sid", "user-42." + MAC_SID.replace("_", "/")), None);
+  assert_eq(cookie::verify(session, "sid", MAC_SID + ".user-42"), None);
+  // A name that is not a token never verifies: `sid=a` with `b` signs the bytes of `sid` with `a=b`.
+  if let Ok(s) = cookie::sign(session, "sid", "a=b") {
+    assert_eq(cookie::verify(session, "sid", s), Some("a=b"));
+    assert_eq(cookie::verify(session, "sid=a", s.strip_prefix("a=").unwrap_or("")), None);
+  } else { assert(false, "sign"); }
+  // `sid=a` with `.b` and its MAC is not `a.b` split elsewhere.
+  assert_eq(cookie::verify(session, "sid", "a.b" + MAC_DOTTED), None);
+}
+
+// Properties.
+
+#[test]
+fn set_then_parse_round_trips(name: Str, raw: Str, encode: Bool) {
+  let value = if encode { raw.url_encode() } else { raw };
+  let n = if name.len() == 0 { "n" } else { name.url_encode().replace("%", "_") };
+  match cookie::set(n, value, cookie::attrs()) {
+    Ok(h) => {
+      let pair = h.split(";")[0];
+      assert_eq(pairs(cookie::parse(pair + "; other=1")), [n + "=" + value, "other=1"]);
+      assert_eq(cookie::get(cookie::parse(pair), n), Some(value));
+    }
+    Err(e) => {
+      assert(!encode, cookie::err_text(e));
+      assert(e.at >= 0 && e.at < value.len(), cookie::err_text(e));
+    }
+  }
+}
+
+#[test]
+fn what_parse_gives_set_accepts(header: Str) {
+  for c in cookie::parse(header) {
+    assert(cookie::set(c.name, c.value, cookie::attrs()).is_ok(), c.name + "=" + c.value);
+  }
+}
+
+#[test]
+fn a_tampered_signed_value_never_verifies(session: Hmac, raw: Str, at: Int, delta: Int) -> Result<(), Str> {
+  let value = raw.url_encode();
+  let signed = cookie::sign(session, "sid", value).map_err(cookie::err_text)?;
+  assert_eq(cookie::verify(session, "sid", signed), Some(value));
+  let b = signed.to_bytes();
+  let i = (at % b.len() + b.len()) % b.len();
+  let d = (delta % 255 + 255) % 255 + 1;
+  let mut t = b.slice(0, i);
+  t.push((b[i] + d) % 256);
+  t.extend(b.slice(i + 1, b.len()));
+  assert_eq(cookie::verify(session, "sid", t.to_str_lossy()), None);
+  assert_eq(cookie::verify(session, "sjd", signed), None);
+  Ok(())
+}
