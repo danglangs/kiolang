@@ -1,6 +1,7 @@
 {
   "region": "eu-west",
   "dry_run": false,
+  "freeze_until": "2026-12-24",
   "services": [
     {"name": "api", "port": 8080, "replicas": 3, "cpu": 0.5},
     {"name": "worker", "port": 9000, "cpu": 2}

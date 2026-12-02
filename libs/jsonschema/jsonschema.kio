@@ -13,7 +13,7 @@ pub struct SchemaErr { at: Str, msg: Str }
 // `schema_path` one to the keyword that refused it.
 pub struct Error { path: Str, schema_path: Str, msg: Str }
 
-const SUPPORTED: Str = "type, enum, const, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems, maxItems, required, properties, additionalProperties, items";
+const SUPPORTED: Str = "type, enum, const, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, pattern, format (date, date-time), minItems, maxItems, required, properties, additionalProperties, items";
 
 // One reference token: `~` as `~0`, `/` as `~1` (RFC 6901).
 fn escape(key: Str) -> Str {
@@ -140,9 +140,22 @@ fn check_keyword(key: Str, val: Json, at: Str) -> List<SchemaErr> {
       _ => check(val, at),
     },
     "additionalProperties" => check(val, at),
+    "format" => match val {
+      Json::Str(f) => if f == "date" || f == "date-time" { [] } else {
+        [se(at, "format `" + f + "` is not supported, and ignoring it would pass values the schema refuses; supported: date, date-time")]
+      },
+      _ => [se(at, "`format` is a string: date or date-time")],
+    },
+    "pattern" => match val {
+      Json::Str(p) => {
+        let r = regex(p);
+        if r.err == "" { [] } else { [se(at, "`pattern` at character " + (r.at + 1).to_str() + ": " + r.err)] }
+      }
+      _ => [se(at, "`pattern` is a regular expression, as a string")],
+    },
     "const" | "$schema" | "$id" | "$comment" | "title" | "description" | "default" | "examples" => [],
     "$ref" | "$defs" | "definitions" | "$anchor" | "$dynamicRef" | "$dynamicAnchor" | "$vocabulary"
-      | "pattern" | "format" | "multipleOf" | "allOf" | "anyOf" | "oneOf" | "not" | "if" | "then" | "else"
+      | "multipleOf" | "allOf" | "anyOf" | "oneOf" | "not" | "if" | "then" | "else"
       | "patternProperties" | "propertyNames" | "minProperties" | "maxProperties" | "dependentRequired"
       | "dependentSchemas" | "dependencies" | "unevaluatedProperties" | "unevaluatedItems" | "prefixItems"
       | "additionalItems" | "contains" | "minContains" | "maxContains" | "uniqueItems"
@@ -256,6 +269,10 @@ struct Node {
   props: HashMap<Str, Int>,
   extra: Int,
   items: Int,
+  format: Str,
+  pattern: Str,
+  re: List<St>,
+  re_at: Int,
 }
 
 struct Built { nodes: List<Node>, at: Int }
@@ -294,6 +311,7 @@ fn build(nodes: List<Node>, schema: Json) -> Built {
     min: Json::Null, max: Json::Null, xmin: Json::Null, xmax: Json::Null,
     min_len: -1, max_len: -1, min_items: -1, max_items: -1,
     required: [], props: HashMap::new(), extra: -1, items: -1,
+    format: "", pattern: "", re: [], re_at: -1,
   };
   let mut all = nodes;
   if let Json::Obj(m) = schema {
@@ -315,6 +333,17 @@ fn build(nodes: List<Node>, schema: Json) -> Built {
     n.min_items = count(m, "minItems");
     n.max_items = count(m, "maxItems");
     n.required = strs(m.get("required"));
+    if let Some(Json::Str(f)) = m.get("format") {
+      if f == "date" || f == "date-time" { n.format = f; }
+    }
+    if let Some(Json::Str(p)) = m.get("pattern") {
+      let r = regex(p);
+      if r.err == "" {
+        n.pattern = p;
+        n.re = r.prog;
+        n.re_at = r.at;
+      }
+    }
     if let Some(Json::Obj(ps)) = m.get("properties") {
       for k in ps.keys() {
         let b = build(all, ps.get(k).unwrap_or(Json::Bool(true)));
@@ -353,7 +382,7 @@ fn walk(nodes: List<Node>, i: Int, v: Json) -> List<Error> {
     return out;
   }
   if n.types.len() > 0 && !n.types.any(|t| type_is(t, v)) {
-    out.push(er("", "/type", "expected " + n.types.join(" or ") + ", got " + kind(v)));
+    out.push(er("", "/type", "expected " + n.types.join(" or ") + ", got " + kind(v) + shown(v)));
   }
   if n.has_enum && !n.allowed.any(|x| json_eq(x, v)) {
     out.push(er("", "/enum", v.to_json() + " is not one of " + Json::Arr(n.allowed).to_json()));
@@ -385,6 +414,12 @@ fn walk(nodes: List<Node>, i: Int, v: Json) -> List<Error> {
         if n.max_len >= 0 && c > n.max_len {
           out.push(er("", "/maxLength", "string has " + c.to_str() + " characters; maxLength is " + n.max_len.to_str()));
         }
+      }
+      if n.re_at >= 0 && !re_match(n.re, n.re_at, s) {
+        out.push(er("", "/pattern", cut(s) + " does not match the pattern " + n.pattern));
+      }
+      if n.format != "" && !(if n.format == "date" { is_date(s) } else { is_date_time(s) }) {
+        out.push(er("", "/format", cut(s) + " is not a " + n.format + " (RFC 3339)"));
       }
     }
     Json::Arr(xs) => {
@@ -431,6 +466,17 @@ pub fn validate(s: Schema, value: Json) -> List<Error> {
 
 pub fn is_valid(s: Schema, value: Json) -> Bool { validate(s, value).len() == 0 }
 
+// Where an error is, for a report by field: its `path`, except that a missing `required`
+// property is at the pointer it would have (`/id`), not at its object.
+pub fn property_path(e: Error) -> Str {
+  if e.schema_path.ends_with("/required") {
+    if let Some(rest) = e.msg.strip_prefix("missing required property `") {
+      if let Some(name) = rest.strip_suffix("`") { return e.path + "/" + escape(name); }
+    }
+  }
+  e.path
+}
+
 // One line per error: `<path>: <msg>`, the whole value's path written `(root)`.
 pub fn errors_text(errs: List<Error>) -> Str {
   errs.map(|e| (if e.path == "" { "(root)" } else { e.path }) + ": " + e.msg).join("\n")
@@ -439,4 +485,511 @@ pub fn errors_text(errs: List<Error>) -> Str {
 // One line per schema problem: `schema<at>: <msg>`.
 pub fn schema_errors_text(errs: List<SchemaErr>) -> Str {
   errs.map(|e| "schema" + e.at + ": " + e.msg).join("\n")
+}
+
+// A failing string in an error: as JSON, cut after 40 characters.
+fn cut(s: Str) -> Str {
+  let cs = s.chars();
+  if cs.len() <= 40 { return Json::Str(s).to_json(); }
+  Json::Str(cs.slice(0, 40).join("") + "...").to_json()
+}
+
+// The value after a type error's kind: a scalar as JSON (` "abc"`), nothing for a container.
+fn shown(v: Json) -> Str {
+  match v {
+    Json::Str(s) => " " + cut(s),
+    Json::Arr(_) | Json::Obj(_) => "",
+    _ => " " + v.to_json(),
+  }
+}
+
+// ---- format: RFC 3339 `full-date` and `date-time`, read as libs/datetime reads them: `T`
+// or `t`, `Z` or `z`, 1 to 9 fraction digits, offsets to 23:59; no leap second.
+
+fn digits(b: Bytes, from: Int, to: Int) -> Bool {
+  for i in from..to { if b[i] < b'0' || b[i] > b'9' { return false; } }
+  true
+}
+
+fn is_date(s: Str) -> Bool {
+  let b = s.to_bytes();
+  b.len() == 10 && digits(b, 0, 4) && b[4] == b'-' && digits(b, 5, 7) && b[7] == b'-' && digits(b, 8, 10)
+    && s.parse_iso_utc().is_some()
+}
+
+fn is_date_time(s: Str) -> Bool {
+  let b = s.to_bytes();
+  let n = b.len();
+  if n < 20 || !is_date(s.slice(0, 10)) || (b[10] != b'T' && b[10] != b't') { return false; }
+  if !(digits(b, 11, 13) && b[13] == b':' && digits(b, 14, 16) && b[16] == b':' && digits(b, 17, 19)) { return false; }
+  let mut i = 19;
+  if b[i] == b'.' {
+    i += 1;
+    let start = i;
+    while i < n && b[i] >= b'0' && b[i] <= b'9' { i += 1; }
+    if i == start || i - start > 9 { return false; }
+  }
+  if i == n - 1 && (b[i] == b'Z' || b[i] == b'z') {
+    return (s.slice(0, 10) + "T" + s.slice(11, i) + "Z").parse_iso_utc().is_some();
+  }
+  if i != n - 6 || (b[i] != b'+' && b[i] != b'-') || !digits(b, i + 1, i + 3) || b[i + 3] != b':' || !digits(b, i + 4, n) { return false; }
+  (s.slice(0, 10) + "T" + s.slice(11, n)).parse_iso_utc().is_some()
+}
+
+// ---- pattern: an ECMA-262 regular expression subset, matched anywhere in the string (as
+// JSON Schema does) by a Thompson NFA, in time linear in the string. See README, `pattern`.
+
+const RE_STATES: Int = 10000;
+const RE_COUNT: Int = 1000;
+const RE_DEPTH: Int = 32;
+
+// Characters in any of the ranges `lo[i]..=hi[i]` (one character each), or, if `neg`, not.
+struct Cls { neg: Bool, lo: List<Str>, hi: List<Str> }
+
+enum Ast { Empty, One(Cls), Start, End, Cat(List<Ast>), Alt(List<Ast>), Rep(List<Ast>, Int, Int) }
+
+// A parse step: the tree read and the next index, or `err` and the index it is at.
+struct Parsed { ast: Ast, i: Int, err: Str }
+
+struct Esc { cls: Cls, single: Bool, i: Int, err: Str }
+
+// A state: 0 a character of `cls` then `x`; 1 `x` or `y`; 2 the start, then `x`; 3 the end,
+// then `x`; 4 a match.
+struct St { op: Int, cls: Cls, x: Int, y: Int }
+
+struct Prog { sts: List<St>, at: Int }
+
+// A compiled pattern: its states and start, or `err` and the character index `at` it is at.
+struct Regex { prog: List<St>, at: Int, err: Str }
+
+fn no_cls() -> Cls { Cls { neg: false, lo: [], hi: [] } }
+
+fn one(c: Str) -> Cls { Cls { neg: false, lo: [c], hi: [c] } }
+
+fn fail(i: Int, msg: Str) -> Parsed { Parsed { ast: Ast::Empty, i: i, err: msg } }
+
+// The UTF-8 text of code point `n` (below 65536, not a surrogate).
+fn cp(n: Int) -> Str {
+  let mut b = "".to_bytes();
+  if n < 128 {
+    b.push(n);
+  } else if n < 2048 {
+    b.push(192 + n / 64);
+    b.push(128 + n % 64);
+  } else {
+    b.push(224 + n / 4096);
+    b.push(128 + (n / 64) % 64);
+    b.push(128 + n % 64);
+  }
+  b.to_str()
+}
+
+// `\d`, `\w`, `\s` (ECMA-262's white space and line terminators), `.` (all but line terminators).
+fn named(e: Str) -> Cls {
+  match e {
+    "d" => Cls { neg: false, lo: ["0"], hi: ["9"] },
+    "w" => Cls { neg: false, lo: ["a", "A", "0", "_"], hi: ["z", "Z", "9", "_"] },
+    "s" => Cls {
+      neg: false,
+      lo: [cp(9), " ", cp(160), cp(5760), cp(8192), cp(8232), cp(8239), cp(8287), cp(12288), cp(65279)],
+      hi: [cp(13), " ", cp(160), cp(5760), cp(8202), cp(8233), cp(8239), cp(8287), cp(12288), cp(65279)],
+    },
+    _ => Cls { neg: true, lo: ["\n", "\r", cp(8232)], hi: ["\n", "\r", cp(8233)] },
+  }
+}
+
+fn hex(c: Str) -> Int {
+  let b = c.to_bytes()[0];
+  if b >= b'0' && b <= b'9' { b - b'0' } else if b >= b'a' && b <= b'f' { b - b'a' + 10 } else if b >= b'A' && b <= b'F' { b - b'A' + 10 } else { -1 }
+}
+
+// The escape at `cs[i]` (`\`).
+fn escape_at(cs: List<Str>, i: Int, in_class: Bool) -> Esc {
+  let bad = |msg: Str| Esc { cls: no_cls(), single: false, i: i, err: msg };
+  if i + 1 >= cs.len() { return bad("`\\` ends the pattern; write a backslash as `\\\\`"); }
+  let e = cs[i + 1];
+  let ok = |c: Cls, single: Bool, n: Int| Esc { cls: c, single: single, i: i + n, err: "" };
+  match e {
+    "d" | "w" | "s" => ok(named(e), false, 2),
+    "D" | "W" | "S" => {
+      if in_class { return bad("`\\" + e + "` inside `[..]` is not supported; use `[^..]`"); }
+      ok(Cls { neg: true, ..named(e.to_lowercase()) }, false, 2)
+    }
+    "t" => ok(one("\t"), true, 2),
+    "n" => ok(one("\n"), true, 2),
+    "r" => ok(one("\r"), true, 2),
+    "f" => ok(one(cp(12)), true, 2),
+    "v" => ok(one(cp(11)), true, 2),
+    "u" => {
+      if i + 5 >= cs.len() { return bad("`\\u` takes four hex digits"); }
+      let mut n = 0;
+      for k in i + 2..i + 6 {
+        let h = hex(cs[k]);
+        if h < 0 { return bad("`\\u` takes four hex digits"); }
+        n = n * 16 + h;
+      }
+      if n >= 55296 && n <= 57343 { return bad("`\\u` of a surrogate is not supported; write the character itself"); }
+      ok(one(cp(n)), true, 6)
+    }
+    "^" | "$" | "\\" | "." | "*" | "+" | "?" | "(" | ")" | "[" | "]" | "{" | "}" | "|" | "/" | "-" => ok(one(e), true, 2),
+    _ => bad("`\\" + e + "` is not supported (no word boundaries, back-references, `\\x`, `\\p` or `\\c`); escape only punctuation"),
+  }
+}
+
+// The class at `cs[i]` (`[`).
+fn class_at(cs: List<Str>, i: Int) -> Parsed {
+  let mut j = i + 1;
+  let mut c = no_cls();
+  if j < cs.len() && cs[j] == "^" {
+    c.neg = true;
+    j += 1;
+  }
+  if j < cs.len() && cs[j] == "]" { return fail(j, "`[]` and `[^]` are not supported; escape a `]` in a class as `\\]`"); }
+  loop {
+    if j >= cs.len() { return fail(i, "`[` is never closed with `]`"); }
+    if cs[j] == "]" { break; }
+    let mut lo = cs[j];
+    j += 1;
+    if lo == "\\" {
+      let e = escape_at(cs, j - 1, true);
+      if e.err != "" { return fail(e.i, e.err); }
+      j = e.i;
+      if !e.single {
+        for k in 0..e.cls.lo.len() {
+          c.lo.push(e.cls.lo[k]);
+          c.hi.push(e.cls.hi[k]);
+        }
+        if j < cs.len() && cs[j] == "-" && j + 1 < cs.len() && cs[j + 1] != "]" {
+          return fail(j, "a range cannot start or end at a class escape; escape the `-` as `\\-`");
+        }
+        continue;
+      }
+      lo = e.cls.lo[0];
+    }
+    let mut hi = lo;
+    if j + 1 < cs.len() && cs[j] == "-" && cs[j + 1] != "]" {
+      j += 1;
+      hi = cs[j];
+      j += 1;
+      if hi == "\\" {
+        let e = escape_at(cs, j - 1, true);
+        if e.err != "" { return fail(e.i, e.err); }
+        if !e.single { return fail(j - 1, "a range cannot start or end at a class escape; escape the `-` as `\\-`"); }
+        j = e.i;
+        hi = e.cls.lo[0];
+      }
+      if hi < lo { return fail(j - 1, "range `" + lo + "-" + hi + "` is out of order"); }
+    }
+    c.lo.push(lo);
+    c.hi.push(hi);
+  }
+  Parsed { ast: Ast::One(c), i: j + 1, err: "" }
+}
+
+fn atom_at(cs: List<Str>, i: Int, depth: Int) -> Parsed {
+  let c = cs[i];
+  match c {
+    "(" => {
+      let mut j = i + 1;
+      if j < cs.len() && cs[j] == "?" {
+        if j + 1 < cs.len() && cs[j + 1] == ":" {
+          j += 2;
+        } else {
+          return fail(i, "only `(..)` and `(?:..)` groups are supported (no lookaround or named groups)");
+        }
+      }
+      if depth >= RE_DEPTH { return fail(i, "groups nest more than " + RE_DEPTH.to_str() + " deep"); }
+      let g = alt_at(cs, j, depth + 1);
+      if g.err != "" { return g; }
+      if g.i >= cs.len() { return fail(i, "`(` is never closed with `)`"); }
+      Parsed { ast: g.ast, i: g.i + 1, err: "" }
+    }
+    "[" => class_at(cs, i),
+    "." => Parsed { ast: Ast::One(named(".")), i: i + 1, err: "" },
+    "^" => Parsed { ast: Ast::Start, i: i + 1, err: "" },
+    "$" => Parsed { ast: Ast::End, i: i + 1, err: "" },
+    "\\" => {
+      let e = escape_at(cs, i, false);
+      if e.err != "" { return fail(e.i, e.err); }
+      Parsed { ast: Ast::One(e.cls), i: e.i, err: "" }
+    }
+    "*" | "+" | "?" | "{" => fail(i, "`" + c + "` has nothing to repeat; escape it as `\\" + c + "`"),
+    "]" | "}" => fail(i, "a lone `" + c + "`; escape it as `\\" + c + "`"),
+    _ => Parsed { ast: Ast::One(one(c)), i: i + 1, err: "" },
+  }
+}
+
+// A count `{n}`, `{n,}` or `{n,m}` at `cs[i]`: `Rep([], n, m)` (`m` -1 for no limit).
+fn count_at(cs: List<Str>, i: Int) -> Parsed {
+  let bad = fail(i, "`{` starts a count `{n}`, `{n,}` or `{n,m}`; write a literal `{` as `\\{`");
+  let mut j = i + 1;
+  let mut nums: List<Int> = [];
+  let mut cur = -1;
+  loop {
+    if j >= cs.len() { return bad; }
+    let d = hex(cs[j]);
+    if cs[j] >= "0" && cs[j] <= "9" {
+      cur = if cur < 0 { d } else { cur * 10 + d };
+      if cur > RE_COUNT { return fail(i, "a count is at most " + RE_COUNT.to_str()); }
+    } else if cs[j] == "," && nums.len() == 0 && cur >= 0 {
+      nums.push(cur);
+      cur = -1;
+    } else if cs[j] == "}" {
+      break;
+    } else {
+      return bad;
+    }
+    j += 1;
+  }
+  if nums.len() == 0 {
+    if cur < 0 { return bad; }
+    return Parsed { ast: Ast::Rep([], cur, cur), i: j + 1, err: "" };
+  }
+  if cur >= 0 && cur < nums[0] { return fail(i, "count `{" + nums[0].to_str() + "," + cur.to_str() + "}` is out of order"); }
+  Parsed { ast: Ast::Rep([], nums[0], cur), i: j + 1, err: "" }
+}
+
+fn cat_at(cs: List<Str>, i0: Int, depth: Int) -> Parsed {
+  let mut items: List<Ast> = [];
+  let mut i = i0;
+  while i < cs.len() && cs[i] != "|" && cs[i] != ")" {
+    let a = atom_at(cs, i, depth);
+    if a.err != "" { return a; }
+    i = a.i;
+    if i >= cs.len() || !(cs[i] == "*" || cs[i] == "+" || cs[i] == "?" || cs[i] == "{") {
+      items.push(a.ast);
+      continue;
+    }
+    let q = match cs[i] {
+      "*" => Parsed { ast: Ast::Rep([], 0, -1), i: i + 1, err: "" },
+      "+" => Parsed { ast: Ast::Rep([], 1, -1), i: i + 1, err: "" },
+      "?" => Parsed { ast: Ast::Rep([], 0, 1), i: i + 1, err: "" },
+      _ => count_at(cs, i),
+    };
+    if q.err != "" { return q; }
+    match a.ast {
+      Ast::Start | Ast::End => return fail(i, "`^` and `$` cannot be repeated"),
+      _ => {}
+    }
+    let Ast::Rep(_, min, max) = q.ast else { return q; };
+    items.push(Ast::Rep([a.ast], min, max));
+    i = q.i;
+    // A lazy quantifier matches the same strings.
+    if i < cs.len() && cs[i] == "?" { i += 1; }
+  }
+  Parsed { ast: if items.len() == 1 { items[0] } else { Ast::Cat(items) }, i: i, err: "" }
+}
+
+fn alt_at(cs: List<Str>, i0: Int, depth: Int) -> Parsed {
+  let mut alts: List<Ast> = [];
+  let mut i = i0;
+  loop {
+    let c = cat_at(cs, i, depth);
+    if c.err != "" { return c; }
+    alts.push(c.ast);
+    i = c.i;
+    if i < cs.len() && cs[i] == "|" {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  Parsed { ast: if alts.len() == 1 { alts[0] } else { Ast::Alt(alts) }, i: i, err: "" }
+}
+
+// How many states `a` builds, or RE_STATES + 1 for more.
+fn states(a: Ast) -> Int {
+  let over = RE_STATES + 1;
+  match a {
+    Ast::Empty => 0,
+    Ast::One(_) | Ast::Start | Ast::End => 1,
+    Ast::Cat(xs) | Ast::Alt(xs) => {
+      let mut n = xs.len() - 1;
+      for x in xs { n = (n + states(x)).min(over); }
+      n
+    }
+    Ast::Rep(xs, min, max) => {
+      let one = states(xs[0]);
+      let copies = if max < 0 { min + 1 } else { max };
+      (one * copies + copies - min + 1).min(over)
+    }
+  }
+}
+
+// Work for `build_re`, which keeps one list of states and a stack of results (state indexes):
+// `Gen(a, next)` pushes the start of `a`'s new states, which continue to `next`; the others pop
+// the result of the work pushed after them.
+enum Task {
+  Gen(List<Ast>, Int),
+  // Item `k` of a `Cat` is built; build item `k - 1` to continue to it.
+  Cat(List<Ast>, Int),
+  // An `Alt`'s `n` alternatives are built: chain them with splits.
+  Alt(Int),
+  // A loop's body is built: point split `l` at it, then add `min` copies in front.
+  Loop(List<Ast>, Int, Int),
+  // `k` more mandatory copies in front of the result.
+  Min(List<Ast>, Int),
+  // `k` more optional copies in front of the result, each skipping to `next`, then `min` copies.
+  Opt(List<Ast>, Int, Int, Int),
+  // An optional copy is built: a split to it or to `next`, then `Opt` with `k` more.
+  OptSplit(List<Ast>, Int, Int, Int),
+}
+
+// The states of `a` after `sts` (a match state at 0), built backwards, and the start.
+fn build_re(sts0: List<St>, a: Ast) -> Prog {
+  let mut sts = sts0;
+  let mut res: List<Int> = [];
+  let mut tasks: List<Task> = [Task::Gen([a], 0)];
+  while tasks.len() > 0 {
+    let Some(t) = tasks.pop() else { break; };
+    match t {
+      Task::Gen(xs, next) => match xs[0] {
+        Ast::Empty => res.push(next),
+        Ast::One(c) => {
+          sts.push(St { op: 0, cls: c, x: next, y: -1 });
+          res.push(sts.len() - 1);
+        }
+        Ast::Start => {
+          sts.push(St { op: 2, cls: no_cls(), x: next, y: -1 });
+          res.push(sts.len() - 1);
+        }
+        Ast::End => {
+          sts.push(St { op: 3, cls: no_cls(), x: next, y: -1 });
+          res.push(sts.len() - 1);
+        }
+        Ast::Cat(ys) => {
+          if ys.len() == 0 {
+            res.push(next);
+            continue;
+          }
+          tasks.push(Task::Cat(ys, ys.len() - 1));
+          tasks.push(Task::Gen([ys[ys.len() - 1]], next));
+        }
+        Ast::Alt(ys) => {
+          tasks.push(Task::Alt(ys.len()));
+          for y in ys { tasks.push(Task::Gen([y], next)); }
+        }
+        Ast::Rep(ys, min, max) => {
+          if max < 0 {
+            // A loop: a split to the body or on, the body back to the split.
+            sts.push(St { op: 1, cls: no_cls(), x: -1, y: next });
+            let l = sts.len() - 1;
+            tasks.push(Task::Loop(ys, l, min));
+            tasks.push(Task::Gen(ys, l));
+          } else {
+            res.push(next);
+            tasks.push(Task::Opt(ys, max - min, next, min));
+          }
+        }
+      },
+      Task::Cat(ys, k) => {
+        if k > 0 {
+          let Some(r) = res.pop() else { break; };
+          tasks.push(Task::Cat(ys, k - 1));
+          tasks.push(Task::Gen([ys[k - 1]], r));
+        }
+      }
+      Task::Alt(n) => {
+        let Some(last) = res.pop() else { break; };
+        let mut s = last;
+        for _k in 1..n {
+          let Some(r) = res.pop() else { break; };
+          sts.push(St { op: 1, cls: no_cls(), x: r, y: s });
+          s = sts.len() - 1;
+        }
+        res.push(s);
+      }
+      Task::Loop(ys, l, min) => {
+        let Some(body) = res.pop() else { break; };
+        sts[l].x = body;
+        res.push(l);
+        tasks.push(Task::Min(ys, min));
+      }
+      Task::Min(ys, k) => {
+        if k > 0 {
+          let Some(r) = res.pop() else { break; };
+          tasks.push(Task::Min(ys, k - 1));
+          tasks.push(Task::Gen(ys, r));
+        }
+      }
+      Task::Opt(ys, k, next, min) => {
+        if k == 0 {
+          tasks.push(Task::Min(ys, min));
+        } else {
+          let Some(r) = res.pop() else { break; };
+          tasks.push(Task::OptSplit(ys, k - 1, next, min));
+          tasks.push(Task::Gen(ys, r));
+        }
+      }
+      Task::OptSplit(ys, k, next, min) => {
+        let Some(b) = res.pop() else { break; };
+        sts.push(St { op: 1, cls: no_cls(), x: b, y: next });
+        res.push(sts.len() - 1);
+        tasks.push(Task::Opt(ys, k, next, min));
+      }
+    }
+  }
+  Prog { sts: sts, at: res.pop().unwrap_or(0) }
+}
+
+// `pattern` compiled, or why it is not in the subset.
+fn regex(pattern: Str) -> Regex {
+  let cs = pattern.chars();
+  let a = alt_at(cs, 0, 0);
+  if a.err != "" { return Regex { prog: [], at: a.i, err: a.err }; }
+  if a.i < cs.len() { return Regex { prog: [], at: a.i, err: "a lone `)`; escape it as `\\)`" }; }
+  if states(a.ast) > RE_STATES {
+    return Regex { prog: [], at: 0, err: "the pattern needs over " + RE_STATES.to_str() + " states; lower its counts" };
+  }
+  let p = build_re([St { op: 4, cls: no_cls(), x: -1, y: -1 }], a.ast);
+  Regex { prog: p.sts, at: p.at, err: "" }
+}
+
+fn in_cls(c: Cls, ch: Str) -> Bool {
+  let mut hit = false;
+  for k in 0..c.lo.len() {
+    if c.lo[k] <= ch && ch <= c.hi[k] {
+      hit = true;
+      break;
+    }
+  }
+  hit != c.neg
+}
+
+// Whether the pattern matches somewhere in `s`: the states live after each character, the start
+// added at every position.
+fn re_match(p: List<St>, start: Int, s: Str) -> Bool {
+  let cs = s.chars();
+  let n = cs.len();
+  let mut mark: List<Int> = [];
+  for _k in 0..p.len() { mark.push(-1); }
+  // A pattern starting with `^` is tried from position 0 only.
+  let anchored = p[start].op == 2;
+  let mut seeds: List<Int> = [];
+  let mut pos = 0;
+  loop {
+    if pos == 0 || !anchored { seeds.push(start); }
+    if seeds.len() == 0 { return false; }
+    let mut next: List<Int> = [];
+    while seeds.len() > 0 {
+      let Some(k) = seeds.pop() else { break; };
+      if mark[k] == pos { continue; }
+      mark[k] = pos;
+      let op = p[k].op;
+      if op == 4 { return true; }
+      if op == 1 {
+        seeds.push(p[k].y);
+        seeds.push(p[k].x);
+      } else if op == 2 {
+        if pos == 0 { seeds.push(p[k].x); }
+      } else if op == 3 {
+        if pos == n { seeds.push(p[k].x); }
+      } else if pos < n && in_cls(p[k].cls, cs[pos]) {
+        next.push(p[k].x);
+      }
+    }
+    if pos == n { return false; }
+    seeds = next;
+    pos += 1;
+  }
 }

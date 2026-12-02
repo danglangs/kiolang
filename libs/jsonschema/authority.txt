@@ -2,6 +2,7 @@ compile : none
 errors_text : none
 is_valid : none
 pointer : none
+property_path : none
 resolve : none
 schema_errors_text : none
 validate : none

@@ -1,0 +1,99 @@
+# Written mutants of jsonschema.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+# LIB34: format, pattern, the value in a type error, property_path.
+jsonschema::is_date: a day that does not exist passes
+- && s.parse_iso_utc().is_some()
++ && true
+---
+jsonschema::is_date: a date-time passes as a date
+- b.len() == 10 &&
++ b.len() >= 10 &&
+---
+jsonschema::is_date_time: a time without seconds passes
+- if n < 20 ||
++ if n < 17 ||
+---
+jsonschema::is_date_time: a lowercase `z` is refused
+- (b[i] == b'Z' || b[i] == b'z')
++ b[i] == b'Z'
+---
+jsonschema::shown: a type error shows no value
+- _ => " " + v.to_json(),
++ _ => "",
+---
+jsonschema::cut: a long value is shown whole
+- if cs.len() <= 40 {
++ if true {
+---
+jsonschema::property_path: a missing property stays at its object
+- return e.path + "/" + escape(name);
++ return e.path;
+---
+jsonschema::property_path: a name holding `/` is not escaped
+- return e.path + "/" + escape(name);
++ return e.path + "/" + name;
+---
+jsonschema::re_match: a pattern must match at the start, as if it began with `^`
+- if pos == 0 || !anchored { seeds.push(start); }
++ if pos == 0 { seeds.push(start); }
+---
+jsonschema::re_match: `$` matches anywhere
+- if pos == n { seeds.push(p[k].x); }
++ seeds.push(p[k].x);
+---
+jsonschema::re_match: a split follows only one way
+- seeds.push(p[k].y);
++
+---
+jsonschema::in_cls: a negated class matches what it lists
+- hit != c.neg
++ hit
+---
+jsonschema::in_cls: a range is only its ends
+- c.lo[k] <= ch && ch <= c.hi[k]
++ (c.lo[k] == ch || ch == c.hi[k])
+---
+jsonschema::build_re: `{n,m}` allows one copy more than `m`
+- tasks.push(Task::Opt(ys, max - min, next, min));
++ tasks.push(Task::Opt(ys, max - min + 1, next, min));
+---
+jsonschema::build_re: a loop's mandatory copies are dropped, so `+` is `*`
+- tasks.push(Task::Loop(ys, l, min));
++ tasks.push(Task::Loop(ys, l, 0));
+---
+jsonschema::build_re: an alternation keeps only its last alternative
+- sts.push(St { op: 1, cls: no_cls(), x: r, y: s });
++ sts.push(St { op: 1, cls: no_cls(), x: s, y: s });
+---
+jsonschema::count_at: `{n,}` is read as `{n}`
+- Parsed { ast: Ast::Rep([], nums[0], cur), i: j + 1, err: "" }
++ Parsed { ast: Ast::Rep([], nums[0], nums[0]), i: j + 1, err: "" }
+---
+jsonschema::class_at: a range is read as its first character
+- c.hi.push(hi);
++ c.hi.push(lo);
+---
+jsonschema::escape_at: `\D` is `\d`
+- ok(Cls { neg: true, ..named(e.to_lowercase()) }, false, 2)
++ ok(named(e.to_lowercase()), false, 2)
+---
+jsonschema::named: `\s` misses the no-break space
+- lo: [cp(9), " ", cp(160),
++ lo: [cp(9), " ", cp(161),
+---
+jsonschema::regex: a pattern past the size limit compiles
+- if states(a.ast) > RE_STATES {
++ if states(a.ast) > RE_STATES + 1 {
+---
+jsonschema::check_keyword: `format: email` is accepted
+- if f == "date" || f == "date-time" { [] } else {
++ if true { [] } else {
+---
+jsonschema::walk: a pattern is not checked
+- if n.re_at >= 0 && !re_match(n.re, n.re_at, s) {
++ if false {
+---
+jsonschema::walk: a date-time is checked as a date
+- if n.format == "date" { is_date(s) } else { is_date_time(s) }
++ is_date(s)
+---

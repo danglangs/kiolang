@@ -39,6 +39,6 @@ fn problems_are_listed_by_pointer() {
 
 #[test]
 fn an_unsupported_keyword_stops_the_check() {
-  let r = check("{\"properties\": {\"name\": {\"pattern\": \"^[a-z]+$\"}}}".parse_json().unwrap(), Json::obj());
-  assert(r.err().unwrap_or("").starts_with("schema/properties/name/pattern: `pattern` is not supported"), "refused");
+  let r = check("{\"properties\": {\"name\": {\"multipleOf\": 2}}}".parse_json().unwrap(), Json::obj());
+  assert(r.err().unwrap_or("").starts_with("schema/properties/name/multipleOf: `multipleOf` is not supported"), "refused");
 }
