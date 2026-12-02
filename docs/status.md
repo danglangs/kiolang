@@ -227,7 +227,8 @@ Releases: v0.1.0 to v0.1.15, 2026-11-12 to 2026-12-02; each release's contents i
 | Item | Recommendation |
 |---|---|
 | W1 participants | recruit; the packet needs no further setup |
-| LIB13: the language questions left from the libraries (byte literals, `priv` fields and the small built-ins are done: L37-L39): `main -> Result` printing `Ok`'s text raw, function values taking capabilities (retry and middleware combinators), range-constrained property inputs, a library declaring another (modules are flat) | per row in [proposals/lib-frictions.md](proposals/lib-frictions.md) |
+| LIB13: the language questions left from the libraries (byte literals, `priv` fields and the small built-ins are done: L37-L39): `main -> Result` printing `Ok`'s text raw, function values taking capabilities (retry and middleware combinators), range-constrained property inputs | per row in [proposals/lib-frictions.md](proposals/lib-frictions.md) |
+| Module dependencies: a module declares the modules it uses (`mod datetime;` in cron.kio), pinned by the root's `kio.deps`, which `kio deps pin` completes; roots stop restating their libraries' imports (libs/FRICTION.md 80, 85, 97, 131, 151; cron copies 45 lines of datetime) | option A in [proposals/module-deps.md](proposals/module-deps.md): `mod` in any file, one pin file, `check` reads nothing new |
 | Signing the macOS binary (#232) | needs an Apple account |
 | `--log :json`'s shape (H52, open_questions 425-427) | keep: opt-in, non-JSON text as a JSON string, `{"req":N,"line":..}` under `--listen`; the default's escaping unchanged |
 
