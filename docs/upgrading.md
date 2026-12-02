@@ -2,7 +2,7 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
-## Unreleased
+## 0.1.23
 
 - `is_empty() -> Bool` on `Str`, `Bytes`, `List`, `Map` and `HashMap` (L50), exactly `len() == 0`; a struct field or function named `is_empty` is unaffected. `grep -rn 'len() == 0' --include='*.kio' .` finds code that may switch.
 - libs/ (LIB47): multipart gains `display_name(p: Part) -> Option<Str>` (the filename as shown: browsers' `%22`, `%0D`, `%0A` undone, the last `/` or `\` segment, control characters dropped), API added, none removed. A vendored copy is re-pinned with `kio deps repin .`. guide.md's `Dir` section says how to order file and row writes.
