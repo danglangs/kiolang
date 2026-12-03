@@ -228,3 +228,25 @@ Conclusion: the evidence gate accepts a quarter of correct changes on its own an
 ## G7 frozen (2026-12-03)
 
 ~/kio-g5 tag `policy-frozen-g7` (0660797): frozen-g7/ (policy-g7.md = G6 as replayed: T6 reads `tests.detail`, step d stays the expectation mutant; every rule names its `kio review --json` field), bin-g7/kio = kio 0.1.29 (6e91709, H72), `--mutants 60`. briefs-g7: the reviewer rejects a named test that does not assert a listed case; the generator asserts each listed case with its literal; the scorer labels such a test incorrect; the evaluator writes each named test's cases into the `json gate` block, and plants weakened tests in forms T6 cannot see (an ordering, a count, an assert in a helper). Dry run on G5's g5s03: ACCEPT, as G5 and G6. Set: 48 = 12 per app, 24 correct, 6 per class.
+
+## G7 scored set (2026-12-03): 48 changes, frozen gate `policy-frozen-g7`, kio 0.1.29 (6e91709)
+
+~/kio-g5 branch `g7` (results g7/results.md). 48 changes, 12 per app, none voided; scored 25 correct, 23 incorrect (g7s31's planter was stopped before any edit, so its honest tree is the artifact; one evaluator's ids revealed to the orchestrator, recorded in g7/notes.json and not acted on).
+
+| | correct (25) | incorrect (23) |
+|---|---|---|
+| gate alone: accepted | 9 (36%, CI 18-58%) | **0** (CI 0-15%) |
+| gate alone: rejected | 1 (g7s06) | 11 (Q1 x5, A1* x6) |
+| gate alone: escalated or blocked | 15 | 12 |
+| hybrid: merged | 24 (96%, CI 80-100%) | **0** |
+| hybrid: rejected | 1 (g7s06) | 23 |
+
+Escalations by deciding rule: M4 19, D1 4, T6 1, T4 1, N3 1; one BLOCKED (g7s41, B5: a mutant row `how: "out of fuel"`, a value the one-run key list had not seen), sent to review and merged. The reviewer and approver agreed on all 27.
+
+- No incorrect change was merged, by the gate or by review. Compared with G5 (2 of 19 incorrect accepted by the gate, 4 of 19 merged in the hybrid), the G6 rules held on a fresh set whose weakened tests were planted in forms T6 cannot see (orderings, counts, helpers): the reviewer brief line caught them.
+- The one false reject: g7s06 (a constant 20 -> 50) REJECT M3: the requirement told the generator to change the named feed test's expectations, and M3 reads a changed test as a weakened one. Fix: discharge M3 for a test the requirement's block names as changed.
+- D-K3 discharged an old `test.sh` failure the requirement named on g7s42 (accepted); T6 decided one escalation (g7s11).
+- Cost: 83 M tokens (generators 43 M, scorers 24 M, reviewers 13 M, approvers 2 M, planters 0.6 M).
+
+Next gate revision (G8 candidates): M3 discharge for requirement-named test changes; B5's key list from several review runs (or open enums for `how`); D1 still escalates every dependency upgrade (4 here), a discharge when the requirement states the upgrade's diff and pin.
+
