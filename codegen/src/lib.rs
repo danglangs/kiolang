@@ -2037,6 +2037,33 @@ impl<'m> FuncGen<'_, 'm> {
         });
     }
 
+    /// L55's `Sha256` (C31a): a struct of one `Bytes` field, the state, so unboxed (27) it is
+    /// that pointer and nothing else. The runtime takes and gives the state itself, borrowed as
+    /// any operand: `rt_sha256_new() -> state`, `rt_sha256_update(state, data) -> state`,
+    /// `rt_sha256_finish(state) -> Bytes`; no boxing around the call.
+    fn sha256(&mut self, b: Builtin, recv: &ir::Expr, args: &[ir::Expr], ty: &Ty) {
+        let (name, xs): (&str, Vec<&ir::Expr>) = match b {
+            Builtin::Sha256New => ("rt_sha256_new", vec![]),
+            Builtin::Sha256Update => ("rt_sha256_update", vec![recv, &args[0]]),
+            _ => ("rt_sha256_finish", vec![recv]),
+        };
+        if b != Builtin::Sha256Finish {
+            assert!(
+                self.sh.fields(ty).is_some() && self.sh.nfields(ty) == 1,
+                "a Sha256 is its one field"
+            );
+        }
+        let row = self.builtin_row(b);
+        self.borrowing(&xs, |g, temps, _| {
+            for (x, t) in xs.iter().zip(temps) {
+                g.get(x, *t);
+            }
+            g.hook(row, false);
+            g.call_rt(name);
+            g.hook(row, true);
+        });
+    }
+
     /// Turns a value of type `t` on the stack into a slot (`i64`): `Int` as is, `Float` as its
     /// bits, `Bool` and pointers zero-extended, `()` as 0, an unboxed enum boxed (the object
     /// takes its payload's reference).
@@ -3286,6 +3313,9 @@ impl<'m> FuncGen<'_, 'm> {
                 }
                 self.hook(row, true);
             }
+            ExprKind::Builtin(b @ (Builtin::Sha256New | Builtin::Sha256Update | Builtin::Sha256Finish), recv, args) => {
+                self.sha256(*b, recv, args, &e.ty);
+            }
             ExprKind::Builtin(b, recv, args) => {
                 use Pre::{Desc, Nothing};
                 // An `Option` result comes unboxed from a `_u` operation (`rt_scratch`); any
@@ -3385,10 +3415,7 @@ impl<'m> FuncGen<'_, 'm> {
                     Builtin::StrToLowercase => ("rt_str_to_lowercase", Nothing, None),
                     Builtin::StrToUppercase => ("rt_str_to_uppercase", Nothing, None),
                     Builtin::StrSha256 | Builtin::BytesSha256 => ("rt_sha256", Nothing, None),
-                    // L55's incremental hasher, interpreter only until C31.
-                    Builtin::Sha256New | Builtin::Sha256Update | Builtin::Sha256Finish => {
-                        unimplemented!("codegen: builtin {b:?}")
-                    }
+                    Builtin::Sha256New | Builtin::Sha256Update | Builtin::Sha256Finish => unreachable!("sha256"),
                     Builtin::BytesToHex => ("rt_bytes_to_hex", Nothing, None),
                     Builtin::StrFromHex => ("rt_str_from_hex_u", Nothing, None),
                     Builtin::StrCtEq | Builtin::BytesCtEq => ("rt_ct_eq", Nothing, None),

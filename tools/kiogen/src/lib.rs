@@ -57,7 +57,7 @@ pub struct Features {
     /// searched and iterated with `for`; `for b in (s).to_bytes()`; `url_encode`, `url_decode`,
     /// `form_decode`, `iso_utc` and `parse_iso_utc` (L29); `byte_at`, `reverse`,
     /// `utf8_valid_up_to`, `to_be_bytes` and `be_int` (L46); `within` and `into_alphabet` (L48);
-    /// `b[i] = v`, `+=`, `-=` and `any`/`all` on `Bytes` (L51).
+    /// `b[i] = v`, `+=`, `-=` and `any`/`all` on `Bytes` (L51); `Sha256` in pieces (L55).
     pub strings: bool,
     /// `HashMap<Int, Int>` and `HashMap<Str, Int>` locals, helper parameters and `main`
     /// results: `HashMap::new()`, copies, `insert`, `remove`, `get`, `len`, `keys`, `==`, and
@@ -1513,10 +1513,20 @@ impl Gen<'_> {
     /// too (a value that does not fit is an error both ways); L48's `into_alphabet`, and
     /// `within` mostly on a non-empty range, at times one spanning more than `i64::MAX` or an
     /// empty one (an error). L51: a byte stored by index into a copy of a string's bytes, then
-    /// `any` or `all` over them.
+    /// `any` or `all` over them. L55: a `Sha256` state updated twice against `sha256` of the
+    /// whole, the first state kept and finished too.
     fn byte_int(&mut self, d: u32) -> String {
         match self.rng.below(9) {
-            6..=8 => self.byte_store(d),
+            7 => {
+                let (a, b, h) = (self.str_read(d), self.str_read(d), self.name("h"));
+                let i = format!("(({}) % 32).abs()", self.int(d));
+                format!(
+                    "{{ let {h} = Sha256::new().update(({a}).to_bytes()); \
+                     if {h}.update(({b}).to_bytes()).finish() == (({a}) + ({b})).sha256() \
+                     {{ {h}.finish()[{i}] }} else {{ {h}.finish().len() }} }}"
+                )
+            }
+            6 | 8 => self.byte_store(d),
             // `chars().len()` and `len()` of the mapped text (a non-ASCII alphabet changes the
             // byte length, not the char count); an empty alphabet is an error both ways.
             5 => {
@@ -2078,6 +2088,7 @@ mod tests {
             ".from_base64()",
             ".within(",
             ".into_alphabet(",
+            "Sha256::new().update(",
             "\"a+b%20c\"",
             "\"%zz\"",
             "\"2026-02-30\"",

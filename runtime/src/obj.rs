@@ -1072,19 +1072,34 @@ unsafe fn size(t: &Table, p: *mut Header) -> usize {
 // them, so a use after free fails `check_live`. Under Miri memory is really freed: Miri
 // catches the use itself.
 
+#[cfg(not(test))]
 static LIVE: core::sync::atomic::AtomicIsize = core::sync::atomic::AtomicIsize::new(0);
+
+// Per thread in native tests, as `heap::FREED`: tests run in parallel, and each checks that
+// its own objects are freed.
+#[cfg(test)]
+std::thread_local!(static LIVE: core::cell::Cell<isize> = const { core::cell::Cell::new(0) });
 
 /// Objects allocated and not yet freed.
 pub fn live() -> isize {
+    #[cfg(test)]
+    return LIVE.with(core::cell::Cell::get);
+    #[cfg(not(test))]
     LIVE.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// The live count's address: an `isize`, which generated code's inline allocation adds 1 to.
 pub fn live_count() -> *const isize {
+    #[cfg(test)]
+    return LIVE.with(|c| c.as_ptr().cast_const());
+    #[cfg(not(test))]
     LIVE.as_ptr()
 }
 
 fn live_add(n: isize) {
+    #[cfg(test)]
+    return LIVE.with(|c| c.set(c.get() + n));
+    #[cfg(not(test))]
     LIVE.fetch_add(n, core::sync::atomic::Ordering::Relaxed);
 }
 

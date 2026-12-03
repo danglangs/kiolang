@@ -498,3 +498,181 @@ fn asserts_agree() {
         assert!(matches!(c.0, End::Done(_)), "{src}");
     }
 }
+
+/// The displayed value of a run that finished without an error.
+fn value(seen: &Seen) -> &str {
+    match &seen.0 {
+        End::Done(Ok((v, false))) => v,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// L55's split property (lang/tests/builtins.rs): `Sha256` over `data` in the pieces each case
+/// `[len, cut, ..]` marks against `data.sha256()`; `main` gives the cases that differ.
+fn sha256_split_program(cases: &[Vec<usize>]) -> String {
+    let lists: Vec<String> = (cases.iter())
+        .map(|c| format!("[{}]", c.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")))
+        .collect();
+    format!(
+        r#"
+struct Out {{ bad: List<Int>, ran: Int }}
+fn data(n: Int) -> Bytes {{
+    let mut b = "".to_bytes();
+    for i in 0..n {{ b.push((i * 31 + i / 7) % 256); }}
+    b
+}}
+fn in_pieces(d: Bytes, cuts: List<Int>) -> Bytes {{
+    let mut h = Sha256::new();
+    let mut at = 0;
+    for c in cuts {{ h = h.update(d.slice(at, c)); at = c; }}
+    h.update(d.slice(at, d.len())).finish()
+}}
+fn main() -> Out {{
+    let cases: List<List<Int>> = [{}];
+    let mut bad: List<Int> = [];
+    let mut i = 0;
+    for c in cases {{
+        let d = data(c[0]);
+        if in_pieces(d, c.slice(1, c.len())) != d.sha256() {{ bad.push(i); }}
+        i += 1;
+    }}
+    Out {{ bad: bad, ran: i }}
+}}"#,
+        lists.join(", ")
+    )
+}
+
+/// C31a: L55's `Sha256` compiled equals the interpreter: the split property over fixed and
+/// random pieces (empty pieces, a piece over one block, one byte at a time), the RFC 6234
+/// vectors, and states copied, updated and finished on each side. Under `KIO_TEST_HEAP=1` a
+/// state or digest left alive fails the compiled run.
+#[test]
+fn sha256_in_pieces_agrees() {
+    let mut cases: Vec<Vec<usize>> = vec![
+        vec![0],
+        vec![0, 0, 0],
+        vec![200, 0, 0, 3, 3, 150, 150, 200, 200],
+        vec![64, 64],
+        vec![129, 1, 129],
+        vec![55, 54],
+        vec![56, 55],
+        [vec![130], (1..130).collect()].concat(),
+    ];
+    // SplitMix64, a fixed seed: lengths across the block and padding edges.
+    let mut x: u64 = 0x5eed;
+    let mut next = |n: usize| {
+        x = x.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = x;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    };
+    for _ in 0..300 {
+        let len = next(300);
+        let mut cuts: Vec<usize> = (0..next(8)).map(|_| next(len + 1)).collect();
+        cuts.sort();
+        cases.push([vec![len], cuts].concat());
+    }
+    let split = sha256_split_program(&cases);
+    let rfc = r#"
+fn hex(h: Sha256) -> Str { h.finish().to_hex() }
+fn main() -> List<Str> {
+    let m448 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_bytes();
+    let m896 = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu".to_bytes();
+    let mut each = Sha256::new();
+    for i in 0..m448.len() { each = each.update(m448.slice(i, i + 1)); }
+    let mut a = Sha256::new();
+    let thousand = "a".repeat(1000).to_bytes();
+    for _ in 0..1000 { a = a.update(thousand); }
+    [hex(Sha256::new()), hex(Sha256::new().update("abc".to_bytes())),
+     hex(Sha256::new().update("ab".to_bytes()).update("c".to_bytes())), hex(each),
+     hex(Sha256::new().update(m896.slice(0, 64)).update(m896.slice(64, m896.len()))), hex(a)]
+}"#;
+    let copies = r#"
+struct Pair { h: Sha256, n: Int }
+fn main() -> List<Bool> {
+    let a = "first part, ".to_bytes();
+    let h = Sha256::new().update(a);
+    let h2 = h;
+    let p = Pair { h: h, n: 1 };
+    let mut hs = [h, h2, p.h];
+    hs.push(hs[0].update("then x".to_bytes()));
+    let x = h.update("then x".to_bytes()).finish();
+    let y = h2.update("then y".to_bytes()).finish();
+    [x == "first part, then x".sha256(), y == "first part, then y".sha256(),
+     h.finish() == a.sha256(), h.finish() == h.finish(), h2.finish() == a.sha256(),
+     h == h2, h == Sha256::new().update("first ".to_bytes()).update("part, ".to_bytes()),
+     h == h.update("".to_bytes()), h == Sha256::new(), h.finish().len() == 32,
+     hs[3].finish() == x, hs[2] == p.h, hs.len() == 4]
+}"#;
+    let vectors = [
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+        "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1",
+        "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+    ]
+    .map(|h| format!("{h:?}"));
+    for (src, want) in [
+        (split.as_str(), format!("Out {{ bad: [], ran: {} }}", cases.len())),
+        (rfc, format!("[{}]", vectors.join(", "))),
+        (
+            copies,
+            format!("[{}, false, true, true, true, true]", ["true"; 8].join(", ")),
+        ),
+    ] {
+        let (c, i) = (compiled(src, &[]), interpreted(src, &[]));
+        assert_eq!(c, i, "{src}");
+        assert_eq!(value(&c), want, "{src}");
+    }
+}
+
+/// A compiled run's value and what it used, or its first error.
+fn used(src: &str, limits: Limits) -> (String, kio_host::Used) {
+    let mut kio = Kio::new(limits).unwrap();
+    match kio.run(src, vec![]).unwrap() {
+        Ok(o) => (o.value, kio.used().unwrap()),
+        Err(d) => panic!("compiled: {}", d[0].message),
+    }
+}
+
+/// C31a: `update` charges `sha256`'s fuel for the bytes hashed: `Sha256::new().update(x).finish()`
+/// within 1% of `x.sha256()` for a 1 MB `x` (both numbers in guide.md "Fast forms").
+#[test]
+fn sha256_update_fuel_is_sha256s() {
+    let fuel = |expr: &str| {
+        let src = format!("fn main() -> Int {{ let x = \"a\".repeat(1000000).to_bytes(); {expr} }}");
+        used(&src, Limits::default()).1.fuel
+    };
+    let base = fuel("x.len()");
+    let whole = fuel("x.sha256().len()") - base;
+    let pieces = fuel("Sha256::new().update(x).finish().len()") - base;
+    println!("1 MB: x.sha256() {whole} fuel, Sha256::new().update(x).finish() {pieces} fuel");
+    let off = (pieces as f64 - whole as f64).abs() / whole as f64;
+    assert!(off < 0.01, "sha256 {whole}, in pieces {pieces}: {off:.3} apart");
+}
+
+/// C31a: 25 MB hashed in 1 MB `update`s under `--memory 8`: a state is at most 104 bytes, so
+/// only the piece being hashed is resident. (A 25 MB body itself needs H74, C31b.)
+#[test]
+fn sha256_hashes_25_mb_in_pieces_under_8_mb() {
+    let src = r#"fn main() -> Str {
+    let x = "a".repeat(1000000).to_bytes();
+    let mut h = Sha256::new();
+    for _ in 0..25 { h = h.update(x); }
+    h.finish().to_hex()
+}"#;
+    let limits = Limits {
+        memory: 8 << 20,
+        ..Limits::default()
+    };
+    let (value, used) = used(src, limits);
+    let want = lang::digest::to_hex(&<sha2::Sha256 as sha2::Digest>::digest(vec![b'a'; 25_000_000]));
+    assert_eq!(value.trim_matches('"'), want);
+    println!(
+        "25 MB in 1 MB pieces: peak memory {} bytes, {} fuel",
+        used.peak_memory, used.fuel
+    );
+    assert!(used.peak_memory < 4 << 20, "peak memory {}", used.peak_memory);
+}

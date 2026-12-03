@@ -1219,6 +1219,43 @@ fn l11_text() {
     assert_eq!(obj::live(), base);
 }
 
+/// L55 compiled (C31a): the state in pieces equals `sha256` of the whole, `finish` leaves the
+/// state usable, and every state and digest is one object freed by `dec`.
+#[test]
+fn sha256_in_pieces() {
+    let base = obj::live();
+    unsafe {
+        let whole = s("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+        let want = text::sha256(whole);
+        let h0 = text::sha256_new();
+        assert_eq!(obj::bytes(h0).len(), 40);
+        let mut h = h0;
+        let mut at = 0;
+        for cut in [0, 3, 3, 50, 56] {
+            let piece = text::new_bytes(&obj::bytes(whole)[at..cut]);
+            let next = text::sha256_update(h, piece);
+            dec(piece);
+            if h != h0 {
+                dec(h);
+            }
+            h = next;
+            at = cut;
+        }
+        let d1 = text::sha256_finish(h);
+        let d2 = text::sha256_finish(h);
+        assert!(text::ct_eq(d1, want) && text::ct_eq(d2, want));
+        assert_eq!(obj::bytes(h).len(), 40 + 56);
+        let empty = text::sha256_finish(h0);
+        let none = s("");
+        let want_empty = text::sha256(none);
+        assert!(text::ct_eq(empty, want_empty));
+        for p in [whole, want, h0, h, d1, d2, empty, none, want_empty] {
+            dec(p);
+        }
+    }
+    assert_eq!(obj::live(), base);
+}
+
 /// `extend` appends in place when there is room, else moves to a larger buffer; the argument
 /// is only read.
 #[test]

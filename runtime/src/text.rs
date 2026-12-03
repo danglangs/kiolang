@@ -1038,6 +1038,44 @@ pub unsafe fn sha256(p: *mut Header) -> *mut Header {
     new_bytes(&crate::digest::sha256(unsafe { obj::bytes(p) }))
 }
 
+/// `Sha256::new()` (L55, C31a): the state as `digest::Sha256::to_bytes` gives it, the one field
+/// of a `Sha256` value, so a `Sha256` is one object freed as any `Bytes`.
+pub fn sha256_new() -> *mut Header {
+    new_bytes(&crate::digest::Sha256::new().to_bytes())
+}
+
+/// The state `h` holds.
+///
+/// # Safety
+/// `h` is a `Bytes` that `sha256_new` or `sha256_update` gave.
+unsafe fn sha256_state(h: *mut Header) -> crate::digest::Sha256 {
+    // SAFETY: the caller's guarantee.
+    match crate::digest::Sha256::from_bytes(unsafe { obj::bytes(h) }) {
+        Some(s) => s,
+        None => panic!("not a Sha256 state"),
+    }
+}
+
+/// `h.update(data)`: a new state, `h` unchanged.
+///
+/// # Safety
+/// The module's contract; `h` as `sha256_state`.
+pub unsafe fn sha256_update(h: *mut Header, data: *mut Header) -> *mut Header {
+    // SAFETY: the caller's guarantee.
+    let mut s = unsafe { sha256_state(h) };
+    s.update(unsafe { obj::bytes(data) });
+    new_bytes(&s.to_bytes())
+}
+
+/// `h.finish()`: a new `Bytes` of 32.
+///
+/// # Safety
+/// The module's contract; `h` as `sha256_state`.
+pub unsafe fn sha256_finish(h: *mut Header) -> *mut Header {
+    // SAFETY: the caller's guarantee.
+    new_bytes(&unsafe { sha256_state(h) }.finish())
+}
+
 /// `Bytes.to_hex()`: lowercase, two digits a byte.
 ///
 /// # Safety

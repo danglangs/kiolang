@@ -1198,6 +1198,26 @@ pub unsafe extern "C" fn rt_sha256(p: u32) -> u32 {
     unsafe { addr(text::sha256(ptr(p))) }
 }
 
+/// `Sha256::new()` (C31a): the state, a `Bytes` that is the `Sha256` value's one field.
+#[no_mangle]
+pub extern "C" fn rt_sha256_new() -> u32 {
+    addr(text::sha256_new())
+}
+
+/// `h.update(data)`: a new state. `h` is a state `rt_sha256_new` or this gave.
+#[no_mangle]
+pub unsafe extern "C" fn rt_sha256_update(h: u32, data: u32) -> u32 {
+    // SAFETY: the group's contract.
+    unsafe { addr(text::sha256_update(ptr(h), ptr(data))) }
+}
+
+/// `h.finish()`: the digest, 32 bytes. `h` as `rt_sha256_update`'s.
+#[no_mangle]
+pub unsafe extern "C" fn rt_sha256_finish(h: u32) -> u32 {
+    // SAFETY: the group's contract.
+    unsafe { addr(text::sha256_finish(ptr(h))) }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn rt_bytes_to_hex(b: u32) -> u32 {
     // SAFETY: the group's contract.

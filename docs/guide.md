@@ -886,7 +886,7 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `x.within(lo, hi)` beyond `x % n`; on a span over `i64::MAX` (128-bit) (L48) | 56; 207 |
 | `s.into_alphabet("abc")` of 16 ASCII bytes, freed, then about 25 a byte; with a non-ASCII alphabet, then about 81 a byte (L48) | 940; 2,200 |
 | `b.sha256()` of 3 bytes (one 64-byte block, freed); then each byte of a long input (P22; was 9,600 and 130) | 6,600; 82 |
-| `h.update(b)` on a `Sha256` (L55), each byte; `h.finish()`, one padded block: as `b.sha256()`, so a 25 MB upload hashed in pieces is about 2.2 G fuel. Interpreter only until C31, which measures it | as `sha256` |
+| `h.update(b)` on a `Sha256` (L55, C31a), each byte, as `b.sha256()`: a 1 MB `x` hashed as `Sha256::new().update(x).finish()` 82,089,852 against `x.sha256()` 82,085,113 (0.006% apart); 25 MB in 1 MB `update`s 2.05 G fuel, peak memory 3.3 MB under `--memory 8` | 82 |
 | `xs.extend(ys)`, each element: `Int`, or `ys` a temporary (`xs.extend(parts(x))`, moved); `Str` from a list kept (each counted, then dropped); a `for y in ys { xs.push(y); }` loop instead (L42) | 8; 46; 65 to 110 |
 
 So a `contains` guard before `replace` no longer pays; a case-insensitive compare of ASCII names through `to_lowercase` allocates only when a name has a capital; a `Json` object whose fields are read more than once is cheaper read once into a struct; and a list literal in a function called per item (`[a, b, c]` to loop over) allocates each call, where separate calls do not.
