@@ -71,7 +71,7 @@ kio-web (github.com/danglangs/kio-web) has its own tests: `KIO=path/to/kio ./tes
 
 **Keep the loop fast and lean** (wall time and machine load both count):
 
-- A new `CARGO_TARGET_DIR` starts as a copy-on-write clone of a warm one, never empty: `cp -c -R <warm target> <new target>` (APFS, instant). Only kio's own crates then rebuild (measured: 3 crates, 61 s, against a full Wasmtime build).
+- A new `CARGO_TARGET_DIR` starts as a copy-on-write clone of a warm one, never empty: `cp -c -p -R <warm target> <new target>` (APFS, instant). `-p` keeps the artifacts' build times: without it they look newer than sources written before the copy and cargo skips the rebuild (an L53 merge ran 39 tests against a stale `lang`). Only kio's own crates then rebuild (measured: 3 crates, 61 s, against a full Wasmtime build).
 - Builds and tests run under `nice -n 10`; at most two agents build at once.
 - Delete a task's target dir when the task is done.
 - Do not run the same suite twice for one change without a reason; a docs-only change needs no build.
