@@ -305,6 +305,32 @@ fn dispatch_as_guards_protected_routes(tokens: Kv) {
     assert(!router::route(guarded(), req("GET", "/jobs")).unwrap().protected, "open");
 }
 
+// A guard over data the app computed first: no capability, not even a Kv.
+fn gate(who: Option<Str>) -> fn(router::Request) -> Result<(), router::Response> {
+    |r| match who { Some(_) => Ok(()), None => Err(router::unauthorized("jobs")) }
+}
+
+fn never(r: router::Request) -> Result<(), router::Response> { Err(router::error(500, "guard called")) }
+
+#[test]
+fn dispatch_checked_guards_protected_routes() {
+    let anon = gate(None);
+    let member = gate(Some("ann"));
+    assert_eq(router::dispatch_checked(guarded(), req("GET", "/jobs"), anon).map(|m| m.action), Ok(Act::List));
+    assert_eq(router::dispatch_checked(guarded(), req("GET", "/jobs/7"), anon).map(|m| m.action).map_err(|e| e.status), Err(401));
+    assert_eq(router::dispatch_checked(guarded(), req("POST", "/jobs"), anon).map(|m| m.action).map_err(|e| e.status), Err(401));
+    let ok = router::dispatch_checked(guarded(), req("GET", "/jobs/7"), member).unwrap();
+    assert_eq(ok.action, Act::Show);
+    assert_eq(router::param(ok, "id"), "7");
+    // The 404 and 405 come before the guard; an open route never calls it (this guard always answers 500).
+    assert_eq(router::dispatch_checked(guarded(), req("GET", "/nope"), never).map(|m| m.action).map_err(|e| e.status), Err(404));
+    assert_eq(router::dispatch_checked(guarded(), req("DELETE", "/jobs"), never).map(|m| m.action).map_err(|e| e.status), Err(405));
+    assert_eq(router::dispatch_checked(guarded(), req("GET", "/jobs"), never).map(|m| m.action), Ok(Act::List));
+    // The guard's own response is the answer, headers kept.
+    let e = router::dispatch_checked(guarded(), req("GET", "/jobs/7"), anon).map(|m| m.action).unwrap_err();
+    assert(router::res_header(e, "www-authenticate").is_some(), "guard response");
+}
+
 fn count(tokens: Kv, r: router::Request) -> router::Response {
     let n = tokens.add("hits", 1).unwrap_or(-1);
     router::text(200, r.path + " " + n.to_str())

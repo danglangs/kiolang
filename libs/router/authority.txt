@@ -9,6 +9,7 @@ cors : none
 delete : none
 dispatch : none
 dispatch_as : tokens via authorize
+dispatch_checked : none
 error : none
 error_message : none
 errors_with : none

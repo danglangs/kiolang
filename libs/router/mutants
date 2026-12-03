@@ -12,6 +12,18 @@ router::dispatch_as: the guard's answer is dropped
 - if m.protected { authorize(tokens, r)?; }
 + if m.protected { let _ = authorize(tokens, r); }
 ---
+router::dispatch_checked: a protected route is answered without its guard
+- if m.protected { authorize(r)?; }
++
+---
+router::dispatch_checked: the guard runs for every route, open ones too
+- if m.protected { authorize(r)?; }
++ authorize(r)?;
+---
+router::dispatch_checked: the guard's answer is dropped
+- if m.protected { authorize(r)?; }
++ if m.protected { let _ = authorize(r); }
+---
 router::protected: the marker is not set
 - Route { protected: true, ..r }
 + Route { protected: false, ..r }

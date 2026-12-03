@@ -35,17 +35,18 @@ url     path/to/libs/url/url.kio
 
 router.kio declares `mod url;` ([libs/url](../url): `query` is `url::query_parse_strict`); `kio deps pin` adds it.
 
-[examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 24 requests with curl (two `Cookie` headers joined, two `Set-Cookie` in one response); `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 42 tests (2 properties).
+[examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 24 requests with curl (two `Cookie` headers joined, two `Set-Cookie` in one response); `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 43 tests (2 properties).
 
 ## Authority
 
 Only the two adapters call a capability; everything else is pure. `dispatch_as` and `around` take a `Kv` and hand it to the guard or handler they are given, calling nothing on it themselves (`via`). From `kio check router.kio` (every `pub fn`; authority.txt):
 
 ```
-around       : tokens via next
-dispatch_as  : tokens via authorize
-request      : req body header_names header_values method target
-send         : res send
+around           : tokens via next
+dispatch_as      : tokens via authorize
+dispatch_checked : none
+request          : req body header_names header_values method target
+send             : res send
 ```
 
 A handler's line is its own: `show : jobs get`, `list : jobs scan`; the guard's too (`authorize : tokens get`), and the app's line has both. Routes, middleware and dispatch add nothing to any line.
@@ -62,6 +63,7 @@ A handler's line is its own: `show : jobs get`, `list : jobs scan`; the guard's 
 | `dispatch(routes, r) -> Outcome<A>` | `Found(Matched)`, `NotFound`, `NotAllowed(methods)` or `BadPath(param)` |
 | `found(outcome)`, `route(routes, r)` | `Ok(Matched)` or the error `Response` (404; 405 + `allow`; 400) |
 | `dispatch_as(routes, r, tokens: Kv, authorize: fn(Kv, Request) -> Result<(), Response>)` | `route`, then `authorize(tokens, r)` once when the match is `protected`, its `Err` the answer; an open route never calls it, so no handler branch can forget the check |
+| `dispatch_checked(routes, r, authorize: fn(Request) -> Result<(), Response>)` | as `dispatch_as` with no `Kv`: `authorize(r)` runs once for a `protected` match, its `Err` the answer; the guard is a closure over data the app computed first |
 | `param(m, name)`, `param_int(m, name)` | a path parameter, decoded (`""` if absent); as `Int` or a 400 |
 | `problems(routes)` | table mistakes as messages: no leading `/`, empty or repeated name, `*` not last, a shadowed route. Assert `[]` in a test |
 | `query(r)` | `Map<Str, List<Str>>`, form-decoded, repeats kept in order; on bad encoding a 400 naming the parameter, why and the byte: ``query parameter `a`: the decoded bytes are not UTF-8 (at byte 2)`` |
@@ -111,7 +113,17 @@ let mw = router::after(router::before(router::stack(), router::max_body(65536)),
 router::send(res, router::around(mw, r, tokens, handle))
 ```
 
-`handle`'s line is its own (`tokens get`, through `authorize`); the router's say `tokens via authorize` and `tokens via next`. A guard that needs another capability (a `Secret`, a `Db`) is still a named call the app makes before dispatch.
+`handle`'s line is its own (`tokens get`, through `authorize`); the router's say `tokens via authorize` and `tokens via next`. **Which guard.** `dispatch_as` when the guard's own need is the one `Kv` (a token store): the report shows `tokens via authorize`. `dispatch_checked` for anything else: a guard that needs an `Hmac`, a `Clock`, a `Db` or several is not something the router can name, so the app does that work first (verify the token, load the session) and the guard is a closure over the result, plain data:
+
+```rust
+let who = verify(key, clock, r);                       // Option<Caller>: the Hmac and Clock are used here
+let m = router::dispatch_checked(routes, r, |q: router::Request| match who {
+    Some(_) => Ok(()),
+    None => Err(router::unauthorized("jobs")),
+})?;
+```
+
+The guard then has no capability and the report shows only what the app itself calls (`dispatch_checked : none`). The cost is order: the check's capability work runs for every request, a missing route included, before routing; the refusal itself still comes from the router, after the 404 and 405 and before any handler.
 
 **Cost.** One non-matching route costs about 3,600 fuel; a 30-route table missed entirely about 120,000 (1.2% of a request's 10,000,000).
 

@@ -59,7 +59,7 @@ pub fn patch<A>(pattern: Str, action: A) -> Route<A> { Route { method: "PATCH", 
 pub fn delete<A>(pattern: Str, action: A) -> Route<A> { Route { method: "DELETE", pattern: pattern, action: action, protected: false } }
 pub fn any<A>(pattern: Str, action: A) -> Route<A> { Route { method: "*", pattern: pattern, action: action, protected: false } }
 
-// The route marked protected: `dispatch_as` runs its guard before answering it.
+// The route marked protected: `dispatch_as` or `dispatch_checked` runs its guard before answering it.
 pub fn protected<A>(r: Route<A>) -> Route<A> { Route { protected: true, ..r } }
 
 // Match `path` against `pattern`, giving the raw (still encoded) parameters. Segments split
@@ -139,6 +139,16 @@ pub fn route<A>(routes: List<Route<A>>, r: Request) -> Result<Matched<A>, Respon
 pub fn dispatch_as<A>(routes: List<Route<A>>, r: Request, tokens: Kv, authorize: fn(Kv, Request) -> Result<(), Response>) -> Result<Matched<A>, Response> {
     let m = route(routes, r)?;
     if m.protected { authorize(tokens, r)?; }
+    Ok(m)
+}
+
+// `dispatch_as` for a guard that needs no capability of the router's: `authorize(r)` runs once
+// for a protected match and its `Err` is the answer. A guard needing a `Hmac`, a `Clock` or
+// several capabilities is a closure over what the app computed first (a session, a verified
+// token): `|r| if allowed { Ok(()) } else { Err(..) }`. No authority (`dispatch_checked : none`).
+pub fn dispatch_checked<A>(routes: List<Route<A>>, r: Request, authorize: fn(Request) -> Result<(), Response>) -> Result<Matched<A>, Response> {
+    let m = route(routes, r)?;
+    if m.protected { authorize(r)?; }
     Ok(m)
 }
 
