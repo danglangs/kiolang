@@ -467,7 +467,7 @@ A listening socket is a grant too. Each request runs in a fresh sandbox; `main` 
 
 ```
 $ kio run examples/serve/app.kio --dir public=examples/tour/in --listen 127.0.0.1:8080
-main             : req body header_names header_values method target, res send, public read
+main         : req body header_names header_values method target, res send, public read
 ...
 listening on http://127.0.0.1:8080
 $ curl http://127.0.0.1:8080/hello/kio

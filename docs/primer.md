@@ -18,6 +18,7 @@ kio is Rust syntax without references, traits, tuples or macros: values are copi
 | `.unwrap()`, `.expect(..)` | `?`, `unwrap_or(..)`, `let Some(x) = .. else { .. };` or `match` |
 | `x.len() as i64`, `usize` | everything is `Int` |
 | `break value` | a `let mut` set before `break` |
+| a closure that captures a client, `move || client.get(..)` | the closure takes it as a parameter, `\|a\| a.get(..)`, and the capability is passed beside it (below) |
 
 ## Lines and counts
 
@@ -139,6 +140,22 @@ fn main(api: Http) -> Result<Str, Failed> {
   Ok("posted " + items.len().to_str() + " at " + at.to_str())
 }
 ```
+
+## Behaviour that uses a capability: a `fn(Http)` parameter
+
+A closure never captures a capability; a function takes one as a parameter of type `fn(Http) -> R` and is handed the capability to pass in. The callee's report line says `api via op`; the caller's says what its closure did.
+
+```
+fn twice<T>(op: fn(Http) -> Result<T, HttpErr>, api: Http) -> Result<T, HttpErr> {
+  match op(api) { Ok(v) => Ok(v), Err(_) => op(api) }
+}
+
+fn main(api: Http) -> Result<Int, HttpErr> {
+  twice(|a| a.get("/items").map(|b| b.len()), api)    // main : api get, twice : api via op
+}
+```
+
+Such a value is only ever a parameter: not stored in a `let`, a field or a `List`, and not returned. libs/retry's `attempt` and libs/router's `dispatch_as` take one.
 
 ## Kv: state between runs
 

@@ -2,7 +2,7 @@
 
 An agent hands you a change to a kio program. This walkthrough gets the two versions side by side, runs `kio review` on them, reads the page it prints, and ends in one of three decisions. Every flag and line format is in the reference, [guide.md, Reviewing a change](guide.md#reviewing-a-change); this page is the workflow.
 
-All output below is from real runs: sections 7d and 7e of kio 0.1.12, the rest of section 7 of kio 0.1.10, the rest of kio 0.1.5; the commit in each `Identity` is elided.
+All output below is from real runs: sections 7b to 7e re-run on kio 0.1.28 (fuel counts), 7a of kio 0.1.10, the rest of kio 0.1.5; the commit in each `Identity` is elided.
 
 ## 1. What you need
 
@@ -314,7 +314,7 @@ Tests
 Resources
   measured     no test changed by more than 2%
   measured     added: counts_rows: fuel 8929, peak memory 1280 KB
-  measured     total over 2 tests on both sides: fuel 27268 -> 27268 (+0.00%), largest peak memory 1280 KB -> 1280 KB (+0.00%)
+  measured     total over 2 tests on both sides: fuel 27202 -> 27202 (+0.00%), largest peak memory 1280 KB -> 1280 KB (+0.00%)
 Not checked
   not checked  out: Dir write: what is written or removed
   not checked  stats: Http send POST: the paths, headers and bodies sent
@@ -377,7 +377,7 @@ Tests
                                                                                    ^
 Resources
   measured     no test changed by more than 2%
-  measured     total over 3 tests on both sides: fuel 54384 -> 54486 (+0.19%), largest peak memory 1280 KB -> 1280 KB (+0.00%)
+  measured     total over 3 tests on both sides: fuel 49862 -> 49964 (+0.19%), largest peak memory 1280 KB -> 1280 KB (+0.00%)
 Not checked
   not checked  out: Dir write: what is written or removed
   not checked  cents, total: out (changed)
@@ -436,8 +436,8 @@ Tests
   tested       killed by: lists_a_page 1
 Resources
   measured     no test changed by more than 2%
-  measured     added: lists_a_page: fuel 16751, peak memory 1280 KB
-  measured     total over 1 tests on both sides: fuel 5985 -> 5985 (+0.00%), largest peak memory 1280 KB -> 1280 KB (+0.00%)
+  measured     added: lists_a_page: fuel 17164, peak memory 1280 KB
+  measured     total over 1 tests on both sides: fuel 5973 -> 5973 (+0.00%), largest peak memory 1280 KB -> 1280 KB (+0.00%)
 Not checked
   not checked  db: Db query: the SQL text and what it changes
   derived        listing: "SELECT id FROM items ORDER BY id LIMIT ?"
@@ -500,8 +500,8 @@ Tests
 Resources
   measured     1 test failed in old only; left out of Resources
   measured     no test changed by more than 2%
-  measured     added: sends_the_etag: fuel 20294, peak memory 1280 KB
-  measured     total over 3 tests on both sides: fuel 28844 -> 28844 (+0.00%), largest peak memory 1280 KB -> 1280 KB (+0.00%)
+  measured     added: sends_the_etag: fuel 20345, peak memory 1280 KB
+  measured     total over 3 tests on both sides: fuel 21863 -> 21863 (+0.00%), largest peak memory 1280 KB -> 1280 KB (+0.00%)
 Not checked
   not checked  src: Http send GET: the paths, headers and bodies sent
   not checked  fetch: src (changed)
