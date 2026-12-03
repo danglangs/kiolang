@@ -2,7 +2,7 @@
 //! connections for a program whose `main` takes a `WsMessage` (WS1).
 
 use crate::ws::{Upgrade, WsEvent, WsFrame};
-use crate::{Request, Response, Server};
+use crate::{Request, Response, Server, Spool, SPOOL_MEMORY};
 use cap_std::fs::Dir;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -25,8 +25,8 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{handshake::derive_accept_key, Error as WsError, Message};
 use tokio_tungstenite::WebSocketStream;
 
-/// Largest request body the host reads (decision 3).
-const MAX_BODY: usize = 1 << 20;
+// The largest request body is `Limits::body` (`--body-mb`, H74; 1 MB by default, decision 3):
+// a body up to `SPOOL_MEMORY` is kept in memory, a larger one spooled to a `Spool`.
 /// How long a request waits for a worker before it is answered 503 (decision 4).
 const QUEUE_WAIT: Duration = Duration::from_secs(1);
 /// Requests that may wait for a worker; more are answered 503 at once.
@@ -279,17 +279,26 @@ async fn handle(
     if ctx.server.ws_params().is_some() {
         return Ok(upgrade(ctx, slot, req));
     }
-    Ok(match read_request(req, peer, ctx.body_deadline).await {
-        Err(status) => reply(status),
-        Ok(request) => match run(ctx, alive, request).await {
-            Ok(r) => respond(r),
+    Ok(
+        match read_request(req, peer, ctx.body_deadline, ctx.server.body_limit()).await {
             Err(status) => reply(status),
+            Ok(request) => match run(ctx, alive, request).await {
+                Ok(r) => respond(r),
+                Err(status) => reply(status),
+            },
         },
-    })
+    )
 }
 
-/// The request as the guest sees it, from the client at `peer`, or the status to answer with instead.
-async fn read_request(req: hyper::Request<Incoming>, peer: &str, deadline: Duration) -> Result<Request, StatusCode> {
+/// The request as the guest sees it, from the client at `peer`, or the status to answer with
+/// instead. The whole body arrives before the run starts, so `--timeout` never includes the
+/// client: within `deadline`, and up to `max_body` bytes (413 past it, before the run).
+async fn read_request(
+    req: hyper::Request<Incoming>,
+    peer: &str,
+    deadline: Duration,
+    max_body: usize,
+) -> Result<Request, StatusCode> {
     let (parts, body) = req.into_parts();
     let mut header_names = Vec::new();
     let mut header_values = Vec::new();
@@ -299,24 +308,64 @@ async fn read_request(req: hyper::Request<Incoming>, peer: &str, deadline: Durat
         header_values.push(value.to_string());
     }
     // A slow client must not hold a connection forever.
-    let body = tokio::time::timeout(deadline, Limited::new(body, MAX_BODY).collect())
+    let (body, spool) = tokio::time::timeout(deadline, receive_body(Limited::new(body, max_body)))
         .await
-        .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
-        .map_err(|e| {
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)??;
+    Ok(Request {
+        method: parts.method.as_str().to_string(),
+        target: parts.uri.path_and_query().map_or("/", |p| p.as_str()).to_string(),
+        header_names,
+        header_values,
+        body,
+        spool,
+        peer: peer.to_string(),
+    })
+}
+
+/// The body as it arrives (H74): in memory up to `SPOOL_MEMORY`; past that, every full buffer
+/// goes to a `Spool` the host owns, so the process holds at most about `SPOOL_MEMORY` of a body
+/// whatever `--body-mb` allows. `Limited` refuses the first frame past `max_body` (and a declared
+/// `content-length` over it before any), so nothing over the cap is spooled.
+async fn receive_body(mut body: Limited<Incoming>) -> Result<(Vec<u8>, Option<Spool>), StatusCode> {
+    let mut data = Vec::new();
+    let mut spool: Option<Spool> = None;
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|e| {
             if e.is::<LengthLimitError>() {
                 StatusCode::PAYLOAD_TOO_LARGE
             } else {
                 StatusCode::BAD_REQUEST
             }
         })?;
-    Ok(Request {
-        method: parts.method.as_str().to_string(),
-        target: parts.uri.path_and_query().map_or("/", |p| p.as_str()).to_string(),
-        header_names,
-        header_values,
-        body: body.to_bytes().to_vec(),
-        peer: peer.to_string(),
-    })
+        let Ok(chunk) = frame.into_data() else { continue };
+        if data.len() + chunk.len() > SPOOL_MEMORY {
+            let s = match spool.take() {
+                Some(s) => s,
+                None => Spool::new().map_err(spool_failed)?,
+            };
+            spool = Some(spool_write(s, std::mem::take(&mut data)).await?);
+        }
+        data.extend_from_slice(&chunk);
+    }
+    match spool {
+        Some(s) => Ok((Vec::new(), Some(spool_write(s, data).await?))),
+        None => Ok((data, None)),
+    }
+}
+
+/// Append `data` to the spool off the runtime's threads (a disk write may block).
+async fn spool_write(mut spool: Spool, data: Vec<u8>) -> Result<Spool, StatusCode> {
+    tokio::task::spawn_blocking(move || spool.append(&data).map(|()| spool))
+        .await
+        .map_err(|e| spool_failed(std::io::Error::other(e)))?
+        .map_err(spool_failed)
+}
+
+/// The spool could not be made or written (the temp directory full or unwritable): 500 before
+/// the run, the cause on stderr.
+fn spool_failed(e: std::io::Error) -> StatusCode {
+    eprintln!("request refused: cannot spool the body: {e}");
+    StatusCode::INTERNAL_SERVER_ERROR
 }
 
 /// `Incoming.peer()` (H64): the accepted socket's IP, never a header. No port; IPv6 in RFC 5952

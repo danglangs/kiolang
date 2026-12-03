@@ -461,6 +461,19 @@ pub extern "C" fn rt_cap_incoming_peer(_: u32, h: u32) -> u32 {
     addr(str_obj(in_place(|| r.peer())))
 }
 
+#[no_mangle]
+pub extern "C" fn rt_cap_incoming_body_len(_: u32, h: u32) -> i64 {
+    let r = incoming(h);
+    in_place(|| r.body_len())
+}
+
+/// The guest checked `offset` and `len` (codegen's `arg_check`).
+#[no_mangle]
+pub extern "C" fn rt_cap_incoming_body_range(_: u32, h: u32, offset: i64, len: i64) -> u32 {
+    let r = incoming(h);
+    addr(bytes_obj(in_place(|| r.body_range(offset, len))))
+}
+
 // `send` is imported directly, so its two `list<string>` arguments are lists of pointers into
 // their `Str` objects rather than copies (wit-bindgen's binding takes `&[String]`). The
 // signature is the canonical ABI's lowering of caps.wit's `send`; wit-component checks it.

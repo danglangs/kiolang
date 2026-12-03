@@ -2811,10 +2811,103 @@ pub struct Request {
     pub target: String,
     pub header_names: Vec<String>,
     pub header_values: Vec<String>,
+    /// The body, when it fits `SPOOL_MEMORY`; empty when it is in `spool`.
     pub body: Vec<u8>,
+    /// A body over `SPOOL_MEMORY` (H74), received before the run into a file the host owns.
+    pub spool: Option<Spool>,
     /// The client's IP as `--listen` accepted the socket (H64); empty for a request with no
     /// socket (`Kio::run_web`, `kio test`).
     pub peer: String,
+}
+
+impl Request {
+    /// The body's bytes, wherever they are.
+    pub fn body_len(&self) -> u64 {
+        self.spool.as_ref().map_or(self.body.len() as u64, Spool::len)
+    }
+
+    /// `len` bytes of the body from `offset`: fewer at the end, none at or past it.
+    fn body_range(&self, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+        match &self.spool {
+            Some(spool) => spool.read_range(offset, len),
+            None => {
+                let from = (offset.min(self.body.len() as u64)) as usize;
+                let to = from + (len.min((self.body.len() - from) as u64)) as usize;
+                Ok(self.body[from..to].to_vec())
+            }
+        }
+    }
+}
+
+/// A request body a server keeps in memory; a larger one is spooled (H74).
+pub const SPOOL_MEMORY: usize = 1 << 20;
+
+/// A request body the host spooled before the run (H74): a file in the system temp directory,
+/// created with mode 0600 and unlinked at once, so it has no name while the run holds it and is
+/// gone when the last `Request` holding it is dropped. Never under a granted `--dir`.
+#[derive(Clone, Debug)]
+pub struct Spool {
+    file: Arc<std::fs::File>,
+    len: u64,
+}
+
+impl Spool {
+    /// A new, empty spool in the system temp directory.
+    pub fn new() -> io::Result<Spool> {
+        let mut salt = [0u8; 8];
+        getrandom::fill(&mut salt).map_err(|e| io::Error::other(format!("the OS gave no randomness: {e}")))?;
+        let path = std::env::temp_dir().join(format!(
+            ".kio-body-{}-{:016x}",
+            std::process::id(),
+            u64::from_le_bytes(salt)
+        ));
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(&path)?;
+        // Unlinked before anything is written: a crash leaves nothing, and no name can be opened.
+        std::fs::remove_file(&path)?;
+        Ok(Spool {
+            file: Arc::new(file),
+            len: 0,
+        })
+    }
+
+    /// Append `data` at the end.
+    pub fn append(&mut self, data: &[u8]) -> io::Result<()> {
+        (&*self.file).write_all(data)?;
+        self.len += data.len() as u64;
+        Ok(())
+    }
+
+    /// The bytes spooled.
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Whether nothing was spooled.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// `len` bytes from `offset`: fewer at the end, none at or past it. Positioned reads, so
+    /// clones of the handle share no cursor.
+    fn read_range(&self, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+        use std::os::unix::fs::FileExt;
+        let room = self.len.saturating_sub(offset).min(len) as usize;
+        let mut data = vec![0; room];
+        let mut done = 0;
+        while done < room {
+            match self.file.read_at(&mut data[done..], offset + done as u64) {
+                Ok(0) => break,
+                Ok(n) => done += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        data.truncate(done);
+        Ok(data)
+    }
 }
 
 /// The first response a run sent. `Kio::run_web` grants the sender as `res`.
@@ -2909,13 +3002,21 @@ impl kio::caps::web::HostIncoming for State {
         )
     }
 
+    /// The whole body, up to `READ_CAP`; a larger one stops the run (H74): it is read in ranges.
     fn body(&mut self, r: Resource<kio::caps::web::Incoming>) -> Result<Vec<u8>> {
         self.call(
             r.rep(),
             "body",
             "body",
             |s| {
-                let body = s.request(&r)?.body.clone();
+                let req = s.request(&r)?;
+                let len = req.body_len();
+                if len > READ_CAP {
+                    wasmtime::bail!("the body is {len} bytes; read it with body_range");
+                }
+                let body = req
+                    .body_range(0, len)
+                    .map_err(|e| wasmtime::Error::msg(format!("the body: {e}")))?;
                 s.spend_io(body.len())?;
                 Ok(body)
             },
@@ -2925,6 +3026,40 @@ impl kio::caps::web::HostIncoming for State {
 
     fn peer(&mut self, r: Resource<kio::caps::web::Incoming>) -> Result<String> {
         self.call(r.rep(), "peer", "peer", |s| Ok(s.request(&r)?.peer.clone()), ok)
+    }
+
+    /// The body's bytes; no `--io`.
+    fn body_len(&mut self, r: Resource<kio::caps::web::Incoming>) -> Result<i64> {
+        self.call(
+            r.rep(),
+            "body_len",
+            "body_len",
+            |s| Ok(i64::try_from(s.request(&r)?.body_len()).unwrap_or(i64::MAX)),
+            ok,
+        )
+    }
+
+    /// `len` bytes of the body from `offset`, as `Dir.read_range` reads a file. The guest refuses
+    /// a negative argument or `len` over 10 MB first (lang/src/eval.rs `body_range_error`); one
+    /// here came from code that skipped its check, and stops the run. `--io` is charged the bytes
+    /// returned.
+    fn body_range(&mut self, r: Resource<kio::caps::web::Incoming>, offset: i64, len: i64) -> Result<Vec<u8>> {
+        self.call(
+            r.rep(),
+            "body_range",
+            "body_range",
+            |s| {
+                s.audit_extra = format!(r#","offset":{offset},"len":{len}"#);
+                if let Some(msg) = lang::eval::body_range_error(offset, len) {
+                    wasmtime::bail!("{msg}");
+                }
+                let data = (s.request(&r)?.body_range(offset as u64, len as u64))
+                    .map_err(|e| wasmtime::Error::msg(format!("the body: {e}")))?;
+                s.spend_io(data.len())?;
+                Ok(data)
+            },
+            ok,
+        )
     }
 
     fn drop(&mut self, r: Resource<kio::caps::web::Incoming>) -> Result<()> {
@@ -3767,7 +3902,12 @@ pub struct Limits {
     pub calls: u32,
     /// Bytes read plus written.
     pub io: u64,
+    /// Bytes of a request body a server receives (`--body-mb`, H74); over it, 413 before the run.
+    pub body: usize,
 }
+
+/// `--body-mb`'s largest value.
+pub const BODY_MB_MAX: u64 = 1024;
 
 impl Default for Limits {
     fn default() -> Self {
@@ -3778,6 +3918,7 @@ impl Default for Limits {
             memory: 256 << 20,
             calls: 10_000,
             io: 100 << 20,
+            body: SPOOL_MEMORY,
         }
     }
 }
@@ -4188,7 +4329,7 @@ fn audit_header(
         .collect();
     let init_field = init.map_or(String::new(), |i| format!(r#","init":{}"#, i.field));
     format!(
-        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}"{init_field}}}"#,
+        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{},"body":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}"{init_field}}}"#,
         program_hash(files),
         dep_json.join(","),
         grant_json.join(","),
@@ -4198,6 +4339,7 @@ fn audit_header(
         l.memory,
         l.calls,
         l.io,
+        l.body,
         json(WASMTIME_VERSION),
         engine_hash()
     )

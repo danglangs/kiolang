@@ -253,6 +253,64 @@ fn dir_methods_are_logged() {
     }
 }
 
+/// H74: `body_len` (no `--io`) and `body_range` (its offset and len, `bytes` what it returned)
+/// are logged the same compiled and interpreted; `body` over 10 MB is the host's refusal, a
+/// call line with `stopped:error`.
+#[test]
+fn body_range_calls_are_logged() {
+    let src = r#"fn main(req: Incoming, res: Outgoing) -> Int {
+        let n = req.body_len(); let a = req.body_range(2, 4); let b = req.body_range(n, 4); a.len() + b.len()
+    }"#;
+    let request = |body: Vec<u8>| kio_host::Request {
+        method: "PUT".into(),
+        target: "/up".into(),
+        header_names: vec![],
+        header_values: vec![],
+        body,
+        spool: None,
+        peer: String::new(),
+    };
+    let run = |compiled: bool, src: &str, body: Vec<u8>| {
+        let log = Log::default();
+        let stopped = if compiled {
+            let mut c = Kio::new(Limits::default()).unwrap();
+            c.audit(log.clone(), vec![]);
+            !matches!(c.run_web(src, vec![], request(body)), Ok((Ok(_), _)))
+        } else {
+            let mut k = Interp::new(Limits::default()).unwrap();
+            k.audit(log.clone(), vec![]);
+            !matches!(k.run_web(src, vec![], request(body)), Ok((Ok(_), _)))
+        };
+        (log.lines(), stopped)
+    };
+    let call = |seq, method, bytes, result: &str, extra: &str| {
+        format!(
+            r#"{{"event":"call","seq":{seq},"cap":"req","kind":"Incoming","method":"{method}","arg":"{method}","bytes":{bytes},"result":"{result}"{extra}}}"#
+        )
+    };
+    for compiled in [false, true] {
+        let (lines, stopped) = run(compiled, src, b"0123456789".to_vec());
+        assert!(!stopped, "compiled {compiled}");
+        assert_eq!(lines[1], call(1, "body_len", 0, "ok", ""), "compiled {compiled}");
+        assert_eq!(lines[2], call(2, "body_range", 4, "ok", r#","offset":2,"len":4"#));
+        assert_eq!(lines[3], call(3, "body_range", 0, "ok", r#","offset":10,"len":4"#));
+        assert!(
+            lines[4].starts_with(r#"{"event":"end","outcome":"ok","calls":3,"io":4,"#),
+            "{}",
+            lines[4]
+        );
+        let whole = "fn main(req: Incoming, res: Outgoing) -> Int { req.body().len() }";
+        let (lines, stopped) = run(compiled, whole, vec![b'x'; (10 << 20) + 1]);
+        assert!(stopped, "compiled {compiled}");
+        assert_eq!(lines[1], call(1, "body", 0, "stopped:error", ""));
+        assert!(
+            lines[2].starts_with(r#"{"event":"end","outcome":"error","calls":1,"io":0,"#),
+            "{}",
+            lines[2]
+        );
+    }
+}
+
 /// WS1b: `WsMessage.target` and `header` are logged with the header's name, never its value,
 /// the same compiled and interpreted, and checked against the report.
 #[test]

@@ -1187,6 +1187,10 @@ const RNG_BYTES: &str = "Rng.bytes({a}): the count must be 0 to 65536";
 const RNG_INT: &str = "Rng.int({a}, {b}): lo must be less than hi";
 const CLOCK_SLEEP: &str = "Clock.sleep_ms({a}): the duration must be 0 to 60000";
 const READ_RANGE: &str = "Dir.read_range({a}, {b}): offset and len must be 0 or more";
+/// `Incoming.body_range`'s three checks (`lang::eval::body_range_error`), one site each.
+const BODY_OFFSET: &str = "Incoming.body_range(offset {a}): offset and len must be 0 or more";
+const BODY_LEN: &str = "Incoming.body_range(len {b}): offset and len must be 0 or more";
+const BODY_LEN_MAX: &str = "Incoming.body_range(len {b}): at most 10485760 (10 MB) a call";
 /// L29's errors; the texts are `lang::eval::builtin`'s.
 const POW_NEGATIVE: &str = "Int.pow({a}): the exponent must be 0 or more";
 const SHL_COUNT: &str = "Int.shl({a}): the count must be 0 to 63";
@@ -3859,8 +3863,9 @@ impl<'m> FuncGen<'_, 'm> {
     }
 
     /// `Rng.bytes(n)` needs `n` in 0 to 65,536, `Rng.int(lo, hi)` needs `lo < hi`,
-    /// `Clock.sleep_ms(ms)` needs `ms` in 0 to 60,000 and `Dir.read_range`'s offset and len are 0
-    /// or more (one sign test of their `or`): a runtime error at the call with the
+    /// `Clock.sleep_ms(ms)` needs `ms` in 0 to 60,000, `Dir.read_range`'s offset and len are 0
+    /// or more (one sign test of their `or`) and `Incoming.body_range`'s too, with `len` at most
+    /// 10 MB: a runtime error at the call with the
     /// interpreter's message (lang/src/eval.rs `cap_arg_error`); the host checks again and stops
     /// a run whose code skipped this. An argument of type `!` has no local, and the call after it
     /// is unreachable.
@@ -3875,6 +3880,18 @@ impl<'m> FuncGen<'_, 'm> {
             ("Dir", "read_range", [_, Val::One(o), Val::One(n)]) => {
                 self.sink().local_get(*o).local_get(*n).i64_or().i64_const(0).i64_lt_s();
                 self.trap_if(span, READ_RANGE, *o, *n);
+            }
+            // H74: the offset first, then `len`'s sign, then its cap, as the interpreter tests them.
+            ("Incoming", "body_range", [Val::One(o), Val::One(n)]) => {
+                self.sink().local_get(*o).i64_const(0).i64_lt_s();
+                self.trap_if(span, BODY_OFFSET, *o, *n);
+                self.sink().local_get(*n).i64_const(0).i64_lt_s();
+                self.trap_if(span, BODY_LEN, *o, *n);
+                self.sink()
+                    .local_get(*n)
+                    .i64_const(lang::eval::BODY_RANGE_MAX)
+                    .i64_gt_s();
+                self.trap_if(span, BODY_LEN_MAX, *o, *n);
             }
             _ => {}
         }

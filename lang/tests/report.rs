@@ -428,6 +428,8 @@ fn call(ty: &str, m: &str) -> String {
         ("Dir", "list") => r#""""#,
         ("Dir", "read_range") => r#""a", 0, 1"#,
         ("Dir", _) => r#""a""#,
+        ("Incoming", "body_range") => "0, 1",
+        ("Incoming", _) => "",
         ("Http", "get") => r#""/""#,
         ("Http", "send") => r#""POST", "/", [], "x".to_bytes(), 0"#,
         ("Http", "send_all") => "[]",

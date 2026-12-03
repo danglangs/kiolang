@@ -62,8 +62,10 @@ interface web {
     target: func() -> string;                 // "/path?query" as sent, percent-encoding kept; no scheme, host or fragment
     header-names: func() -> list<string>;     // lowercased, in order
     header-values: func() -> list<string>;
-    body: func() -> list<u8>;
+    body: func() -> list<u8>;                 // the whole body; over 10 MB the run stops: read it with body-range
     peer: func() -> string;                   // the TCP peer's IP as the host saw the socket, no port; never a header
+    body-len: func() -> s64;                  // the body's bytes (0 with none); the host spooled it before the run (--body-mb)
+    body-range: func(offset: s64, len: s64) -> list<u8>;   // len bytes from offset, fewer at the end, none at or past it; len over 10 MB or a negative argument stops the run
   }
   resource outgoing {
     send: func(status: u16, header-names: list<string>, header-values: list<string>, body: list<u8>) -> result<_, web-err>;

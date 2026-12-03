@@ -52,7 +52,16 @@ const NO_BLIND_SPOT: &[(&str, &[&str])] = &[
     ("Dir", &["read", "list", "exists", "read_range", "stat"]),
     (
         "Incoming",
-        &["method", "target", "header_names", "header_values", "body", "peer"],
+        &[
+            "method",
+            "target",
+            "header_names",
+            "header_values",
+            "body",
+            "peer",
+            "body_len",
+            "body_range",
+        ],
     ),
     ("Kv", &["get", "keys", "scan"]),
     ("WsMessage", &["kind", "conn", "data", "target", "header"]),

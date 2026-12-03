@@ -164,14 +164,18 @@ fn store_byte(b: &mut [u8], i: i64, op: Option<BinOp>, v: Value, (at, span): (Sp
 pub const RNG_BYTES_MAX: i64 = 65_536;
 /// The longest `Clock.sleep_ms`, in milliseconds.
 pub const SLEEP_MS_MAX: i64 = 60_000;
+/// The most bytes one `Incoming.body_range` returns (the host's `READ_CAP`, H74).
+pub const BODY_RANGE_MAX: i64 = 10 << 20;
 
 /// A capability argument refused before the host is called: `Rng.bytes(n)` with `n` outside 0
 /// to 65,536, `Rng.int(lo, hi)` with `lo >= hi`, `Dir.read_range` with a negative offset or
-/// len. A runtime error at the call, as an index out of bounds is; codegen emits the same checks
-/// with the same messages (codegen/src/lib.rs `arg_check`), and the host checks again and stops
-/// a run whose code skipped them.
+/// len, `Incoming.body_range` with a negative argument or `len` over 10 MB. A runtime error at
+/// the call, as an index out of bounds is; codegen emits the same checks with the same messages
+/// (codegen/src/lib.rs `arg_check`), and the host checks again and stops a run whose code
+/// skipped them.
 pub fn cap_arg_error(cap: &str, method: &str, args: &[Value]) -> Option<String> {
     match (cap, method, args) {
+        ("Incoming", "body_range", [Value::Int(o), Value::Int(n)]) => body_range_error(*o, *n),
         ("Rng", "bytes", [Value::Int(n)]) if !(0..=RNG_BYTES_MAX).contains(n) => {
             Some(format!("Rng.bytes({n}): the count must be 0 to {RNG_BYTES_MAX}"))
         }
@@ -185,6 +189,26 @@ pub fn cap_arg_error(cap: &str, method: &str, args: &[Value]) -> Option<String> 
             Some(format!("Dir.read_range({o}, {n}): offset and len must be 0 or more"))
         }
         _ => None,
+    }
+}
+
+/// `Incoming.body_range(offset, len)`'s argument check, the offset first; the host runs the same
+/// (host/src/lib.rs `body_range`).
+pub fn body_range_error(offset: i64, len: i64) -> Option<String> {
+    if offset < 0 {
+        Some(format!(
+            "Incoming.body_range(offset {offset}): offset and len must be 0 or more"
+        ))
+    } else if len < 0 {
+        Some(format!(
+            "Incoming.body_range(len {len}): offset and len must be 0 or more"
+        ))
+    } else if len > BODY_RANGE_MAX {
+        Some(format!(
+            "Incoming.body_range(len {len}): at most {BODY_RANGE_MAX} (10 MB) a call"
+        ))
+    } else {
+        None
     }
 }
 

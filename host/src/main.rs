@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// `kio run`'s flags.
-const USAGE: &str = "[--grants file] [--dir name=path[:ro]]... [--http name=host[,host..]]... [--http-methods name=POST,PUT,..]... [--http-header name=Header:env:VAR|file:path]... [--kv name=path[:ro]|:memory:]... [--kv-mb mb] [--db name=path[:ro]|:memory:]... [--db-mb mb] [--rng name[=seed:N]]... [--clock name[=fixed:T]]... [--log name=path|-[:json]]... [--hmac name=[hex:|base64:]env:VAR|file:path[:verify]]... [--secret name=env:VAR|file:path]... [--value name=TEXT]... [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb] [--audit log] [--fuel-profile file] [--listen addr] [--ws-origin origin]... [--host name]...";
+const USAGE: &str = "[--grants file] [--dir name=path[:ro]]... [--http name=host[,host..]]... [--http-methods name=POST,PUT,..]... [--http-header name=Header:env:VAR|file:path]... [--kv name=path[:ro]|:memory:]... [--kv-mb mb] [--db name=path[:ro]|:memory:]... [--db-mb mb] [--rng name[=seed:N]]... [--clock name[=fixed:T]]... [--log name=path|-[:json]]... [--hmac name=[hex:|base64:]env:VAR|file:path[:verify]]... [--secret name=env:VAR|file:path]... [--value name=TEXT]... [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb] [--body-mb mb] [--audit log] [--fuel-profile file] [--listen addr] [--ws-origin origin]... [--host name]...";
 
 fn main() {
     // The host checks and lowers programs natively, and compiled code runs on this thread's stack
@@ -482,7 +482,7 @@ fn check_base(path: &str, base: &str, detail: bool) -> i32 {
 }
 
 /// Every flag of `kio run`, each with one value: what a grants file may hold.
-const RUN_FLAGS: [&str; 24] = [
+const RUN_FLAGS: [&str; 25] = [
     "--dir",
     "--http",
     "--http-methods",
@@ -503,6 +503,7 @@ const RUN_FLAGS: [&str; 24] = [
     "--stack",
     "--calls",
     "--io",
+    "--body-mb",
     "--audit",
     "--listen",
     "--ws-origin",
@@ -511,7 +512,7 @@ const RUN_FLAGS: [&str; 24] = [
 
 /// The flags that take one value for the run: in a grants file at most once, and not also on
 /// the command line.
-const ONCE: [&str; 10] = [
+const ONCE: [&str; 11] = [
     "--kv-mb",
     "--db-mb",
     "--fuel",
@@ -520,6 +521,7 @@ const ONCE: [&str; 10] = [
     "--stack",
     "--calls",
     "--io",
+    "--body-mb",
     "--audit",
     "--listen",
 ];
@@ -994,6 +996,7 @@ fn run_program(
     let mut audit = None;
     let mut fuel_profile: Option<&str> = None;
     let mut listen = None;
+    let mut body_mb = false;
     let mut ws_origins = Vec::new();
     let mut hosts: Vec<String> = Vec::new();
     let mut dir_paths = Vec::new();
@@ -1150,6 +1153,22 @@ fn run_program(
                 if fuel_profile.replace(path).is_some() {
                     return fail("`--fuel-profile` is given more than once\n  hint: give it once".into());
                 }
+                continue;
+            }
+            // H74: the largest request body a server receives, spooled before the run.
+            ["--body-mb", n] => {
+                let Some(v) = n
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|v| (1..=kio_host::BODY_MB_MAX).contains(v))
+                else {
+                    return fail(format!(
+                        "--body-mb {n}: 1 to {}\n  hint: the largest request body a server receives, in MB (the default is 1)",
+                        kio_host::BODY_MB_MAX
+                    ));
+                };
+                limits.body = (v as usize) << 20;
+                body_mb = true;
                 continue;
             }
             ["--listen", spec] => {
@@ -1453,6 +1472,9 @@ fn run_program(
     }
     if listen.is_none() && !hosts.is_empty() {
         return fail("--host without --listen\n  hint: --host names a Host the server answers to; add `--listen 127.0.0.1:8080` or drop it".into());
+    }
+    if listen.is_none() && body_mb {
+        return fail("--body-mb without --listen\n  hint: --body-mb bounds a server's request bodies; add `--listen 127.0.0.1:8080` or drop it".into());
     }
     match (listen, http, ws) {
         (None, true, _) => return refuse("main takes Incoming/Outgoing but there is no address\n  hint: add `--listen 127.0.0.1:8080`".into()),
@@ -2479,7 +2501,7 @@ fn test_setup_of(
         .flatten()
         .cloned()
         .collect();
-    let server = ["--audit", "--listen", "--ws-origin", "--host"];
+    let server = ["--audit", "--listen", "--ws-origin", "--host", "--body-mb"];
     if let Some(flag) = flags.iter().step_by(2).find(|f| server.contains(&f.as_str())) {
         return Err(fail(format!(
             "`{flag}` is not for kio test\n  hint: remove it from the grants file; a test runs once, without a server or an audit log"

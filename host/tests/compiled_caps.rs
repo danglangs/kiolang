@@ -360,6 +360,7 @@ fn web_values_and_response_match_the_interpreter() {
         header_names: vec!["host".into(), "x-n".into()],
         header_values: vec!["example".into(), "1".into()],
         body: b"ping".to_vec(),
+        spool: None,
         peer: "203.0.113.7".into(),
     };
     let mut c = Kio::new(Limits::default()).unwrap();

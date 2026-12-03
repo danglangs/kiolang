@@ -748,6 +748,8 @@ pub const COVERS: &[(&str, &str, &[&str])] = &[
     ("Incoming", "header_values", &[]),
     ("Incoming", "body", &[]),
     ("Incoming", "peer", &[]),
+    ("Incoming", "body_len", &["body"]),
+    ("Incoming", "body_range", &["body"]),
     ("Outgoing", "send", &[]),
     ("Kv", "get", &["scan"]),
     ("Kv", "set", &[]),

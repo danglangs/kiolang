@@ -493,6 +493,10 @@ impl lang::Caps for Native<'_> {
             ("Incoming", "header_values", []) => strs(HostIncoming::header_values(s, own(rep)).map_err(stop)?),
             ("Incoming", "body", []) => bytes(HostIncoming::body(s, own(rep)).map_err(stop)?),
             ("Incoming", "peer", []) => Value::Str(HostIncoming::peer(s, own(rep)).map_err(stop)?.into()),
+            ("Incoming", "body_len", []) => Value::Int(HostIncoming::body_len(s, own(rep)).map_err(stop)?),
+            ("Incoming", "body_range", [Value::Int(o), Value::Int(n)]) => {
+                bytes(HostIncoming::body_range(s, own(rep), *o, *n).map_err(stop)?)
+            }
             ("Outgoing", "send", [Value::Int(status), Value::List(names), Value::List(values), Value::Bytes(body)]) => {
                 // A status that is not a `u16` cannot be valid, so it never reaches the host.
                 let Ok(status) = u16::try_from(*status) else {

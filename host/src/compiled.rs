@@ -1580,6 +1580,11 @@ impl Server {
         self.deps = deps;
     }
 
+    /// The largest request body a request may carry (`--body-mb`, H74), in bytes.
+    pub fn body_limit(&self) -> usize {
+        self.limits.body
+    }
+
     pub fn files(&self) -> &[(String, String)] {
         &self.program.files
     }

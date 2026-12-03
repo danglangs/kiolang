@@ -465,6 +465,25 @@ A listening socket is a grant too. Each request runs in a fresh sandbox; `main` 
 
 `--timeout` covers the whole run, the work after `send` included. An `Http` call (`get`, `send`, `send_all`) still waiting at the deadline stops the run as a timeout; the program never sees its result (a client not yet answered gets a 500; after `send`, stderr says `request failed after its response was sent`). To act on a slow upstream, give the call less than the run has: its `timeout_ms` (`send`, `send_all`) (payhook posts with 2 s under `--timeout 20`).
 
+**Request bodies** (H74). The host receives the whole body before the run starts, within 10 s (`--timeout` never includes the client), up to `--body-mb N` MB: 1 by default, at most 1024; a larger body is 413 before `main` runs and writes no audit line. Up to 1 MB the body is held in memory; past that it is spooled to a file the host owns, created with mode 0600 and unlinked at once in the system temp directory (never under a granted `--dir`), gone when the request ends. `req.body()` returns the whole body up to 10 MB; over that it stops the run (`the body is 26214400 bytes; read it with body_range`). `req.body_len()` is the body's size in bytes and `req.body_range(offset, len)` reads `len` bytes from byte `offset`, as `Dir.read_range` reads a file: fewer at the end, `[]` at or past it (and for `len` 0); `len` over 10 MB or a negative argument stops the run (`Incoming.body_range(len 10485761): at most 10485760 (10 MB) a call`, `Incoming.body_range(offset -1): offset and len must be 0 or more`). Each call is one `--calls`; `body_range` charges `--io` the bytes it returns, `body_len` nothing; `body` covers both in `kio check --base`; the audit line of `body_range` adds `"offset"` and `"len"`, and the `start` line's `limits` show `"body"` in bytes. Nothing in the guest is larger than `len`, so a second pass over the body is a second loop, not a second copy: a 25 MB upload hashed in 1 MB ranges peaks at 2.3 MB of guest memory and 2.15 G fuel (86 a byte: `--body-mb 32 --fuel 3000000000`).
+
+```
+const CHUNK: Int = 1048576;
+
+// Hash the upload, then store it under the hash: two passes over the spooled body, CHUNK bytes in the guest at a time.
+fn store_upload(req: Incoming, files: Dir) -> Result<Str, IoErr> {
+  let n = req.body_len();
+  let mut h = Sha256::new();
+  let mut off = 0;
+  while off < n { h = h.update(req.body_range(off, CHUNK)); off += CHUNK; }
+  let name = h.finish().to_hex();
+  if files.exists(name)? { return Ok(name); }
+  off = 0;
+  while off < n { files.append(name, req.body_range(off, CHUNK))?; off += CHUNK; }
+  Ok(name)
+}
+```
+
 ```
 $ kio run examples/serve/app.kio --dir public=examples/tour/in --listen 127.0.0.1:8080
 main         : req body header_names header_values method target, res send, public read
@@ -693,7 +712,7 @@ Every run is bounded; each limit's error names the flag that raises it. Under `-
 | Rows from one `query`, `exec_rows` or `transaction_rows` | 10,000, or 8 MB | same | none: page with `LIMIT ?` |
 | One `Dir.read` or `read_range`; one `Dir.list` | 10 MB; 10,000 names | same | none: a larger file in ranges, `read_range` |
 | An `Http` request body; response body | 8 MB; 10 MB | same | none |
-| A request body a server reads | | 1 MB | none |
+| A request body a server reads | | 1 MB (held in memory to 1 MB, spooled past it) | `--body-mb mb` (1 to 1024) |
 | A `Kv` value; a `Log` line; `Log` per run; WebSocket sends per event | 1 MB; 64 KB; 1 MB; 1 MB | same | none |
 
 `--io` counts the bytes a run moves through its grants: what the program hands the host and what the host returns to it.
@@ -704,7 +723,7 @@ Every run is bounded; each limit's error names the flag that raises it. Under `-
 | `Kv` | `get`: the value returned; `set`: the value; `swap`: both values; `add`: 20 bytes; `keys`: the keys' bytes; `scan`: the keys' and values' bytes. Keys passed in are not charged |
 | `Db` | every parameter's bytes, before the statement runs, refused or not; the result's bytes |
 | `Http` | the request body, before sending; the response body as read, a `TooLarge` one included; a fake's record beyond the body |
-| `Incoming`, `Outgoing`, WebSocket | a request body read; a response body sent; a message's data read; a frame sent |
+| `Incoming`, `Outgoing`, WebSocket | `body`, `body_range`: the bytes returned (`body_len` nothing); a response body sent; a message's data read; a frame sent |
 | `Log`, `Hmac`, `Secret`, `Value`, `Rng` | the line as written (escaped); the message (and the MAC for `verify`); the presented string; the value; `bytes(n)`'s `n` |
 
 `--io` charges every byte the host moves, refused or not, so no refusal escapes it; a refusal the host makes before moving anything charges nothing. A `Dir.read` of a file over 10 MB is refused on its size, unread (one that grows past 10 MB during the read is charged what was read), and a `Kv.scan` page over 8 MB is sized before anything is copied. A refused `Dir.list` or `Kv.keys` charges 10,000 bytes, for the entries the host walked. An HTTP response body is charged as it arrives, since it crossed the network: that charge is what bounds a `send_all` batch's memory.

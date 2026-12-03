@@ -27,11 +27,16 @@ fn start_app(app: &str, public: &std::path::Path) -> Kio {
 }
 
 fn start_with(app: &str, public: &std::path::Path, extra: &[&str]) -> Kio {
+    let public = format!("public={}", public.display());
+    let mut args = vec!["run", app, "--dir", &public, "--listen", "127.0.0.1:0"];
+    args.extend_from_slice(extra);
+    start_args(&args)
+}
+
+/// Start `kio` with `args` (which hold `--listen 127.0.0.1:0`) and read the port from its stderr.
+fn start_args(args: &[&str]) -> Kio {
     let mut child = Command::new(env!("CARGO_BIN_EXE_kio"))
-        .args(["run", app, "--dir"])
-        .arg(format!("public={}", public.display()))
-        .args(["--listen", "127.0.0.1:0"])
-        .args(extra)
+        .args(args)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -1333,4 +1338,279 @@ fn peer_is_the_socket_address() {
         assert_eq!(mine.len(), 3, "peer, send, end: {text}");
         assert!(mine.iter().all(|l| l["peer"] == from), "{text}");
     }
+}
+
+/// Start `kio run` on a program written to `dir` with `extra` after `--listen 127.0.0.1:0`.
+fn start_src(dir: &std::path::Path, src: &str, extra: &[&str]) -> Kio {
+    let app = dir.join("app.kio");
+    std::fs::write(&app, src).unwrap();
+    let app = app.to_str().unwrap();
+    let mut args = vec!["run", app, "--listen", "127.0.0.1:0"];
+    args.extend_from_slice(extra);
+    start_args(&args)
+}
+
+/// The audit log at `log` once it holds `n` `end` lines, parsed.
+fn wait_ends(log: &std::path::Path, n: usize) -> Vec<serde_json::Value> {
+    let start = std::time::Instant::now();
+    let text = loop {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        if text.matches(r#""event":"end""#).count() == n && text.ends_with('\n') {
+            break text;
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "{text}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    text.lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect()
+}
+
+/// `n` bytes no chunk boundary repeats: byte `i` is `(i * 7 + i / 251) % 256`.
+fn pattern(n: usize) -> Vec<u8> {
+    (0..n).map(|i| ((i * 7 + i / 251) % 256) as u8).collect()
+}
+
+/// The `.kio-body-` entries of the system temp directory (H74's spools, if any had a name).
+fn spool_entries() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".kio-body-"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// H74: hashes the body in 1 MB ranges, then reads at and past its end; answers
+/// `len tail_bytes sha256`.
+const HASHER: &str = r#"fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> {
+    let n = req.body_len();
+    let mut h = Sha256::new();
+    let mut off = 0;
+    while off < n { h = h.update(req.body_range(off, 1048576)); off += 1048576; }
+    let tail = req.body_range(n, 1).len() + req.body_range(n + 1, 1048576).len();
+    res.send(200, [], [], (n.to_str() + " " + tail.to_str() + " " + h.finish().to_hex()).to_bytes())
+}"#;
+
+/// H74: reads the body in 1 MB ranges without hashing; answers `len chunks`.
+const RANGES: &str = r#"fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> {
+    let n = req.body_len();
+    let mut off = 0;
+    let mut chunks = 0;
+    while off < n { chunks += req.body_range(off, 1048576).len(); off += 1048576; }
+    res.send(200, [], [], (n.to_str() + " " + chunks.to_str()).to_bytes())
+}"#;
+
+/// H74: a 25 MB `PUT` under `--body-mb 32`, read in 1 MB ranges, hashes to the bytes sent; the
+/// guest never held more than a chunk (peak memory under 8 MB); ranges at and past the end are
+/// empty and charge nothing; the audit lines carry `offset` and `len`; the start line's limits
+/// show the cap.
+#[test]
+fn a_spooled_body_is_read_in_ranges() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.log");
+    let kio = start_src(
+        dir.path(),
+        HASHER,
+        &[
+            "--body-mb",
+            "32",
+            "--fuel",
+            "3000000000",
+            "--audit",
+            log.to_str().unwrap(),
+        ],
+    );
+    let body = pattern(25 << 20);
+    let (status, got) = send(kio.port, "PUT", "/files", &body);
+    let hex = lang::digest::to_hex(&lang::digest::sha256(&body));
+    assert_eq!(
+        (status, String::from_utf8(got).unwrap()),
+        (200, format!("26214400 0 {hex}"))
+    );
+    let lines = wait_ends(&log, 1);
+    assert_eq!(lines[0]["limits"]["body"], 32 << 20);
+    let end = lines.last().unwrap();
+    assert_eq!(end["outcome"], "ok");
+    // The body's bytes once, and the 75-byte response `send` charges.
+    assert_eq!(end["io"], (25 << 20) + 75);
+    assert!(end["peak_memory"].as_u64().unwrap() < 8 << 20, "{end}");
+    println!(
+        "25 MB in 1 MB ranges: peak_memory {} fuel_used {}",
+        end["peak_memory"], end["fuel_used"]
+    );
+    let ranges: Vec<&serde_json::Value> = lines.iter().filter(|l| l["method"] == "body_range").collect();
+    assert_eq!(ranges.len(), 27);
+    for (i, r) in ranges[..25].iter().enumerate() {
+        assert_eq!(
+            (&r["offset"], &r["len"], &r["bytes"]),
+            (&json(i << 20), &json(1 << 20), &json(1 << 20))
+        );
+    }
+    assert_eq!(
+        (&ranges[25]["offset"], &ranges[25]["bytes"]),
+        (&json(25 << 20), &json(0))
+    );
+    assert_eq!(
+        (&ranges[26]["offset"], &ranges[26]["bytes"]),
+        (&json((25 << 20) + 1), &json(0))
+    );
+    let len = lines.iter().find(|l| l["method"] == "body_len").unwrap();
+    assert_eq!((&len["bytes"], &len["result"]), (&json(0), &json("ok")));
+}
+
+fn json(v: impl Into<serde_json::Value>) -> serde_json::Value {
+    v.into()
+}
+
+/// H74: a body over the cap is 413 before `main` runs and writes no audit line: 2 MB under the
+/// default (1 MB), as before; under `--body-mb 2`, one byte over.
+#[test]
+fn a_body_over_the_cap_is_413_before_main() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.log");
+    let kio = start_src(dir.path(), RANGES, &["--audit", log.to_str().unwrap()]);
+    assert_eq!(send(kio.port, "PUT", "/files", &pattern(2 << 20)).0, 413);
+    assert_eq!(send(kio.port, "GET", "/files", b"").0, 200);
+    let lines = wait_ends(&log, 1);
+    assert!(lines.iter().all(|l| l["req"].is_null() || l["req"] == 1), "{lines:?}");
+    assert_eq!(lines.last().unwrap()["method"], "GET");
+    drop(kio);
+    let kio = start_src(dir.path(), RANGES, &["--body-mb", "2"]);
+    assert_eq!(send(kio.port, "PUT", "/files", &pattern((2 << 20) + 1)).0, 413);
+    assert_eq!(
+        send(kio.port, "PUT", "/files", &pattern(2 << 20)),
+        (200, b"2097152 2097152".to_vec())
+    );
+}
+
+/// H74: `body()` on a body over 10 MB stops the run (500, `outcome` `error`, the call line
+/// refused); on 9 MB it returns the body.
+#[test]
+fn body_over_ten_megabytes_is_a_500() {
+    let src = r#"fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> {
+        res.send(200, [], [], req.body().len().to_str().to_bytes())
+    }"#;
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.log");
+    let kio = start_src(dir.path(), src, &["--body-mb", "16", "--audit", log.to_str().unwrap()]);
+    assert_eq!(send(kio.port, "PUT", "/files", &pattern(12 << 20)).0, 500);
+    assert_eq!(
+        send(kio.port, "PUT", "/files", &pattern(9 << 20)),
+        (200, b"9437184".to_vec())
+    );
+    let lines = wait_ends(&log, 2);
+    let ends: Vec<&serde_json::Value> = lines.iter().filter(|l| l["event"] == "end").collect();
+    assert_eq!(
+        (&ends[0]["outcome"], &ends[1]["outcome"]),
+        (&json("error"), &json("ok"))
+    );
+    let bodies: Vec<&serde_json::Value> = lines.iter().filter(|l| l["method"] == "body").collect();
+    assert_eq!(
+        (&bodies[0]["result"], &bodies[0]["bytes"]),
+        (&json("stopped:error"), &json(0))
+    );
+    assert_eq!(
+        (&bodies[1]["result"], &bodies[1]["bytes"]),
+        (&json("ok"), &json(9 << 20))
+    );
+}
+
+/// H74: `len` over 10 MB or a negative argument stops the run before the host is called: 500,
+/// `outcome` `error`, no `body_range` line.
+#[test]
+fn body_range_arguments_out_of_range_are_a_500() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.log");
+    let src = r#"fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> {
+        let len = if req.target() == "/big" { 10485761 } else { 1 };
+        let off = if req.target() == "/neg" { 0 - req.body_len() } else { 0 };
+        res.send(200, [], [], req.body_range(off, len).to_hex().to_bytes())
+    }"#;
+    let kio = start_src(dir.path(), src, &["--audit", log.to_str().unwrap()]);
+    assert_eq!(send(kio.port, "PUT", "/big", b"abc").0, 500);
+    assert_eq!(send(kio.port, "PUT", "/neg", b"abc").0, 500);
+    assert_eq!(send(kio.port, "PUT", "/ok", b"abc"), (200, b"61".to_vec()));
+    let lines = wait_ends(&log, 3);
+    let ends: Vec<&serde_json::Value> = lines.iter().filter(|l| l["event"] == "end").collect();
+    assert_eq!(
+        ends.iter().map(|e| e["outcome"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["error", "error", "ok"]
+    );
+    assert_eq!(lines.iter().filter(|l| l["method"] == "body_range").count(), 1);
+}
+
+/// H74: `--body-mb` takes 1 to 1024, under `--listen` only.
+#[test]
+fn body_mb_flag_is_checked() {
+    for v in ["0", "1025", "-1", "x"] {
+        let (code, err) = run_src(RANGES, &["--listen", "127.0.0.1:0", "--body-mb", v]);
+        assert_eq!(code, Some(2), "{v}: {err}");
+        assert!(err.contains(&format!("--body-mb {v}: 1 to 1024\n  hint: ")), "{err}");
+    }
+    let (code, err) = run_src("fn main() -> Int { 1 }", &["--body-mb", "4"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("--body-mb without --listen\n  hint: "), "{err}");
+    // `kio check --grants` accepts it with `--listen`.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.kio"), RANGES).unwrap();
+    std::fs::write(dir.path().join("grants"), "--listen 127.0.0.1:0\n--body-mb 64\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_kio"))
+        .args(["check", "app.kio", "--grants", "grants"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// H74: the spool is unlinked as it is made: no entry in the temp directory while a run holds a
+/// 2 MB body, and none after the server is killed mid-way.
+#[test]
+fn the_spool_has_no_name_while_a_run_holds_it() {
+    let src = r#"fn main(req: Incoming, res: Outgoing, c: Clock) -> Result<(), WebErr> {
+        let n = req.body_len();
+        c.sleep_ms(800);
+        res.send(200, [], [], req.body_range(0, n).len().to_str().to_bytes())
+    }"#;
+    let dir = tempfile::tempdir().unwrap();
+    let kio = start_src(dir.path(), src, &["--body-mb", "4", "--clock", "c"]);
+    let before = spool_entries();
+    let port = kio.port;
+    let first = std::thread::spawn(move || send(port, "PUT", "/files", &pattern(2 << 20)));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert_eq!(spool_entries(), before);
+    assert_eq!(first.join().unwrap(), (200, b"2097152".to_vec()));
+    // A second run killed while it sleeps on its body.
+    let second = std::thread::spawn(move || send(port, "PUT", "/files", &pattern(3 << 20)));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    drop(kio);
+    let _ = second.join();
+    assert_eq!(spool_entries(), before);
+}
+
+/// H74: `--io 1` stops the second 1 MB range of a 3 MB body: 500, the line `stopped:io`.
+#[test]
+fn io_stops_the_second_chunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.log");
+    let kio = start_src(
+        dir.path(),
+        RANGES,
+        &["--body-mb", "4", "--io", "1", "--audit", log.to_str().unwrap()],
+    );
+    assert_eq!(send(kio.port, "PUT", "/files", &pattern(3 << 20)).0, 500);
+    let lines = wait_ends(&log, 1);
+    let ranges: Vec<&serde_json::Value> = lines.iter().filter(|l| l["method"] == "body_range").collect();
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(
+        (&ranges[0]["result"], &ranges[0]["bytes"]),
+        (&json("ok"), &json(1 << 20))
+    );
+    assert_eq!(
+        (&ranges[1]["result"], &ranges[1]["offset"], &ranges[1]["bytes"]),
+        (&json("stopped:io"), &json(1 << 20), &json(1 << 20))
+    );
+    assert_eq!(lines.last().unwrap()["outcome"], "error");
 }

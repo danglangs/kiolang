@@ -282,7 +282,7 @@ Two-way doors taken here and logged in open_questions.md: the spool's memory thr
 
 | Id | Where | Content |
 |---|---|---|
-| H74 | host | `--body-mb`, the spool, `Incoming.body_len`/`body_range`; `body()`'s error; audit, `--io`, `COVERS`; filedrop's `PUT /files` (waits: maintainer, doors 1, 3, 6) |
+| H74 | host | `--body-mb`, the spool, `Incoming.body_len`/`body_range`; `body()`'s error; audit, `--io`, `COVERS` (done 2026-12-03); filedrop's `PUT /files` (with H75's download) |
 | H75 | host | `Outgoing.begin`/`write`/`end`, the response spool, the drain limit; filedrop's streamed download (waits: maintainer, door 2) |
 | L55 | lang | `Sha256::new`/`update`/`finish`; interpreter first |
 | C31a, C31b | codegen | the runtime exports and codegen for L55 (C31a, done); the derived imports of H74 and H75 both ways (interpreter and compiled agree; C31b) |
