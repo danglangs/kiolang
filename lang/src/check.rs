@@ -409,11 +409,16 @@ fn bare(key: &str) -> &str {
 }
 
 /// Names that user types may not take: built-in types, capabilities and their error enums and structs.
+pub fn reserved_names(caps: &CapTable) -> Vec<String> {
+    let fixed = ["Option", "Result", "Map", "HashMap", "Json"].map(String::from);
+    let names = (caps.enums.iter().map(|e| &e.name))
+        .chain(caps.structs.iter().map(|s| &s.name))
+        .chain(caps.caps.iter().map(|c| &c.name));
+    fixed.into_iter().chain(names.cloned()).collect()
+}
+
 fn reserved(caps: &CapTable, name: &str) -> bool {
-    matches!(name, "Option" | "Result" | "Map" | "HashMap" | "Json")
-        || caps.enums.iter().any(|e| e.name == name)
-        || caps.structs.iter().any(|s| s.name == name)
-        || caps.caps.iter().any(|c| c.name == name)
+    reserved_names(caps).iter().any(|n| n == name)
 }
 
 /// The module being checked, the modules the root declares, and the type parameters of the

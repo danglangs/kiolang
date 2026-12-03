@@ -49,6 +49,24 @@ fn main(input: Dir, out: Dir) -> Result<(), IoErr> {
 | Functions | free functions, recursion, generic functions `fn f<T>(..)`, function values of type `fn(T, ..) -> R`, closures; a `fn` parameter may take a capability (`op: fn(Http) -> R`, rule 1) |
 | Capabilities | `Dir`, `Http`, `Kv`, `Incoming`, `Outgoing`, `WsMessage`, `WsSend`, `Rng`, `Clock`, `Log`, `Db`, `Hmac`, `Secret`, `Value`, generated from `caps.wit` |
 
+A program cannot declare a type with one of these names (`` `Value` is a built-in type ``, hint `rename your type`); a library whose enum wants one calls it something else (`Val`):
+
+<!-- reserved-names -->
+```
+Option Result Map HashMap Json
+IoErr HttpErr WebErr KvErr WsErr LogErr DbErr HmacErr
+SqlValue FileStat HttpResponse HttpRequest KvEntry
+Dir Http Incoming Outgoing Kv WsMessage WsSend Rng Clock Log Db Hmac Secret Value
+```
+
+A type that contains itself does so through a container; a direct field or payload is refused:
+
+```
+enum Kind { One, Many(List<Kind>) }   // ok: the list may be empty
+enum Kind { One, Many(Kind) }         // error: enum `Kind` contains itself
+                                      // hint: use indexes into a `List` instead
+```
+
 Everything else is rejected with a message that names the kio alternative, for example `&str` (use `Str`), `Vec` (use `List`), `format!` (use `+` and `to_str()`), `if let .. && ..` (nest an `if`), `impl`, traits, bounds other than `Eq` and `Ord` (`T: Clone`), `use`, nested modules, tuples (`let (a, b) = ..`: a struct or one `let` per value; `for (k, v) in m`: loop over `m.keys()` and `get`), globals, `unsafe`, bitwise operators (`^`, `|`, `&`, `<<`, `>>`, `~`: arithmetic or `Bytes`).
 
 ## Semantics

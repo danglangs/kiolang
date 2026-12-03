@@ -19,7 +19,7 @@ pub mod report;
 pub mod sort;
 pub mod statements;
 
-pub use check::{check, check_files, check_files_for_tests, CapTable, Program, TestFn};
+pub use check::{check, check_files, check_files_for_tests, reserved_names, CapTable, Program, TestFn};
 pub use eval::{run, run_entry, Caps, Key, RunErr, Value};
 pub use report::{
     authority, entry_authority, entry_report, items_used, library_report, main_http_paths, main_http_verbs,
