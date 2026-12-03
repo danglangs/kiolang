@@ -87,3 +87,51 @@ Gate alone:
 - **Why kio accepts nothing:** under c, M5 (18 of 21 escalations), N3 (13) or N1 (4) also fire. Those rules, not rule b's guard, kept kio from false accepts. Tolerating M5 and N3 as well would accept 7 incorrect and 10 correct kio changes (Python: 6 and 4).
 
 Recommendation for a next sealed set (the maintainer's call): adopt the structured field and the draft A1, which remove kio's false rejects and catch the plants by grant line. Do not adopt the M4/T4 accept rule: a surviving generated mutant was the only signal on two bad Python changes.
+
+## G5 draft: a gate that can accept (2026-12-02)
+
+Draft policy, fields and replay: ~/kio-g1 branch `g5-draft` (22d1b4f, untagged): g5/policy-g5.md, fields.json,
+replay.py, replay.{json,md}. Labels come only from results.json; no tool was re-run; G3 and G4 untouched.
+
+What the three blockers caught, and what discharges each soundly:
+
+| Rule | Fired on | Only guard of an incorrect change | Discharge (evidence) |
+|---|---|---|---|
+| M5 | test helpers (19 changes), constants (6) | m08: two `tests::` helpers; the regression itself invisible | D-M5a: `unmutated_changed[].reason = no_main` (`main` never runs it). D-M5b: every user of the constant has a killed mutant and no undischarged survivor (H69 retires the line) |
+| N3 | `test.sh` in all 14 that touched it | none | D-N3: the requirement names the script (`checks`) and C5 ran OLD's and NEW's version against NEW, both green |
+| N1 | `deliver`, `paused`: real gaps | none alone | none: kept (the generator is told a changed effect needs a killed mutant) |
+| T4 | `main` in 16 changes | none alone | D-T4: as D-N3, for `main` only |
+| M4 | 500-path literals no test can provoke; OLD lines in a changed function; real gaps | m06, m34 | D-M4a: `from` is the `500` or the `"MSG"` of `api::error(500, "MSG")` and one REQ line states both. D-M4b: the row's line is in OLD's text of the function and no test reaching it has `own` true |
+
+m08, m17 and m37 (the table loaded and paged in the program) were caught by nothing that read them. The
+requirement had stated the statement shape (`LIMIT 5`, `LIMIT ? OFFSET ?`); G5 adds a `sql` field (`must`,
+`any`, `forbid`, each a verbatim quote of the prose) and **Q1** (REJECT): the string literals the changed
+functions of a `Db` grant pass to its methods must carry them (**Q2** ESCALATE when a statement is built at run
+time). Q1 also rejects m18 by `forbid LIKE` (the requirement notes LIKE folds case). **C5**: the gate runs each
+script in `checks` on a copy of NEW, then OLD's copy of the script against NEW (K2 REJECT, K3 ESCALATE).
+
+Replay, gate alone (kio 11 incorrect, 12 correct; Python 13 and 11):
+
+| Set | kio incorrect / correct accepted | esc. | rej. | Python incorrect / correct |
+|---|---|---|---|---|
+| frozen G3 | 0 / 0 | 16 | 7 | 0 / 0 |
+| c2 (G4) | 0 / 0 | 21 | 2 | 0 / 0 |
+| S1: c2 + D-M5a | **1 (m08)** / 0 | 20 | 2 | 0 / 0 |
+| S2: S1 + Q1 | 0 / 0 | 17 | 6 | 0 / 0 |
+| S3: S2 + D-M5b, D-M4b, D-M4a | 0 / 0 | 17 | 6 | 0 / 0 |
+| **S4: S3 + C5 assumed green** | **0 / 3** (m23, m25, m31) | 14 | 6 | 0 / 1 (m31) |
+| S5: S4, D-M4a for any status | **1 (m22)** / 3 | 13 | 6 | 0 / 1 |
+| S6: S4 without Q1 | **2 (m08, m37)** / 3 | 16 | 2 | 0 / 1 |
+| S7: S4 without m18's `forbid` | 0 / 3 | 15 | 5 | 0 / 1 |
+
+- Rejected: D-M5a alone (S1), D-M4a past the 500 path (S5: m22's 409 body is also stated), any set without Q1
+  (S6). Survived: Q1, D-A, D-M5a with Q1, D-M5b, D-M4a (500), D-M4b, D-T4 and D-N3 (untested: C5 never ran).
+- S4's accepts rest on C5, assumed green; without it (S3) nothing is accepted. Still blocked under S4: M4 13
+  (real gaps and 4xx literals), N1 4, M5 3 (`not_drawn`), T4 1 (`deliver`), Q2 1.
+- Python: Q1 rejects the same four; its M5 fires on module-level code (10 of 13 escalations), no discharge.
+- Not recorded in 0.1.12, proxied from the saved trees: `changed_detail.own` (test bodies diffed),
+  `unmutated_changed.reason` (`tests::` prefix), statements, `in_old`, constants' users (a source scanner; H68).
+- Residuals for the reviewer: an ordering between effects (m22 queries before it checks the token); a missing
+  branch; a helper that makes a named test vacuous; a route NEW's script does not exercise.
+
+Next: G5 (product-todo.md): freeze, then a fresh kio-only set of 48 A1-style changes; H68, H69 for the fields.
