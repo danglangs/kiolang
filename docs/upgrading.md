@@ -4,18 +4,17 @@ What a program, a grants file or a script must change for each release, newest f
 
 ## Unreleased
 
-- libs/form (LIB58): `Field` gains `max_bytes: Option<Int>` (a limit on UTF-8 bytes beside `max_len`'s characters). A `form::Field { .. }` written out in full needs `max_bytes: None`; one built with `..form::field(..)` needs nothing. To find them: `grep -rn 'form::Field {' --include='*.kio' . | grep -v '\.\.'`. Re-pin with `kio deps repin .`.
-- libs/feed (LIB59): a new library, Atom and RSS documents (`feed::atom`, `feed::rss`, `feed::xml_escape`); nothing existing changes. Add `feed  ../libs/feed/feed.kio` to `kio.deps` and `kio deps pin app.kio` (it adds datetime and url).
-
-Breaking for a program writing a full `form::Field { .. }` literal: add `max_bytes: None` (LIB58; grep above).
+None yet.
 
 ## 0.1.28
 
+- libs/form (LIB58): `Field` gains `max_bytes: Option<Int>` (a limit on UTF-8 bytes beside `max_len`'s characters). A `form::Field { .. }` written out in full needs `max_bytes: None`; one built with `..form::field(..)` needs nothing. To find them: `grep -rn 'form::Field {' --include='*.kio' . | grep -v '\.\.'`. Re-pin with `kio deps repin .`.
+- libs/feed (LIB59): a new library, Atom and RSS documents (`feed::atom`, `feed::rss`, `feed::xml_escape`); nothing existing changes. Add `feed  ../libs/feed/feed.kio` to `kio.deps` and `kio deps pin app.kio` (it adds datetime and url).
 - libs/markdown (P26): a lazy continuation line is decided once for every level, so the bound falls to **N = 8,000 fuel a byte** (LIB55's costliest 12,236 -> 3,208; the costliest found now 6,199). Output changes only where the levels used to disagree about a lazy line, about 1% of generated deeply nested documents and none of the CommonMark examples: any number of lazy lines in one container continue it (a quote of five list items, each with a lazy line, ended its fifth item early), and a line after a lazy line is placed by what the levels inside made of it (`>>>===` `a` `>>>===` `a`: the last `a` follows the quotes). To find them: documents with lines quoted or listed more than one level deep followed by lines without their markers.
 - libs/form (LIB57), new: a form declared as data (`Field`, `Kind`), `validate` into typed values or every failing field's message, `echo` for re-rendering. It declares `mod url;` and `mod jsonschema;`: `kio deps pin app.kio` adds them.
 - libs/jsonschema: `is_email` is `pub` (form uses jsonschema's email rule); behaviour unchanged. A program pinning jsonschema re-pins: `kio deps repin .`.
 
-Breaking for a program comparing rendered Markdown byte for byte on deeply nested documents with lazy lines (P26; 1.2% of generated documents nested 1-12 deep).
+Breaking for a program writing a full `form::Field { .. }` literal: add `max_bytes: None` (LIB58; grep above); breaking for a program comparing rendered Markdown byte for byte on deeply nested documents with lazy lines (P26; 1.2% of generated documents nested 1-12 deep).
 
 ## 0.1.27
 
