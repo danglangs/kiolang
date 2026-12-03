@@ -1,5 +1,5 @@
 # form one directory up, and what it and the example use
-form        ../form.kio  sha256:ed54f949ac5fdefaff3745b216a75fc0cd158dcaeb98c9bdf4a2a15781cb6009
+form        ../form.kio  sha256:45a3d0ba0040432d293b804417d09c2d3a752d4b3bffd385bf281b653fb16007
 url         ../../url/url.kio  sha256:8a2c5e0ae520a365741e3fc8f15304f4a79abf5712b399ff20abcad80e6abaca
 jsonschema  ../../jsonschema/jsonschema.kio  sha256:c1e209e632bc3fac31eed9f0e08804eac546821d33d7a01c8dcbb4d3458faa89
 template    ../../template/template.kio  sha256:8280cce9f672aa931b0a5f4d3c2abc10f9a938dd6d208fbe9bb44f8c4bafb90a

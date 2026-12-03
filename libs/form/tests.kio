@@ -254,6 +254,8 @@ fn a_misdeclared_form_reports_only_its_mistakes() {
     form::field("h", form::Kind::OneOf(["x"])), form::Field { many: true, ..form::field("i", form::Kind::Int(0, 1)) },
     form::Field { min_len: 0, max_len: 0, required: false, ..form::field("j", form::Kind::Text) }];
   assert_eq(form::check(fine).len(), 0);
+  let nb = [form::Field { max_bytes: Some(0), ..form::field("z", form::Kind::Text) }, form::Field { max_bytes: Some(1), ..form::field("y", form::Kind::Text) }];
+  assert_eq(form::check(nb).map(|e| e.name + ": " + e.message), ["z: form: max_bytes is 0; need at least 1"]);
   assert_eq(form::check(signup()).len(), 0);
 }
 
@@ -326,4 +328,39 @@ fn each_failure_is_reported_with_the_rest(bad: List<Bool>) {
   }
   let got = match form::validate(all_kinds(), q(sent.join("&"))) { Ok(_) => [], Err(e) => e.list.map(|x| x.name) };
   assert_eq(got, want);
+}
+
+#[test]
+fn max_bytes_beside_the_character_limit() {
+  let f = form::Field { max_len: 4, max_bytes: Some(10), ..x(form::Kind::Text) };
+  // Under both: 4 characters of 2 bytes (8 bytes); of 3 bytes (12) is over the byte cap only.
+  assert_eq(txt(f, "éééé"), Ok("éééé"));
+  assert_eq(txt(f, "日本語字"), Err("must be at most 10 bytes, not 12"));
+  assert_eq(txt(f, "😀😀"), Ok("😀😀"));
+  // Exactly at the cap passes, one over fails; bytes of the trimmed text.
+  assert_eq(txt(f, "abcd"), Ok("abcd"));
+  assert_eq(txt(f, "  éééé  "), Ok("éééé"));
+  assert_eq(txt(form::Field { max_len: 100, max_bytes: Some(10), ..x(form::Kind::Text) }, "abcdefghij"), Ok("abcdefghij"));
+  assert_eq(txt(form::Field { max_len: 100, max_bytes: Some(10), ..x(form::Kind::Text) }, "abcdefghijk"), Err("must be at most 10 bytes, not 11"));
+  assert_eq(txt(form::Field { max_bytes: Some(1), ..x(form::Kind::Text) }, "ab"), Err("must be at most 1 byte, not 2"));
+  // Both over: the character message comes first.
+  assert_eq(txt(f, "日本語字日"), Err("must be at most 4 characters, not 5"));
+  // None is no cap: the default.
+  assert_eq(form::field("x", form::Kind::Text).max_bytes, None);
+  assert_eq(txt(form::Field { max_len: 1000, ..x(form::Kind::Text) }, "日本語字日本語字日本語字"), Ok("日本語字日本語字日本語字"));
+  // Lines, and a `many` item; an Int ignores it.
+  assert_eq(txt(form::Field { max_bytes: Some(3), ..x(form::Kind::Lines) }, "a\nbc"), Err("must be at most 3 bytes, not 4"));
+  let m = form::Field { many: true, max_bytes: Some(2), ..form::field("t", form::Kind::Text) };
+  assert_eq(errs([m], "t=a&t=%C3%A9&t=abc"), ["t: item 3: must be at most 2 bytes, not 3"]);
+  assert_eq(num(form::Field { max_bytes: Some(1), ..x(form::Kind::Int(0, 99999)) }, "12345"), Ok(12345));
+}
+
+#[test]
+fn a_byte_error_is_reported_with_the_other_fields() {
+  let fields = [form::Field { max_bytes: Some(6), ..form::field("title", form::Kind::Text) },
+    form::field("email", form::Kind::Email),
+    form::Field { max_bytes: Some(4), message: "too long", ..form::field("body", form::Kind::Lines) }];
+  assert_eq(errs(fields, "title=%E6%97%A5%E6%9C%AC%E8%AA%9E&email=nope&body=%E6%97%A5%E6%9C%AC"), [
+    "title: must be at most 6 bytes, not 9", "email: must be an email address, like name@example.com", "body: too long"]);
+  assert_eq(errs(fields, "title=%E6%97%A5%E6%9C%AC&email=a@b.co&body=ok"), []);
 }

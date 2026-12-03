@@ -175,3 +175,31 @@ form::errors_json: a field's later message replaces its first
 form::has: a missing field has a value
 - get(v, name).is_some()
 + true
+---
+form::field: max_bytes is capped by default
+- max_bytes: None,
++ max_bytes: Some(MAX_LEN),
+---
+form::check: a zero max_bytes passes
+- f.max_bytes.unwrap_or(1) < 1 {
++ f.max_bytes.unwrap_or(1) < 0 {
+---
+form::check: a one-byte max_bytes is refused
+- f.max_bytes.unwrap_or(1) < 1 {
++ f.max_bytes.unwrap_or(1) < 2 {
+---
+form::one: max_bytes bytes is too long
+- nb > f.max_bytes.unwrap_or(nb)
++ nb >= f.max_bytes.unwrap_or(nb)
+---
+form::one: the byte limit is not checked
+- nb > f.max_bytes.unwrap_or(nb)
++ false
+---
+form::one: the byte limit counts characters
+- let nb = s.to_bytes().len();
++ let nb = chars(s);
+---
+form::bytes_of: one byte is plural
+- if n == 1 { "1 byte" }
++ if n == 0 { "1 byte" }

@@ -12,15 +12,17 @@ mod jsonschema;
 pub enum Kind { Text, Lines, Int(Int, Int), Email, Url, OneOf(List<Str>), Bool }
 
 // `required`: present and not empty (a `Bool`: checked). `min_len`, `max_len`: in characters,
-// of the trimmed text (each value's, when `many`). `many`: every value of the name, in order;
+// of the trimmed text (each value's, when `many`); `max_bytes`: its UTF-8 bytes, `None` for no
+// limit, checked after the character limits (a character is 1 to 4 bytes; use it when the text
+// goes on to something that costs per byte). `many`: every value of the name, in order;
 // otherwise the first. `message`: when not "", every error of this field says this instead.
-pub struct Field { name: Str, kind: Kind, required: Bool, min_len: Int, max_len: Int, many: Bool, message: Str }
+pub struct Field { name: Str, kind: Kind, required: Bool, min_len: Int, max_len: Int, max_bytes: Option<Int>, many: Bool, message: Str }
 
 pub const MAX_LEN: Int = 1000;
 
 // Required, one value, at most `MAX_LEN` characters: change the rest with `Field { .., ..form::field(..) }`.
 pub fn field(name: Str, kind: Kind) -> Field {
-  Field { name: name, kind: kind, required: true, min_len: 0, max_len: MAX_LEN, many: false, message: "" }
+  Field { name: name, kind: kind, required: true, min_len: 0, max_len: MAX_LEN, max_bytes: None, many: false, message: "" }
 }
 
 // One failing field: its name and a short message to show beside it.
@@ -58,6 +60,7 @@ pub fn check(fields: List<Field>) -> List<FieldError> {
     if f.name == "" { why = "the name is empty"; }
     else if seen.contains(f.name) { why = "the name is declared twice"; }
     else if f.min_len < 0 || f.max_len < f.min_len { why = "min_len is " + f.min_len.to_str() + " and max_len " + f.max_len.to_str() + "; need 0 <= min_len <= max_len"; }
+    else if f.max_bytes.unwrap_or(1) < 1 { why = "max_bytes is " + f.max_bytes.unwrap_or(1).to_str() + "; need at least 1"; }
     else if f.many && same_kind(f.kind, Kind::Bool) { why = "a Bool field cannot be `many`"; }
     else {
       match f.kind {
@@ -94,6 +97,8 @@ fn control(s: Str, lines: Bool) -> Bool {
   false
 }
 
+fn bytes_of(n: Int) -> Str { if n == 1 { "1 byte" } else { n.to_str() + " bytes" } }
+
 fn plural(n: Int) -> Str { if n == 1 { "1 character" } else { n.to_str() + " characters" } }
 
 // `-?[0-9]+` from `lo` to `hi`.
@@ -120,6 +125,8 @@ fn one(f: Field, s: Str) -> Result<Val, Str> {
   let n = chars(s);
   if n < f.min_len { return Err("must be at least " + plural(f.min_len)); }
   if n > f.max_len { return Err("must be at most " + plural(f.max_len) + ", not " + n.to_str()); }
+  let nb = s.to_bytes().len();
+  if nb > f.max_bytes.unwrap_or(nb) { return Err("must be at most " + bytes_of(f.max_bytes.unwrap_or(nb)) + ", not " + nb.to_str()); }
   match f.kind {
     Kind::Email => if !jsonschema::is_email(s) { return Err("must be an email address, like name@example.com"); },
     Kind::Url => if url::parse_http(s).is_err() { return Err("must be a web address starting http:// or https://"); },
