@@ -280,9 +280,10 @@ Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", reset 20
 
 1. Done: one substantial application survives maintenance (A1: kio-web's board through changing requirements, library upgrades, a schema migration, concurrent requests, failures and recovery; measured, [a1-maintenance.md](proposals/a1-maintenance.md)).
 2. Capability-taking function values done (PROP-FV, L53); LIB13 option (c) (a guard whose capabilities the caller chooses, rows 221, 222) is open for the maintainer. Then package structure and typed JSON decoding where apps justify them.
-3. G5 done (g3-hybrid.md "G5 scored set"); G6 replayed on its 42 changes: the gate alone accepts 0 of 19 incorrect (was 2) and 7 of 23 correct. H72 (`tests.detail`, what each test asserts) done; next: T6 reads it, then a fresh set with the G6 policy frozen.
-4. A bounded execution model for larger workloads: streaming, cancellation, concurrency (L18/L19), explicit authority and limits kept.
-5. A dependable release line: compatibility expectations, upgrade tests (REL1 done: CI runs the latest release's libraries and kio-web apps under each push, 0 failures on v0.1.28 and v0.1.29), reproducible deployment, realistic performance baselines.
+3. G5 done; G6 replayed (0 of 19 incorrect accepted); G7 freeze running, then a fresh set.
+4. Next language work (reordered 2026-12-03): checked contracts on pure functions, PROP-CT proposal first, then TR1 against Truss.
+5. A bounded execution model for larger workloads: streaming, cancellation, concurrency (L18/L19), explicit authority and limits kept.
+6. A dependable release line: compatibility expectations, upgrade tests (REL1 done: CI runs the latest release's libraries and kio-web apps under each push, 0 failures on v0.1.28 and v0.1.29), reproducible deployment, realistic performance baselines.
 
 Libraries are added when an application is blocked; library count is not the progress measure. W1 with outside developers on the sealed change set stays the maintainer's to recruit (participant packet prepared outside the repo). Frictions still open and unpinned: libs/FRICTION.md "Open".
 
