@@ -22,7 +22,8 @@ Breaking for a program calling `csrf::submitted` (LIB52), or one comparing rende
 ## 0.1.25
 
 - `Option.or`, `Option.or_else` and `Result.or_else` (L52; each is the `match` a program would write), and a `kio.deps` line with an absolute path now says so, with the relative path as the hint (H66; exit 2 as before). Not breaking: a struct field or function named `or` or `or_else` is unaffected.
-- libs/ (LIB50): a new library, csrf: tokens bound to a session id with a maximum age (`token`, `check`, through an `Hmac` grant), an `Origin`/`Referer` check (`same_origin`), `submitted` and `hidden_input`. It uses router and url, so a program adding it pins three lines (`kio deps pin app.kio` adds the two it declares). No other library changed.
+- libs/ (LIB50): a new library, csrf: tokens bound to a session id with a maximum age (`token`, `check`, through an `Hmac` grant), an `Origin`/`Referer` check (`same_origin`), `submitted` and `hidden_input`. It uses router and url, so a program adding it pins three lines (`kio deps pin app.kio` adds the two it declares).
+- libs/markdown renders for less fuel (P23: a list of words 4,306 to 1,455 a byte, prose 156 to 114; three inputs that grew faster than their length are linear); output byte-identical. A vendored copy is re-pinned with `kio deps repin .`.
 
 None breaking.
 

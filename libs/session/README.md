@@ -73,7 +73,7 @@ session::save    : kv swap
 - **Idle and absolute timeouts.** A session ends `idle_ms` after its last touch or `absolute_ms` after `create`, at that millisecond. A touch happens at most once a minute, so with steady use a session may go idle up to a minute before `idle_ms` after its last request; that is why `idle_ms` is at least 2 minutes.
 - **Rotate or restart at login.** A visitor's id from before login (one an attacker could have planted or read) is deleted by `rotate`, so it is `Refused` afterwards (session fixation). `rotate` keeps `created_ms`, so it fits a change of privilege inside one session (an anonymous session that logs in, a step-up to admin): the absolute end does not move. A fresh login over a live session that was already someone's (a new token, another owner) wants `destroy` then `create`: a new id, and `absolute_ms` counted from now. `examples/app.kio` does both: rotate when the session holds no user, destroy and create when it does.
 - **Concurrent requests.** Every write is a `swap` against the record as read: a `save` from a stale session is `Conflict` rather than overwriting another request's change; load again and redo the change. A touch that loses a race re-reads.
-- **CSRF.** `SameSite=Lax` keeps the cookie off cross-site `POST`s in current browsers; a state-changing `GET` still needs its own check.
+- **CSRF.** `SameSite=Lax` keeps the cookie off cross-site `POST`s in current browsers; a state-changing `GET` still needs its own check, and a form its token and origin check ([libs/csrf](../csrf)).
 - **The store grows** by one record per session; an abandoned session's record stays until a load finds it expired. Size the store with `--kv-mb`; a full store makes `create` a `Kv(Full)` error.
 
 ## Cost
