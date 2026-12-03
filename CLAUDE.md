@@ -67,4 +67,11 @@ KIO_TEST_HEAP=1 cargo test ...          # compiled code on the test-heap runtime
 
 kio-web (github.com/danglangs/kio-web) has its own tests: `KIO=path/to/kio ./test.sh`.
 
+**Keep the loop fast and lean** (wall time and machine load both count):
+
+- A new `CARGO_TARGET_DIR` starts as a copy-on-write clone of a warm one, never empty: `cp -c -R <warm target> <new target>` (APFS, instant). Only kio's own crates then rebuild (measured: 3 crates, 61 s, against a full Wasmtime build).
+- Builds and tests run under `nice -n 10`; at most two agents build at once.
+- Delete a task's target dir when the task is done.
+- Do not run the same suite twice for one change without a reason; a docs-only change needs no build.
+
 Gotchas: on macOS `sed -i ''` and there is no `timeout`; after a `sed` edit run `cargo fmt`; a shell `EXIT` trap under `set -e` needs `wait $pid || true`.
