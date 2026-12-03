@@ -1206,7 +1206,7 @@ Not checked
   not checked  main: d (changed)
   not checked  tests and properties were written by the same author as the code unless stated
 Identity
-  kio 0.1.26 (<commit>)
+  kio 0.1.27 (<commit>)
   fuel model 1, wasmtime 50.0.1, engine <16 hex digits>
   old old/app.kio sha256:9e33a9...
   new new/app.kio sha256:1eccc5...
