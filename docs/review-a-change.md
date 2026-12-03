@@ -67,7 +67,7 @@ Review every entry the change touches: an entry left out is authority nobody rev
 
 For kio-web's flow: `--grants app.grants --test-grants test.grants --requirements README.md --entry worker.kio --entry-grants worker.grants`, with `FLOW_KEY` set (test.grants reads the key from it). Forget `FLOW_KEY` and the Tests section is one `error`, `--hmac key: `FLOW_KEY` is not set`, and no test runs.
 
-Exit codes: 0 nothing added; 3 authority added, a dependency added or changed (its code is not on the page), or a test removed; 1 an `error` line; 2 usage.
+Exit codes: 0 nothing added; 3 authority added, a dependency added or changed (its code is not on the page, only its `pub` API changes), or a test removed; 1 an `error` line; 2 usage.
 
 ## 4. Read it, section by section
 

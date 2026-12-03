@@ -1255,6 +1255,130 @@ fn an_added_tests_resources() {
     );
 }
 
+/// H71: a changed dependency's public API, OLD's against NEW's: a `pub fn` added, removed or
+/// changed, a struct's field and an enum's variant added or removed, and a function whose `Int`
+/// parameters moved, named with each call of it in NEW's own code. Information: the exit code
+/// stays 3. An unchanged dependency shows nothing.
+#[test]
+fn a_changed_dependencys_public_api() {
+    let app = "mod web;\nmod util;\n\nfn page(q: Int) -> Int { web::clamp(q, 1, 1, 9) }\n\n\
+        fn main(d: Dir) -> Result<Int, IoErr> { Ok(web::look(d)? + page(3) + util::one()) }\n";
+    let util = "pub fn one() -> Int { 1 }\n";
+    let v1 = "pub struct Req { path: Str }\n\npub enum Kind { Get, Post }\n\n\
+        pub fn look(d: Dir) -> Result<Int, IoErr> { Ok(d.list(\"\")?.len()) }\n\n\
+        pub fn old_name(s: Str) -> Str { s }\n\n\
+        pub fn clamp(q: Int, default: Int, lo: Int, hi: Int) -> Int { if q < lo || q > hi { default } else { q } }\n\n\
+        fn private_one() -> Int { 1 }\n";
+    let v2 = "pub struct Req { path: Str, ip: Str }\n\npub enum Kind { Get, Post, Put(Str) }\n\n\
+        pub fn look(d: Dir) -> Result<Int, IoErr> { Ok(d.list(\"\")?.len() + 1) }\n\n\
+        pub fn new_name<T: Eq>(s: T) -> T { s }\n\n\
+        pub fn clamp(q: Int, lo: Int, hi: Int, default: Int) -> Int { if q < lo || q > hi { default } else { q } }\n\n\
+        fn private_two() -> Int { 2 }\n";
+    let s = Sides::new(app, app);
+    let root = s.dir.path();
+    let sha = |t: &str| lang::digest::to_hex(&lang::digest::sha256(t.as_bytes()));
+    for (side, lib) in [("old", v1), ("new", v2)] {
+        std::fs::create_dir(root.join(side).join("lib")).unwrap();
+        write(root, &format!("{side}/lib/web.kio"), lib);
+        write(root, &format!("{side}/lib/util.kio"), util);
+        let pins = format!(
+            "web lib/web.kio sha256:{}\nutil lib/util.kio sha256:{}\n",
+            sha(lib),
+            sha(util)
+        );
+        write(root, &format!("{side}/kio.deps"), &pins);
+    }
+    let (code, out, err) = s.review(&[]);
+    assert_eq!(code, 3, "{out}{err}");
+    let nc = Sides::section(&out, "Not checked");
+    let at = nc
+        .iter()
+        .position(|l| l.contains("dependency web changed"))
+        .expect(&out);
+    let want = [
+        "  derived        ~ fn clamp(q: Int, default: Int, lo: Int, hi: Int) -> Int".to_string(),
+        "                   -> fn clamp(q: Int, lo: Int, hi: Int, default: Int) -> Int".into(),
+        "  derived        clamp: default, lo, hi -> lo, hi, default (Int, same types: calls still check)".into(),
+        format!("                   called at {}:4:26 in page", s.new),
+        "  derived        + fn new_name<T: Eq>(s: T) -> T".into(),
+        "  derived        - fn old_name(s: Str) -> Str".into(),
+        "  derived        ~ enum Kind: + Put(Str)".into(),
+        "  derived        ~ struct Req: + ip: Str".into(),
+    ];
+    assert_eq!(nc[at + 1..at + 1 + want.len()], want, "{out}");
+    assert!(nc[at + 1 + want.len()].starts_with("  not checked"), "{out}");
+    // The unchanged dependency has no line, private functions none.
+    assert!(
+        !nc.iter().any(|l| l.contains("util") || l.contains("private_")),
+        "{out}"
+    );
+    let (code, out, _) = s.review(&["--json"]);
+    assert_eq!(code, 3);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let api = &v["not_checked"]["deps"][0]["api"];
+    assert_eq!(api["in_old"], true);
+    assert_eq!(
+        api["fns"][0],
+        serde_json::json!({"name": "clamp", "change": "changed",
+            "old": "fn clamp(q: Int, default: Int, lo: Int, hi: Int) -> Int",
+            "new": "fn clamp(q: Int, lo: Int, hi: Int, default: Int) -> Int"})
+    );
+    assert_eq!(
+        api["reordered"],
+        serde_json::json!([{"name": "clamp", "old": ["default", "lo", "hi"], "new": ["lo", "hi", "default"],
+            "types": ["Int"], "calls": [{"file": s.new, "line": 4, "col": 26, "function": "page"}]}])
+    );
+    assert_eq!(
+        api["types"][1],
+        serde_json::json!({"kind": "struct", "name": "Req", "change": "changed", "added": ["ip: Str"], "removed": []})
+    );
+    assert_eq!(v["not_checked"]["deps"].as_array().unwrap().len(), 1, "{out}");
+}
+
+/// H71: a dependency whose module OLD lacks is counted, not listed (`--json` lists it); one OLD
+/// has as a module of its own is compared with it; a body-only change says the API is the same.
+#[test]
+fn an_added_or_removed_dependencys_api() {
+    let old = "fn main() -> Int { 1 }\n";
+    let app = "mod web;\n\nfn main() -> Int { web::one() }\n";
+    let v1 = "pub struct P { x: Int }\n\npub fn one() -> Int { 1 }\n\npub fn two() -> Int { 2 }\n";
+    let s = Sides::new(old, app);
+    let root = s.dir.path();
+    let sha = |t: &str| lang::digest::to_hex(&lang::digest::sha256(t.as_bytes()));
+    std::fs::create_dir(root.join("new/lib")).unwrap();
+    write(root, "new/lib/web.kio", v1);
+    write(root, "new/kio.deps", &format!("web lib/web.kio sha256:{}\n", sha(v1)));
+    let (code, out, err) = s.review(&[]);
+    assert_eq!(code, 3, "{out}{err}");
+    let line = "  derived        + module web: 2 pub fn, 1 pub struct, 0 pub enum (OLD has no module web)";
+    assert!(Sides::section(&out, "Not checked").iter().any(|l| l == line), "{out}");
+    let (_, out, _) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let api = &v["not_checked"]["deps"][0]["api"];
+    assert_eq!(
+        (api["in_old"].clone(), api["fns"].as_array().unwrap().len()),
+        (false.into(), 2)
+    );
+    // OLD has it as a module of its own, a body changed: the same API.
+    write(root, "old/app.kio", app);
+    write(root, "old/web.kio", &v1.replace("{ 2 }", "{ 1 + 1 }"));
+    let (code, out, err) = s.review(&[]);
+    assert_eq!(code, 3, "{out}{err}");
+    let line = "  derived        same pub API (fn signatures, struct fields, enum variants)";
+    assert!(Sides::section(&out, "Not checked").iter().any(|l| l == line), "{out}");
+    // Removed: NEW has none of it, OLD a dependency.
+    std::fs::remove_file(root.join("old/web.kio")).unwrap();
+    std::fs::create_dir(root.join("old/lib")).unwrap();
+    write(root, "old/lib/web.kio", v1);
+    write(root, "old/kio.deps", &format!("web lib/web.kio sha256:{}\n", sha(v1)));
+    std::fs::remove_file(root.join("new/kio.deps")).unwrap();
+    write(root, "new/app.kio", old);
+    let (code, out, err) = s.review(&[]);
+    assert_eq!(code, 0, "{out}{err}");
+    let line = "  derived        - module web: 2 pub fn, 1 pub struct, 0 pub enum (NEW has no module web)";
+    assert!(Sides::section(&out, "Not checked").iter().any(|l| l == line), "{out}");
+}
+
 /// Each program's `kio.deps` is compared on its own: an entry may pin a name the root pins too,
 /// to another file.
 #[test]

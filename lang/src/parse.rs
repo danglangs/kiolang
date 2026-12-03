@@ -38,8 +38,8 @@ fn unknown_bound(span: Span, t: &str, b: &str) -> Diag {
     err(span, "only `Eq` and `Ord` bounds exist", Some(&hint))
 }
 
-/// `t` as written, for hints.
-fn type_text(t: &Type) -> String {
+/// `t` as written, for hints and `kio review`'s dependency API (H71).
+pub fn type_text(t: &Type) -> String {
     let list = |ts: &[Type]| ts.iter().map(type_text).collect::<Vec<_>>().join(", ");
     match &t.kind {
         TypeKind::Unit => "()".to_string(),

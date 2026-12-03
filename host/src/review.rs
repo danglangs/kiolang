@@ -4,6 +4,7 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod api;
 mod mutants;
 
 const USAGE: &str =
@@ -2260,17 +2261,12 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
     // change two programs share is shown once, for the first.
     let mut dep_rows = Vec::new();
     let mut seen = Vec::new();
-    let programs = [(None, &inputs.old.1.deps, &inputs.new.1.deps)]
-        .into_iter()
-        .chain((inputs.entries.iter()).map(|e| {
-            (
-                Some(e.name.as_str()),
-                e.old.as_ref().map_or(&none.deps, |o| &o.1.deps),
-                &e.new.1.deps,
-            )
-        }));
-    for (entry, old_deps, new_deps) in programs {
-        for change in deps::changes(old_deps, new_deps) {
+    let programs = [(None, &inputs.old.1, &inputs.new.1)].into_iter().chain(
+        (inputs.entries.iter()).map(|e| (Some(e.name.as_str()), e.old.as_ref().map_or(&none, |o| &o.1), &e.new.1)),
+    );
+    let news: Vec<&Program> = side_programs(inputs, true).into_iter().map(|(p, _)| p).collect();
+    for (entry, old, new) in programs {
+        for change in deps::changes(&old.deps, &new.deps) {
             if seen.contains(&change) {
                 continue;
             }
@@ -2287,7 +2283,16 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
                 "{prefix}dependency {name}{} {what}: its code is not shown; its authority is above",
                 deps::via(via)
             ));
-            let mut row = json!({"entry": entry, "name": name, "old": o, "new": n});
+            // Its public API, OLD's against NEW's (H71): information, not a verdict.
+            // Shown once when two programs' changes of the name are the same.
+            let (lines, api) = api::diff(name, &prefix, old, new, &news);
+            match (dep_rows.iter()).any(|r: &serde_json::Value| r["name"] == json!(name) && r["api"] == api) {
+                true if !lines.is_empty() => page
+                    .not_checked
+                    .push(("derived", format!("  {prefix}pub API as above"))),
+                _ => page.not_checked.extend(lines),
+            }
+            let mut row = json!({"entry": entry, "name": name, "old": o, "new": n, "api": api});
             if via.is_some() {
                 row["via"] = json!(via);
             }
