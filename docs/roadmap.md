@@ -113,7 +113,7 @@ Feature decisions follow evidence from applications, not other languages' featur
 
 1. Done: one substantial application survives maintenance (A1: kio-web's board through changing requirements, library upgrades, a schema migration, concurrent requests, failures and recovery; measured, [a1-maintenance.md](proposals/a1-maintenance.md)).
 2. Capability-taking function values landed (L53, from PROP-FV; libs/FRICTION.md 15, 34, 36, 46, 85); LIB13 option (c), a guard whose capabilities the caller chooses (221, 222), is open; next package structure and typed JSON decoding where apps justify them.
-3. Next: G5, a revised gate policy frozen and tested on fresh changes, measuring correct accepts alongside incorrect accepts and escalations (G3's result: 0 incorrect accepted, 0 correct accepted autonomously).
+3. G5 done: the evidence gate alone accepts a quarter of correct changes and 2 of 19 incorrect (weakened named tests); next G6, a gate that checks the cases a requirement lists for its named tests
 4. A bounded execution model for larger workloads: streaming, cancellation, concurrency (L18/L19), explicit authority and limits kept.
 5. A dependable release line: compatibility expectations, upgrade tests, reproducible deployment, realistic performance baselines.
 

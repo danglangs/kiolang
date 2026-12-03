@@ -280,7 +280,7 @@ Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", reset 20
 
 1. Done: one substantial application survives maintenance (A1: kio-web's board through changing requirements, library upgrades, a schema migration, concurrent requests, failures and recovery; measured, [a1-maintenance.md](proposals/a1-maintenance.md)).
 2. Capability-taking function values done (PROP-FV, L53); LIB13 option (c) (a guard whose capabilities the caller chooses, rows 221, 222) is open for the maintainer. Then package structure and typed JSON decoding where apps justify them.
-3. Next: G5 (product-todo.md), freeze a revised gate policy and try it on fresh changes, measuring correct accepts alongside incorrect accepts and escalations (G3's result: 0 incorrect accepted, 0 correct accepted autonomously; H68 and H69 give the gate its fields).
+3. G5 done (g3-hybrid.md "G5 scored set"): the gate alone accepts 6 of 23 correct and 2 of 19 incorrect, both weakened named tests; with review 20 of 23 correct merged, 4 of 19 incorrect. Next: G6 (product-todo.md), named-test assertions in the gate, Q1 over new programs, replayed on G5's artifacts.
 4. A bounded execution model for larger workloads: streaming, cancellation, concurrency (L18/L19), explicit authority and limits kept.
 5. A dependable release line: compatibility expectations, upgrade tests, reproducible deployment, realistic performance baselines.
 

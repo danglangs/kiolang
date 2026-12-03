@@ -267,7 +267,7 @@ Compiled to native code through Wasm, steady execution runs at 1.1-2x Rust on mo
 
 - **Available today:** everything under [What works](#what-works), in the [latest release](https://github.com/danglangs/kiolang/releases/latest).
 - **Being evaluated:** outside developers reviewing real changes (W1 in [product-todo](docs/product-todo.md)); a deterministic gate with generator and reviewer agents, simulated against Python at equal evidence ([G3](docs/proposals/g3-hybrid.md): 0 incorrect changes accepted in either arm; the gate alone accepted none).
-- **Next:** A1 (kio-web's board through changing requirements, upgrades, a schema migration, concurrent requests and recovery, measured) and capability-taking function values (L53) are done. G5 next: a frozen gate policy tried on fresh changes ([product-todo](docs/product-todo.md)); then package structure and typed JSON decoding where apps justify them. Open for the maintainer: how a library takes a guard whose capabilities the caller chooses (LIB13); libraries are added when an application is blocked.
+- **Next:** A1 (kio-web's board through changing requirements, upgrades, a schema migration, concurrent requests and recovery, measured) and capability-taking function values (L53) are done. G5 done: the evidence gate alone accepts a quarter of correct changes and 2 of 19 incorrect ones; G6 next ([product-todo](docs/product-todo.md)); then package structure and typed JSON decoding where apps justify them. Open for the maintainer: how a library takes a guard whose capabilities the caller chooses (LIB13); libraries are added when an application is blocked.
 
 Where work stands: [docs/status.md](docs/status.md).
 
