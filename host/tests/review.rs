@@ -1131,9 +1131,9 @@ fn a_changed_function_no_test_reaches() {
     assert_eq!(
         v["tests"]["unreached_changed"],
         serde_json::json!([
-            {"entry": "worker.kio", "function": "main"},
-            {"entry": "sub/worker.kio", "function": "lib::touch"},
-            {"entry": "sub/worker.kio", "function": "main"},
+            {"entry": "worker.kio", "function": "worker.kio: main"},
+            {"entry": "sub/worker.kio", "function": "sub/worker.kio: lib::touch"},
+            {"entry": "sub/worker.kio", "function": "sub/worker.kio: main"},
         ])
     );
     // The root's changed `main` (no test calls it): no prefix.
@@ -2496,7 +2496,7 @@ fn a_mutations_file_behind_a_symlink_in_new_is_inside() {
 }
 
 /// A helper only tests call is refused: a kill there pads the count and measures nothing `main`
-/// does. An entry's header matches `--entry ./worker.kio`.
+/// does. An entry's header and its functions match `--entry ./worker.kio`.
 #[test]
 fn a_written_entry_main_does_not_reach_is_refused() {
     let app = format!(
@@ -2520,7 +2520,7 @@ fn a_written_entry_main_does_not_reach_is_refused() {
         [
             format!("  tested       mutants: 0 of 1 killed ({m} 0 of 1)"),
             format!(
-                "  not checked  survived: {m}:5: {}/./worker.kio:1:30: worker.kio: deliver: `n < 300` -> `true`, ran 0 tests: \"any status\"",
+                "  not checked  survived: {m}:5: {}/./worker.kio:1:30: ./worker.kio: deliver: `n < 300` -> `true`, ran 0 tests: \"any status\"",
                 s.dir.path().join("new").display()
             ),
             format!("  error        mutants: {m}:1: helper is not reached from NEW's main"),
@@ -4039,4 +4039,82 @@ fn h72_tests_detail_lists_literals_and_asserts() {
         ]),
         "{tests}"
     );
+}
+
+/// H76: a changed function is named one way in every `--json` field that names one: the root's
+/// bare, a module's `mod::name`, an `--entry` program's `PROG: name`.
+#[test]
+fn a_function_is_named_one_way_in_every_field() {
+    let app = |n: &str| {
+        format!(
+            "mod lib;\n\nfn save(d: Dir, n: Int) -> Result<(), IoErr> {{ if n > {n} {{ d.write(\"a\", \"x\".to_bytes()) }} else {{ Ok(()) }} }}\n\n\
+             fn main(d: Dir) -> Result<(), IoErr> {{ if lib::quiet(1) {{ Ok(()) }} else if lib::big(5) {{ save(d, 1) }} else {{ Ok(()) }} }}\n\n\
+             #[test]\nfn saves(d: Dir) {{ assert(lib::big(5), \"big\"); let _ = save(d, 1); }}\n"
+        )
+    };
+    let lib =
+        |n: &str| format!("pub fn big(n: Int) -> Bool {{ n > {n} }}\n\npub fn quiet(n: Int) -> Bool {{ n == {n} }}\n");
+    let worker = |n: &str| {
+        format!(
+            "fn deliver(d: Dir, n: Int) -> Result<(), IoErr> {{ if n < {n} {{ d.write(\"b\", \"y\".to_bytes()) }} else {{ Ok(()) }} }}\n\n\
+             fn quiet(n: Int) -> Bool {{ n == {n} }}\n\n\
+             fn main(d: Dir) -> Result<(), IoErr> {{ if quiet(1) {{ Ok(()) }} else {{ deliver(d, 1) }} }}\n\n\
+             #[test]\nfn delivers(d: Dir) {{ let _ = deliver(d, 1); }}\n"
+        )
+    };
+    let s = Sides::new(&app("0"), &app("1"));
+    let root = s.dir.path();
+    for (side, n) in [("old", "2"), ("new", "3")] {
+        write(root, &format!("{side}/lib.kio"), &lib(n));
+        write(root, &format!("{side}/worker.kio"), &worker(&format!("{n}00")));
+    }
+    let m = write(
+        root,
+        "m.mutants",
+        "worker.kio: deliver: any status\n- n < 300\n+ true\n",
+    );
+    let args = ["--entry", "worker.kio", "--mutants", "50", "--mutations", &m, "--json"];
+    let (_, out, err) = s.review(&args);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+    let strs = |v: &serde_json::Value| -> Vec<String> {
+        let mut out: Vec<String> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap().to_string())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    };
+    let field = |rows: &serde_json::Value, k: &str| -> Vec<String> {
+        strs(&rows.as_array().unwrap().iter().map(|r| r[k].clone()).collect())
+    };
+    let methods = &v["not_checked"]["methods"];
+    let changed: Vec<String> = strs(
+        &(methods.as_array().unwrap().iter())
+            .flat_map(|r| r["changed"].as_array().unwrap().clone())
+            .collect(),
+    );
+    assert_eq!(changed, ["save", "worker.kio: deliver"], "{out}");
+    let mutants = &v["tests"]["mutants"];
+    assert_eq!(
+        field(&mutants["rows"], "function"),
+        ["lib::big", "save", "worker.kio: deliver"],
+        "{out}"
+    );
+    let written: Vec<_> = (mutants["rows"].as_array().unwrap().iter())
+        .filter(|r| r["written"] == true)
+        .collect();
+    assert_eq!(written.len(), 1, "{out}");
+    assert_eq!(written[0]["function"], "worker.kio: deliver");
+    let reaches: Vec<String> = strs(
+        &(v["tests"]["changed_detail"].as_array().unwrap().iter())
+            .flat_map(|r| r["reaches"].as_array().unwrap().clone())
+            .collect(),
+    );
+    assert_eq!(reaches, ["lib::big", "save", "worker.kio: deliver"], "{out}");
+    let quiet = ["lib::quiet", "worker.kio: quiet"];
+    assert_eq!(field(&v["tests"]["unreached_changed"], "function"), quiet, "{out}");
+    assert_eq!(field(&mutants["unmutated_changed"], "function"), quiet, "{out}");
 }

@@ -311,8 +311,6 @@ pub(super) fn run(
     let mut errors: Vec<(String, String)> = Vec::new();
     // Each written mutant of an entry whose tests do not run.
     let mut not_run: Vec<String> = Vec::new();
-    // Each function a written mutant ran in, as the page names it.
-    let mut written_in: Vec<String> = Vec::new();
     // The written mutants first: each names a behaviour the reviewer asked to be constrained.
     let file = inputs.mutations.as_ref().map(|m| (ascii(&m.path), m.inside));
     for w in written {
@@ -352,6 +350,7 @@ pub(super) fn run(
             Ok(s) => Site {
                 run: k,
                 places: places(k, (s.file, s.start, s.end), &s.key),
+                func: format!("{}{}", suites[runs[k].suite].prefix(), s.key),
                 ..s
             },
             Err((msg, hint)) => {
@@ -383,7 +382,6 @@ pub(super) fn run(
                 );
                 let program = w.program.as_ref().map(|p| ascii(p));
                 let source = json!({"source": source, "written": true, "entry": w.line, "program": program});
-                written_in.push(format!("{}{}", suites[runs[k].suite].prefix(), site.func));
                 out.push(row(
                     source,
                     &site,
@@ -489,10 +487,7 @@ pub(super) fn run(
     };
     // A function drawn whose every mutant did not check, or that the budget left unrun, got
     // none either; nor did one with sites none of which was drawn.
-    let ran_in: BTreeSet<&str> = (out.iter().filter(|m| m["written"] == false))
-        .filter_map(|m| m["function"].as_str())
-        .chain(written_in.iter().map(String::as_str))
-        .collect();
+    let ran_in: BTreeSet<&str> = out.iter().filter_map(|m| m["function"].as_str()).collect();
     for (f, _) in groups.iter().filter(|(f, _)| !constants.contains(f)) {
         let reason = if drawn.contains(f.as_str()) {
             "not_run"
@@ -1049,19 +1044,14 @@ fn lines(
     }
     let text = |m: &serde_json::Value, k: &str| m[k].as_str().unwrap_or_default().to_string();
     // Where a mutant came from and its function: the edit's place in NEW, so two mutants with
-    // one snippet are told apart; a written one's place in the file too, and its program.
+    // one snippet are told apart; a written one's place in the file too.
     let source = |m: &serde_json::Value| {
-        let (f, at) = (
-            text(m, "function"),
-            format!("{}:{}:{}", ascii(&text(m, "file")), m["line"], m["col"]),
-        );
-        match is_generated(&m) {
-            true => (format!("generated: {at}"), f),
-            false => (
-                format!("{}:{}: {at}", text(m, "source"), m["entry"]),
-                m["program"].as_str().map_or(f.clone(), |p| format!("{p}: {f}")),
-            ),
-        }
+        let at = format!("{}:{}:{}", ascii(&text(m, "file")), m["line"], m["col"]);
+        let source = match is_generated(&m) {
+            true => format!("generated: {at}"),
+            false => format!("{}:{}: {at}", text(m, "source"), m["entry"]),
+        };
+        (source, text(m, "function"))
     };
     // A written mutant stopped by T's limit is an `error` line of its own.
     let shown = |m: &&serde_json::Value| m["killed_by"].is_null() && (is_generated(m) || m["stopped_by"].is_null());

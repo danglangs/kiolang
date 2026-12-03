@@ -1774,7 +1774,9 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
         changed.push(&n.name);
         let own = fs.contains(&n.bare);
         fs.retain(|f| *f != n.bare);
-        changed_detail.push(json!({"name": n.name, "own": own, "reaches": fs}));
+        let prefix = suites[n.suite].prefix();
+        let reaches: Vec<String> = fs.iter().map(|f| format!("{prefix}{f}")).collect();
+        changed_detail.push(json!({"name": n.name, "own": own, "reaches": reaches}));
         let line = match fs.is_empty() {
             true => format!("changed: {}", n.name),
             false => format!("changed: {} (reaches changed {})", n.name, fs.join(", ")),
@@ -1789,7 +1791,11 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
         page.tests.push(("not checked", line));
     }
     let unreached: Vec<_> = (unreached.iter())
-        .flat_map(|(e, fs)| fs.iter().map(move |f| json!({"entry": e, "function": f})))
+        .flat_map(|(e, fs)| {
+            let prefix = e.map_or(String::new(), |e| format!("{e}: "));
+            fs.iter()
+                .map(move |f| json!({"entry": e, "function": format!("{prefix}{f}")}))
+        })
         .collect();
     // A property that ran fewer cases than in OLD, or became an example test, tests less. One
     // that failed stopped at the failing case: its count says nothing.
@@ -2209,8 +2215,8 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
                 marked.entry(f.clone()).or_default().push(param);
             }
             page.unchecked(format!("{prefix}{param}: {ty} {}: {what}", reached.join(", ")));
-            let mut row =
-                json!({"entry": entry, "grant": param, "type": ty, "methods": reached, "what": what, "changed": users});
+            let changed: Vec<String> = users.iter().map(|f| format!("{prefix}{f}")).collect();
+            let mut row = json!({"entry": entry, "grant": param, "type": ty, "methods": reached, "what": what, "changed": changed});
             // The SQL each changed function passes, as far as its literals show it (H68).
             if ty == "Db" {
                 let statements = lang::statements::statements(&p, param, &users);
@@ -2226,7 +2232,7 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
                         .push(("derived", format!("  {prefix}{}: {shown}", s.function)));
                 }
                 row["statements"] = (statements.iter())
-                    .map(|s| json!({"function": s.function, "literals": s.literals, "dynamic": s.dynamic}))
+                    .map(|s| json!({"function": format!("{prefix}{}", s.function), "literals": s.literals, "dynamic": s.dynamic}))
                     .collect();
             }
             rows.push(row);
@@ -2270,7 +2276,8 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
             let what = "which call uses which is behaviour";
             page.unchecked(format!("{prefix}{f}: {leaf} from {}; {what}{mark}", from.join(", ")));
             rows.push(
-                json!({"entry": entry, "function": f, "leaf": leaf, "from": from, "what": what, "changed": users}),
+                json!({"entry": entry, "function": format!("{prefix}{f}"), "leaf": leaf, "from": from, "what": what,
+                    "changed": users.iter().map(|u| format!("{prefix}{u}")).collect::<Vec<_>>()}),
             );
         }
     }

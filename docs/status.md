@@ -274,6 +274,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | L55, C31a | `Sha256::new()`, `update(Bytes) -> Sha256`, `finish() -> Bytes` (one source, lang/src/digest.rs, interpreter and runtime); compiled: the state is one `Bytes` object the runtime takes and gives, no boxing around the call; `update` of 1 MB 82,089,852 fuel against `sha256` 82,085,113; 25 MB in 1 MB pieces under `--memory 8` peaks at 3.3 MB; the H74/H75 imports are C31b (waiting on caps.wit) |
 | H70 | the `--listen` audit log's `end` line ends with `"method"` and `"path"` (no query or fragment, at most 256 bytes, `"truncated":true` when cut): fuel per route without the program's access lines; refused requests still write nothing (open_questions 772-774) |
 | H71 | `kio review` shows a changed dependency's `pub` API under its Not checked line (`derived`): `pub fn`s added, removed or changed (old -> new), struct fields and enum variants added or removed, and a function whose same-typed parameters moved (`query_int: default, lo, hi -> lo, hi, default (Int, same types: calls still check)`) with each call in NEW's own code; `--json` `not_checked.deps[].api`; exit codes unchanged; the board's A1 step-2 review now names `site::page_of` (open_questions 778-780) |
+| H76 | `kio review --json` names a function one way in every field: root bare, module `mod::name`, `--entry` program `PROG: name` (`methods[].changed`, `.function`, `.statements[].function`, `unreached_changed`, `changed_detail[].reaches`, written mutant rows now prefixed); 1 test |
 
 ## Next
 
