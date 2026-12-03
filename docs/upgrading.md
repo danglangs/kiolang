@@ -4,7 +4,7 @@ What a program, a grants file or a script must change for each release, newest f
 
 ## Unreleased
 
-None yet.
+- `--listen` with `--audit` (H70): each request's `end` line gains `"method"` and `"path"` (the target without its query or fragment, at most 256 bytes), and `"truncated":true` when the path was cut, after the existing keys. A script reading `end` lines by key needs no change; one matching the whole line or its last key does.
 
 ## 0.1.29
 

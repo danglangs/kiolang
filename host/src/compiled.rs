@@ -11,12 +11,12 @@ use crate::bindings::{Compiled as World, CompiledImports, Grant};
 use crate::state_limit;
 use crate::ws::{WsEvent, WsFrame};
 use crate::{
-    audit_header, config, dir_id, encoded_value, end_audit, entry_report, grants, init_limit, init_trailer,
-    limit_message, main_calls, named, new_store, on_run_stack, places_of, push_grants, read_only_refusal, set_stack,
-    single, source_places, source_refusal, spawn_ticker, start_audit, too_deep, too_large, web_grants, write_line,
-    ws_grants, Audit, Bound, Buffer, Dep, Diag, DirPaths, FileId, Handles, InitAudit, InitFailed, KvGrants, Limits,
-    Origin, Outcome, Refused, Report, Request, Response, RunResult, SharedLog, Sources, State, Stopped, Used,
-    ValueText,
+    audit_header, config, dir_id, encoded_value, end_audit, end_audit_with, end_fields, entry_report, grants,
+    init_limit, init_trailer, limit_message, main_calls, named, new_store, on_run_stack, places_of, push_grants,
+    read_only_refusal, set_stack, single, source_places, source_refusal, spawn_ticker, start_audit, too_deep,
+    too_large, web_grants, write_line, ws_grants, Audit, Bound, Buffer, Dep, Diag, DirPaths, FileId, Handles,
+    InitAudit, InitFailed, KvGrants, Limits, Origin, Outcome, Refused, Report, Request, Response, RunResult, SharedLog,
+    Sources, State, Stopped, Used, ValueText,
 };
 use cap_std::fs::Dir as RealDir;
 use codegen::Site;
@@ -1615,7 +1615,8 @@ impl Server {
             "" => String::new(),
             p => format!(r#""peer":{},"#, crate::json(p)),
         };
-        let result = self.run_fresh(dirs, tag, |s| {
+        let end = end_fields(&request.method, &request.target);
+        let result = self.run_fresh(dirs, tag, &end, |s| {
             let (slot, handles) = web_grants(s, request, deliver, (&self.http.0, &self.http.1))?;
             sent = Some(slot);
             Ok(handles)
@@ -1655,7 +1656,7 @@ impl Server {
         let names = self.ws.as_ref().ok_or("main takes no WsMessage")?;
         let mut sends = None;
         let conn = event.conn;
-        let result = self.run_fresh(dirs, format!(r#""conn":{conn},"#), |s| {
+        let result = self.run_fresh(dirs, format!(r#""conn":{conn},"#), "", |s| {
             let (out, handles) = ws_grants(s, event, closed, names)?;
             sends = Some(out);
             Ok(handles)
@@ -1677,12 +1678,14 @@ impl Server {
 
     /// Run `main` once in a fresh instance with `dirs`, the shared `Kv` stores and the handles
     /// `grant` adds; with an audit log, as the next request, with `tag` (`"conn":1,`,
-    /// `"peer":"::1",`) after its number on each of its lines. The outcome, or why the run
-    /// failed; `Err` means no instance could be made.
+    /// `"peer":"::1",`) after its number on each of its lines, and `end` (`,"key":value..`) at
+    /// the end of its `end` line. The outcome, or why the run failed; `Err` means no instance
+    /// could be made.
     fn run_fresh(
         &self,
         dirs: Vec<(String, RealDir)>,
         tag: String,
+        end: &str,
         grant: impl FnOnce(&mut State) -> Result<Handles>,
     ) -> std::result::Result<std::result::Result<Outcome, String>, String> {
         let start = |e: wasmtime::Error| format!("cannot start instance: {e:#}");
@@ -1736,7 +1739,7 @@ impl Server {
             Err(_) => "error",
         };
         let fuel_used = self.limits.fuel.saturating_sub(store.get_fuel().unwrap_or(0));
-        if let Err(e) = end_audit(store.data_mut(), fuel_used, outcome) {
+        if let Err(e) = end_audit_with(store.data_mut(), fuel_used, outcome, end) {
             return Ok(Err(format!("audit: cannot write the log: {e:#}")));
         }
         Ok(result)

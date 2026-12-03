@@ -234,7 +234,12 @@ mod limits {
     }"#;
 
     pub fn start(public: &std::path::Path, limits: ListenLimits) -> u16 {
-        let server = Server::new(
+        start_audited(public, limits, None)
+    }
+
+    /// `start`, writing an audit log to `log` when given.
+    pub fn start_audited(public: &std::path::Path, limits: ListenLimits, log: Option<&std::path::Path>) -> u16 {
+        let mut server = Server::new(
             vec![("app.kio".into(), APP.into())],
             Limits {
                 timeout_secs: 2,
@@ -243,6 +248,12 @@ mod limits {
         )
         .unwrap()
         .unwrap();
+        if let Some(log) = log {
+            let out = std::fs::File::create(log).unwrap();
+            server
+                .audit(out, vec![("public".into(), public.display().to_string())])
+                .unwrap();
+        }
         let dirs = vec![("public".to_string(), open_dir(public).unwrap())];
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -349,13 +360,16 @@ fn connections_past_the_cap_are_dropped() {
 #[test]
 fn request_past_the_queue_cap_is_503_at_once() {
     let public = tempfile::tempdir().unwrap();
-    let port = limits::start(
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.log");
+    let port = limits::start_audited(
         public.path(),
         ListenLimits {
             workers: 1,
             queued: 1,
             ..Default::default()
         },
+        Some(&log),
     );
     // One request holds the worker (blocked on `pipe`), one waits in the queue.
     let hold = std::thread::spawn(move || send(port, "GET", "/pipe", b""));
@@ -368,6 +382,11 @@ fn request_past_the_queue_cap_is_503_at_once() {
     // The queued request gives up after the 1 s queue wait.
     assert_eq!(wait.join().unwrap().0, 503);
     assert_eq!(hold.join().unwrap().0, 500);
+    // H70: a request refused before it runs writes no line; only the held one has an `end`.
+    let text = std::fs::read_to_string(&log).unwrap();
+    let ends: Vec<_> = text.lines().filter(|l| l.contains(r#""event":"end""#)).collect();
+    assert_eq!(ends.len(), 1, "{text}");
+    assert!(ends[0].ends_with(r#","method":"GET","path":"/pipe"}"#), "{text}");
 }
 
 /// Every worker can hold an instance at once: all of them blocked on `pipe` until the deadline
@@ -643,6 +662,58 @@ fn audit_log_of_concurrent_requests() {
         ends.len() + 1 + lines.iter().filter(|l| l["event"] == "call").count(),
         lines.len()
     );
+}
+
+/// H70: each request's `end` line names its method and its path, without the query, cut to 256
+/// bytes; nothing else in the line moves.
+#[test]
+fn end_line_names_the_method_and_path() {
+    let public = tempfile::tempdir().unwrap();
+    std::fs::write(public.path().join("a.txt"), "hello").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.log");
+    let kio = start_with(
+        "../examples/serve/app.kio",
+        public.path(),
+        &["--audit", log.to_str().unwrap()],
+    );
+    let long = format!("/{}", "x".repeat(300));
+    let sent = [
+        ("GET", "/a.txt?token=s3cret".to_string()),
+        ("POST", "/hello/%41b".to_string()),
+        ("GET", format!("{long}?q=1")),
+    ];
+    // One at a time, so request N is the Nth sent.
+    for (method, target) in &sent {
+        send(kio.port, method, target, b"");
+    }
+    let start = std::time::Instant::now();
+    let text = loop {
+        let text = std::fs::read_to_string(&log).unwrap();
+        if text.matches(r#""event":"end""#).count() == 3 && text.ends_with('\n') {
+            break text;
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "{text}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let ends: Vec<&str> = text.lines().filter(|l| l.contains(r#""event":"end""#)).collect();
+    let want = [
+        r#","method":"GET","path":"/a.txt"}"#.to_string(),
+        r#","method":"POST","path":"/hello/%41b"}"#.to_string(),
+        format!(r#","method":"GET","path":"{}","truncated":true}}"#, &long[..256]),
+    ];
+    for (i, (end, want)) in ends.iter().zip(&want).enumerate() {
+        assert!(
+            end.starts_with(&format!(
+                r#"{{"req":{},"peer":"127.0.0.1","event":"end","outcome":"ok","calls":"#,
+                i + 1
+            )),
+            "{end}"
+        );
+        assert!(end.contains(r#","fuel_used":"#), "{end}");
+        assert!(end.ends_with(want.as_str()), "{end}");
+        assert!(!end.contains("s3cret") && !end.contains("q=1"), "{end}");
+    }
 }
 
 /// H10: `Incoming` and `Outgoing` bind by type, so any parameter names serve.

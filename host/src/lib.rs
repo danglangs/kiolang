@@ -4230,6 +4230,22 @@ fn end_audit_with(d: &mut State, fuel_used: u64, outcome: &str, extra: &str) -> 
     Ok(())
 }
 
+/// The longest `path` an `end` line carries, in bytes (H70).
+const END_PATH_MAX: usize = 256;
+
+/// A request's fields for its `end` line (H70): `,"method":..,"path":..`, the path being the
+/// target without its query or fragment (a query may carry a token), as received, cut to
+/// `END_PATH_MAX` bytes with `,"truncated":true`.
+fn end_fields(method: &str, target: &str) -> String {
+    let path = target.split(['?', '#']).next().unwrap_or("");
+    let mut cut = path.len().min(END_PATH_MAX);
+    while !path.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let truncated = if cut < path.len() { r#","truncated":true"# } else { "" };
+    format!(r#","method":{},"path":{}{truncated}"#, json(method), json(&path[..cut]))
+}
+
 /// A lone root file, for callers with one source.
 fn single(source: &str) -> (String, String) {
     ("main".into(), source.into())
@@ -4248,6 +4264,25 @@ impl Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// H70: the query and fragment are left out; a long path is cut at a character boundary.
+    #[test]
+    fn end_fields_leave_out_the_query() {
+        assert_eq!(
+            end_fields("GET", "/a%20b?token=x#f"),
+            r#","method":"GET","path":"/a%20b""#
+        );
+        assert_eq!(end_fields("POST", "/#x?y"), r#","method":"POST","path":"/""#);
+        let long = format!("/{}", "\u{e9}".repeat(200));
+        let f = end_fields("GET", &long);
+        assert!(f.ends_with(r#"","truncated":true"#), "{f}");
+        assert_eq!(f.len(), r#","method":"GET","path":"","truncated":true"#.len() + 255);
+        let exact = format!("/{}", "a".repeat(255));
+        assert_eq!(
+            end_fields("GET", &exact),
+            format!(r#","method":"GET","path":"{exact}""#)
+        );
+    }
 
     /// Every name `temp_name` gives is one `list` hides and `check_path` refuses (H65).
     #[test]
