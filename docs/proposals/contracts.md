@@ -301,3 +301,80 @@ Stage 1 would split as below; none is pinned until PROP-CT-P1 reports.
 | PR1 | prove/ | stage 3's crate and `kio prove`; waits on stage 1 in use in two libraries |
 
 PROP-CT-P1 (pinned in [product-todo.md](../product-todo.md)): contracts on `after_failure` and `backoff` above, interpreter only, with 2-3 planted bugs flow's current tests pass; the measure is whether the contract catches them and whether the review page reads clearer.
+
+## P1 result
+
+PROP-CT-P1, 2026-12-03, branch `ct-p1`. Interpreter only: `#[requires]`/`#[ensures]` parsed (lex.rs, parse.rs), checked (check.rs: pure function, `Bool`, `result` in `ensures` only, no `assert`/`assume`/`unwrap`, no test or `mod tests` call, hints on each), lowered as data on `ir::Func` (`Func::contract`: each clause an expression over the parameters and a `result` slot, with the paths it names), checked by the interpreter around every call (eval.rs `contracted`: `requires` before the body, `ensures` on normal return, a stop inside a clause is `contract clause stopped`, a clause evaluates no contract, a false `requires` at a call written in the property's own body discards the case). No new IR node, no codegen or host change: compiled code ignores `Func::contract`, so `kio test` and `kio review` on the branch run the program with every clause erased (mode (a)'s production behaviour, applied to tests too until C30; the differential harness excludes contracted programs for the same reason). The interpreter runs through `lang`'s test harness (`lang/tests/contracts.rs`: 11 tests for the semantics table and refusals; `p1_measure`, an ignored test that runs a property of `libs/jobqueue/tests.kio` in the interpreter for 100 cases at seed 1 and prints verdicts and steps). libs/jobqueue gained `Outcome`, `after_failure` and the contracts above; `fail` calls `after_failure`; `backoff`'s `requires` is `attempts >= 0`, not the proposal's `>= 1`: `backoff_doubles_to_its_cap` calls `backoff(d, 0)` and documents it, so the proposal's clause excluded a tested input (a clause too strong shows at once, as a violation or a discard). jobqueue's 27 tests, its 8 sampled mutants, examples and authority pass; kio-web flow's tests (worker 27, app 29, cli 3, migrate 6) pass unchanged against the new jobqueue on a scratch copy.
+
+**Bugs planted** (scratch copies of the contracted jobqueue.kio, never committed), each run three ways: `kio test tests.kio` compiled (jobqueue's 27 tests), flow's `kio test` compiled (worker, app, cli, migrate; vendored jobqueue repinned), and `after_failure_holds` in the interpreter, a property that calls `after_failure(qq, attempts.within(1, 20), now)` with `max_attempts` in 1..10 and asserts nothing:
+
+| Bug | Edit in jobqueue.kio | jobqueue tests | flow tests | contract (100 cases) |
+|---|---|---|---|---|
+| B1 limit off by one | `if attempts >= q.max_attempts` -> `if attempts > q.max_attempts` | 5 fail | 10 fail | **3 violations** of `ensures (result.state == State::Dead) == (attempts >= q.max_attempts)`: `result.state = Retry, attempts = 1, q.max_attempts = 1` |
+| B2 backoff cap + 1 | `return q.max_backoff_ms;` -> `return q.max_backoff_ms + 1;` | 2 fail | **0 fail** | **35 violations** of `backoff`'s `ensures result >= q.backoff_ms && result <= q.max_backoff_ms`: `result = 3600001, q.max_backoff_ms = 3600000` |
+| B3 next_ms from the attempt before | `backoff(q, attempts)` -> `backoff(q, attempts - 1)` in `after_failure` | 3 fail | 4 fail | 0: `result.next_ms` stays within `[now, now + max_backoff_ms]` |
+| B4 a hard cap of 5 attempts | `attempts >= q.max_attempts` -> `attempts >= q.max_attempts \|\| attempts >= 5` | **0 fail** | **0 fail** | **9 violations** of ensures 2: `result.state = Dead, attempts = 5, q.max_attempts = 7` |
+| B5 backoff's attempt capped at 10 | `backoff(q, attempts)` -> `backoff(q, attempts.min(10))` | **0 fail** | **0 fail** | 0: a bound clause does not fix the value |
+
+The entry's three candidates (B1-B3) are all killed by jobqueue's own tests, which were written with a mutants file; B2 passes flow's tests (the app's view of the library). The two bugs every test passes are a hidden constant (B4, caught by the contract on the first generated case with `max_attempts > 5`) and a capped argument (B5, caught by nothing: the clause bounds `next_ms`, the bug is a wrong value inside the bound; `ensures result.next_ms == now + backoff(q, attempts)` would catch it and restates the body). So on a well-tested library the contract added one catch in five; against app-level tests, two in five. The `requires` clauses discarded nothing: the property maps its inputs into the precondition.
+
+**Cost** (interpreter steps per `after_failure` call over 100 cases; compiled fuel of the same body for scale: `after_failure` 49 self, `backoff` 420, 469 inclusive; one step is 3.7-4.9 fuel on these two functions):
+
+| Clause | Steps per call | Fuel, estimated |
+|---|---|---|
+| body only (`after_failure` inclusive, with `backoff`) | 99.5 | 469 (measured) |
+| `requires check(q).is_none() && attempts >= 1` | +137, of which `check(q)` 130 | ~600 |
+| `requires attempts >= 1` alone | +3 | ~15 |
+| `ensures result.state == State::Dead \|\| result.state == State::Retry` | +4.8 | ~20 |
+| `ensures (result.state == State::Dead) == (attempts >= q.max_attempts)` | +7 | ~30 |
+| `ensures result.next_ms >= now && result.next_ms <= now + q.max_backoff_ms` | +9 | ~40 |
+| all four on `after_failure` | +158 (x2.6) | ~700 |
+| plus `backoff`'s two (`check(q)` again) | +144 more: 401 in all (x4.0) | ~1,900 in all |
+| all six without `check(q)` in either `requires` | ~+38 (x1.4) | ~170 |
+
+The proposal's estimate (three comparison clauses under 60 fuel) holds for comparison clauses (~90). A call in a clause is the cost: `check(q)` walks the table name and is evaluated twice per `fail` (once per contracted function). `kio test --verbose` and review's Resources would show it; H73 should also show each clause's cost so a reviewer sees a clause that doubles a function.
+
+**Review, B4, as a reader sees it today** (`kio review tests.kio --base ../current/tests.kio` on the library; flow's `kio review worker.kio --base ..` reads the same way with `not checked  dependency jobqueue (via schema) changed (..): its code is not shown`):
+
+```
+Tests
+  tested       old: 27 passed, 0 failed
+  tested       new: 27 passed, 0 failed
+  not checked  1 changed function not mutated: reached by no `main` (jobqueue::after_failure)
+Resources
+  measured     no test changed by more than 2%
+```
+
+Nothing on the page points at the limit. **With the contract**, composed from the interpreter's real output in the proposal's format (H73 would print it; the values and counts are the run's):
+
+```
+Contracts
+  tested       contracts are checked in kio test and in this review; kio run does not check them
+  error        after_failure: 4 clauses; reached by 1 test and 1 property (100 cases): 9 cases violate
+  error          ensures (result.state == State::Dead) == (attempts >= q.max_attempts)
+                   jobqueue.kio:168:1: contract violated, minimal input: limit = 7, attempts = 5
+                   result.state = Dead
+                   attempts = 5
+                   q.max_attempts = 7
+  tested       backoff: 2 clauses; reached by 2 tests and 2 properties (200 cases)
+```
+
+**Recommendation: pin L54, C30 and H73, in that order, C30 before anything merges.** Reasons: (1) the contract caught a bug no test did (B4) and one the app's tests did not (B2), with the clause and values naming the boundary, which the review page today cannot; (2) the semantics in the proposal's table all held in the interpreter, including discard, every-exit `ensures`, the third kind and no contract inside a clause, with 11 tests; (3) the cost is as estimated for comparison clauses, and the one surprise (a call in a clause) is visible and avoidable. Against: on code with mutant-checked tests the gain was one bug in five, and a bound clause misses value bugs (B3, B5): the proposal's "What a contract does not do" should say so with these two. What the prototype changes in the pins: L54 keeps `Func::contract` as data (no new IR node; the wrapper is the interpreter's `enter`), carries the `requires` call site in `RunErr::call_site`, and needs an error kind so that a limit stop inside a clause stays a limit stop (today the clause wraps it as `contract clause stopped`); C30 compiles `Func::contract` as a prologue and epilogue of the function with mode (a)'s erasure switch, and until it lands `kio test` on a contracted program must refuse with `contracts are not compiled yet` rather than erase silently as this branch does; H73 adds the clause cost per function. The jobqueue change and the interpreter code stay on the branch for L54 to inherit.
+
+## Stages 4 and 5: composition (added 2026-12-03, from the maintainer's review)
+
+Stages 1-3 make a function's promise explicit, tested and, for a fragment, proved. Composition is what they are for: a caller relies on a callee's checked promise without reading its body.
+
+| Stage | What | Rule |
+|---|---|---|
+| 4. Across calls | the verifier proves a caller establishes each callee's `requires`, uses the callee's `ensures` after the call, and proves the caller's own `ensures`; it never re-reads the callee's body | a call to a function without a supported contract makes the caller's result `unknown`, never `proved` |
+| 5. Bound to the library used | evidence names the implementation's source hash, its contract, the contracts of its dependencies and the verification semantics' version; `kio.deps` pins carry it | a source or dependency change invalidates evidence unless the new implementation re-satisfies the same contract; a source hash alone is not conformance |
+
+Statuses everywhere: `proved` (every obligation discharged under stated assumptions), `tested` (with case and discard counts and the configuration), `unknown`, `refuted` (a counterexample, minimized). `unknown` never becomes `proved`; a property that discards most inputs is shown as weak, not reassuring.
+
+Review: every contract change is shown and escalated at first (strengthened `requires`, weakened `ensures`, a removed clause, a previously proved obligation now unknown, a new assumption); a semantic weakened/strengthened classification may come later, never from text matching. A contract change is authorized like a grant: the requirement's `json gate` block names it, or the gate escalates.
+
+Out of scope until stated: persistence. A proved pure transition says nothing about the database applying it atomically; the report names that assumption until the persistence layer has its own contract.
+
+Milestone after stage 2: one flow transition and one caller, verified compositionally; planted bugs fail verification; a replacement implementation that keeps the contract keeps the caller's proof.
+
