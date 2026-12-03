@@ -2,6 +2,12 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing.
 
+## Unreleased
+
+- libs/markdown (P26): a lazy continuation line is decided once for every level, so the bound falls to **N = 8,000 fuel a byte** (LIB55's costliest 12,236 -> 3,208; the costliest found now 6,199). Output changes only where the levels used to disagree about a lazy line, about 1% of generated deeply nested documents and none of the CommonMark examples: any number of lazy lines in one container continue it (a quote of five list items, each with a lazy line, ended its fifth item early), and a line after a lazy line is placed by what the levels inside made of it (`>>>===` `a` `>>>===` `a`: the last `a` follows the quotes). To find them: documents with lines quoted or listed more than one level deep followed by lines without their markers.
+
+Breaking for a program comparing rendered Markdown byte for byte on deeply nested documents with lazy lines (P26; 1.2% of generated documents nested 1-12 deep).
+
 ## 0.1.27
 
 - libs/markdown states and tests a cost bound (P25): any input at most 40,000 fuel a byte, deeply nested quotes with lazy lines 125,279 -> 30,463; output unchanged. A server rendering untrusted Markdown sizes `--fuel` from it (or from post length).
