@@ -171,7 +171,7 @@ Still for a reader: the SQL text (the report says `db exec`, not which rows) and
 | [agent-tools](https://github.com/danglangs/kio-web/tree/main/examples/agent-tools) | five MCP tools an agent calls through `kio mcp --tools` (a CSV query, JSON Schema validation, Markdown, file diffs, cron times), each one kio program under its own grants file, its authority in the tool's description; no wrapper server |
 | [shortlinks](https://github.com/danglangs/kio-web/tree/main/examples/shortlinks) | a link shortener on 9 libraries: URLs normalized and checked (libs/url), bodies against a JSON Schema read once in `init`, deletes only with an admin's JWT over an `Hmac` that can verify, never sign, a rate limit per client, an access line per request |
 | [filedrop](https://github.com/danglangs/kio-web/tree/main/examples/filedrop) | file uploads on 8 libraries: a login token traded for a server-side session in a `Kv` (libs/session; the `__Host-` cookie carries only its id), `multipart/form-data` (libs/multipart) stored under its SHA-256 in a granted `Dir`, never under the client's name, entries in SQLite, a rate limit per owner |
-| [board](https://github.com/danglangs/kio-web/tree/main/examples/board) | a message board on 13 libraries, HTML pages and forms with no script: pages from templates inside one layout, a post's Markdown rendered once when posted (libs/markdown, at most 16,000 fuel a byte of any input), every form checked by `Origin` and a csrf token (the login form's bound to a `__Host-` cookie, so no session is stored before login), sessions in a `Kv`, a login token checked with a key that can verify, never sign |
+| [board](https://github.com/danglangs/kio-web/tree/main/examples/board) | a message board on 15 libraries, HTML pages and forms with no script: pages from templates inside one layout, a post's Markdown rendered once when posted (libs/markdown, at most 8,000 fuel a byte of any input), every form checked by `Origin` and a csrf token (the login form's bound to a `__Host-` cookie, so no session is stored before login), sessions in a `Kv`, a login token checked with a key that can verify, never sign |
 
 Two further held-out agent-built apps, built from the public docs alone, are local and unpublished; what they hit became diagnostics, review and docs fixes.
 
@@ -267,7 +267,7 @@ Compiled to native code through Wasm, steady execution runs at 1.1-2x Rust on mo
 
 - **Available today:** everything under [What works](#what-works), in the [latest release](https://github.com/danglangs/kiolang/releases/latest).
 - **Being evaluated:** outside developers reviewing real changes (W1 in [product-todo](docs/product-todo.md)); a deterministic gate with generator and reviewer agents, simulated against Python at equal evidence ([G3](docs/proposals/g3-hybrid.md): 0 incorrect changes accepted in either arm; the gate alone accepted none).
-- **Next:** the next app on the [libraries](libs/README.md) and what the apps surface: libs/markdown toward 4,000 fuel a byte (P26), the open [frictions](libs/FRICTION.md), the language questions still open (LIB13) and a host-side `sha256` for large uploads (P22b).
+- **Next:** the next app on the [libraries](libs/README.md) and what the apps surface: A1 (kio-web's board through changing requirements, upgrades, a schema migration, concurrent requests and recovery, measured) and PROP-FV (capability-taking function values); libraries are added when an application is blocked.
 
 Where work stands: [docs/status.md](docs/status.md).
 
