@@ -216,6 +216,7 @@ pub fn profiled(b: Builtin) -> bool {
             | B::BytesAll
             | B::OptionUnwrapOrElse
             | B::ResultUnwrapOrElse
+            | B::Sha256New
     )
 }
 

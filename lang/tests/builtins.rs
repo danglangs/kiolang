@@ -1983,3 +1983,198 @@ fn two_way_matches_naive() {
     h.extend_from_slice(long);
     check(&h, long);
 }
+
+/// L55: `Sha256` hashing `data` in the pieces `cuts` marks, against `data.sha256()`, for each
+/// case `[len, cut, ..]` (cuts ascending; a repeated cut is an empty piece). The data is a
+/// byte pattern of `len` bytes. `main` gives the cases that differ, and how many ran.
+fn split_program(cases: &[Vec<usize>]) -> &'static str {
+    let lists: Vec<String> = (cases.iter())
+        .map(|c| format!("[{}]", c.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")))
+        .collect();
+    let src = format!(
+        r#"
+struct Out {{ bad: List<Int>, ran: Int }}
+fn data(n: Int) -> Bytes {{
+    let mut b = "".to_bytes();
+    for i in 0..n {{ b.push((i * 31 + i / 7) % 256); }}
+    b
+}}
+fn in_pieces(d: Bytes, cuts: List<Int>) -> Bytes {{
+    let mut h = Sha256::new();
+    let mut at = 0;
+    for c in cuts {{ h = h.update(d.slice(at, c)); at = c; }}
+    h.update(d.slice(at, d.len())).finish()
+}}
+fn main() -> Out {{
+    let cases: List<List<Int>> = [{}];
+    let mut bad: List<Int> = [];
+    let mut i = 0;
+    for c in cases {{
+        let d = data(c[0]);
+        if in_pieces(d, c.slice(1, c.len())) != d.sha256() {{ bad.push(i); }}
+        i += 1;
+    }}
+    Out {{ bad: bad, ran: i }}
+}}"#,
+        lists.join(", ")
+    );
+    Box::leak(src.into_boxed_str())
+}
+
+#[test]
+fn sha256_in_pieces_is_sha256_of_the_whole() {
+    let mut cases: Vec<Vec<usize>> = vec![
+        vec![0],
+        vec![0, 0, 0],
+        // Empty pieces at the start, middle and end; a piece of 147 bytes, over one block.
+        vec![200, 0, 0, 3, 3, 150, 150, 200, 200],
+        vec![64, 64],
+        vec![129, 1, 129],
+        vec![55, 54],
+        vec![56, 55],
+        // One byte at a time.
+        [vec![130], (1..130).collect()].concat(),
+    ];
+    // Random pieces (SplitMix64, a fixed seed), lengths across the block and padding edges.
+    let mut x: u64 = 0x5eed;
+    let mut next = |n: usize| {
+        x = x.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = x;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    };
+    for _ in 0..300 {
+        let len = next(300);
+        let mut cuts: Vec<usize> = (0..next(8)).map(|_| next(len + 1)).collect();
+        cuts.sort();
+        cases.push([vec![len], cuts].concat());
+    }
+    let want = format!("Out {{ bad: [], ran: {} }}", cases.len());
+    assert_eq!(shows(split_program(&cases)), want);
+}
+
+#[test]
+fn sha256_matches_rfc_6234() {
+    let src = r#"
+fn hex(h: Sha256) -> Str { h.finish().to_hex() }
+fn main() -> List<Str> {
+    let m448 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_bytes();
+    let m896 = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu".to_bytes();
+    let mut each = Sha256::new();
+    for i in 0..m448.len() { each = each.update(m448.slice(i, i + 1)); }
+    let mut a = Sha256::new();
+    let thousand = "a".repeat(1000).to_bytes();
+    for _ in 0..1000 { a = a.update(thousand); }
+    [hex(Sha256::new()), hex(Sha256::new().update("abc".to_bytes())),
+     hex(Sha256::new().update("ab".to_bytes()).update("c".to_bytes())), hex(each),
+     hex(Sha256::new().update(m896.slice(0, 64)).update(m896.slice(64, m896.len()))), hex(a)]
+}"#;
+    let want = [
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+        "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1",
+        "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+    ];
+    let want: Vec<String> = want.iter().map(|h| format!("{h:?}")).collect();
+    assert_eq!(shows(src), format!("[{}]", want.join(", ")));
+}
+
+#[test]
+fn sha256_values_are_copied_and_compared() {
+    let src = r#"
+fn main() -> List<Bool> {
+    let a = "first part, ".to_bytes();
+    let h = Sha256::new().update(a);
+    let h2 = h;
+    let x = h.update("then x".to_bytes()).finish();
+    let y = h2.update("then y".to_bytes()).finish();
+    [x == "first part, then x".sha256(), y == "first part, then y".sha256(),
+     h.finish() == a.sha256(), h.finish() == h.finish(), h2.finish() == a.sha256(),
+     h == h2, h == Sha256::new().update("first ".to_bytes()).update("part, ".to_bytes()),
+     h == h.update("".to_bytes()), h == Sha256::new(), h.finish().len() == 32]
+}"#;
+    assert_eq!(
+        shows(src),
+        "[true, true, true, true, true, true, true, true, false, true]"
+    );
+}
+
+#[test]
+fn sha256_rejections_teach() {
+    let main = |body: &str| format!("fn main() -> Bytes {{\n    let h = Sha256::new();\n    {body}\n}}");
+    let cases: [(&str, &str, &str); 9] = [
+        (
+            "h.update(\"text\").finish()",
+            "",
+            "`update` on Sha256 takes Bytes: `\"text\".to_bytes()`",
+        ),
+        (
+            "let s = \"text\"; h.update(s).finish()",
+            "",
+            "`update` on Sha256 takes Bytes: `s.to_bytes()`",
+        ),
+        (
+            "h.digest()",
+            "no method `digest` on Sha256",
+            "use `finish()` (`finish().to_hex()` for hex)",
+        ),
+        (
+            "h.sum()",
+            "no method `sum` on Sha256",
+            "use `finish()` (`finish().to_hex()` for hex)",
+        ),
+        (
+            "h.hexdigest()",
+            "no method `hexdigest` on Sha256",
+            "use `finish()` (`finish().to_hex()` for hex)",
+        ),
+        (
+            "Sha256 {}.finish()",
+            "`Sha256` has no fields",
+            "start with `Sha256::new()`",
+        ),
+        (
+            "h.update(\"x\".to_bytes());\n    h.finish()",
+            "`Sha256.update(..)` returns the new state and leaves its receiver as it is",
+            "use the result: `h = h.update(data);`",
+        ),
+        (
+            "Sha256::new(1).finish()",
+            "`Sha256::new` takes 0 arguments, found 1",
+            "write `Sha256::new()`, then add input with `.update(bytes)`",
+        ),
+        (
+            "Sha256::create().finish()",
+            "unknown variant `Sha256::create`",
+            "the only Sha256 function is `Sha256::new()`",
+        ),
+    ];
+    for (body, msg, hint) in cases {
+        let (m, h) = rejects(&main(body));
+        if !msg.is_empty() {
+            assert_eq!(m, msg, "{body}");
+        }
+        assert_eq!(h.as_deref(), Some(hint), "{body}");
+    }
+    let (m, h) = rejects("struct Sha256 { n: Int }\nfn main() {}");
+    assert_eq!(
+        (m.as_str(), h.as_deref()),
+        ("`Sha256` is a built-in type", Some("rename your type"))
+    );
+    let (m, _) = rejects("fn main() -> Int { Sha256::new().state.len() }");
+    assert_eq!(m, "no field `state` on Sha256");
+    for param in ["h: Sha256", "hs: List<Sha256>", "o: Option<Sha256>"] {
+        let (m, h) = rejects(&format!("fn main() {{}}\n#[test]\nfn p({param}) {{}}\n"));
+        assert_eq!(
+            m,
+            "a test cannot generate `Sha256`: its state comes only from `Sha256::new()`"
+        );
+        assert_eq!(
+            h.as_deref(),
+            Some("take the input as `Bytes` and hash it: `Sha256::new().update(b)`")
+        );
+    }
+}

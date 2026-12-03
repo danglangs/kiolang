@@ -657,7 +657,7 @@ fn hints_for_unknown_things() {
     );
     assert_eq!(
         hint(&format!("{p}fn main() {{ Zzzzzz {{ x: 1 }}; }}")),
-        "structs: Point"
+        "structs: Point, Sha256"
     );
     assert_eq!(hint(&format!("{p}fn main() {{ Point {{ yyyyyy: 1 }}; }}")), "fields: x");
     assert_eq!(

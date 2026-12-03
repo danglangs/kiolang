@@ -43,6 +43,7 @@ fn main(input: Dir, out: Dir) -> Result<(), IoErr> {
 | Containers | `List<T>`, `Map<K, V>` (key `Int` or `Str`, in key order; `Map<Str, Json>`, a JSON object, in insertion order), `HashMap<K, V>` (the same keys, in insertion order) |
 | Errors | `Option<T>`, `Result<T, E>`, `?` |
 | JSON | `Json`, built in: `enum Json { Null, Bool(Bool), Num(Int), Float(Float), Str(Str), Arr(List<Json>), Obj(Map<Str, Json>) }` |
+| Hashing | `Bytes.sha256()`; `Sha256`, a built-in struct with no fields, for input that comes in pieces |
 | User types | `struct`, and `enum` with payloads, generic or not (`struct Page<T>`); a type may contain itself only through `List`, `Map` or `HashMap`; struct update `P { x: 1, ..p }`; `priv` fields, built and changed only in their module |
 | Constants | `const MAX: Int = 64;` at the top level: an `Int`, `Float`, `Bool` or `Str` literal |
 | Control | `if`, `if let`, `let`-else, `while`, `loop`, `for x in list`, `for i in 0..n`, `for b in bytes` (each byte an `Int` 0..=255), `match`, `break`, `continue`, `return` |
@@ -53,7 +54,7 @@ A program cannot declare a type with one of these names (`` `Value` is a built-i
 
 <!-- reserved-names -->
 ```
-Option Result Map HashMap Json
+Option Result Map HashMap Json Sha256
 IoErr HttpErr WebErr KvErr WsErr LogErr DbErr HmacErr
 SqlValue FileStat HttpResponse HttpRequest KvEntry
 Dir Http Incoming Outgoing Kv WsMessage WsSend Rng Clock Log Db Hmac Secret Value
@@ -160,6 +161,7 @@ Everything else is rejected with a message that names the kio alternative, for e
 | `HashMap<K, V>` | as `Map`, with `HashMap::new()`; `keys()` in insertion order |
 | `Json` | `get(Str) -> Option<Json>` (an `Obj`'s field), `at(Int) -> Option<Json>` (an `Arr`'s element), `as_str() -> Option<Str>`, `as_int() -> Option<Int>`, `as_float() -> Option<Float>` (a `Float`, or a `Num` converted), `as_bool() -> Option<Bool>`, `as_list() -> Option<List<Json>>`, `as_map() -> Option<Map<Str, Json>>`, each `None` for another variant; `get_str(Str) -> Option<Str>`, `get_int`, `get_float`, `get_bool`, `get_list` (`j.get(k).and_then(\|x\| x.as_*())` in one call: `None` for a missing key, another variant or a `j` that is not an `Obj`); `Json::obj() -> Json` (an empty `Obj`), `with(Str, Json) -> Json` (a copy with the key set, replaced if present; on a `Json` that is not an `Obj` a runtime error naming its variant); `to_json() -> Str` |
 | `SqlValue` | `as_int() -> Option<Int>`, `as_float() -> Option<Float>`, `as_str() -> Option<Str>` (a `Text`), `as_bytes() -> Option<Bytes>` (a `Blob`), each `None` for another variant (no conversion: `SqlValue::Int(3).as_float()` is `None`); `is_null() -> Bool` |
+| `Sha256` | `Sha256::new() -> Sha256`, `update(Bytes) -> Sha256` (a new value, the state after the bytes; the receiver is unchanged, so `h.update(b);` alone is a check error: `h = h.update(b);`), `finish() -> Bytes` (32 bytes; the state is unchanged). `Sha256::new().update(a).update(b).finish()` is the `sha256()` of `a`'s bytes followed by `b`'s, for every split. A value like any other: copied (`let h2 = h;` then each goes on alone), compared, stored; no fields (`Sha256 { .. }` is an error), and a property cannot take one. Interpreter only until C31: `kio run` and `kio test` refuse a program using it, "not compiled yet: builtin Sha256Finish" (or `Sha256New`, `Sha256Update`) |
 | `IoErr`, `HttpErr`, `WebErr`, `KvErr`, `DbErr` | `to_str() -> Str`: the texts below |
 
 The methods taking `fn(..)` take any function value: a name (`json::as_str`), a closure or a local. A variant with a payload is not one: `r.map_err(E::V)` is refused ("`E::V` is a variant, not a function value"), hint `|e| E::V(e)`. A closure written as the argument gets its parameter type from the receiver and its return type from its body: `xs.filter(|x| x > 0).map(|x| x * 2)`. In one given to `and_then`, `?` returns the closure's `None` or `Err`, and `Ok(x)` takes the receiver's error type; `None` or `Err(e)` alone need a typed closure (`let f: fn(Str) -> Option<Int> = |s| ..`). The receiver is evaluated, then the function, then each call in list order; `any` and `all` stop at the first value that decides, as Rust's; `unwrap_or_else` calls only on `None` or `Err`. `sort_by_key` calls its function once per element, in order, then sorts by the keys. `sort_by` is a merge sort that takes the right run's element only when `less(right, left)`: a `less` that is no order (`<=`, or one that is random) still gives a permutation, the same on every run. A `List`'s `push`, `pop`, `sort`, `sort_by`, `sort_by_key`, `reverse` and `extend`, a `Bytes`' `push` and `extend`, a map's `insert` and `remove`, and `=`, `+=` and `-=` on an element (`xs[i]`, `b[i]`) change a `let mut` place (`xs`, `s.items[i]`, `s.data[i]`).

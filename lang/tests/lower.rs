@@ -1056,7 +1056,8 @@ fn generic_types_are_monomorphized() {
     assert_eq!(
         structs,
         [
-            "Plain [(\"p\", Struct(StructId(2)))]",
+            "Sha256 [(\"state\", Bytes)]",
+            "Plain [(\"p\", Struct(StructId(3)))]",
             "Page [(\"items\", List(Int)), (\"next\", Option(Int))]",
             "Page [(\"items\", List(Str)), (\"next\", Option(Int))]",
         ]

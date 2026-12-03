@@ -30,9 +30,11 @@ pub fn lower_entry(p: &Program, caps: &CapTable, entry: &str) -> Module {
     let funcs = sorted(p.funcs.keys().filter(lowered).collect());
     // So is a generic type: one struct or enum per instance, made when its type is lowered.
     let plain = |k: &&String| p.tparams[*k].is_empty();
-    // The capability structs (`KvEntry`) at fixed ids, in table order; then the program's. A
-    // capability struct (L32) is no type here: its parameters are flattened to its fields.
+    // The capability structs (`KvEntry`) at fixed ids, in table order, then `Sha256`; then the
+    // program's. A capability struct (L32) is no type here: its parameters are flattened to its
+    // fields.
     let mut structs: Vec<String> = caps.structs.iter().map(|s| s.name.clone()).collect();
+    structs.push("Sha256".to_string());
     structs.extend(sorted(
         (p.structs.keys())
             .filter(|k| !structs.contains(k) && plain(k) && !p.is_group(k))
@@ -81,6 +83,11 @@ pub fn lower_entry(p: &Program, caps: &CapTable, entry: &str) -> Module {
         let s = ids.structs.list.borrow().get(structs.len()).cloned();
         let e = ids.enums.list.borrow().get(enums.len()).cloned();
         match (s, e) {
+            // `Sha256`'s state (`digest::Sha256::to_bytes`) is a field no program can name.
+            (Some(check::Ty::Struct(ref k, _)), _) if k == "Sha256" => structs.push(StructDef {
+                fields: vec![("state".to_string(), Ty::Bytes)],
+                name: k.clone(),
+            }),
             (Some(ref ty @ check::Ty::Struct(ref k, _)), _) => structs.push(StructDef {
                 fields: (check::fields_of(&p.fields, &p.tparams, ty).iter())
                     .map(|(n, t)| (n.clone(), ids.held(t)))
@@ -797,6 +804,14 @@ impl<'a> Lowerer<'a> {
             ExprKind::Name(name) if self.local(name).is_none() => key(self.module, name).into_owned(),
             ExprKind::Turbofish(name, _) => key(self.module, name).into_owned(),
             ExprKind::Path(en, _) if en == "Map" || en == "HashMap" => return ir::ExprKind::MapNew,
+            ExprKind::Path(en, _) if en == "Sha256" => {
+                let unit = ir::Expr {
+                    kind: ir::ExprKind::Unit,
+                    ty: Ty::Unit,
+                    span: callee.span,
+                };
+                return ir::ExprKind::Builtin(Builtin::Sha256New, Box::new(unit), Vec::new());
+            }
             // An empty `Json::Obj`.
             ExprKind::Path(en, v) if en == "Json" && v == "obj" => {
                 let m = check::Ty::Map(Box::new(check::Ty::Str), Box::new(ty.clone()));
@@ -1281,6 +1296,8 @@ impl<'a> Lowerer<'a> {
                     (T::Int, "within") => Builtin::IntWithin,
                     (T::Str, "into_alphabet") => Builtin::StrIntoAlphabet,
                     (T::Result(..), "unwrap_err") => Builtin::ResultUnwrapErr,
+                    (T::Struct(k, _), "update") if k == "Sha256" => Builtin::Sha256Update,
+                    (T::Struct(k, _), "finish") if k == "Sha256" => Builtin::Sha256Finish,
                     _ => unreachable!("checked method"),
                 };
                 return ir::ExprKind::Builtin(b, Box::new(self.expr(recv)), self.exprs(args));

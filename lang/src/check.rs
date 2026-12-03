@@ -410,7 +410,7 @@ fn bare(key: &str) -> &str {
 
 /// Names that user types may not take: built-in types, capabilities and their error enums and structs.
 pub fn reserved_names(caps: &CapTable) -> Vec<String> {
-    let fixed = ["Option", "Result", "Map", "HashMap", "Json"].map(String::from);
+    let fixed = ["Option", "Result", "Map", "HashMap", "Json", "Sha256"].map(String::from);
     let names = (caps.enums.iter().map(|e| &e.name))
         .chain(caps.structs.iter().map(|s| &s.name))
         .chain(caps.caps.iter().map(|c| &c.name));
@@ -2149,6 +2149,8 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
         (Ty::Str, "ct_eq") => Some((vec![Ty::Str], Ty::Bool)),
         (Ty::Str, "parse_json") => Some((vec![], Ty::Result(Box::new(json()), Box::new(Ty::Str)))),
         (Ty::Enum(k, _), "to_str") if crate::conv::ERR_ENUMS.contains(&k.as_str()) => Some((vec![], Ty::Str)),
+        (Ty::Struct(k, _), "update") if k == "Sha256" => Some((vec![Ty::Bytes], sha256())),
+        (Ty::Struct(k, _), "finish") if k == "Sha256" => Some((vec![], Ty::Bytes)),
         (Ty::Enum(k, _), _) if k == "SqlValue" => {
             let opt = |t: Ty| Ty::Option(Box::new(t));
             match name {
@@ -2188,6 +2190,24 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
 /// The built-in `Json` enum's type.
 pub(crate) fn json() -> Ty {
     Ty::Enum("Json".into(), Vec::new())
+}
+
+/// The built-in `Sha256` struct's type (L55).
+pub(crate) fn sha256() -> Ty {
+    Ty::Struct("Sha256".into(), Vec::new())
+}
+
+/// `struct Sha256 {}`, declared with the capability structs: no fields a program sees. Its
+/// state is a `Bytes` field lowering adds, which only its methods read.
+fn sha256_decl() -> Struct {
+    Struct {
+        public: true,
+        name: "Sha256".into(),
+        tparams: Vec::new(),
+        fields: Vec::new(),
+        private: Vec::new(),
+        span: Span::default(),
+    }
 }
 
 /// `Option.ok_or`, whose parameter type is the error type `E` of the result, so it is not in `method`.
@@ -2276,6 +2296,7 @@ const METHODS: &[&str] = &[
     "find",
     "find_any",
     "find_from",
+    "finish",
     "floor",
     "form_decode",
     "from_base64",
@@ -2356,6 +2377,7 @@ const METHODS: &[&str] = &[
     "unwrap_err",
     "unwrap_or",
     "unwrap_or_else",
+    "update",
     "url_decode",
     "url_encode",
     "utf8_valid_up_to",
@@ -2775,7 +2797,7 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
         order.push(e.name.clone());
         enums.insert(e.name.clone(), e);
     }
-    for s in caps.structs.iter().cloned() {
+    for s in caps.structs.iter().cloned().chain([sha256_decl()]) {
         order.push(s.name.clone());
         structs.insert(s.name.clone(), s);
     }
@@ -3348,6 +3370,11 @@ impl<'a> Checker<'a> {
             }
             let shape = (self.fields, self.variants, self.tparams);
             if let Some(k) = self.foreign_priv_in(ty, &mut Vec::new()) {
+                if k == "Sha256" {
+                    let msg = "a test cannot generate `Sha256`: its state comes only from `Sha256::new()`";
+                    let hint = "take the input as `Bytes` and hash it: `Sha256::new().update(b)`";
+                    return Err(err(p.span, msg.to_string(), Some(hint)));
+                }
                 let m = module_of(&k);
                 let msg = format!("a test cannot generate `{k}`: its `priv` fields are built only in `{m}`");
                 let hint = self.constructor_hint(&k, "take its parts as parameters and build it");
@@ -3421,7 +3448,7 @@ impl<'a> Checker<'a> {
         let hint = match (en, self.variants.get(en)) {
             ("Option", _) => suggest(v, &["None", "Some"], "variants"),
             ("Result", _) => suggest(v, &["Ok", "Err"], "variants"),
-            ("Map" | "HashMap", _) => format!("the only {en} function is `{en}::new()`"),
+            ("Map" | "HashMap" | "Sha256", _) => format!("the only {en} function is `{en}::new()`"),
             ("Json", _) if v == "obj" => "`Json::obj` is a function: write `Json::obj()`".to_string(),
             (_, Some(vs)) => suggest(v, &vs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), "variants"),
             _ if !self.home.module.is_empty() && self.enums.contains_key(bare(en)) => ROOT_ITEM.to_string(),
@@ -3694,6 +3721,11 @@ impl<'a> Checker<'a> {
                 Ty::Bytes if matches!(&e.kind, ExprKind::Method(_, m, _) if m == "reverse") => {
                     let msg = "`Bytes.reverse()` returns the reversed bytes and leaves its receiver as it is";
                     let hint = "use the result: `b = b.reverse();` (a `List`'s `reverse` changes it in place)";
+                    return Err(err(e.span, msg.to_string(), Some(hint)));
+                }
+                ref ty if *ty == sha256() && matches!(&e.kind, ExprKind::Method(_, m, _) if m == "update") => {
+                    let msg = "`Sha256.update(..)` returns the new state and leaves its receiver as it is";
+                    let hint = "use the result: `h = h.update(data);`";
                     return Err(err(e.span, msg.to_string(), Some(hint)));
                 }
                 _ => Ty::Unit,
@@ -4086,6 +4118,8 @@ impl<'a> Checker<'a> {
                 "use `stat(path)?.size`".to_string()
             } else if matches!((&recv_ty, name), (Ty::Bytes, "from_utf8_lossy")) {
                 "use `to_str_lossy()`".to_string()
+            } else if matches!((&recv_ty, name), (Ty::Struct(k, _), "digest" | "sum" | "hexdigest") if k == "Sha256") {
+                "use `finish()` (`finish().to_hex()` for hex)".to_string()
             } else if names.is_empty() {
                 format!("{recv_ty} has no methods")
             } else {
@@ -4154,8 +4188,8 @@ impl<'a> Checker<'a> {
         for (a, param) in args.iter().zip(&params) {
             let found = self.expr(a, Some(param))?;
             want_expr(a, &found, param).map_err(|mut d| {
-                if recv_ty == Ty::Bytes
-                    && matches!(name, "find" | "rfind" | "split" | "find_from")
+                if ((recv_ty == Ty::Bytes && matches!(name, "find" | "rfind" | "split" | "find_from"))
+                    || (recv_ty == sha256() && name == "update"))
                     && found == Ty::Str
                     && d.hint.is_none()
                 {
@@ -4163,7 +4197,7 @@ impl<'a> Checker<'a> {
                         ExprKind::Str(s) => format!("{s:?}"),
                         _ => "s".to_string(),
                     };
-                    d.hint = Some(format!("`{name}` on Bytes takes Bytes: `{arg}.to_bytes()`"));
+                    d.hint = Some(format!("`{name}` on {recv_ty} takes Bytes: `{arg}.to_bytes()`"));
                 }
                 if !matches!(recv_ty, Ty::Cap(_)) {
                     d.hint.get_or_insert_with(|| declared(&recv_ty, name, &params, &ret));
@@ -4532,13 +4566,14 @@ impl<'a> Checker<'a> {
         format!("{lead} with {}, which `{m}` provides", calls.join(" or "))
     }
 
-    /// The first struct in `ty`, by key, with a `priv` field this module may not set.
+    /// The first struct in `ty`, by key, with a `priv` field this module may not set, or
+    /// `Sha256`, whose state only its methods make.
     fn foreign_priv_in(&self, ty: &Ty, seen: &mut Vec<Ty>) -> Option<String> {
         let parts: Vec<Ty> = match ty {
             Ty::Option(t) | Ty::List(t) => vec![(**t).clone()],
             Ty::Result(a, b) | Ty::Map(a, b) | Ty::HashMap(a, b) => vec![(**a).clone(), (**b).clone()],
             Ty::Struct(..) | Ty::Enum(..) if seen.contains(ty) => vec![],
-            Ty::Struct(k, _) if !self.foreign_private(k).is_empty() => return Some(k.clone()),
+            Ty::Struct(k, _) if !self.foreign_private(k).is_empty() || k == "Sha256" => return Some(k.clone()),
             Ty::Struct(..) => {
                 seen.push(ty.clone());
                 fields_of(self.fields, self.tparams, ty)
@@ -4882,6 +4917,13 @@ impl<'a> Checker<'a> {
             };
             return Err(err(e.span, format!("unknown struct `{name}`"), Some(&hint)));
         };
+        if name == "Sha256" {
+            return Err(err(
+                e.span,
+                "`Sha256` has no fields".into(),
+                Some("start with `Sha256::new()`"),
+            ));
+        }
         if self.home.groups.contains(name) {
             let msg = format!("capability struct `{}` built outside an argument", bare(name));
             let hint = format!("write it as the argument: `f({} {{ .. }}, ..)`", self.written(name));
@@ -5039,6 +5081,14 @@ impl<'a> Checker<'a> {
             ExprKind::Turbofish(name, tys) => (name, None, Some(tys.as_slice())),
             ExprKind::Path(en, v) if (en == "Map" || en == "HashMap") && v == "new" => {
                 return self.map_new(e, en, args, expected)
+            }
+            ExprKind::Path(en, v) if en == "Sha256" && v == "new" => {
+                if !args.is_empty() {
+                    let msg = format!("`Sha256::new` takes 0 arguments, found {}", args.len());
+                    let hint = "write `Sha256::new()`, then add input with `.update(bytes)`";
+                    return Err(err(e.span, msg, Some(hint)));
+                }
+                return Ok(sha256());
             }
             ExprKind::Path(en, v) if en == "Json" && v == "obj" => {
                 if !args.is_empty() {

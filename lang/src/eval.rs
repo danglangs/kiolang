@@ -125,6 +125,21 @@ fn fail(span: Span, msg: &str) -> Box<Stop> {
     }))
 }
 
+/// A `Sha256` value of struct `s` holding `h`'s state (L55).
+fn sha256_value(s: StructId, h: &crate::digest::Sha256) -> Value {
+    Value::Struct(s, vec![Value::Bytes(Rc::new(h.to_bytes()))])
+}
+
+/// The state a `Sha256` value's fields hold. Only `Sha256`'s methods make one, so a malformed
+/// one is a bug elsewhere; it stops the run rather than the host.
+fn sha256_state(fields: &[Value], span: Span) -> Result<crate::digest::Sha256, Box<Stop>> {
+    match fields {
+        [Value::Bytes(b)] => crate::digest::Sha256::from_bytes(b),
+        _ => None,
+    }
+    .ok_or_else(|| fail(span, "internal error: a malformed `Sha256` state"))
+}
+
 fn out_of_bounds(span: Span, i: i64, len: usize) -> Box<Stop> {
     fail(span, &format!("index {i} out of bounds for length {len}"))
 }
@@ -710,6 +725,12 @@ impl<'a> Interp<'a> {
             }
             ExprKind::CapCall(cap, method, args) => self.cap_call(*cap, *method, args, e.span),
             ExprKind::Builtin(Builtin::StrDecodeData, recv, args) => self.decode_data(recv, &args[0], e),
+            ExprKind::Builtin(Builtin::Sha256New, ..) => {
+                let Ty::Struct(s) = e.ty else {
+                    unreachable!("checked Sha256::new")
+                };
+                Ok(sha256_value(s, &crate::digest::Sha256::new()))
+            }
             ExprKind::Builtin(b, recv, args) if self.profiling(*b) => {
                 // The row is entered once the operands are evaluated, as compiled code's hook is.
                 let row = Some(
@@ -1817,6 +1838,17 @@ fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
         (B::StrToUppercase, Value::Str(s)) => Value::Str(s.to_uppercase().into()),
         (B::StrSha256, Value::Str(s)) => Value::Bytes(Rc::new(crate::digest::sha256(s.as_bytes()).to_vec())),
         (B::BytesSha256, Value::Bytes(v)) => Value::Bytes(Rc::new(crate::digest::sha256(v).to_vec())),
+        (B::Sha256Update, Value::Struct(s, state)) => {
+            let Some(Value::Bytes(data)) = arg else {
+                unreachable!("checked argument")
+            };
+            let mut h = sha256_state(state, span)?;
+            h.update(&data);
+            sha256_value(*s, &h)
+        }
+        (B::Sha256Finish, Value::Struct(_, state)) => {
+            Value::Bytes(Rc::new(sha256_state(state, span)?.finish().to_vec()))
+        }
         (B::BytesToHex, Value::Bytes(v)) => Value::Str(crate::digest::to_hex(v).into()),
         (B::StrFromHex, Value::Str(s)) => match crate::digest::from_hex(s.as_bytes()) {
             Some(b) => some(Value::Bytes(Rc::new(b))),

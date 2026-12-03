@@ -3385,6 +3385,10 @@ impl<'m> FuncGen<'_, 'm> {
                     Builtin::StrToLowercase => ("rt_str_to_lowercase", Nothing, None),
                     Builtin::StrToUppercase => ("rt_str_to_uppercase", Nothing, None),
                     Builtin::StrSha256 | Builtin::BytesSha256 => ("rt_sha256", Nothing, None),
+                    // L55's incremental hasher, interpreter only until C31.
+                    Builtin::Sha256New | Builtin::Sha256Update | Builtin::Sha256Finish => {
+                        unimplemented!("codegen: builtin {b:?}")
+                    }
                     Builtin::BytesToHex => ("rt_bytes_to_hex", Nothing, None),
                     Builtin::StrFromHex => ("rt_str_from_hex_u", Nothing, None),
                     Builtin::StrCtEq | Builtin::BytesCtEq => ("rt_ct_eq", Nothing, None),

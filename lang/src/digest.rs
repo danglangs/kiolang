@@ -1,5 +1,6 @@
-//! `sha256`, `to_hex`, `from_hex` and `ct_eq` (L11, C14, L26): one source for the interpreter and the compiled
-//! runtime, which includes this file by path. `core` and `alloc` only, no `unsafe`.
+//! `sha256`, `Sha256`, `to_hex`, `from_hex` and `ct_eq` (L11, C14, L26, L55): one source for
+//! the interpreter and the compiled runtime, which includes this file by path. `core` and
+//! `alloc` only, no `unsafe`.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -21,26 +22,105 @@ const H0: [u32; 8] = [
 
 /// SHA-256 of `data` (FIPS 180-4).
 pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut h = H0;
-    let (blocks, rest) = data.as_chunks::<64>();
-    for b in blocks {
-        compress(&mut h, b);
+    let mut s = Sha256::new();
+    s.update(data);
+    s.finish()
+}
+
+/// SHA-256 over input given in pieces (L55): the 8 words, the bytes hashed so far, and the
+/// pending partial block, the first `len % 64` bytes of `block`.
+#[derive(Clone, Debug)]
+pub struct Sha256 {
+    h: [u32; 8],
+    len: u64,
+    block: [u8; 64],
+}
+
+impl Default for Sha256 {
+    fn default() -> Sha256 {
+        Sha256::new()
     }
-    // The rest, 0x80, zeros, and the length in bits as a big-endian u64: one block or two.
-    let mut tail = [0u8; 128];
-    tail[..rest.len()].copy_from_slice(rest);
-    tail[rest.len()] = 0x80;
-    let end = if rest.len() < 56 { 64 } else { 128 };
-    let bits = (data.len() as u64).wrapping_mul(8);
-    tail[end - 8..end].copy_from_slice(&bits.to_be_bytes());
-    for b in tail[..end].as_chunks::<64>().0 {
-        compress(&mut h, b);
+}
+
+impl Sha256 {
+    pub fn new() -> Sha256 {
+        Sha256 {
+            h: H0,
+            len: 0,
+            block: [0; 64],
+        }
     }
-    let mut out = [0u8; 32];
-    for (o, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
-        *o = w.to_be_bytes();
+
+    /// Hashes `data` after what came before.
+    pub fn update(&mut self, mut data: &[u8]) {
+        let fill = (self.len % 64) as usize;
+        self.len = self.len.wrapping_add(data.len() as u64);
+        if fill > 0 {
+            let n = (64 - fill).min(data.len());
+            self.block[fill..fill + n].copy_from_slice(&data[..n]);
+            data = &data[n..];
+            if fill + n < 64 {
+                return;
+            }
+            compress(&mut self.h, &self.block);
+        }
+        let (blocks, rest) = data.as_chunks::<64>();
+        for b in blocks {
+            compress(&mut self.h, b);
+        }
+        self.block[..rest.len()].copy_from_slice(rest);
     }
-    out
+
+    /// The digest of everything hashed so far; the state is unchanged.
+    pub fn finish(&self) -> [u8; 32] {
+        let mut h = self.h;
+        let rest = (self.len % 64) as usize;
+        // The rest, 0x80, zeros, and the length in bits as a big-endian u64: one block or two.
+        let mut tail = [0u8; 128];
+        tail[..rest].copy_from_slice(&self.block[..rest]);
+        tail[rest] = 0x80;
+        let end = if rest < 56 { 64 } else { 128 };
+        let bits = self.len.wrapping_mul(8);
+        tail[end - 8..end].copy_from_slice(&bits.to_be_bytes());
+        for b in tail[..end].as_chunks::<64>().0 {
+            compress(&mut h, b);
+        }
+        let mut out = [0u8; 32];
+        for (o, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
+            *o = w.to_be_bytes();
+        }
+        out
+    }
+
+    /// The state as bytes: the 8 words and the length, big-endian, then the pending bytes. Two
+    /// states that hashed the same input give the same bytes.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let rest = (self.len % 64) as usize;
+        let mut out = Vec::with_capacity(40 + rest);
+        for w in self.h {
+            out.extend_from_slice(&w.to_be_bytes());
+        }
+        out.extend_from_slice(&self.len.to_be_bytes());
+        out.extend_from_slice(&self.block[..rest]);
+        out
+    }
+
+    /// `to_bytes`' inverse; `None` for bytes it never gives.
+    pub fn from_bytes(b: &[u8]) -> Option<Sha256> {
+        let (words, rest) = b.split_first_chunk::<32>()?;
+        let (len, pending) = rest.split_first_chunk::<8>()?;
+        let len = u64::from_be_bytes(*len);
+        if pending.len() as u64 != len % 64 {
+            return None;
+        }
+        let mut s = Sha256::new();
+        for (x, w) in s.h.iter_mut().zip(words.as_chunks::<4>().0) {
+            *x = u32::from_be_bytes(*w);
+        }
+        s.len = len;
+        s.block[..pending.len()].copy_from_slice(pending);
+        Some(s)
+    }
 }
 
 /// One 64-byte block (P22): the rounds unrolled 16 at a time with the names rotated rather than

@@ -213,11 +213,12 @@ fn p_main(body: &str) -> Value {
 
 #[test]
 fn struct_value_and_field_read() {
+    // The built-in `Sha256` is struct 0.
     let v = p_main("fn main() -> Q { let p = P { b: Q { c: 7 }, a: 1 }; p.b }");
-    assert_eq!(v, Value::Struct(StructId(1), vec![Value::Int(7)]));
+    assert_eq!(v, Value::Struct(StructId(2), vec![Value::Int(7)]));
     let v = p_main("fn main() -> P { P { b: Q { c: 7 }, a: 1 } }");
-    let q = Value::Struct(StructId(1), vec![Value::Int(7)]);
-    assert_eq!(v, Value::Struct(StructId(0), vec![Value::Int(1), q]));
+    let q = Value::Struct(StructId(2), vec![Value::Int(7)]);
+    assert_eq!(v, Value::Struct(StructId(1), vec![Value::Int(1), q]));
     assert_eq!(
         p_main("fn main() -> Int { P { a: 1, b: Q { c: 7 } }.b.c }"),
         Value::Int(7)

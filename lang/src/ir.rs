@@ -426,6 +426,11 @@ pub enum Builtin {
     /// L48 (lang/src/conv.rs).
     IntWithin,
     StrIntoAlphabet,
+    /// L55 (lang/src/digest.rs `Sha256`). `Sha256::new()` is this on `()`; a `Sha256` value
+    /// is a struct whose one field, a `Bytes`, is the state as `digest::Sha256::to_bytes` gives it.
+    Sha256New,
+    Sha256Update,
+    Sha256Finish,
     /// P18: `text.decode_data(k)`, the value of the expression's type whose slot is slot `k` of
     /// `text`, in `prop::data_entry`'s layout (`prop::decode`; the runtime's `rt_decode`). Made
     /// only by `data_entry`: no method names it.
