@@ -206,3 +206,20 @@ Other findings:
 - Cost: 94.5 M tokens (generators 56.3 M, scorers 21.7 M, reviewers 10.8 M, planters 3.9 M, approvers 1.7 M); a review ~420 K tokens and ~480 lines; gate 10-129 s wall a change (board is the slow app, 550-820 s CPU).
 
 Conclusion: the evidence gate accepts a quarter of correct changes on its own and rejects every authority and stated-statement plant, but its two false accepts are both weakened named tests, which kio's evidence cannot see without a check that the requirement's listed cases are asserted. With review, 20 of 23 correct merged and 4 of 19 incorrect slipped, all four through tests weaker than the requirement asked.
+
+## G6 replay (2026-12-03): the next policy over G5's 42 saved changes
+
+~/kio-g5 branch `g6` (1b8c89a; g6/policy-g6.md, g6/results.md). The refactored gate reproduces all 42 G5 decisions under the frozen rules first. New: T6 (named-test cases), Q1 and authority over every program `authorized_grants.main` names (`--entry`), D-A4, D-K3, D-T3, a wider D-N3; case lists for 85 named tests (254 cases) derived verbatim from the requirements before any patch or label.
+
+| gate alone | correct G5 | correct G6 | incorrect G5 | incorrect G6 |
+|---|---|---|---|---|
+| accept | 6 | 7 (30%, CI 13-53%) | 2 | **0** |
+| reject | 2 | 1 | 6 | 6 |
+| escalate | 15 | 15 | 11 | 13 |
+
+- T6: each case's input literals must be in the named test's body; each stated answer must be there and an expectation mutant of it (the literal changed in the test only) must fail that test (`kio test --filter`, 0.1-1 s). g5s07 (`Admin` never sent) and g5s11 (`body over 8192 bytes` absent) now escalate; g5s27 and g5s47 move from M4 to T6.
+- g5s41, g5s46 stay escalated on M4: their deviations (ordering, a count) have no literal, so 98 of the 254 cases are static-only and fall to the reviewer brief line.
+- g5s21 now accepts (Q1 sees `orphans.kio`). g5s09 is still rejected, now honestly: NEW's `test.sh` fails its own `export unmigrated exit` check (`$(..; echo $?)` under `set -e`).
+- T6 fired, not deciding, on one correct change (g5s43: inputs built in a loop).
+- Overfitting: no rule was designed from a label, but T6 and item (2) were designed knowing which G5 changes they had to catch; only a fresh set measures them.
+- Kio fields that would replace the gate's scanners: per-test literals and each executed assert's expected value (H72); OLD's tests run in OLD's own directory for D-T3. D-K3 reads `test.sh` output and has no kio replacement.
