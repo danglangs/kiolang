@@ -4,6 +4,10 @@ What a program, a grants file or a script must change for each release, newest f
 
 ## Unreleased
 
+None yet.
+
+## 0.1.29
+
 - libs/session (LIB60): `sweep(kv, st, clock, after, limit)` deletes one page of expired or unparseable records and returns `Swept { deleted, looked, next }`; nothing existing changes. Call it a few records at a time from the login handler (README), so a store of abandoned sessions does not fill. A program pinning session re-pins: `kio deps repin .`.
 - libs/sqlmigrate (LIB61): new `compat(db, ms) -> Result<Compat, MigErr>` (`Current`, `Behind(ids)`, `Ahead(ids)`, `Diverged(why)`) and `ready(db, ms, tolerate)`, true on `Current` or on `Ahead` of only the versions in `tolerate`; `is_current` is unchanged. A server that used `is_current` as its per-request gate can switch to `ready(db, ms, [])` (same answer, plus `Diverged` on an edited migration) and later list the additive migrations it runs beside (README "Deploy order"). A program pinning sqlmigrate (or jobqueue, which uses it) re-pins: `kio deps repin .`.
 - libs/ratelimit (LIB62): new `allow_or_refuse(kv, clock, l, key)` is `allow` with `Busy` (8 lost swaps on a very hot key) turned into a refusal `Decision { ok: false, retry_after_ms: 1000, remaining: 0 }`, and `refuse_busy(r)` the mapping alone; `allow` is unchanged. A handler that answered `Busy` with a 503 can use `allow_or_refuse` and answer 429 with `retry-after` (README "Contention"). A program pinning ratelimit re-pins: `kio deps repin .`.
