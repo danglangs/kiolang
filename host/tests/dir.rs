@@ -641,7 +641,9 @@ fn create_is_never_partial_and_its_temp_is_never_listed() {
         let (r, done) = (r.clone(), done.clone());
         std::thread::spawn(move || {
             let (mut i, mut short) = (0, 0);
-            while i < N && !done.load(Relaxed) {
+            // Until the writer is done, but at least one file: under load this thread may first
+            // run after the last `create`.
+            while i < N && (i == 0 || !done.load(Relaxed)) {
                 if let Ok(b) = fs::read(r.join(format!("f{i}"))) {
                     short += usize::from(b.len() != SIZE);
                     i += 1;
