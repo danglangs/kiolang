@@ -1,0 +1,61 @@
+// A board's /feed.xml: the latest threads (data/threads.json) as an Atom feed, and as RSS.
+//   kio run board.kio --dir input=data:ro
+//   kio test board.kio
+mod feed;
+mod datetime;
+
+const SITE: Str = "https://board.example/";
+
+fn entries(threads: List<Json>) -> Result<List<feed::Entry>, Str> {
+  let mut out: List<feed::Entry> = [];
+  for t in threads {
+    let id = t.get_int("id").ok_or("a thread has no `id`")?;
+    let at = datetime::parse(t.get_str("at").ok_or("a thread has no `at`")?).map_err(datetime::err_text)?;
+    let first = t.get_str("first").unwrap_or("");
+    out.push(feed::Entry {
+      id: "tag:board.example,2026:thread-" + id.to_str(),
+      title: t.get_str("title").ok_or("a thread has no `title`")?,
+      link: SITE + "t/" + id.to_str(),
+      updated_ms: at,
+      // An empty first post: no summary element at all.
+      summary: if first == "" { None } else { Some(first) },
+      content_html: None,
+    });
+  }
+  Ok(out)
+}
+
+fn build(threads: List<Json>, as_rss: Bool) -> Result<Str, Str> {
+  let es = entries(threads)?;
+  // The feed is as new as its newest entry.
+  let mut newest = 0;
+  for e in es { if e.updated_ms > newest { newest = e.updated_ms; } }
+  let f = feed::Feed { id: "tag:board.example,2026:feed", title: "The board", link: SITE, updated_ms: newest, author: Some("The board") };
+  (if as_rss { feed::rss(f, es) } else { feed::atom(f, es) }).map_err(feed::err_text)
+}
+
+fn main(input: Dir) -> Result<Str, Str> {
+  let text = input.read("threads.json").map_err(|e| e.to_str())?.try_to_str().ok_or("threads.json is not UTF-8")?;
+  let threads = text.parse_json()?.as_list().ok_or("threads.json is not a list")?;
+  build(threads, false)
+}
+
+#[test]
+fn threads_become_entries_newest_first_as_given() {
+  let ts = "[{\"id\": 2, \"title\": \"B & b\", \"at\": \"2026-11-29T12:00:00Z\", \"first\": \"hi <x>\"}, {\"id\": 1, \"title\": \"A\", \"at\": \"2026-11-28T09:30:00+01:00\", \"first\": \"\"}]".parse_json().unwrap().as_list().unwrap();
+  let a = build(ts, false).unwrap();
+  assert_eq(a.contains("<updated>2026-11-29T12:00:00Z</updated>\n<author>"), true);
+  assert_eq(a.contains("<title>B &amp; b</title>"), true);
+  assert_eq(a.contains("<summary>hi &lt;x&gt;</summary>"), true);
+  // 09:30+01:00 is 08:30 UTC; thread 1 has no summary.
+  assert_eq(a.contains("<updated>2026-11-28T08:30:00Z</updated>\n</entry>"), true);
+  assert_eq(a.find("thread-2").unwrap() < a.find("thread-1").unwrap(), true);
+  let r = build(ts, true).unwrap();
+  assert_eq(r.contains("<pubDate>Sat, 28 Nov 2026 08:30:00 GMT</pubDate>"), true);
+}
+
+#[test]
+fn a_bad_thread_is_named() {
+  let ts = "[{\"id\": 1, \"title\": \"A\", \"at\": \"yesterday\"}]".parse_json().unwrap().as_list().unwrap();
+  assert_eq(build(ts, false).is_err(), true);
+}

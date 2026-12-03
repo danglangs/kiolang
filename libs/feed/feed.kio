@@ -1,0 +1,148 @@
+// feed: Atom (RFC 4287) and RSS 2.0 documents from a feed and its entries, in the order given.
+// Times go through libs/datetime, links through libs/url. Pure: no capability parameters.
+
+mod datetime;
+mod url;
+
+// `link`: the site's page (http or https). `author`: Atom's `<author><name>` of the feed (RSS:
+// `<dc:creator>` of each item). `id`: any non-empty text, kept as given (Atom wants an IRI such
+// as a `tag:` URI; this library does not check it).
+pub struct Feed { id: Str, title: Str, link: Str, updated_ms: Int, author: Option<Str> }
+
+// `summary`: plain text. `content_html`: HTML, carried escaped (Atom `content type="html"`, RSS
+// `content:encoded`); the reader decides what to trust, so sanitise or render it first.
+pub struct Entry { id: Str, title: Str, link: Str, updated_ms: Int, summary: Option<Str>, content_html: Option<Str> }
+
+// `at`: the index of the failing entry, `None` for the feed itself.
+pub struct Error { at: Option<Int>, msg: Str }
+
+pub fn err_text(e: Error) -> Str {
+  match e.at { Some(i) => "entry " + i.to_str() + ": " + e.msg, None => "feed: " + e.msg }
+}
+
+// Text for element content or a quoted attribute: `&` `<` `>` `"` `'` as entities, and the
+// characters XML 1.0 forbids dropped (the C0 controls but tab, LF and CR; U+FFFE and U+FFFF,
+// bytes EF BF BE and EF BF BF: the byte 0xEF always starts a three-byte character of a `Str`).
+pub fn xml_escape(s: Str) -> Str {
+  let b = s.to_bytes();
+  let n = b.len();
+  let mut out = "".to_bytes();
+  let mut i = 0;
+  while i < n {
+    let c = b[i];
+    if c == 38 { out.extend("&amp;".to_bytes()); }
+    else if c == 60 { out.extend("&lt;".to_bytes()); }
+    else if c == 62 { out.extend("&gt;".to_bytes()); }
+    else if c == 34 { out.extend("&quot;".to_bytes()); }
+    else if c == 39 { out.extend("&#39;".to_bytes()); }
+    else if c < 32 && c != 9 && c != 10 && c != 13 { }
+    else if c == 239 && b[i + 1] == 191 && (b[i + 2] == 190 || b[i + 2] == 191) { i += 2; }
+    else { out.push(c); }
+    i += 1;
+  }
+  out.to_str()
+}
+
+fn fail(at: Option<Int>, msg: Str) -> Result<(), Error> { Err(Error { at: at, msg: msg }) }
+
+fn check_link(at: Option<Int>, link: Str) -> Result<(), Error> {
+  match url::parse_http(link) {
+    Ok(_) => Ok(()),
+    Err(e) => fail(at, "link `" + link + "`: " + url::err_text(e)),
+  }
+}
+
+// Years 0000..9999 only: text outside them is not RFC 3339 or RFC 822.
+fn check_time(at: Option<Int>, ms: Int) -> Result<(), Error> {
+  let y = datetime::from_unix_ms(ms).year;
+  if y < 0 || y > 9999 { return fail(at, "updated_ms is in year " + y.to_str() + ", outside 0000..9999"); }
+  Ok(())
+}
+
+fn check_common(at: Option<Int>, id: Str, link: Str, ms: Int) -> Result<(), Error> {
+  if id == "" { return fail(at, "id is empty"); }
+  check_link(at, link)?;
+  check_time(at, ms)
+}
+
+fn check(f: Feed, es: List<Entry>) -> Result<(), Error> {
+  check_common(None, f.id, f.link, f.updated_ms)?;
+  let mut i = 0;
+  for e in es {
+    check_common(Some(i), e.id, e.link, e.updated_ms)?;
+    i += 1;
+  }
+  Ok(())
+}
+
+fn put(b: Bytes, s: Str) -> Bytes {
+  let mut o = b;
+  o.extend(s.to_bytes());
+  o
+}
+
+// `<tag>escaped text</tag>` and a newline.
+fn el(b: Bytes, tag: Str, text: Str) -> Bytes { put(b, "<" + tag + ">" + xml_escape(text) + "</" + tag + ">\n") }
+
+fn el_opt(b: Bytes, tag: Str, text: Option<Str>) -> Bytes {
+  match text { Some(t) => el(b, tag, t), None => b }
+}
+
+// 2026-11-29T12:00:00Z
+fn rfc3339(ms: Int) -> Str { datetime::format_secs(ms) }
+
+// Sun, 29 Nov 2026 12:00:00 GMT
+fn rfc822(ms: Int) -> Str {
+  let t = datetime::format_secs(ms);
+  datetime::weekday_name(datetime::weekday_of(ms)).slice(0, 3) + ", " + t.slice(8, 10) + " "
+    + datetime::month_name(t.slice(5, 7).parse_int().unwrap_or(1)).slice(0, 3) + " " + t.slice(0, 4) + " " + t.slice(11, 19) + " GMT"
+}
+
+// An Atom feed document. Errors: an empty `id`, a link that is not a plain http(s) URL, a time
+// outside the years 0000..9999, each naming the entry's index.
+pub fn atom(f: Feed, entries: List<Entry>) -> Result<Str, Error> {
+  check(f, entries)?;
+  let mut b = put("".to_bytes(), "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n");
+  b = el(b, "title", f.title);
+  b = put(b, "<link href=\"" + xml_escape(f.link) + "\"/>\n");
+  b = el(b, "id", f.id);
+  b = el(b, "updated", rfc3339(f.updated_ms));
+  if let Some(a) = f.author { b = put(b, "<author>\n"); b = el(b, "name", a); b = put(b, "</author>\n"); }
+  for e in entries {
+    b = put(b, "<entry>\n");
+    b = el(b, "title", e.title);
+    b = put(b, "<link href=\"" + xml_escape(e.link) + "\"/>\n");
+    b = el(b, "id", e.id);
+    b = el(b, "updated", rfc3339(e.updated_ms));
+    b = el_opt(b, "summary", e.summary);
+    if let Some(h) = e.content_html { b = put(b, "<content type=\"html\">" + xml_escape(h) + "</content>\n"); }
+    b = put(b, "</entry>\n");
+  }
+  b = put(b, "</feed>\n");
+  Ok(b.to_str())
+}
+
+// An RSS 2.0 document: the channel's `description` is the feed's title (RSS requires one and a
+// `Feed` has none), each item's `guid` is its `id` (`isPermaLink="false"`), `pubDate` and
+// `lastBuildDate` are the `updated_ms` in RFC 822. Errors as `atom`.
+pub fn rss(f: Feed, entries: List<Entry>) -> Result<Str, Error> {
+  check(f, entries)?;
+  let mut b = put("".to_bytes(), "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n<channel>\n");
+  b = el(b, "title", f.title);
+  b = el(b, "link", f.link);
+  b = el(b, "description", f.title);
+  b = el(b, "lastBuildDate", rfc822(f.updated_ms));
+  for e in entries {
+    b = put(b, "<item>\n");
+    b = el(b, "title", e.title);
+    b = el(b, "link", e.link);
+    b = put(b, "<guid isPermaLink=\"false\">" + xml_escape(e.id) + "</guid>\n");
+    b = el(b, "pubDate", rfc822(e.updated_ms));
+    b = el_opt(b, "description", e.summary);
+    b = el_opt(b, "content:encoded", e.content_html);
+    b = el_opt(b, "dc:creator", f.author);
+    b = put(b, "</item>\n");
+  }
+  b = put(b, "</channel>\n</rss>\n");
+  Ok(b.to_str())
+}

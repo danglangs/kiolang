@@ -177,7 +177,7 @@ Two further held-out agent-built apps, built from the public docs alone, are loc
 
 ## Libraries
 
-[libs/](libs/README.md) holds 25 libraries, each one kio file written from the public docs and checked in CI with its tests and mutants: csv, datetime, retry, router, template, sqlmigrate, semver, jsonschema, httpjson, log, encoding, cron, jobqueue, uuid, ratelimit, markdown, jwt, config, diff, url, cookie, multipart, session, csrf, form. A library takes capabilities only as parameters, so it adds no authority of its own: `kio check csv.kio` prints `none` for every `pub fn`. A program lists it in `kio.deps`, pinned by sha256 ([libs/csv/examples](libs/csv/examples)):
+[libs/](libs/README.md) holds 26 libraries, each one kio file written from the public docs and checked in CI with its tests and mutants: csv, datetime, retry, router, template, sqlmigrate, semver, jsonschema, httpjson, log, encoding, cron, jobqueue, uuid, ratelimit, markdown, jwt, config, diff, url, cookie, multipart, session, csrf, form, feed. A library takes capabilities only as parameters, so it adds no authority of its own: `kio check csv.kio` prints `none` for every `pub fn`. A program lists it in `kio.deps`, pinned by sha256 ([libs/csv/examples](libs/csv/examples)):
 
 ```
 $ cat kio.deps
@@ -230,7 +230,7 @@ v0, working end to end.
 ## Maturity and limits
 
 - **A good fit:** agent-written jobs and services where you want authority you can review and enforce: file processing, API integrations, webhooks, web services with state.
-- **Not yet:** work that leans on a large library ecosystem (25 libraries in [libs/](libs/README.md), local dependencies pinned by hash, no registry; no FFI by design), or that already runs in a maintained hardened sandbox. Agents spend about 2x the tokens writing kio as Python today.
+- **Not yet:** work that leans on a large library ecosystem (26 libraries in [libs/](libs/README.md), local dependencies pinned by hash, no registry; no FFI by design), or that already runs in a maintained hardened sandbox. Agents spend about 2x the tokens writing kio as Python today.
 - **Reviewed by authority, not proof.** A coding agent that read only kio's docs wrote [payhook](https://github.com/danglangs/kio-web/tree/main/examples/payhook) in five steps; a reviewer approved each from its authority diff and the tests (124 checks), without reading the code. The diffs said what it could touch (verify, never sign; POST to one host), not whether the signature result is acted on, what text goes to the chat, or which rows the SQL touches; the tests carried those, and one gap neither caught (a run that dies during an event's third attempt leaves it pending, never retried).
 
 ## Threat model

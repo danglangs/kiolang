@@ -1,0 +1,264 @@
+// kio test tests.kio
+mod feed;
+mod datetime;
+
+const T0: Int = 1795953600000; // 2026-11-29T12:00:00Z
+
+fn feed() -> feed::Feed {
+  feed::Feed { id: "tag:example.org,2026:board", title: "Board", link: "https://example.org/", updated_ms: T0, author: None }
+}
+
+fn entry(n: Int) -> feed::Entry {
+  feed::Entry { id: "tag:example.org,2026:t" + n.to_str(), title: "Thread " + n.to_str(), link: "https://example.org/t/" + n.to_str(),
+    updated_ms: T0 + n * 1000, summary: None, content_html: None }
+}
+
+// A strict reader of what this library writes: tags nest and close, an attribute value is
+// quoted, `&` starts one of the five entities, and no forbidden character is present. The real
+// parser is Python's `xml.dom.minidom` in kio-web's test.sh; this keeps the unit tests honest alone.
+fn well_formed(doc: Str) -> Result<(), Str> {
+  let b = doc.to_bytes();
+  let n = b.len();
+  let mut stack: List<Str> = [];
+  let mut i = 0;
+  while i < n {
+    let c = b[i];
+    if c < 32 && c != 9 && c != 10 && c != 13 { return Err("forbidden byte at " + i.to_str()); }
+    if c == 38 {
+      let rest = doc.slice(i, if i + 6 < n { i + 6 } else { n });
+      if !(rest.starts_with("&amp;") || rest.starts_with("&lt;") || rest.starts_with("&gt;") || rest.starts_with("&quot;") || rest.starts_with("&#39;")) {
+        return Err("bare & at " + i.to_str());
+      }
+    }
+    if c == 60 {
+      let mut e = i + 1;
+      while e < n && b[e] != 62 { e += 1; }
+      if e == n { return Err("unclosed < at " + i.to_str()); }
+      let tag = doc.slice(i + 1, e);
+      if tag.contains("<") { return Err("< inside a tag at " + i.to_str()); }
+      if tag.starts_with("?") || tag.ends_with("/") {
+        // declaration or empty element
+      } else if tag.starts_with("/") {
+        let name = tag.slice(1, tag.len());
+        if stack.len() == 0 || stack[stack.len() - 1] != name { return Err("unexpected </" + name + "> at " + i.to_str()); }
+        stack.pop();
+      } else {
+        stack.push(tag.split(" ")[0]);
+      }
+      // quotes balanced in an attribute list
+      if tag.split("\"").len() % 2 == 0 { return Err("unbalanced quote in <" + tag + ">"); }
+      i = e;
+    }
+    i += 1;
+  }
+  if stack.len() != 0 { return Err("unclosed <" + stack[stack.len() - 1] + ">"); }
+  Ok(())
+}
+
+fn atom(f: feed::Feed, es: List<feed::Entry>) -> Str { feed::atom(f, es).unwrap() }
+fn rss(f: feed::Feed, es: List<feed::Entry>) -> Str { feed::rss(f, es).unwrap() }
+
+#[test]
+fn atom_document_exactly() {
+  let e = feed::Entry { summary: Some("S & T"), content_html: Some("<p>hi</p>"), ..entry(1) };
+  let f = feed::Feed { author: Some("Ann"), ..feed() };
+  let want = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n"
+    + "<title>Board</title>\n<link href=\"https://example.org/\"/>\n<id>tag:example.org,2026:board</id>\n"
+    + "<updated>2026-11-29T12:00:00Z</updated>\n<author>\n<name>Ann</name>\n</author>\n"
+    + "<entry>\n<title>Thread 1</title>\n<link href=\"https://example.org/t/1\"/>\n<id>tag:example.org,2026:t1</id>\n"
+    + "<updated>2026-11-29T12:00:01Z</updated>\n<summary>S &amp; T</summary>\n<content type=\"html\">&lt;p&gt;hi&lt;/p&gt;</content>\n</entry>\n</feed>\n";
+  assert_eq(atom(f, [e]), want);
+  assert_eq(well_formed(want), Ok(()));
+}
+
+#[test]
+fn rss_document_exactly() {
+  let e = feed::Entry { summary: Some("S"), content_html: Some("<b>x</b>"), ..entry(2) };
+  let f = feed::Feed { author: Some("Ann"), ..feed() };
+  let want = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n<channel>\n"
+    + "<title>Board</title>\n<link>https://example.org/</link>\n<description>Board</description>\n<lastBuildDate>Sun, 29 Nov 2026 12:00:00 GMT</lastBuildDate>\n"
+    + "<item>\n<title>Thread 2</title>\n<link>https://example.org/t/2</link>\n<guid isPermaLink=\"false\">tag:example.org,2026:t2</guid>\n"
+    + "<pubDate>Sun, 29 Nov 2026 12:00:02 GMT</pubDate>\n<description>S</description>\n<content:encoded>&lt;b&gt;x&lt;/b&gt;</content:encoded>\n<dc:creator>Ann</dc:creator>\n</item>\n</channel>\n</rss>\n";
+  assert_eq(rss(f, [e]), want);
+  assert_eq(well_formed(want), Ok(()));
+}
+
+#[test]
+fn an_entry_with_no_summary_or_content_has_neither_element() {
+  let a = atom(feed(), [entry(1)]);
+  assert_eq(a.contains("<summary"), false);
+  assert_eq(a.contains("<content"), false);
+  assert_eq(a.contains("<author"), false);
+  let r = rss(feed(), [entry(1)]);
+  assert_eq(r.contains("<description>Board</description>"), true);
+  assert_eq(r.contains("<content:encoded"), false);
+  assert_eq(r.contains("dc:creator"), false);
+  assert_eq(r.contains("<description>S"), false);
+  assert_eq(well_formed(a), Ok(()));
+  assert_eq(well_formed(r), Ok(()));
+}
+
+#[test]
+fn entries_keep_the_given_order() {
+  let a = atom(feed(), [entry(3), entry(1), entry(2)]);
+  let p3 = a.find("Thread 3").unwrap();
+  let p1 = a.find("Thread 1").unwrap();
+  let p2 = a.find("Thread 2").unwrap();
+  assert_eq(p3 < p1 && p1 < p2, true);
+  let r = rss(feed(), [entry(3), entry(1), entry(2)]);
+  assert_eq(r.find("Thread 3").unwrap() < r.find("Thread 1").unwrap() && r.find("Thread 1").unwrap() < r.find("Thread 2").unwrap(), true);
+  // No entries: a valid empty feed.
+  assert_eq(well_formed(atom(feed(), [])), Ok(()));
+  assert_eq(well_formed(rss(feed(), [])), Ok(()));
+}
+
+#[test]
+fn escape_covers_every_special_character() {
+  assert_eq(feed::xml_escape("a&b<c>d\"e'f"), "a&amp;b&lt;c&gt;d&quot;e&#39;f");
+  assert_eq(feed::xml_escape("plain é 日本 😀"), "plain é 日本 😀");
+  assert_eq(feed::xml_escape(""), "");
+  // `&amp;` in the input is escaped again: the text is data, not markup.
+  assert_eq(feed::xml_escape("&amp;"), "&amp;amp;");
+  assert_eq(feed::xml_escape("&&"), "&amp;&amp;");
+}
+
+#[test]
+fn characters_xml_forbids_are_dropped() {
+  // Every C0 control but tab, LF and CR.
+  let mut i = 0;
+  while i < 32 {
+    let mut cb = "a".to_bytes();
+    cb.push(i);
+    cb.push(98);
+    let c = cb.to_str();
+    let want = if i == 9 || i == 10 || i == 13 { c } else { "ab" };
+    assert_eq(feed::xml_escape(c), want);
+    i += 1;
+  }
+  assert_eq(feed::xml_escape("a\u{FFFE}b\u{FFFF}c"), "abc");
+  // The neighbours stay: U+FFFD, U+FFFC, U+10000, U+7F and U+80.
+  assert_eq(feed::xml_escape("\u{FFFD}\u{FFFC}\u{10000}\u{7F}\u{80}"), "\u{FFFD}\u{FFFC}\u{10000}\u{7F}\u{80}");
+  // U+FFBE, U+FFBF and U+F7BE share a last byte with the forbidden two.
+  assert_eq(feed::xml_escape("\u{FFBE}\u{FFBF}\u{F7BE}\u{F7BF}"), "\u{FFBE}\u{FFBF}\u{F7BE}\u{F7BF}");
+  assert_eq(feed::xml_escape("\u{FFFE}"), "");
+  assert_eq(feed::xml_escape("x\u{FFFF}"), "x");
+  assert_eq(feed::xml_escape("\u{FFFF}\u{FFFE}\u{FFFF}"), "");
+}
+
+#[test]
+fn hostile_text_in_every_place_stays_well_formed() {
+  let bad = "</title><x a=\"1\">&'\u{0}\u{1B}\u{FFFF}";
+  let f = feed::Feed { id: "id" + bad, title: "t" + bad, link: "https://example.org/?a=1&b='2'", updated_ms: T0, author: Some("a" + bad) };
+  let e = feed::Entry { id: "e" + bad, title: "et" + bad, link: "https://example.org/x?q='1'&r=(2)", updated_ms: T0, summary: Some("s" + bad), content_html: Some("c" + bad) };
+  let a = atom(f, [e]);
+  let r = rss(f, [e]);
+  assert_eq(well_formed(a), Ok(()));
+  assert_eq(well_formed(r), Ok(()));
+  assert_eq(a.contains("<x"), false);
+  assert_eq(r.contains("<x"), false);
+  // The attribute cannot be left: its quote is an entity.
+  assert_eq(a.contains("<link href=\"https://example.org/?a=1&amp;b=&#39;2&#39;\"/>"), true);
+  assert_eq(a.contains("href=\"https://example.org/x?q=&#39;1&#39;&amp;r=(2)\""), true);
+}
+
+#[test]
+fn dates_at_the_epoch_and_the_far_future() {
+  let f0 = feed::Feed { updated_ms: 0, ..feed() };
+  assert_eq(atom(f0, []).contains("<updated>1970-01-01T00:00:00Z</updated>"), true);
+  assert_eq(rss(f0, []).contains("<lastBuildDate>Thu, 01 Jan 1970 00:00:00 GMT</lastBuildDate>"), true);
+  // Milliseconds are dropped toward the past.
+  let fm = feed::Feed { updated_ms: 1999, ..feed() };
+  assert_eq(atom(fm, []).contains("<updated>1970-01-01T00:00:01Z</updated>"), true);
+  let fneg = feed::Feed { updated_ms: -1, ..feed() };
+  assert_eq(atom(fneg, []).contains("<updated>1969-12-31T23:59:59Z</updated>"), true);
+  assert_eq(rss(fneg, []).contains("Wed, 31 Dec 1969 23:59:59 GMT"), true);
+  // The last representable second, and the first of year 0.
+  let last = datetime::utc(9999, 12, 31, 23, 59, 59).unwrap();
+  assert_eq(atom(feed::Feed { updated_ms: last + 999, ..feed() }, []).contains("<updated>9999-12-31T23:59:59Z</updated>"), true);
+  assert_eq(rss(feed::Feed { updated_ms: last, ..feed() }, []).contains("Fri, 31 Dec 9999 23:59:59 GMT"), true);
+  let first = datetime::utc(0, 1, 1, 0, 0, 0).unwrap();
+  assert_eq(atom(feed::Feed { updated_ms: first, ..feed() }, []).contains("<updated>0000-01-01T00:00:00Z</updated>"), true);
+  assert_eq(rss(feed::Feed { updated_ms: first, ..feed() }, []).contains("Sat, 01 Jan 0000 00:00:00 GMT"), true);
+  // Each month's name.
+  let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  let mut m = 1;
+  for name in months {
+    let ms = datetime::utc(2026, m, 15, 0, 0, 0).unwrap();
+    assert_eq(rss(feed::Feed { updated_ms: ms, ..feed() }, []).contains(" 15 " + name + " 2026 "), true);
+    m += 1;
+  }
+}
+
+#[test]
+fn a_time_outside_years_0_to_9999_is_refused_at_the_entry() {
+  let past = datetime::utc(9999, 12, 31, 23, 59, 59).unwrap() + 1000;
+  let e = feed::Entry { updated_ms: past, ..entry(1) };
+  assert_eq(feed::atom(feed(), [entry(0), e]).map_err(feed::err_text), Err("entry 1: updated_ms is in year 10000, outside 0000..9999"));
+  assert_eq(feed::rss(feed(), [e]).map_err(feed::err_text), Err("entry 0: updated_ms is in year 10000, outside 0000..9999"));
+  let before = datetime::utc(0, 1, 1, 0, 0, 0).unwrap() - 1;
+  assert_eq(feed::atom(feed::Feed { updated_ms: before, ..feed() }, []).map_err(feed::err_text), Err("feed: updated_ms is in year -1, outside 0000..9999"));
+  assert_eq(feed::atom(feed::Feed { updated_ms: 9223372036854775807, ..feed() }, []).is_err(), true);
+  assert_eq(feed::rss(feed::Feed { updated_ms: (-9223372036854775807 - 1), ..feed() }, []).is_err(), true);
+}
+
+#[test]
+fn links_are_http_or_https_and_refused_with_the_index() {
+  let bad = feed::Entry { link: "javascript:alert(1)", ..entry(2) };
+  let err = feed::atom(feed(), [entry(0), entry(1), bad]);
+  assert_eq(err.map_err(feed::err_text), Err("entry 2: link `javascript:alert(1)`: the scheme `javascript` is not http or https (at byte 0)"));
+  assert_eq(feed::rss(feed(), [bad]).is_err(), true);
+  let e = feed::atom(feed(), [bad]).unwrap_err();
+  assert_eq(e.at, Some(0));
+  for l in ["ftp://example.org/", "/relative", "https://u:p@example.org/", "https:///x", "", "data:text/html,x", "mailto:a@b.c", "example.org"] {
+    assert_eq(feed::atom(feed(), [feed::Entry { link: l, ..entry(0) }]).is_err(), true);
+    assert_eq(feed::rss(feed::Feed { link: l, ..feed() }, []).is_err(), true);
+  }
+  let fe = feed::atom(feed::Feed { link: "gopher://x", ..feed() }, [entry(0)]).unwrap_err();
+  assert_eq(fe.at, None);
+  assert_eq(feed::err_text(fe).starts_with("feed: link `gopher://x`"), true);
+  // http and https both pass.
+  assert_eq(feed::atom(feed::Feed { link: "http://example.org/", ..feed() }, []).is_ok(), true);
+}
+
+#[test]
+fn an_empty_id_is_refused_and_the_first_error_wins() {
+  assert_eq(feed::atom(feed::Feed { id: "", ..feed() }, []).map_err(feed::err_text), Err("feed: id is empty"));
+  assert_eq(feed::rss(feed(), [feed::Entry { id: "", ..entry(0) }]).map_err(feed::err_text), Err("entry 0: id is empty"));
+  // The feed before its entries; an entry's id before its link, its link before its time.
+  let both = feed::Feed { link: "x", ..feed() };
+  assert_eq(feed::atom(both, [feed::Entry { id: "", ..entry(0) }]).unwrap_err().at, None);
+  let e = feed::Entry { id: "", link: "x", updated_ms: 9223372036854775807, ..entry(0) };
+  assert_eq(feed::err_text(feed::atom(feed(), [e]).unwrap_err()), "entry 0: id is empty");
+  let e2 = feed::Entry { link: "x", updated_ms: 9223372036854775807, ..entry(0) };
+  assert_eq(feed::err_text(feed::atom(feed(), [e2]).unwrap_err()).starts_with("entry 0: link"), true);
+  // A feed with empty title and entry title is fine.
+  assert_eq(feed::atom(feed::Feed { title: "", ..feed() }, [feed::Entry { title: "", ..entry(0) }]).is_ok(), true);
+}
+
+#[test]
+fn ids_are_kept_as_given_apart_from_escaping() {
+  let e = feed::Entry { id: "urn:uuid:60a76c80-d399-11d9-b93C-0003939e0af6", ..entry(0) };
+  assert_eq(atom(feed(), [e]).contains("<id>urn:uuid:60a76c80-d399-11d9-b93C-0003939e0af6</id>"), true);
+  assert_eq(rss(feed(), [e]).contains("<guid isPermaLink=\"false\">urn:uuid:60a76c80-d399-11d9-b93C-0003939e0af6</guid>"), true);
+}
+
+#[test]
+fn a_long_feed_is_well_formed() {
+  let mut es: List<feed::Entry> = [];
+  let mut i = 0;
+  while i < 20 {
+    es.push(feed::Entry { summary: Some("s <" + i.to_str() + ">"), content_html: Some("<p>" + i.to_str() + " & more</p>"), ..entry(i) });
+    i += 1;
+  }
+  assert_eq(well_formed(atom(feed(), es)), Ok(()));
+  assert_eq(well_formed(rss(feed(), es)), Ok(()));
+}
+
+#[test]
+fn the_checker_itself_refuses_malformed_xml() {
+  assert_eq(well_formed("<a>x</a>"), Ok(()));
+  assert_eq(well_formed("<a>x & y</a>").is_err(), true);
+  assert_eq(well_formed("<a><b></a></b>").is_err(), true);
+  assert_eq(well_formed("<a>").is_err(), true);
+  assert_eq(well_formed("<a href=\"x></a>").is_err(), true);
+}

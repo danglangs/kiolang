@@ -1,0 +1,221 @@
+# Written mutants of feed.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+feed::xml_escape: `&` is left as is, so text can start an entity or a tag's end
+- if c == 38 { out.extend("&amp;".to_bytes()); }
++ if c == 38 { out.push(c); }
+---
+feed::xml_escape: `<` is left as is, so text opens a tag
+- else if c == 60 { out.extend("&lt;".to_bytes()); }
++ else if c == 60 { out.push(c); }
+---
+feed::xml_escape: `>` is left as is
+- else if c == 62 { out.extend("&gt;".to_bytes()); }
++ else if c == 62 { out.push(c); }
+---
+feed::xml_escape: a double quote is left as is, so an attribute value can be left
+- else if c == 34 { out.extend("&quot;".to_bytes()); }
++ else if c == 34 { out.push(c); }
+---
+feed::xml_escape: a single quote is left as is
+- else if c == 39 { out.extend("&#39;".to_bytes()); }
++ else if c == 39 { out.push(c); }
+---
+feed::xml_escape: control characters are kept
+- else if c < 32 && c != 9 && c != 10 && c != 13 { }
++ else if false { }
+---
+feed::xml_escape: a tab is dropped with the controls
+- else if c < 32 && c != 9 && c != 10 && c != 13 { }
++ else if c < 32 && c != 10 && c != 13 { }
+---
+feed::xml_escape: a line feed is dropped with the controls
+- else if c < 32 && c != 9 && c != 10 && c != 13 { }
++ else if c < 32 && c != 9 && c != 13 { }
+---
+feed::xml_escape: a carriage return is dropped with the controls
+- else if c < 32 && c != 9 && c != 10 && c != 13 { }
++ else if c < 32 && c != 9 && c != 10 { }
+---
+feed::xml_escape: byte 31 is kept
+- else if c < 32 && c != 9 && c != 10 && c != 13 { }
++ else if c < 31 && c != 9 && c != 10 && c != 13 { }
+---
+feed::xml_escape: byte 32 (a space) is dropped
+- else if c < 32 && c != 9 && c != 10 && c != 13 { }
++ else if c < 33 && c != 9 && c != 10 && c != 13 { }
+---
+feed::xml_escape: U+FFFE and U+FFFF are kept
+- else if c == 239 && b[i + 1] == 191 && (b[i + 2] == 190 || b[i + 2] == 191) { i += 2; }
++ else if false { i += 2; }
+---
+feed::xml_escape: U+FFFF is kept
+- (b[i + 2] == 190 || b[i + 2] == 191)
++ b[i + 2] == 190
+---
+feed::xml_escape: U+FFFE is kept
+- (b[i + 2] == 190 || b[i + 2] == 191)
++ b[i + 2] == 191
+---
+feed::xml_escape: U+FFFD is dropped with its neighbours
+- (b[i + 2] == 190 || b[i + 2] == 191)
++ (b[i + 2] >= 189)
+---
+feed::xml_escape: the second byte of U+FFFE is not checked, so U+FFC0.. are dropped
+- b[i + 1] == 191 &&
++
+---
+feed::check_link: any link is accepted
+- Err(e) => fail(at, "link `" + link + "`: " + url::err_text(e)),
++ Err(_) => Ok(()),
+---
+feed::check_time: a time past year 9999 is accepted
+- if y < 0 || y > 9999 {
++ if y < 0 {
+---
+feed::check_time: a time before year 0 is accepted
+- if y < 0 || y > 9999 {
++ if y > 9999 {
+---
+feed::check_time: year 9999 is refused
+- if y < 0 || y > 9999 {
++ if y < 0 || y > 9998 {
+---
+feed::check_time: year 0 is refused
+- if y < 0 || y > 9999 {
++ if y < 1 || y > 9999 {
+---
+feed::check_common: an empty id is accepted
+- if id == "" { return fail(at, "id is empty"); }
++
+---
+feed::check: the feed's own link is not checked
+- check_common(None, f.id, f.link, f.updated_ms)?;
++ check_common(None, f.id, "https://x.example/", f.updated_ms)?;
+---
+feed::check: the feed's own time is not checked
+- check_common(None, f.id, f.link, f.updated_ms)?;
++ check_common(None, f.id, f.link, 0)?;
+---
+feed::check: an entry's index is off by one
+- check_common(Some(i), e.id, e.link, e.updated_ms)?;
++ check_common(Some(i + 1), e.id, e.link, e.updated_ms)?;
+---
+feed::check: an entry's link is not checked
+- check_common(Some(i), e.id, e.link, e.updated_ms)?;
++ check_common(Some(i), e.id, "https://x.example/", e.updated_ms)?;
+---
+feed::check: an entry's time is not checked
+- check_common(Some(i), e.id, e.link, e.updated_ms)?;
++ check_common(Some(i), e.id, e.link, 0)?;
+---
+feed::check: only the first entry is checked
+- for e in es {
++ for e in es.slice(0, 1) {
+---
+feed::err_text: a feed error names an entry
+- None => "feed: " + e.msg
++ None => "entry 0: " + e.msg
+---
+feed::rfc822: the weekday is the day after
+- datetime::weekday_name(datetime::weekday_of(ms)).slice(0, 3)
++ datetime::weekday_name(datetime::weekday_of(ms) % 7 + 1).slice(0, 3)
+---
+feed::rfc822: the month is the next one
+- datetime::month_name(t.slice(5, 7).parse_int().unwrap_or(1)).slice(0, 3)
++ datetime::month_name(t.slice(5, 7).parse_int().unwrap_or(1) % 12 + 1).slice(0, 3)
+---
+feed::rfc822: the zone is not GMT
+- + " GMT"
++ + " UTC"
+---
+feed::rfc822: the day and the month swap places
+- t.slice(8, 10) + " "
++ t.slice(5, 7) + " "
+---
+feed::rfc3339: milliseconds are written
+- datetime::format_secs(ms)
++ datetime::format(ms)
+---
+feed::atom: an entry's content is not escaped
+- b = put(b, "<content type=\"html\">" + xml_escape(h) + "</content>\n");
++ b = put(b, "<content type=\"html\">" + h + "</content>\n");
+---
+feed::atom: the content is plain text, not html
+- "<content type=\"html\">"
++ "<content type=\"text\">"
+---
+feed::atom: the feed's link is not escaped in its attribute
+- b = put(b, "<link href=\"" + xml_escape(f.link) + "\"/>\n");
++ b = put(b, "<link href=\"" + f.link + "\"/>\n");
+---
+feed::atom: an entry's link is not escaped in its attribute
+- b = put(b, "<link href=\"" + xml_escape(e.link) + "\"/>\n");
++ b = put(b, "<link href=\"" + e.link + "\"/>\n");
+---
+feed::atom: entries come out reversed
+- for e in entries {
++ for e in { let mut r = entries; r.reverse(); r } {
+---
+feed::atom: the summary is dropped
+- b = el_opt(b, "summary", e.summary);
++
+---
+feed::atom: the author is dropped
+- if let Some(a) = f.author {
++ if let Some(a) = f.author.and_then(|x| if x == "" { Some(x) } else { None }) {
+---
+feed::atom: the entry id is the feed's
+- b = el(b, "id", e.id);
++ b = el(b, "id", f.id);
+---
+feed::atom: an entry's updated is the feed's
+- b = el(b, "updated", rfc3339(e.updated_ms));
++ b = el(b, "updated", rfc3339(f.updated_ms));
+---
+feed::atom: the feed's title is not escaped
+- b = el(b, "title", f.title);
++ b = put(b, "<title>" + f.title + "</title>\n");
+---
+feed::rss: entries come out reversed
+- for e in entries {
++ for e in { let mut r = entries; r.reverse(); r } {
+---
+feed::rss: an item's guid is not escaped
+- "<guid isPermaLink=\"false\">" + xml_escape(e.id) + "</guid>\n"
++ "<guid isPermaLink=\"false\">" + e.id + "</guid>\n"
+---
+feed::rss: the guid is taken for a permalink
+- "<guid isPermaLink=\"false\">"
++ "<guid>"
+---
+feed::rss: the html content is dropped
+- b = el_opt(b, "content:encoded", e.content_html);
++
+---
+feed::rss: the summary is dropped
+- b = el_opt(b, "description", e.summary);
++
+---
+feed::rss: the author is dropped
+- b = el_opt(b, "dc:creator", f.author);
++
+---
+feed::rss: the pubDate is the feed's
+- b = el(b, "pubDate", rfc822(e.updated_ms));
++ b = el(b, "pubDate", rfc822(f.updated_ms));
+---
+feed::rss: the channel description is empty
+- b = el(b, "description", f.title);
++ b = el(b, "description", "");
+---
+feed::rss: the item link is the feed's
+- b = el(b, "link", e.link);
++ b = el(b, "link", f.link);
+---
+feed::rss: the channel's date is missing
+- b = el(b, "lastBuildDate", rfc822(f.updated_ms));
++
+---
+feed::el: the text is not escaped
+- put(b, "<" + tag + ">" + xml_escape(text) + "</" + tag + ">\n")
++ put(b, "<" + tag + ">" + text + "</" + tag + ">\n")

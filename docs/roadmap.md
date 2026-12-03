@@ -103,7 +103,7 @@ Most-used Rust crates, and kio's answer to each:
 | CLI parsing | clap | none | Needs an `Args` capability; the operator grants argv. |
 | Floats | f64 | `Float` (f64, compiled at Rust's speed) | |
 | Abstraction | traits, generics, closures | function values (`fn(T) -> R`, L6a), closures (L6b) and built-ins taking them (`map`, `filter`, `any`, `all`, `and_then`, `map_err`; L6c), compiled (C9); generic functions (L7a) and generic structs and enums (L7b, L7d), monomorphized, with bounds `T: Eq`/`T: Ord` (L7c) | No traits: a bound is `Eq` or `Ord` only, `Ord` for `Int` and `Str`. |
-| Packages | cargo, crates.io | `kio.deps`: local files pinned by sha256 (PK1); 25 libraries in [libs/](../libs/README.md) | Fetching and a registry, once a second team publishes a library ([proposal](proposals/packages.md)). |
+| Packages | cargo, crates.io | `kio.deps`: local files pinned by sha256 (PK1); 26 libraries in [libs/](../libs/README.md) | Fetching and a registry, once a second team publishes a library ([proposal](proposals/packages.md)). |
 
 The two that blocked a real backend first, an HTTP client beyond GET (H16) and SQL (H17), are built. `Http` under `--listen` (H19) is built too. What is left, in order: typed JSON decode, streaming bodies, a server database.
 
@@ -118,6 +118,17 @@ Feature decisions follow evidence from applications, not other languages' featur
 5. A dependable release line: compatibility expectations, upgrade tests, reproducible deployment, realistic performance baselines.
 
 Libraries are added when an application is blocked; library count is not the progress measure. Where the libraries and kio-web apps stand: [status.md](status.md) and [libs/README.md](../libs/README.md).
+1. Dependable application development: recurring library gaps and helper bugs; predictable tests, failures, diagnostics and deployment.
+2. Outside maintenance: someone else builds a useful application and then changes it, through an upgrade and a recovery from failure (W1, A4).
+3. Reusable libraries: pinned retrieval, documentation, compatibility expectations, internal structure where needed. A public registry later.
+   Where it stands (2026-12-02): 26 libraries in [libs/](../libs/README.md), written from the public docs, each checked in CI against its own authority report (`kio check lib.kio`) and its mutants; seven kio-web apps run on them (flow, monitor on 12, etl on 8, agent-tools as MCP tools, shortlinks on 9, filedrop on 8 with server-side sessions, board on 13 with HTML forms, csrf tokens including the login form's, layouts and Markdown with a stated cost bound). The 204 frictions in libs/FRICTION.md became tasks (among them byte literals, `priv` fields, built-ins, ranged reads, binary `Hmac` keys, in-place updates, `mod` in any file, `kio mcp --tools`, raw strings, `Json` insertion order, byte-level built-ins, diagnostics, `main`'s `Ok` printed raw, `kio deps repin`, the client's IP, an atomic `Dir.create`, a cheaper `sha256`, `\u{..}` escapes, `Bytes` stores, `Option.or`, an absolute `kio.deps` path named, csrf for `--listen :0` and before login, template layouts, router's errors as HTML, repeated cookie headers, a markdown cost bound, a cheaper `init` value) or LIB13 rows; its "Open" line lists the rest. P26 (markdown toward 4,000 fuel a byte) is in flight; LIB13's language questions left (capability-taking function values) and P22b (`sha256` in the host) wait on the maintainer.
+4. Production integrations: Postgres, object storage or messaging, chosen from concrete target applications. A service reachable through `Http` needs a library wrapper, not a capability.
+   Where it stands (2026-12-02): H42 recommends no Postgres yet (no application has needed it; the trigger is in [postgres.md](proposals/postgres.md)). HTTP services are reached through libraries (httpjson, jwt over a passed `Hmac`); one `Http` grant can name a fixed set of origins (H57), so a monitor or crawler checks many hosts without a grant each, and an `Hmac` takes a binary key (H56).
+5. Long-lived and concurrent execution: cancellation, deadlines, streaming and state ownership defined before syntax (concurrency.md).
+   Where it stands (2026-12-02): a `--listen` server computes its settings once in `init` (L36/H58), whose immutable value reaches every request as a parameter (the monitor's `/` 1.57 M to 475 K fuel with P18); large files are read in ranges (H44). Concurrency stages 2 and 3 (L18, L19) stay pinned until a program needs them.
+6. Abstraction: the smallest mechanism several real examples justify (L33 collects them first).
+7. Platforms and tools: Linux arm64, formatting, editor diagnostics, whichever blocks a user.
+8. Measured bottlenecks on realistic workloads, gated, without weakening isolation.
 
 ## A target app
 

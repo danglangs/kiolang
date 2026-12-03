@@ -5,6 +5,7 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - libs/form (LIB58): `Field` gains `max_bytes: Option<Int>` (a limit on UTF-8 bytes beside `max_len`'s characters). A `form::Field { .. }` written out in full needs `max_bytes: None`; one built with `..form::field(..)` needs nothing. To find them: `grep -rn 'form::Field {' --include='*.kio' . | grep -v '\.\.'`. Re-pin with `kio deps repin .`.
+- libs/feed (LIB59): a new library, Atom and RSS documents (`feed::atom`, `feed::rss`, `feed::xml_escape`); nothing existing changes. Add `feed  ../libs/feed/feed.kio` to `kio.deps` and `kio deps pin app.kio` (it adds datetime and url).
 
 Breaking for a program writing a full `form::Field { .. }` literal: add `max_bytes: None` (LIB58; grep above).
 
