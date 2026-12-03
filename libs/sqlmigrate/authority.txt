@@ -1,11 +1,13 @@
 applied : db query
 check : none
+compat : db query
 err_to_str : none
 hash : none
 is_current : db query
 migrate : db query transaction
 plan : db query
 plan_str : none
+ready : db query
 state_str : none
 status : db query
 status_str : none

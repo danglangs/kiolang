@@ -9,7 +9,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [retry](retry) | backoff, jitter, try limit, deadline | the `Clock` and `Rng` passed in |
 | [router](router) | routes, 404/405/400, query, JSON, form bodies (`form`), redirects, 401 challenges with a reason, middleware for `--listen`, its errors as HTML or the app's page (`errors_with`, `html_error`), every `Cookie` header joined (`cookies`), repeated `set-cookie` (`add_header`); uses url | the `Incoming`/`Response` passed to `request`/`send` |
 | [template](template) | HTML templates (a Mustache subset), escaped by default, a page inside a layout (`render_in`) | none |
-| [sqlmigrate](sqlmigrate) | ordered SQL migrations with a hashed `schema_migrations` table; a read-only status | `db query`; `migrate` adds `db transaction` |
+| [sqlmigrate](sqlmigrate) | ordered SQL migrations with a hashed `schema_migrations` table; a read-only status; `compat`/`ready` tell behind from ahead and run beside migrations the program names | `db query`; `migrate` adds `db transaction` |
 | [semver](semver) | SemVer 2.0.0 versions, npm-style ranges, `satisfies`, `max_satisfying` | none |
 | [jsonschema](jsonschema) | validate `Json` against a JSON Schema subset (`allOf`/`anyOf`/`oneOf`/`not`, local `$ref` to `$defs`, `pattern` as a linear-time NFA, `format` date, date-time, email and uri), errors as JSON pointers | none |
 | [httpjson](httpjson) | JSON API client: verbs, bearer, status errors with the body, `Link`/cursor pagination, GETs and pages retried through retry; text replies (`get_text`) and exact bodies (`post_bytes`); uses retry and url | the `Http` passed in, one method per function; a retrying GET adds the `Clock` and `Rng` |

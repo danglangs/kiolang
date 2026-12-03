@@ -1,0 +1,41 @@
+# Written mutants of sqlmigrate.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+sqlmigrate::compat: a changed hash no longer diverges
+- if a.hash != hash(m) {
++ if false {
+---
+sqlmigrate::compat: an applied version the program does not list, below its last, is only ahead
+- if a.version < top {
++ if false {
+---
+sqlmigrate::compat: a pending version below an applied one is only behind
+- if a.version > behind[0] {
++ if false {
+---
+sqlmigrate::compat: a version applied above a pending one does not count when it is the next one
+- if a.version > behind[0] {
++ if a.version > behind[0] + 1 {
+---
+sqlmigrate::compat: ahead is reported as current
+- if ahead.len() > 0 { return Ok(Compat::Ahead(ahead)); }
++
+---
+sqlmigrate::compat: a missing version is not listed as behind
+- None => behind.push(m.version),
++ None => {},
+---
+sqlmigrate::compat: behind is reported when nothing is pending
+- if behind.len() > 0 {
++ if behind.len() >= 0 {
+---
+sqlmigrate::ready: any extra version is tolerated
+- Compat::Ahead(ids) => ids.all(|v| tolerate.contains(v)),
++ Compat::Ahead(ids) => true,
+---
+sqlmigrate::ready: one tolerated version is enough
+- Compat::Ahead(ids) => ids.all(|v| tolerate.contains(v)),
++ Compat::Ahead(ids) => ids.any(|v| tolerate.contains(v)),
+---
+sqlmigrate::ready: behind is ready
+- Compat::Current => true,
++ Compat::Current | Compat::Behind(_) => true,

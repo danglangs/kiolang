@@ -80,6 +80,66 @@ pub fn is_current(db: Db, ms: List<Migration>) -> Result<Bool, DbErr> {
   Ok(true)
 }
 
+// How the database stands against this program's list.
+pub enum Compat {
+  Current,             // the same versions, every hash equal
+  Behind(List<Int>),   // the program's versions not applied yet (every applied one is the program's, hashes equal)
+  Ahead(List<Int>),    // applied versions above the program's own, which it does not know (all its own applied, hashes equal)
+  Diverged(Str),       // not a prefix relation: what differs, by the first version
+}
+
+// Where the database stands against the program's list. Reads only: two queries and a sha256
+// per applied migration the program lists. A hash that differs, a pending version below an
+// applied one, or an unknown applied version below the program's last is `Diverged`.
+pub fn compat(db: Db, ms: List<Migration>) -> Result<Compat, MigErr> {
+  if let Some(e) = check(ms) { return Err(e); }
+  let done = applied(db).map_err(|e| MigErr::Db(0, e))?;
+  let mut by_version: Map<Int, Applied> = Map::new();
+  for a in done { by_version.insert(a.version, a); }
+  let mut listed: Map<Int, Bool> = Map::new();
+  let mut behind: List<Int> = [];
+  for m in ms {
+    listed.insert(m.version, true);
+    match by_version.get(m.version) {
+      Some(a) => if a.hash != hash(m) {
+        return Ok(Compat::Diverged("migration " + m.version.to_str() + " " + m.name + " differs from the one applied"));
+      },
+      None => behind.push(m.version),
+    }
+  }
+  let top = if ms.len() == 0 { 0 } else { ms[ms.len() - 1].version };
+  let mut ahead: List<Int> = [];
+  for a in done {
+    if listed.get(a.version).is_none() {
+      if a.version < top {
+        return Ok(Compat::Diverged("migration " + a.version.to_str() + " " + a.name + " is applied but not in the list, below " + top.to_str()));
+      }
+      ahead.push(a.version);
+    }
+  }
+  if behind.len() > 0 {
+    for a in done {
+      if a.version > behind[0] {
+        return Ok(Compat::Diverged("migration " + behind[0].to_str() + " is not applied but " + a.version.to_str() + " is"));
+      }
+    }
+    return Ok(Compat::Behind(behind));
+  }
+  if ahead.len() > 0 { return Ok(Compat::Ahead(ahead)); }
+  Ok(Compat::Current)
+}
+
+// Whether this program can serve this database: `Current`, or `Ahead` with every extra version
+// in `tolerate`, the later migrations the program's own code says it runs beside (the library
+// does not judge SQL; README "Deploy order"). False on `Behind`, `Diverged` and an untolerated extra.
+pub fn ready(db: Db, ms: List<Migration>, tolerate: List<Int>) -> Result<Bool, MigErr> {
+  Ok(match compat(db, ms)? {
+    Compat::Current => true,
+    Compat::Ahead(ids) => ids.all(|v| tolerate.contains(v)),
+    _ => false,
+  })
+}
+
 // Every migration in the list and every row in the table, by version, with its state. Reads only.
 pub fn status(db: Db, ms: List<Migration>) -> Result<List<Row>, MigErr> {
   if let Some(e) = check(ms) { return Err(e); }

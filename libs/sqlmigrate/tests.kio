@@ -261,3 +261,85 @@ fn is_current_and_status_read_only(ro: Db) {
   assert_eq(states(ro, base()), "1 notes: pending\n2 note_titles: pending");
   assert_eq(sqlmigrate::plan(ro, base()).map(sqlmigrate::plan_str), Ok("would apply 1 notes (1 statements)\nwould apply 2 note_titles (2 statements)"));
 }
+
+// LIB61: compat and ready.
+fn cname(r: Result<sqlmigrate::Compat, sqlmigrate::MigErr>) -> Str {
+  match r {
+    Ok(sqlmigrate::Compat::Current) => "current",
+    Ok(sqlmigrate::Compat::Behind(ids)) => "behind " + ids.map(|v| v.to_str()).join(","),
+    Ok(sqlmigrate::Compat::Ahead(ids)) => "ahead " + ids.map(|v| v.to_str()).join(","),
+    Ok(sqlmigrate::Compat::Diverged(why)) => "diverged: " + why,
+    Err(e) => "error: " + sqlmigrate::err_to_str(e),
+  }
+}
+
+fn more() -> List<sqlmigrate::Migration> {
+  let mut ms = base();
+  ms.push(mig(5, "tags", ["CREATE TABLE tags (note INTEGER NOT NULL, tag TEXT NOT NULL)"]));
+  ms.push(mig(7, "pins", ["ALTER TABLE notes ADD COLUMN pinned INTEGER"]));
+  ms
+}
+
+#[test]
+fn compat_says_each_verdict(db: Db) {
+  assert_eq(cname(sqlmigrate::compat(db, [])), "current");
+  assert_eq(cname(sqlmigrate::compat(db, base())), "behind 1,2");   // no table
+  assert_eq(tables(db), []);   // read only
+  assert_eq(err_text(sqlmigrate::migrate(db, [base()[0]])), "ok 1");
+  assert_eq(cname(sqlmigrate::compat(db, base())), "behind 2");
+  assert_eq(cname(sqlmigrate::compat(db, [base()[0]])), "current");
+  assert_eq(err_text(sqlmigrate::migrate(db, more())), "ok 2,5,7");
+  assert_eq(cname(sqlmigrate::compat(db, more())), "current");
+  assert_eq(cname(sqlmigrate::compat(db, base())), "ahead 5,7");
+  assert_eq(cname(sqlmigrate::compat(db, [base()[0]])), "ahead 2,5,7");
+  assert_eq(cname(sqlmigrate::compat(db, [])), "ahead 1,2,5,7");
+  assert_eq(cname(sqlmigrate::compat(db, [mig(2, "x", ["x"]), mig(1, "y", ["y"])])), "error: migration 2 in the list: version 1 follows 2; versions must increase down the list");
+}
+
+#[test]
+fn compat_diverges_on_hash_and_gaps(db: Db) {
+  assert_eq(err_text(sqlmigrate::migrate(db, more())), "ok 1,2,5,7");
+  let edited = [base()[0], mig(2, "note_titles", ["ALTER TABLE notes ADD COLUMN title TEXT"])];
+  assert_eq(cname(sqlmigrate::compat(db, edited)), "diverged: migration 2 note_titles differs from the one applied");
+  assert_eq(cname(sqlmigrate::compat(db, [mig(1, "n", base()[0].sql)])), "diverged: migration 1 n differs from the one applied");
+  // The database has 2 and 5 that the program does not list, below its last, 7.
+  let skips = [base()[0], more()[3]];
+  assert_eq(cname(sqlmigrate::compat(db, skips)), "diverged: migration 2 note_titles is applied but not in the list, below 7");
+}
+
+#[test]
+fn compat_pending_below_applied_is_diverged(db: Db) {
+  let ms = [mig(1, "a", ["CREATE TABLE a (x)"]), mig(3, "c", ["CREATE TABLE c (x)"])];
+  assert_eq(err_text(sqlmigrate::migrate(db, ms)), "ok 1,3");
+  let late = [ms[0], mig(2, "b", ["CREATE TABLE b (x)"]), ms[1]];
+  assert_eq(cname(sqlmigrate::compat(db, late)), "diverged: migration 2 is not applied but 3 is");
+  let tail = [ms[0], mig(2, "b", ["CREATE TABLE b (x)"])];
+  assert_eq(cname(sqlmigrate::compat(db, tail)), "diverged: migration 2 is not applied but 3 is");
+}
+
+#[test]
+fn ready_tolerates_only_what_is_listed(db: Db) {
+  assert_eq(sqlmigrate::ready(db, base(), []), Ok(false));   // behind: no table
+  assert_eq(err_text(sqlmigrate::migrate(db, [base()[0]])), "ok 1");
+  assert_eq(sqlmigrate::ready(db, base(), [2]), Ok(false));   // behind: tolerating changes nothing
+  assert_eq(sqlmigrate::ready(db, [base()[0]], []), Ok(true));
+  assert_eq(err_text(sqlmigrate::migrate(db, more())), "ok 2,5,7");
+  assert_eq(sqlmigrate::ready(db, more(), []), Ok(true));
+  assert_eq(sqlmigrate::ready(db, base(), []), Ok(false));   // ahead, nothing tolerated
+  assert_eq(sqlmigrate::ready(db, base(), [5]), Ok(false));   // partial
+  assert_eq(sqlmigrate::ready(db, base(), [7]), Ok(false));
+  assert_eq(sqlmigrate::ready(db, base(), [5, 7]), Ok(true));
+  assert_eq(sqlmigrate::ready(db, base(), [7, 5, 9]), Ok(true));   // extra ids are harmless
+  // A changed hash is diverged even when every version is tolerated.
+  let edited = [base()[0], mig(2, "note_titles", ["ALTER TABLE notes ADD COLUMN title TEXT"])];
+  assert_eq(sqlmigrate::ready(db, edited, [2, 5, 7]), Ok(false));
+  assert_eq(sqlmigrate::ready(db, [mig(1, "n", base()[0].sql)], [2, 5, 7]), Ok(false));
+}
+
+#[test]
+fn compat_and_ready_read_only(ro: Db) {
+  assert_eq(cname(sqlmigrate::compat(ro, base())), "behind 1,2");
+  assert_eq(cname(sqlmigrate::compat(ro, [])), "current");
+  assert_eq(sqlmigrate::ready(ro, base(), [1, 2]), Ok(false));
+  assert_eq(sqlmigrate::ready(ro, [], []), Ok(true));
+}
