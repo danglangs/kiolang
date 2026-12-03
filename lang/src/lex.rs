@@ -12,7 +12,8 @@ pub enum Kind {
     Str(String),
     Sym(&'static str),
     /// An attribute, as `#[name]` or `#![name]`, any arguments shown as `(..)`: `#[derive(Debug)]`
-    /// is `#[derive(..)]`. The parser accepts `#[test]` only.
+    /// is `#[derive(..)]`. A contract clause `#[requires(e)]` or `#[ensures(e)]` is `#[requires]`
+    /// or `#[ensures]` followed by the tokens of `(e)]`. The parser accepts these three.
     Attr(String),
 }
 
@@ -587,19 +588,27 @@ pub fn lex_all(src: &str, errs: &mut Vec<Diag>) -> Result<Vec<Token>, Diag> {
                         .chars()
                         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                         .collect();
-                    // Arguments are kept as `(..)`, so `#[test(x)]` is not `#[test]`.
-                    let rest = src[open + 1..].trim_start()[name.len()..].trim_start();
-                    let args = if rest.starts_with(']') { "" } else { "(..)" };
-                    let mut depth = 0;
-                    i = open;
-                    while i < bytes.len() {
-                        depth += i32::from(bytes[i] == b'[') - i32::from(bytes[i] == b']');
-                        i += 1;
-                        if depth == 0 {
-                            break;
+                    // A contract clause's expression is lexed as code: `#[requires]`, then
+                    // `(`, the expression's tokens, `)` and `]`.
+                    if !inner && (name == "requires" || name == "ensures") {
+                        let name_at = open + 1 + (src[open + 1..].len() - src[open + 1..].trim_start().len());
+                        i = name_at + name.len();
+                        Kind::Attr(format!("#[{name}]"))
+                    } else {
+                        // Arguments are kept as `(..)`, so `#[test(x)]` is not `#[test]`.
+                        let rest = src[open + 1..].trim_start()[name.len()..].trim_start();
+                        let args = if rest.starts_with(']') { "" } else { "(..)" };
+                        let mut depth = 0;
+                        i = open;
+                        while i < bytes.len() {
+                            depth += i32::from(bytes[i] == b'[') - i32::from(bytes[i] == b']');
+                            i += 1;
+                            if depth == 0 {
+                                break;
+                            }
                         }
+                        Kind::Attr(format!("#{}[{name}{args}]", if inner { "!" } else { "" }))
                     }
-                    Kind::Attr(format!("#{}[{name}{args}]", if inner { "!" } else { "" }))
                 }
             },
         };

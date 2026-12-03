@@ -64,6 +64,7 @@ pub fn entry(m: &mut Module) {
         params: caps,
         ret,
         body,
+        contract: None,
         span,
     });
     m.main = FuncId(m.funcs.len() as u32 - 1);
@@ -134,6 +135,7 @@ impl Encoders {
                 stmts: vec![],
                 tail: None,
             },
+            contract: None,
             span: self.span,
         });
         let id = FuncId(m.funcs.len() as u32 - 1);

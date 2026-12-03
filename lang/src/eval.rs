@@ -105,7 +105,18 @@ pub struct RunErr {
     /// A failed `assert_eq`'s two values as `msg` shows them (L47): the host prints them on
     /// lines of their own, and only for this provenance, never for a message's text.
     pub sides: Option<Box<[String; 2]>>,
+    /// A violated `requires` clause's call site (L54), which the host prints as `called from
+    /// <span>`.
+    pub call_site: Option<Span>,
+    /// A resource stop (the host's `tick`: its deadline; the call depth), not the program's
+    /// error: a contract clause reports it as it is, never as `contract clause stopped`.
+    pub limit: bool,
 }
+
+/// How a violated clause's message starts; the host reads the clause and values after it.
+pub const CONTRACT_VIOLATED: &str = "contract violated: ";
+/// How a clause that stopped (a runtime error inside it) reports; never a violation.
+pub const CLAUSE_STOPPED: &str = "contract clause stopped: ";
 
 /// Why evaluation left the normal path.
 enum Stop {
@@ -122,7 +133,15 @@ fn fail(span: Span, msg: &str) -> Box<Stop> {
         span,
         msg: msg.to_string(),
         sides: None,
+        call_site: None,
+        limit: false,
     }))
+}
+
+/// `fail` for a resource stop (`RunErr::limit`).
+fn limit(span: Span, msg: &str) -> Box<Stop> {
+    let Stop::Err(e) = *fail(span, msg) else { unreachable!() };
+    Box::new(Stop::Err(RunErr { limit: true, ..e }))
 }
 
 /// A `Sha256` value of struct `s` holding `h`'s state (L55).
@@ -274,11 +293,27 @@ fn run_func(m: &Module, entry: FuncId, caps: &mut dyn Caps, mut value: Option<Va
                 span: param.span,
                 msg: format!("no grant for `{}: {ty}`", param.name),
                 sides: None,
+                call_site: None,
+                limit: false,
             });
         }
         stack.push(Value::Cap(param.name.clone()));
     }
     stack.resize(main.locals.len(), Value::Unit);
+    // The property whose own body's `requires` violations discard the case (L54): the
+    // entry when it is a test with data parameters, or the test a `prop::case_entry` calls.
+    let test = match &main.body.tail {
+        Some(t) if main.name.ends_with("::case") => match &t.kind {
+            ExprKind::Call(f, _) => *f,
+            _ => entry,
+        },
+        _ => entry,
+    };
+    let f = &m.funcs[test.0 as usize];
+    let data = f.locals[..f.params as usize]
+        .iter()
+        .any(|l| !matches!(l.ty, Ty::Cap(_)));
+    let property = (f.name != "main" && data).then_some(test);
     let mut it = Interp {
         m,
         entry,
@@ -288,6 +323,10 @@ fn run_func(m: &Module, entry: FuncId, caps: &mut dyn Caps, mut value: Option<Va
         calls: 0,
         path: Vec::new(),
         evaluated: 0,
+        current: entry,
+        call_site: main.span,
+        in_clause: false,
+        property,
     };
     let row = it.enter_row(&main.name);
     let r = returned(it.block(&main.body));
@@ -390,11 +429,19 @@ struct Interp<'a> {
     path: Vec<i64>,
     /// Expressions and statements evaluated: a profile's cost (P10).
     evaluated: u64,
+    /// The running function, and the span of the call that entered it.
+    current: FuncId,
+    call_site: Span,
+    /// Whether a contract clause is being evaluated, where no contract is checked.
+    in_clause: bool,
+    /// The property being run, if any (`run_func`): a `requires` false at a call written in its
+    /// body (or a closure of it) discards the case.
+    property: Option<FuncId>,
 }
 
 impl<'a> Interp<'a> {
     fn tick(&mut self, span: Span) -> Result<(), Box<Stop>> {
-        self.caps.tick().map_err(|msg| fail(span, &msg))
+        self.caps.tick().map_err(|msg| limit(span, &msg))
     }
 
     /// Enters profile row `name`, when profiling: its number.
@@ -801,7 +848,13 @@ impl<'a> Interp<'a> {
                 let (l, r) = (clip(&l).into_owned(), clip(&r).into_owned());
                 let msg = format!("assert_eq failed\n  left: {l}\n right: {r}");
                 let sides = Some(Box::new([l, r]));
-                return Err(Box::new(Stop::Err(RunErr { span, msg, sides })));
+                return Err(Box::new(Stop::Err(RunErr {
+                    span,
+                    msg,
+                    sides,
+                    call_site: None,
+                    limit: false,
+                })));
             }
         };
         Err(fail(span, &msg))
@@ -857,7 +910,7 @@ impl<'a> Interp<'a> {
     #[inline(never)]
     fn call(&mut self, f: FuncId, captured: &[Value], args: &'a [Expr], span: Span) -> Res {
         if self.calls == MAX_CALLS {
-            return Err(fail(span, "evaluation is too deep"));
+            return Err(limit(span, "evaluation is too deep"));
         }
         let base = self.stack.len();
         self.stack.extend_from_slice(captured);
@@ -870,13 +923,14 @@ impl<'a> Interp<'a> {
                 }
             }
         }
+        self.call_site = span;
         self.enter(f, base)
     }
 
     /// Calls the function value `f` on `args`, for the built-ins that take a function.
     fn apply(&mut self, f: &Value, args: impl IntoIterator<Item = Value>, span: Span) -> Res {
         if self.calls == MAX_CALLS {
-            return Err(fail(span, "evaluation is too deep"));
+            return Err(limit(span, "evaluation is too deep"));
         }
         let base = self.stack.len();
         let f = match f {
@@ -888,6 +942,7 @@ impl<'a> Interp<'a> {
             _ => unreachable!("checked function value"),
         };
         self.stack.extend(args);
+        self.call_site = span;
         self.enter(f, base)
     }
 
@@ -900,17 +955,104 @@ impl<'a> Interp<'a> {
         }
         self.stack.resize(base + func.locals.len(), Value::Unit);
         let caller = std::mem::replace(&mut self.base, base);
+        let calling = std::mem::replace(&mut self.current, f);
+        let site = self.call_site;
         self.calls += 1;
         let row = self.enter_row(&func.name);
-        let r = self.block(&func.body);
+        let r = match &func.contract {
+            Some(c) if !self.in_clause => self.contracted(func, c, calling, site),
+            _ => self.block(&func.body),
+        };
         // A call that stops the run stays open: the run's end closes it, as compiled code's.
         if r.as_ref().map_or_else(|s| matches!(**s, Stop::Return(_)), |_| true) {
             self.exit_row(row);
         }
         self.calls -= 1;
         self.base = caller;
+        self.current = calling;
         self.stack.truncate(base);
         returned(r)
+    }
+
+    /// `func`'s body between its contract's checks (L54): each `requires` first, then
+    /// the body, then each `ensures` with `result` bound, when the body returned normally.
+    /// `caller` made the call at `site`.
+    fn contracted(&mut self, func: &'a Func, c: &'a Contract, caller: FuncId, site: Span) -> Res {
+        for clause in &c.requires {
+            if !self.clause(clause)? {
+                if self.in_property(caller) {
+                    return Err(fail(clause.span, DISCARDED));
+                }
+                let mut e = self.violation(func, "requires", clause);
+                e.call_site = Some(site);
+                return Err(Box::new(Stop::Err(e)));
+            }
+        }
+        let v = returned(self.block(&func.body))?;
+        if !c.ensures.is_empty() {
+            *self.local(c.result) = v.clone();
+        }
+        for clause in &c.ensures {
+            if !self.clause(clause)? {
+                return Err(Box::new(Stop::Err(self.violation(func, "ensures", clause))));
+            }
+        }
+        Ok(v)
+    }
+
+    /// Evaluates `clause`; a runtime error inside it is `contract clause stopped`, never a
+    /// violation; a limit stop (`RunErr::limit`) is reported as it is.
+    fn clause(&mut self, clause: &'a Clause) -> Result<bool, Box<Stop>> {
+        self.in_clause = true;
+        let r = self.cond(&clause.cond);
+        self.in_clause = false;
+        r.map_err(|s| match *s {
+            Stop::Err(e) if !e.limit => Box::new(Stop::Err(RunErr {
+                span: clause.span,
+                msg: format!("{CLAUSE_STOPPED}{}", e.msg),
+                sides: None,
+                call_site: None,
+                limit: false,
+            })),
+            other => Box::new(other),
+        })
+    }
+
+    /// Whether `f` is the property being run, or a closure written in its body.
+    fn in_property(&self, f: FuncId) -> bool {
+        let Some(p) = self.property else { return false };
+        if f == p {
+            return true;
+        }
+        let name = &self.m.funcs[f.0 as usize].name;
+        let owner = &self.m.funcs[p.0 as usize].name;
+        name.strip_prefix(owner.as_str())
+            .is_some_and(|rest| rest.starts_with("::{closure#"))
+    }
+
+    /// The error for `clause` of `func` false: the clause as written, then each parameter path
+    /// it names with its value.
+    fn violation(&mut self, func: &Func, kind: &str, clause: &Clause) -> RunErr {
+        let name = func.name.rsplit("::").next().unwrap_or(&func.name);
+        let mut msg = format!("{CONTRACT_VIOLATED}`{kind} {}` of {name}", clause.text);
+        for (text, slot, fields) in &clause.shown {
+            let mut v = self.local(*slot).clone();
+            for &i in fields {
+                v = match v {
+                    Value::Struct(_, vs) => vs[i as usize].clone(),
+                    _ => unreachable!("checked field"),
+                };
+            }
+            let shown = debug(self.m, &v);
+            msg += &format!("\n  {text} = {}", clip(&shown));
+        }
+        RunErr {
+            span: clause.span,
+            msg,
+            sides: None,
+            call_site: None,
+            limit: false,
+        }
     }
 
     #[inline(never)]

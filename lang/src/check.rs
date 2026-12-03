@@ -408,6 +408,10 @@ fn bare(key: &str) -> &str {
     key.rsplit_once("::").map_or(key, |(_, n)| n)
 }
 
+/// The names reserved inside a contract clause (L54): `result` is the return value in `ensures`;
+/// the rest are kept for later forms. docs/language.md lists them (lang/tests/contracts.rs).
+pub const CLAUSE_RESERVED: [&str; 5] = ["requires", "ensures", "result", "old", "invariant"];
+
 /// Names that user types may not take: built-in types, capabilities and their error enums and structs.
 pub fn reserved_names(caps: &CapTable) -> Vec<String> {
     let fixed = ["Option", "Result", "Map", "HashMap", "Json", "Sha256"].map(String::from);
@@ -1625,6 +1629,26 @@ fn signature(
         let hint = "remove `<..>`: `kio test` calls a test with no type arguments";
         return Err(err(t.span, "a test cannot be generic".to_string(), Some(hint)));
     }
+    if let Some(c) = f.contract.first() {
+        // L54: a contract goes on a pure function: not a test, not an entry, no capability.
+        if f.test {
+            let hint = "put the contract on the function the test calls";
+            return Err(err(c.span, "a test has no contract".to_string(), Some(hint)));
+        }
+        if entry {
+            let msg = format!("`{}` has no contract: its parameters are the grants", f.name);
+            let hint = "factor the decision into a function without capabilities and put the contract there";
+            return Err(err(c.span, msg, Some(hint)));
+        }
+        if let Some(p) = f.params.iter().find(|p| CLAUSE_RESERVED.contains(&p.name.as_str())) {
+            let msg = format!("a contracted function cannot name a parameter `{}`", p.name);
+            let hint = match p.name.as_str() {
+                "result" => "`result` is the return value in `ensures`; rename the parameter".to_string(),
+                n => format!("`{n}` is reserved inside a contract clause; rename the parameter"),
+            };
+            return Err(err(p.span, msg, Some(&hint)));
+        }
+    }
     if let Some(p) = f.params.get(MAX_PARAMS) {
         let what = format!("`{}` takes {} parameters", f.name, f.params.len());
         return Err(too_many_params(p.span, what));
@@ -1643,6 +1667,17 @@ fn signature(
         }
         let ty = resolve(&p.ty, caps, structs, enums, scope)?;
         cap_type_ok(&ty, p.ty.span, Place::Param)?;
+        if let (Some(c), true) = (
+            f.contract.first(),
+            matches!(ty, Ty::Cap(_) | Ty::Group(_)) || fn_cap(&ty),
+        ) {
+            let msg = format!(
+                "a contract goes on a pure function: `{}` takes `{}: {ty}`",
+                f.name, p.name
+            );
+            let hint = "factor the decision into a function without capabilities and put the contract there";
+            return Err(err(c.span, msg, Some(hint)));
+        }
         if fn_cap(&ty) && (entry || f.test) {
             // L53: an entry's parameters are its grants; a test's are grants or generated data.
             let (who, what, hint) = match f.test {
@@ -3005,6 +3040,7 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
             item_uses: HashMap::new(),
             uses: Vec::new(),
             in_test: false,
+            in_clause: None,
             test_only: RefCell::new(None),
             entry: false,
             warnings: Vec::new(),
@@ -3330,6 +3366,8 @@ struct Checker<'a> {
     uses: Vec<Use>,
     /// Whether the function being checked is a `#[test]`, where `assume` may be called.
     in_test: bool,
+    /// The contract clause being checked, if any: `Some(true)` in a `requires` (L54).
+    in_clause: Option<bool>,
     /// The first use in this function, outside a test and `mod tests`, of what only test code
     /// may use (`unwrap`, `tests::f`): an error unless only tests reach the function (L41).
     test_only: RefCell<Option<Diag>>,
@@ -3414,12 +3452,68 @@ impl<'a> Checker<'a> {
             return Err(err(f.body.span, msg, Some(hint)));
         }
         match &f.body.tail {
-            Some(t) => want_expr(t, &found, &sig.ret),
-            None => want(f.body.span, &found, &sig.ret),
+            Some(t) => want_expr(t, &found, &sig.ret)?,
+            None => want(f.body.span, &found, &sig.ret)?,
         }
+        self.contract(f, sig)
+    }
+
+    /// Each clause of `f`'s contract: a `Bool` over the parameters and, in `ensures`, `result`.
+    fn contract(&mut self, f: &Fn, sig: &Sig) -> Result<(), Diag> {
+        for c in &f.contract {
+            let params = f.params.iter().zip(&sig.params);
+            let mut scope: HashMap<String, Local> = params
+                .map(|(p, ty)| {
+                    (
+                        p.name.clone(),
+                        Local {
+                            ty: ty.clone(),
+                            mutable: false,
+                        },
+                    )
+                })
+                .collect();
+            if !c.requires {
+                scope.insert(
+                    "result".to_string(),
+                    Local {
+                        ty: sig.ret.clone(),
+                        mutable: false,
+                    },
+                );
+            }
+            self.scopes = vec![scope];
+            self.in_clause = Some(c.requires);
+            let found = self.expr(&c.expr, Some(&Ty::Bool));
+            self.in_clause = None;
+            want_expr(&c.expr, &found?, &Ty::Bool)?;
+        }
+        Ok(())
     }
 
     fn unknown_name(&self, span: Span, name: &str) -> Diag {
+        if let (Some(requires), true) = (self.in_clause, CLAUSE_RESERVED.contains(&name)) {
+            let (msg, hint) = match (name, requires) {
+                ("result", true) => (
+                    "`result` is the return value, known only in `ensures`".to_string(),
+                    "move the condition to `#[ensures(..)]`",
+                ),
+                ("result", false) => unreachable!("`result` is in scope in ensures"),
+                ("old", _) => (
+                    "there is no `old(..)`: a parameter is immutable".to_string(),
+                    "write the parameter itself; its value in `ensures` is its value at entry",
+                ),
+                ("invariant", _) => (
+                    "`invariant` is reserved in a contract clause".to_string(),
+                    "kio has no invariants yet: state the condition in `#[ensures(..)]`",
+                ),
+                _ => (
+                    format!("`{name}` is reserved in a contract clause"),
+                    "a clause is one `Bool` expression; `#[requires(..)]` and `#[ensures(..)]` are separate attributes",
+                ),
+            };
+            return err(span, msg, Some(hint));
+        }
         let mut names: Vec<_> = self.scopes.iter().flat_map(|s| s.keys().map(String::as_str)).collect();
         names.sort();
         let main_cap = self.main_caps.iter().find(|(n, _)| n == name);
@@ -3623,6 +3717,11 @@ impl<'a> Checker<'a> {
                     ));
                 }
                 Ok(Ty::Unit)
+            }
+            StmtKind::Return(_) if self.in_clause.is_some() => {
+                let msg = "`return` is not allowed in a contract clause".to_string();
+                let hint = "a clause is one `Bool` expression: write the condition, with `if` or `match` for cases";
+                Err(err(s.span, msg, Some(hint)))
             }
             StmtKind::Return(value) if self.ret_open => {
                 // A closure with no expected type: the first `return` sets its return type.
@@ -4127,6 +4226,15 @@ impl<'a> Checker<'a> {
             };
             return Err(err(e.span, format!("no method `{name}` on {recv_ty}"), Some(&hint)));
         };
+        if matches!(
+            (&recv_ty, name),
+            (Ty::Option(_) | Ty::Result(..), "unwrap" | "expect" | "unwrap_err")
+        ) && self.in_clause.is_some()
+        {
+            let msg = format!("`{name}` is not allowed in a contract clause");
+            let hint = "use `match`, `is_some()`, `is_ok()` or `unwrap_or`";
+            return Err(err(e.span, msg, Some(hint)));
+        }
         if matches!((&recv_ty, name), (Ty::Option(_) | Ty::Result(..), "unwrap" | "expect")) && !self.in_tests() {
             let msg = format!("`{name}` is for tests; a stopped run is a 500");
             let pat = if matches!(recv_ty, Ty::Option(_)) { "Some" } else { "Ok" };
@@ -5196,6 +5304,11 @@ impl<'a> Checker<'a> {
 
     /// `assert(cond, msg)`, `assert_eq(a, b)` on two values `==` accepts, or `assume(cond)` in a test.
     fn assert_call(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Result<Ty, Diag> {
+        if self.in_clause.is_some() {
+            let msg = format!("`{name}` is not allowed in a contract clause");
+            let hint = "a clause is the condition itself: write the `Bool` expression";
+            return Err(err(e.span, msg, Some(hint)));
+        }
         if name == "assume" {
             if !self.in_test {
                 let hint = "skip the work with `if`, or move the check into a `#[test]` function";
@@ -5575,6 +5688,9 @@ impl<'a> Checker<'a> {
         if self.refused.contains(&k) {
             return Err(err(span, REFUSED.to_string(), None));
         }
+        if self.in_clause.is_some() && module.is_none() && CLAUSE_RESERVED.contains(&name) {
+            return Err(self.unknown_name(span, name));
+        }
         let Some(sig) = sigs.get(&k) else {
             let hint = if module.is_none() && !self.home.module.is_empty() && sigs.contains_key(name) {
                 ROOT_ITEM.to_string()
@@ -5593,6 +5709,10 @@ impl<'a> Checker<'a> {
         if module_of(&k) == "tests" && !self.in_tests() {
             let msg = format!("`{k}` is in `mod tests`; only tests may use it");
             let hint = "move what non-test code needs out of `mod tests` into another module";
+            // A contract is the function's promise to every caller, not test code (L54).
+            if self.in_clause.is_some() {
+                return Err(err(span, msg, Some(hint)));
+            }
             self.test_only(err(span, msg, Some(hint)));
         }
         Ok((k, sig))

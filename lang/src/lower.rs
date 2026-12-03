@@ -283,14 +283,99 @@ impl Ids {
         let params = l.locals.len() as u32;
         let body = l.block(&f.body);
         let ret = self.ty(&l.subst(&sig.ret));
+        let contract = (!f.contract.is_empty()).then(|| Box::new(l.contract(f, &sig.ret)));
         Func {
             name,
             locals: l.locals,
             params,
             ret,
             body,
+            contract,
             span: f.span,
         }
+    }
+}
+
+/// The parameter paths clause `e` names, as written: `q`, `q.max_attempts`, `result.state`.
+fn named_paths<'a>(e: &'a ast::Expr, out: &mut Vec<(&'a str, Vec<&'a str>)>) {
+    fn path(e: &ast::Expr) -> Option<(&str, Vec<&str>)> {
+        match &e.kind {
+            ExprKind::Name(n) => Some((n, Vec::new())),
+            ExprKind::Field(base, f) => {
+                let (root, mut steps) = path(base)?;
+                steps.push(f);
+                Some((root, steps))
+            }
+            _ => None,
+        }
+    }
+    if let Some(p) = path(e) {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+        return;
+    }
+    match &e.kind {
+        ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Field(x, _) => named_paths(x, out),
+        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
+            named_paths(a, out);
+            named_paths(b, out);
+        }
+        ExprKind::If(c, then, els) => {
+            named_paths(c, out);
+            then.stmts.iter().for_each(|s| stmt_paths(s, out));
+            then.tail.iter().for_each(|t| named_paths(t, out));
+            els.iter().for_each(|x| named_paths(x, out));
+        }
+        ExprKind::IfLet(_, x, then, els) => {
+            named_paths(x, out);
+            then.stmts.iter().for_each(|s| stmt_paths(s, out));
+            then.tail.iter().for_each(|t| named_paths(t, out));
+            els.iter().for_each(|x| named_paths(x, out));
+        }
+        ExprKind::Block(b) => {
+            b.stmts.iter().for_each(|s| stmt_paths(s, out));
+            b.tail.iter().for_each(|t| named_paths(t, out));
+        }
+        ExprKind::Call(f, args) => {
+            named_paths(f, out);
+            args.iter().for_each(|a| named_paths(a, out));
+        }
+        ExprKind::Method(recv, _, args) => {
+            named_paths(recv, out);
+            args.iter().for_each(|a| named_paths(a, out));
+        }
+        ExprKind::List(xs) => xs.iter().for_each(|x| named_paths(x, out)),
+        ExprKind::StructLit(_, inits, base) => {
+            inits.iter().for_each(|(_, x)| named_paths(x, out));
+            base.iter().for_each(|x| named_paths(x, out));
+        }
+        ExprKind::Module(_, x) => named_paths(x, out),
+        ExprKind::Match(x, arms) => {
+            named_paths(x, out);
+            arms.iter().for_each(|a| named_paths(&a.body, out));
+        }
+        ExprKind::Closure(_, body) => named_paths(body, out),
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Unit
+        | ExprKind::Name(_)
+        | ExprKind::Path(..)
+        | ExprKind::Turbofish(..) => {}
+    }
+}
+
+fn stmt_paths<'a>(s: &'a ast::Stmt, out: &mut Vec<(&'a str, Vec<&'a str>)>) {
+    match &s.kind {
+        StmtKind::Let { init, .. } | StmtKind::Expr(init) => named_paths(init, out),
+        StmtKind::LetElse { init, els, .. } => {
+            named_paths(init, out);
+            els.stmts.iter().for_each(|s| stmt_paths(s, out));
+        }
+        StmtKind::Return(Some(x)) => named_paths(x, out),
+        _ => {}
     }
 }
 
@@ -633,6 +718,52 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// `f`'s contract (L54): the parameters are bound; `result` gets the next slot.
+    fn contract(&mut self, f: &'a ast::Fn, ret: &check::Ty) -> Contract {
+        let mut requires = Vec::new();
+        let mut ensures = Vec::new();
+        let result = self.bind("result", &self.subst(ret), f.span);
+        for c in &f.contract {
+            // `result` is out of scope in `requires`: the checker refused it there.
+            let cond = self.expr(&c.expr);
+            let mut paths = Vec::new();
+            named_paths(&c.expr, &mut paths);
+            let shown = paths
+                .into_iter()
+                .filter_map(|(root, steps)| {
+                    let slot = self.local(root)?;
+                    let mut ty = self.locals[slot.0 as usize].ty.clone();
+                    let mut fields = Vec::new();
+                    for step in &steps {
+                        let Ty::Struct(s) = ty else { return None };
+                        let def = self.ids.structs.list.borrow()[s.0 as usize].clone();
+                        let all = check::fields_of(&self.p.fields, &self.p.tparams, &def);
+                        let i = all.iter().position(|(n, _)| n == step)?;
+                        ty = self.ids.held(&all[i].1);
+                        fields.push(i as u32);
+                    }
+                    let text = std::iter::once(root).chain(steps).collect::<Vec<_>>().join(".");
+                    Some((text, slot, fields))
+                })
+                .collect();
+            let clause = Clause {
+                cond,
+                text: c.text.clone(),
+                span: c.span,
+                shown,
+            };
+            match c.requires {
+                true => requires.push(clause),
+                false => ensures.push(clause),
+            }
+        }
+        Contract {
+            requires,
+            ensures,
+            result,
+        }
+    }
+
     /// The index of field `name` in the struct that the expression at `base` has.
     fn field(&self, base: Span, name: &str) -> u32 {
         let check::Ty::Struct(s, _) = self.checked(base) else {
@@ -891,6 +1022,7 @@ impl<'a> Lowerer<'a> {
                 stmts: Vec::new(),
                 tail: Some(Box::new(body)),
             },
+            contract: None,
             span,
         };
         self.ids.lifted.borrow_mut()[index] = Some(f);

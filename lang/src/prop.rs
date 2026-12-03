@@ -556,6 +556,7 @@ pub fn case_entry(m: &mut Module, args: &[Value]) {
         params: caps,
         ret,
         body,
+        contract: None,
         span,
     });
     m.main = FuncId(m.funcs.len() as u32 - 1);
@@ -636,6 +637,7 @@ pub fn data_entry(m: &mut Module) {
         params: caps + 1,
         ret,
         body,
+        contract: None,
         span,
     });
     m.main = FuncId(m.funcs.len() as u32 - 1);

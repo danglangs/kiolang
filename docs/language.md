@@ -199,7 +199,7 @@ j.to_json()   // {"b":3,"a":2,"c":null}
 
 ## Tests
 
-`#[test]` before a top-level `fn`, in the root or a module file, marks a test; it is kio's only attribute. A test takes no type parameters, returns `()` or `Result<(), E>` (an `Err` fails it), and its parameters are capabilities, which the runner grants (a capability struct's fields each by the field's name, so a test's parameter names and field names must be distinct: "test `t` names `db` twice: `env.db` and `db`"), or data, which it generates (a property, below). No code calls a test or names it as a value. `kio test` runs them, compiled, each with its own grants ([guide.md](guide.md#tests)); it needs no `main`; `kio run` does, and so does `kio check` unless the file is a library (a `pub fn`, no `main`: [guide.md](guide.md)).
+`#[test]` before a top-level `fn`, in the root or a module file, marks a test; kio's other attributes are the contract clauses `#[requires(..)]` and `#[ensures(..)]` ([Contracts](#contracts)). A test takes no type parameters, returns `()` or `Result<(), E>` (an `Err` fails it), and its parameters are capabilities, which the runner grants (a capability struct's fields each by the field's name, so a test's parameter names and field names must be distinct: "test `t` names `db` twice: `env.db` and `db`"), or data, which it generates (a property, below). No code calls a test or names it as a value. `kio test` runs them, compiled, each with its own grants ([guide.md](guide.md#tests)); it needs no `main`; `kio run` does, and so does `kio check` unless the file is a library (a `pub fn`, no `main`: [guide.md](guide.md)).
 
 `assert(cond: Bool, msg: Str)` and `assert_eq(a, b)` (two values of one type that `==` accepts) are built-in functions, usable anywhere; no function may take their names. Both arguments are evaluated, as in any call; then a false `cond` stops the run with `assertion failed: <msg>`, and unequal values with `assert_eq failed`, then `  left: <a>` and ` right: <b>` on lines of their own, as Rust's `assert_eq!` (each unquoted, as `kio run` prints a nested value: `"a"`, `[1, 2]`, `P { x: 1 }`; a message or value past 4,096 bytes is cut there and ends `...`), at the call. A local named `assert` hides the built-in, as it hides a function.
 
@@ -227,6 +227,46 @@ fn sort_keeps_length(xs: List<Int>, n: Int) {
     assert_eq(ys.len(), xs.len() + 1);
 }
 ```
+
+### Contracts
+
+A **contract** states on a function what its callers must establish and what it promises back, where a reviewer reads the signature; tests then check it on every call. `#[requires(e)]` and `#[ensures(e)]`, any number, directly before a top-level `fn` (root or module file):
+
+```
+#[requires(check(q).is_none() && attempts >= 1)]
+#[ensures(result.state == State::Dead || result.state == State::Retry)]
+#[ensures((result.state == State::Dead) == (attempts >= q.max_attempts))]
+#[ensures(result.next_ms >= now && result.next_ms <= now + q.max_backoff_ms)]
+pub fn after_failure(q: Queue, attempts: Int, now: Int) -> Outcome { .. }
+```
+
+| Rule | |
+|---|---|
+| where | a pure function: not `main`, `init` or a test ("a test has no contract", hint "put the contract on the function the test calls"), with no capability parameter and no parameter of a `fn` type that takes one ("a contract goes on a pure function: `f` takes `d: Dir`", hint "factor the decision into a function without capabilities and put the contract there"). By rule 1 a clause then reaches no capability, so evaluating it has no effect and no authority |
+| `e` | one `Bool` expression over the parameters, `result` (in `ensures` only: the return value, whole; in `requires`: "`result` is the return value, known only in `ensures`"), constants, literals, operators, built-in methods, closures (`xs.all(\|x\| x >= 0)`) and calls to the program's functions. A parameter's value in `ensures` is its value at entry: values are copied, so there is no `old(..)` |
+| not in `e` | `assert`, `assert_eq`, `assume` ("`assert` is not allowed in a contract clause"), `unwrap`, `expect`, `unwrap_err`, `return`, a call into `mod tests` (even from a function only tests reach), a test function |
+| arithmetic | kio's: an `Int` overflow or an index out of range inside a clause stops the run as "contract clause stopped: ..", a third kind, never reported as a violation; a limit (fuel, memory, the deadline, the call depth) hit inside a clause is that limit's error |
+| nesting | a call made while a clause is evaluated checks no contract, so `#[ensures(result <= bound(n))]` with `bound` contracted does not recurse |
+
+A contracted function cannot name a parameter with one of the names reserved inside a clause (`result` is the return value; the others are kept for later forms and refused with a hint: "`invariant` is reserved in a contract clause"); outside a clause they are ordinary names:
+
+<!-- clause-reserved-names -->
+```
+requires ensures result old invariant
+```
+
+**What runs when.** Each `requires` is checked before the body, each `ensures` after it returns normally (every exit: the tail, `return`, `?`), with `result` bound; a body that stops evaluates no `ensures`, so a stop is never confused with a broken promise. A false clause is a runtime error at the clause, naming the function, the clause as written and the value of each parameter path and `result` it names, as `assert_eq` prints values:
+
+```
+jobqueue.kio:168:1: contract violated: `ensures (result.state == State::Dead) == (attempts >= q.max_attempts)` of after_failure
+  result.state = State::Retry
+  attempts = 3
+  q.max_attempts = 3
+```
+
+A `requires` false at a call blames the caller: the error adds `called from <span>` of the call. At a call written directly in a property's own body (or a closure in it) a false `requires` discards the case instead, as `assume(false)` does: the contract is the property's filter and oracle, so a property that calls a contracted function needs no `assert` of its own. Deeper in the body under test it is a violation: the code made an invalid call.
+
+A contract is **checked in tests, not enforced in production**: `kio test` and `kio review` evaluate every clause on every call; `kio run` and `--listen` do not (a `--contracts` switch for `kio run` is planned, H73; until it lands there is no way to turn them on in production), so an `ensures` is evidence of the `tested` kind, never a guarantee the host enforces. `kio check` says so after the function's line: `after_failure : none  (contract: 4 clauses, checked in tests)`. Until the compiler evaluates clauses (C30), compiled `kio test`, `kio run` and `--listen` refuse a program with a contract ("contracts are not compiled yet") rather than erase it silently; the interpreter checks them (kio's own test harness).
 
 ## Capabilities
 

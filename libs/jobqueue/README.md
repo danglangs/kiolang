@@ -73,6 +73,7 @@ Steps are append only: a later version of this library adds a step at the next v
 | `try_claim(db, q, id, seen, now) -> Result<Option<Job>, QErr>` | claims `id` only if it is due and still at `seen` attempts |
 | `done(db, q, job) -> Result<Bool, QErr>` | the attempt succeeded |
 | `fail(db, q, job, why, now) -> Result<Bool, QErr>` | the attempt failed: retry at `now + backoff(q, attempts)`, or dead at `max_attempts`; `why` becomes `last_error` |
+| `after_failure(q, attempts, now) -> Outcome { state, next_ms }` | the decision `fail` records, pure: `Dead` exactly when `attempts >= max_attempts`, else `Retry`; `next_ms = now + backoff(q, attempts)`. Carries a contract (`#[requires]`/`#[ensures]`, L54), checked on every call under test; until C30 compiles clauses, compiled `kio test` refuses the library ("contracts are not compiled yet") and the interpreter runs its pure tests (lang/tests/contracts.rs) |
 | `requeue(db, q, id, now)`, `requeue_dead(db, q, now)` | a dead job (every dead job) back to pending, due now, attempts 0: `Bool` / how many |
 | `get(db, q, id) -> Result<Option<Row>, QErr>`, `list(db, q, state, after, limit) -> Result<List<Row>, QErr>`, `counts(db, q) -> Result<Counts, QErr>` | reads; `list` pages by `Row.seq` (rowid) after `after`, `state` an `Option<State>`, `limit` 1-10,000 |
 | `list_before(db, q, state, before, limit) -> Result<List<Row>, QErr>` | `list` newest first: jobs before `before` (from the newest when `before` is 0 or less); the next page is before the last row's `seq` |

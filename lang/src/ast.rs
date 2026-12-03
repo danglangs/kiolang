@@ -33,7 +33,31 @@ pub struct Fn {
     /// `()` when the source has no `->`.
     pub ret: Type,
     pub body: Block,
+    /// The contract clauses written before it (L54), in source order.
+    pub contract: Vec<Clause>,
     pub span: Span,
+}
+
+/// `#[requires(e)]` or `#[ensures(e)]` on a function: a `Bool` expression over the parameters
+/// and, in `ensures`, `result`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Clause {
+    pub requires: bool,
+    pub expr: Expr,
+    /// `e` as written, for the violation's message.
+    pub text: String,
+    /// The whole attribute.
+    pub span: Span,
+}
+
+impl Clause {
+    pub fn kind(&self) -> &'static str {
+        if self.requires {
+            "requires"
+        } else {
+            "ensures"
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

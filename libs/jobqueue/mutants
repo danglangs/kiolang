@@ -9,9 +9,9 @@ jobqueue::done: a done update ignores the lease, so a stale worker completes a j
 - WHERE id = ? AND lease = ? AND state = 'claimed'
 + WHERE id = ? AND (lease = ? OR 1) AND state = 'claimed'
 ---
-jobqueue::fail: off by one on the limit, so a job gets one attempt too many
-- job.attempts >= q.max_attempts
-+ job.attempts > q.max_attempts
+jobqueue::after_failure: off by one on the limit, so a job gets one attempt too many
+- attempts >= q.max_attempts { State::Dead }
++ attempts > q.max_attempts { State::Dead }
 ---
 jobqueue::try_claim: a claim ignores whether the job is due or its lease expired, so two workers hold one job
 - OR (state = 'claimed' AND lease_until <= ?)) RETURNING

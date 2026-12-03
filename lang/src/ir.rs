@@ -49,7 +49,32 @@ pub struct Func {
     pub params: u32,
     pub ret: Ty,
     pub body: Block,
+    /// Its contract (L54), checked by the interpreter around every call: compiled code
+    /// does not evaluate it yet.
+    pub contract: Option<Box<Contract>>,
     pub span: Span,
+}
+
+/// A function's contract: `requires` clauses, checked over the parameters before the body;
+/// `ensures` clauses, checked over the parameters and `result` when the body returns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contract {
+    pub requires: Vec<Clause>,
+    pub ensures: Vec<Clause>,
+    /// The slot `result` names in `ensures`, after the parameters.
+    pub result: LocalId,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Clause {
+    pub cond: Expr,
+    /// The clause as written, for the violation's message.
+    pub text: String,
+    /// The whole attribute, which a violation reports.
+    pub span: Span,
+    /// What a violation shows: each parameter (or `result`) path the clause names, as written,
+    /// its slot and the field indexes from it.
+    pub shown: Vec<(String, LocalId, Vec<u32>)>,
 }
 
 /// A slot's name and declaration, for errors such as `main`'s "no grant for `out: Dir`", and

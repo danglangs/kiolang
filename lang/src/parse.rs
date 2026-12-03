@@ -95,6 +95,8 @@ struct Parser {
     /// Errors recorded by the recovery, and where the lexer's errors start.
     errs: Vec<Diag>,
     lexed: Vec<usize>,
+    /// The source, for a contract clause's text.
+    src: String,
 }
 
 /// A file parsed with recovery (`parse_all`).
@@ -284,6 +286,7 @@ impl Parser {
             errs: Vec::new(),
             recover: false,
             lexed: Vec::new(),
+            src: src.to_string(),
         }
     }
 
@@ -476,7 +479,7 @@ impl Parser {
             Some(Kind::Attr(a)) => err(
                 span,
                 &format!("unknown attribute `{a}`"),
-                Some("kio has one attribute, `#[test]`"),
+                Some("kio's attributes are `#[test]`, `#[requires(..)]` and `#[ensures(..)]`"),
             ),
             Some(Kind::Keyword(k)) if k == "const" => err(
                 span,
@@ -502,23 +505,62 @@ impl Parser {
         Ok(out)
     }
 
+    /// `#[requires(e)]` or `#[ensures(e)]`, at its attribute token.
+    fn clause(&mut self) -> Result<Clause, Diag> {
+        let attr = self.span();
+        let requires = matches!(self.peek(), Some(Kind::Attr(a)) if a == "#[requires]");
+        self.pos += 1;
+        let open = self.span();
+        self.expect("(")?;
+        let expr = self.expr()?;
+        let close = self.span();
+        self.expect(")")?;
+        let end = self.span();
+        self.expect("]")?;
+        let text = self.src[open.end..close.start].trim().to_string();
+        Ok(Clause {
+            requires,
+            expr,
+            text,
+            span: Span {
+                start: attr.start,
+                end: end.end,
+                file: attr.file,
+            },
+        })
+    }
+
     fn item(&mut self) -> Result<Item, Diag> {
         let start = self.span().start;
-        let test = matches!(self.peek(), Some(Kind::Attr(a)) if a == "#[test]");
-        if test {
-            let attr = self.span();
-            self.pos += 1;
-            let at = self.pos + usize::from(self.at_kw("pub"));
-            match self.toks.get(at).map(|t| &t.kind) {
-                Some(Kind::Keyword(k)) if k == "fn" => {}
-                Some(Kind::Attr(_)) => {
+        let mut test = false;
+        let mut contract = Vec::new();
+        let mut test_at = None;
+        while let Some(Kind::Attr(a)) = self.peek() {
+            match a.as_str() {
+                "#[test]" => {
+                    test_at = Some(self.span());
+                    test = true;
+                    self.pos += 1;
+                }
+                "#[requires]" | "#[ensures]" => contract.push(self.clause()?),
+                _ => {
                     // Past it, so that recovery does not report it again as an item.
-                    self.pos = at;
                     let d = self.unexpected("`fn`");
                     self.pos += 1;
                     return Err(d);
                 }
-                _ => return Err(test_misplaced(attr)),
+            }
+        }
+        if test || !contract.is_empty() {
+            let attr = test_at.unwrap_or_else(|| contract[0].span);
+            let at = self.pos + usize::from(self.at_kw("pub"));
+            match self.toks.get(at).map(|t| &t.kind) {
+                Some(Kind::Keyword(k)) if k == "fn" => {}
+                _ if test => return Err(test_misplaced(attr)),
+                _ => {
+                    let hint = "put it on the line before a function at the top level of a file";
+                    return Err(err(attr, "a contract clause goes on a function", Some(hint)));
+                }
             }
         }
         if self.eat_kw("mod") {
@@ -590,6 +632,7 @@ impl Parser {
             params,
             ret,
             body,
+            contract,
             span: self.since(start),
         }))
     }

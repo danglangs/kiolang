@@ -145,6 +145,24 @@ fn backoff_doubles_to_its_cap() {
     assert_eq(jobqueue::backoff(jobqueue::Queue { backoff_ms: 0, ..d }, 40), 0);
 }
 
+// The decision `fail` records, at the limit and below it; `next_ms` is `now + backoff`.
+#[test]
+fn after_failure_is_dead_at_the_limit() {
+    let d = jobqueue::queue("jobs");
+    let q3 = jobqueue::Queue { max_attempts: 3, ..d };
+    assert_eq(jobqueue::after_failure(q3, 3, 100), jobqueue::Outcome { state: jobqueue::State::Dead, next_ms: 4100 });
+    assert_eq(jobqueue::after_failure(q3, 2, 100), jobqueue::Outcome { state: jobqueue::State::Retry, next_ms: 2100 });
+    assert_eq(jobqueue::after_failure(jobqueue::Queue { max_attempts: 1, ..d }, 1, 0).state, jobqueue::State::Dead);
+}
+
+// L54: the contract on `after_failure` is this property's oracle; it asserts nothing. The
+// interpreter checks the contract on every call; compiled `kio test` will once C30 lands.
+#[test]
+fn after_failure_holds(limit: Int, attempts: Int, now: Int) {
+    let qq = jobqueue::Queue { max_attempts: limit.within(1, 10), ..jobqueue::queue("jobs") };
+    jobqueue::after_failure(qq, attempts.within(1, 20), now.within(0, 1000000000000));
+}
+
 fn clamp(n: Int, m: Int) -> Int { ((n % m) + m) % m }
 
 // For any valid backoff and attempt count: within [backoff_ms, max_backoff_ms], never decreasing,

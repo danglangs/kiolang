@@ -96,7 +96,7 @@ fn rust_assert_macros() {
 
 #[test]
 fn unknown_attribute() {
-    let hint = "kio has one attribute, `#[test]`";
+    let hint = "kio's attributes are `#[test]`, `#[requires(..)]` and `#[ensures(..)]`";
     rejects(
         "#[derive(Debug)]\nstruct P { a: Int }\nfn main() {}",
         "unknown attribute `#[derive(..)]`",

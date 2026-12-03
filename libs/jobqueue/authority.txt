@@ -1,4 +1,5 @@
-backoff : none
+after_failure : none (contract: 4 clauses, checked in tests)
+backoff : none (contract: 2 clauses, checked in tests)
 check : none
 claim : db exec exec_rows query
 counts : db query

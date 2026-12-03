@@ -306,18 +306,23 @@ pub fn entry_report(p: &Program, entry: &str) -> String {
 pub fn library_report(p: &Program) -> String {
     let mut a = authority(p);
     a.funcs.retain(|k, _| !k.contains("::") && p.funcs[k].public);
-    print(&a)
+    let width = a.funcs.keys().map(|n| n.len()).max().unwrap_or(0) + 1;
+    lines(a.funcs.iter(), width, |k| contract_note(p, k)).join("\n")
 }
 
 fn print(a: &Authority) -> String {
     let width = a.funcs.keys().map(|n| n.len()).max().unwrap_or(0) + 1;
-    lines(a.funcs.iter(), width).join("\n")
+    lines(a.funcs.iter(), width, |_| String::new()).join("\n")
 }
 
 type Line<'a> = (&'a String, &'a Vec<(String, BTreeSet<String>)>);
 
-/// `name : uses`, the name padded to `width`.
-fn lines<'a>(funcs: impl Iterator<Item = Line<'a>>, width: usize) -> Vec<String> {
+/// `name : uses`, the name padded to `width`, then `note(name)`.
+fn lines<'a>(
+    funcs: impl Iterator<Item = Line<'a>>,
+    width: usize,
+    note: impl std::ops::Fn(&str) -> String,
+) -> Vec<String> {
     let mut lines = Vec::new();
     for (name, params) in funcs {
         let used = if params.is_empty() {
@@ -325,20 +330,31 @@ fn lines<'a>(funcs: impl Iterator<Item = Line<'a>>, width: usize) -> Vec<String>
         } else {
             uses_str(params)
         };
-        lines.push(format!("{name:<width$}: {used}"));
+        lines.push(format!("{name:<width$}: {used}{}", note(name)));
     }
     lines
+}
+
+/// What `kio check` says after the line of a function with a contract (L54): the clauses are
+/// evaluated under `kio test`, never by `kio run`. Empty for a function without one.
+fn contract_note(p: &Program, k: &str) -> String {
+    match p.funcs[k].contract.len() {
+        0 => String::new(),
+        1 => "  (contract: 1 clause, checked in tests)".to_string(),
+        n => format!("  (contract: {n} clauses, checked in tests)"),
+    }
 }
 
 /// The report `kio check` prints (P8), as parts. `report` prints every function and is what the
 /// host checks a run against; this view is never checked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Shown {
-    /// `main`'s line, then each function `main` reaches that uses a capability.
+    /// `main`'s line, then each function `main` reaches that uses a capability or has a contract.
     pub main: Vec<String>,
-    /// Each function only a test reaches that uses a capability (test functions are left out).
+    /// Each function only a test reaches that uses a capability or has a contract (test
+    /// functions are left out).
     pub tests: Vec<String>,
-    /// Functions reached, from `main` or a test, that use no capability.
+    /// Functions reached, from `main` or a test, that use no capability and have no contract.
     pub no_capability: usize,
     /// Functions nothing reaches, and how many of them use a capability.
     pub unreached: usize,
@@ -384,8 +400,8 @@ pub fn shown_report(p: &Program) -> String {
     shown(p).text()
 }
 
-/// `init` (L36) and `main`, each function they reach that uses a capability, each only a test
-/// reaches that uses one, and counts of the rest.
+/// `init` (L36) and `main`, each function they reach that uses a capability or has a contract
+/// (L54), each only a test reaches that does, and counts of the rest.
 pub fn shown(p: &Program) -> Shown {
     let a = authority(p);
     let from_main = reachable(p, ENTRIES);
@@ -400,14 +416,14 @@ pub fn shown(p: &Program) -> Shown {
                 s.unreached += 1;
                 s.unreached_with_capability += usize::from(!params.is_empty());
             }
-            _ if params.is_empty() => s.no_capability += 1,
+            _ if params.is_empty() && p.funcs[k].contract.is_empty() => s.no_capability += 1,
             (true, _) => main.push(line),
             (false, true) => tests.push(line),
         }
     }
     let width = main.iter().chain(&tests).map(|(n, _)| n.len()).max().unwrap_or(0) + 1;
-    s.main = lines(main.into_iter(), width);
-    s.tests = lines(tests.into_iter(), width);
+    s.main = lines(main.into_iter(), width, |k| contract_note(p, k));
+    s.tests = lines(tests.into_iter(), width, |k| contract_note(p, k));
     s
 }
 

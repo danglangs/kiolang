@@ -209,6 +209,19 @@ fn lower(
         }
     };
     edit(&mut module);
+    // L54: compiled code evaluates no clause until C30, and erasing them silently would make a
+    // passing `kio test` say nothing about the contract; the interpreter checks them (lang tests).
+    let contracts = module.funcs.iter().filter_map(|f| f.contract.as_deref());
+    let clauses = contracts.flat_map(|c| c.requires.iter().chain(&c.ensures));
+    if let Some(first) = clauses.min_by_key(|c| (c.span.file, c.span.start)) {
+        let hint = "`kio test` and `kio run` compile the program, and compiled code does not check \
+                    `#[requires]`/`#[ensures]` yet (C30); remove the contract to run it now";
+        return Ok(Err(vec![Diag::from(lang::Diag {
+            span: first.span,
+            msg: "contracts are not compiled yet".to_string(),
+            hint: Some(hint.to_string()),
+        })]));
+    }
     let wasm = generate(&module, profile)?;
     // Wasmtime's own refusal names pages ("memory minimum size of 18 pages exceeds memory
     // limits"), or the pool's requirements for a server.
