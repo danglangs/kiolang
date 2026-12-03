@@ -107,7 +107,7 @@ Most-used Rust crates, and kio's answer to each:
 
 The two that blocked a real backend first, an HTTP client beyond GET (H16) and SQL (H17), are built. `Http` under `--listen` (H19) is built too. What is left, in order: typed JSON decode, streaming bodies, a server database.
 
-## Order of work toward general purpose (reset 2026-12-02)
+## Order of work toward general purpose (reset 2026-12-03)
 
 Feature decisions follow evidence from applications, not other languages' feature lists.
 
