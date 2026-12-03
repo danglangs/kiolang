@@ -1,6 +1,6 @@
 # Upgrading
 
-What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing. On every push to main, CI runs the latest release's libraries and kio-web apps under the new `kio` (`tools/upgrade-test.sh`: check, tests, each app's `test.sh`) and fails unless every failure is matched to a Breaking line below (`tools/upgrade-test.covered`).
+What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing. On every push to main, CI runs the latest release's libraries and kio-web apps under the new `kio` (`tools/upgrade-test.sh`: check, tests, each app's `test.sh`, then again on the new `libs/` re-vendored) and fails unless every failure is matched to a Breaking line below (`tools/upgrade-test.covered`).
 
 ## Unreleased
 

@@ -2,9 +2,12 @@
 # REL1: release PREV's programs under the new kio. Extracts PREV's libs/ and kio-web's last commit
 # at or before PREV's commit date into a scratch dir, then runs $KIO: `kio check` on every library
 # and example, `kio test` on every library's, example's and kio-web's suite, and each kio-web app's
-# test.sh (which tests the app's suite). Each failure is printed with its file; one that is not in
-# tools/upgrade-test.covered (`PREV path reason -> upgrading.md line`, matched by a person to a
-# "Breaking" line of docs/upgrading.md newer than PREV) exits 1.
+# test.sh (which tests the app's suite). REL2: then each app that vendors libraries runs again on
+# this checkout's libs/ (copied into kio-web's vendor/, `kio deps repin`), so a break inside a
+# library shows; such a failure's path is `new-libs:kio-web/examples/APP/...`.
+# Each failure is printed with its file; one that is not in tools/upgrade-test.covered
+# (`PREV path reason -> upgrading.md line`, matched by a person to a "Breaking" line of
+# docs/upgrading.md newer than PREV) exits 1.
 # Usage: KIO=path/to/kio [KIO_WEB=path/to/kio-web] tools/upgrade-test.sh PREV
 set -euo pipefail
 prev=${1:?usage: KIO=path/to/kio [KIO_WEB=path/to/kio-web] tools/upgrade-test.sh PREV (a tag)}
@@ -71,17 +74,36 @@ done
 for t in "$scratch"/kio-web/tests/*_test.kio; do
   run "kio-web/tests/$(basename "$t")" kio-web kio test "tests/$(basename "$t")"
 done
-apps=0
-for d in "$scratch"/kio-web/examples/*/; do
-  at=kio-web/examples/$(basename "$d")
-  apps=$((apps + 1))
+# app DIR PREFIX: the app's test.sh, or `kio check` on each program with `main`.
+app() {
+  local d=$1 at
+  at=kio-web/examples/$(basename "$1")
   if [ -f "$d/test.sh" ]; then
-    run "$at/test.sh" "$at" ./test.sh
+    run "$2$at/test.sh" "$at" ./test.sh
   else
     for f in "$d"/*.kio; do
-      if grep -qE '^(pub )?fn main\(' "$f"; then run "$at/$(basename "$f")" "$at" kio check "$(basename "$f")"; fi
+      if grep -qE '^(pub )?fn main\(' "$f"; then run "$2$at/$(basename "$f")" "$at" kio check "$(basename "$f")"; fi
     done
   fi
+}
+apps=0
+for d in "$scratch"/kio-web/examples/*/; do
+  apps=$((apps + 1))
+  app "$d" ""
+done
+
+# REL2: the apps again on this checkout's libraries, updated as kio-web/vendor/README.md says: each
+# libs/X/X.kio copied over vendor/X.kio (a file there no library names, as board's router2.kio once,
+# is kept), then `kio deps repin`.
+for d in "$repo"/libs/*/; do
+  if [ -f "$d/$(basename "$d").kio" ] && [ -d "$scratch/kio-web/vendor" ]; then cp "$d/$(basename "$d").kio" "$scratch/kio-web/vendor/"; fi
+done
+run new-libs:kio-web/kio.deps kio-web kio deps repin .
+revendored=0
+for d in "$scratch"/kio-web/examples/*/; do
+  grep -q 'vendor/' "$d/kio.deps" 2>/dev/null || continue
+  revendored=$((revendored + 1))
+  app "$d" new-libs:
 done
 
 covered=0 uncovered=0
@@ -96,7 +118,7 @@ while read -r path; do
     echo "UNCOVERED $path"
   fi
 done < <(sort -u "$scratch/fails")
-echo "$prev: $libs libraries, $apps kio-web apps, $steps steps ($tests tests passed in kio test runs);" \
+echo "$prev: $libs libraries, $apps kio-web apps ($revendored again on new libs/), $steps steps ($tests tests passed in kio test runs);" \
   "$((covered + uncovered)) files failed: $covered covered, $uncovered uncovered"
 if [ "$uncovered" -gt 0 ]; then
   echo "Each uncovered failure needs a Breaking line in docs/upgrading.md newer than $prev, then an entry in"

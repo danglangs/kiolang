@@ -283,7 +283,7 @@ Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", reset 20
 3. G5 done; G6 replayed (0 of 19 incorrect accepted); G7 freeze running, then a fresh set.
 4. Next language work (reordered 2026-12-03): checked contracts on pure functions. PROP-CT written ([contracts.md](proposals/contracts.md)); the prototype PROP-CT-P1 (flow's job-state transition, interpreter only, planted bugs) next, a scratch prototype; the one-way doors below are decided from its numbers; then TR1 against Truss.
 5. A bounded execution model for larger workloads: streaming, cancellation, concurrency (L18/L19), explicit authority and limits kept.
-6. A dependable release line: compatibility expectations, upgrade tests (REL1 done: CI runs the latest release's libraries and kio-web apps under each push, 0 failures on v0.1.28 and v0.1.29), reproducible deployment, realistic performance baselines.
+6. A dependable release line: compatibility expectations, upgrade tests (REL1, REL2 done: CI runs the latest release's libraries and kio-web apps under each push, then the apps on the new libraries, 0 failures on v0.1.28 and v0.1.29), reproducible deployment, realistic performance baselines.
 
 Libraries are added when an application is blocked; library count is not the progress measure. W1 with outside developers on the sealed change set stays the maintainer's to recruit (participant packet prepared outside the repo). Frictions still open and unpinned: libs/FRICTION.md "Open".
 
