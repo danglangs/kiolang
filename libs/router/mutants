@@ -85,9 +85,33 @@ router::error_message: an object with other fields counts
 + j.get_str("error")
 ---
 router::errors_with: the error's headers are lost
-- for h in res.headers { if h.name != "content-type" { out = with_header(out, h.name, h.value); } }
+- out = if seen.contains(n) { add_header(out, n, h.value) } else { with_header(out, n, h.value) };
 +
 ---
 router::errors_with: the error's JSON content-type replaces the page's
-- if h.name != "content-type" {
-+ if true {
+- if n == "content-type" { continue; }
++
+---
+router::errors_with: a repeated header replaces the one before it
+- if seen.contains(n) {
++ if false {
+---
+router::cookies: only the first Cookie header is read, so a cookie in a later one is unseen
+- vs.push(h.value.trim()); }
++ vs.push(h.value.trim()); break; }
+---
+router::cookies: blank Cookie values are joined, leaving empty `; ;` pairs
+- && h.value.trim() != ""
++
+---
+router::cookies: cookie values joined without a space
+- vs.join("; ")
++ vs.join(";")
+---
+router::add_header: replaces like with_header
+- let mut hs = res.headers;
++ let mut hs = res.headers.filter(|h| h.name.to_lowercase() != name.to_lowercase());
+---
+router::add_header: the name keeps its case
+- name: name.to_lowercase()
++ name: name

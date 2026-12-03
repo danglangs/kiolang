@@ -7,7 +7,7 @@ Libraries written in kio, each a single module used through `kio.deps`. A librar
 | [csv](csv) | RFC 4180 parse and write, header rows to `Map<Str, Str>` | none |
 | [datetime](datetime) | civil dates, ISO 8601 with offsets, durations | none |
 | [retry](retry) | backoff, jitter, try limit, deadline | the `Clock` and `Rng` passed in |
-| [router](router) | routes, 404/405/400, query, JSON, form bodies (`form`), redirects, 401 challenges with a reason, middleware for `--listen`, its errors as HTML or the app's page (`errors_with`, `html_error`); uses url | the `Incoming`/`Response` passed to `request`/`send` |
+| [router](router) | routes, 404/405/400, query, JSON, form bodies (`form`), redirects, 401 challenges with a reason, middleware for `--listen`, its errors as HTML or the app's page (`errors_with`, `html_error`), every `Cookie` header joined (`cookies`), repeated `set-cookie` (`add_header`); uses url | the `Incoming`/`Response` passed to `request`/`send` |
 | [template](template) | HTML templates (a Mustache subset), escaped by default, a page inside a layout (`render_in`) | none |
 | [sqlmigrate](sqlmigrate) | ordered SQL migrations with a hashed `schema_migrations` table; a read-only status | `db query`; `migrate` adds `db transaction` |
 | [semver](semver) | SemVer 2.0.0 versions, npm-style ranges, `satisfies`, `max_satisfying` | none |

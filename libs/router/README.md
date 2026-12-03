@@ -35,7 +35,7 @@ url     path/to/libs/url/url.kio
 
 router.kio declares `mod url;` ([libs/url](../url): `query` is `url::query_parse_strict`); `kio deps pin` adds it.
 
-[examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 22 requests with curl; `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 37 tests (2 properties).
+[examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 24 requests with curl (two `Cookie` headers joined, two `Set-Cookie` in one response); `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 40 tests (2 properties).
 
 ## Authority
 
@@ -64,16 +64,18 @@ A handler's line is its own: `show : jobs get`, `list : jobs scan`. Routes, midd
 | `first(q, name)`, `query_int(q, name, default, lo, hi)` | first value; an `Int` in `lo..=hi` or a 400 |
 | `query_int_within(q, name, default, lo, hi)` | as `query_int` with `Option<Int>` bounds, `None` open (a cursor: `Some(0), None`) |
 | `header(r, name)`, `res_header(res, name)` | first value of a request's or a response's header, any case |
+| `cookies(r) -> Str` | every `Cookie` header's value, trimmed, blank ones skipped, joined with `; ` (`""` for none): what libs/cookie `parse`, csrf `check_pre` and session `load` take. A proxy forwarding HTTP/2 cookie crumbs unjoined sends several `Cookie` headers; `header(r, "cookie")` reads only the first, so a cookie in another is unseen |
 | `bearer(r)` | the token of `authorization: Bearer <t>` (scheme any case, trimmed), `None` if absent, empty or another scheme |
 | `unauthorized(realm)` | 401 `{"error": "a valid bearer token is required"}` with `www-authenticate: Bearer` (plus `realm=".."` unless `""`) |
 | `unauthorized_because(scheme, realm, msg)` | 401 `{"error": msg}` with `www-authenticate: <scheme> realm="..", error_description=".."` (each omitted when `""`), RFC 9110 quoted-strings: `"` and `\` escaped, a control character other than tab a space. For a presented credential refused (`token refused: token expired`) |
 | `redirect(status, location)` | 301, 302, 303, 307 or 308 with `location` and the text body `redirecting to <location>`; any other status is a 500 naming it, which the caller's test sees. A `location` with CR or LF is refused by the host at `send` |
 | `json_body(r)`, `str_field(j, k)`, `int_field(j, k)` | body as `Json`, fields, or a 400 saying why |
 | `form(r) -> Result<List<url::Param>, Response>` | an `application/x-www-form-urlencoded` body's fields in order, repeats kept (`url::form_parse`): a 415 for any other content-type (parameters such as `charset` allowed, any case), a 400 `form parameter `a`: <why> (at byte N)` or `form body is not UTF-8 (at byte N)`. Parse once and pass the list on (`csrf::submitted(r, fields)`) |
-| `json`, `text`, `respond`, `error(status, msg)`, `no_content()`, `with_header` | responses; `error` is `{"error": msg}` |
+| `json`, `text`, `respond`, `error(status, msg)`, `no_content()` | responses; `error` is `{"error": msg}` |
+| `with_header(res, name, value)`, `add_header(res, name, value)` | `with_header` sets a header, replacing every one of that name (any case); `add_header` appends one after any of that name, for a header sent once per value: two cookies are two `set-cookie` headers, `add_header(add_header(res, "set-cookie", a), "set-cookie", b)`, which the host sends as given. Names are lowercased |
 | `html_error(status, title) -> Response` | `<!doctype html>`, `<title>` and `<h1>` each `<status> <title>`, `title` escaped (`&<>"'`), `text/html; charset=utf-8` |
 | `error_message(res) -> Option<Str>` | the message of a response `error` made: status 400 or more, `content-type: application/json`, a body exactly `{"error": <string>}`; `None` otherwise; the type must be exactly `application/json`, so an error re-typed with a `charset` parameter stays JSON under `errors_with` |
-| `errors_with(page: fn(Int, Str) -> Response)` | `after` middleware: each response `error_message` reads becomes `page(status, msg)` with the error's other headers (`allow`, `www-authenticate`) set on it; anything else passes. `errors_with(html_error)`, or a closure rendering the app's own page. Add it before other `after` middleware (they run in order). A mixed HTML and JSON app turns JSON API errors into pages too: keep one stack per kind |
+| `errors_with(page: fn(Int, Str) -> Response)` | `after` middleware: each response `error_message` reads becomes `page(status, msg)` with the error's other headers (`allow`, `www-authenticate`; a repeated one, such as two `set-cookie`, kept repeated) set on it; anything else passes. `errors_with(html_error)`, or a closure rendering the app's own page. Add it before other `after` middleware (they run in order). A mixed HTML and JSON app turns JSON API errors into pages too: keep one stack per kind |
 | `stack()`, `before(s, f)`, `after(s, f)`, `run_before(s, r)`, `run_after(s, r, res)` | middleware |
 | `max_body(n)`, `require_json`, `trim_slash`, `preflight(origin, methods)` | `before` middleware: 413, 415, `/a/` as `/a`, CORS preflight 204 |
 | `nosniff`, `cors(origin)` | `after` middleware |

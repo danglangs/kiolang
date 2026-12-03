@@ -39,7 +39,7 @@ fn logout(kv: Kv, clock: Clock, cookie: Str) -> Result<Str, session::SessionErr>
 }
 ```
 
-`cookie` is the request's `Cookie` header (`req.header("cookie").unwrap_or("")`).
+`cookie` is the request's `Cookie` headers joined, `router::cookies(r)` ([libs/router](../router)): a proxy forwarding HTTP/2 cookie crumbs unjoined sends several, and `req.header("cookie")` reads only the first, so a session cookie in another is not seen (`None`, and the user looks logged out).
 
 ```
 $ cd examples && kio run app.kio --listen 127.0.0.1:8080 --kv sessions=/tmp/sessions.kv --clock clock --rng rng
@@ -57,7 +57,7 @@ session::save    : kv swap
 | `check(st) -> Option<Str>` | why `st` is refused: a name without `__Host-` or not a cookie token, an empty prefix, `idle_ms` outside 2 minutes to 365 days, `absolute_ms` outside `idle_ms` to 365 days. Every call below checks first (`Invalid`) |
 | `create(kv, st, clock, rng, data: Json) -> Result<Created, SessionErr>` | a new session holding `data`: 16 random bytes as its id (22 characters of base64url) |
 | `Created { session, set_cookie }` | the session, and the `Set-Cookie` value: `__Host-session=<id>; Path=/; Secure; HttpOnly; SameSite=Lax` (`cookie::attrs()`, no `Max-Age`: the browser drops it on close, the server ends it at the timeouts) |
-| `load(kv, st, clock, cookie_header) -> Result<Loaded, SessionErr>` | the session the header's `st.name` cookie names, as `enum Loaded { None, Refused, Live(Session) }`: `None` when the header has no cookie of that name, `Refused` when it has one naming no live session (an id that is not one, an unknown id, a logged-out or expired session, an unreadable record; the last two are deleted), `Live(s)` otherwise. A server that serves anonymous callers but answers a bad cookie with 401 "log in again" matches on it, with no second parse of the header. Writes `seen_ms` only when it is a minute old or more (`TOUCH_MS`), so a busy session costs a write a minute, not a write a request |
+| `load(kv, st, clock, cookie_header) -> Result<Loaded, SessionErr>` | the session the header's `st.name` cookie names (`cookie_header`: every `Cookie` header joined, `router::cookies(r)`), as `enum Loaded { None, Refused, Live(Session) }`: `None` when the header has no cookie of that name, `Refused` when it has one naming no live session (an id that is not one, an unknown id, a logged-out or expired session, an unreadable record; the last two are deleted), `Live(s)` otherwise. A server that serves anonymous callers but answers a bad cookie with 401 "log in again" matches on it, with no second parse of the header. Writes `seen_ms` only when it is a minute old or more (`TOUCH_MS`), so a busy session costs a write a minute, not a write a request |
 | `ends_at(st, s) -> Int` | the millisecond `s` ends: the earlier of `s.seen_ms + idle_ms` and `s.created_ms + absolute_ms`; a later `load` moves the idle end, so it is the end if nothing touches the session again. For a cookie's `Expires` or a "logged in until" line. No host call |
 | `Session { id, created_ms, seen_ms, data, stored }` | `data` is yours; `stored` is the record as read, what `save` and `rotate` compare against. Never log a `Session`: its `id` is the credential |
 | `save(kv, st, s, data) -> Result<Session, SessionErr>` | stores `data`; `Conflict` when the record changed since `s` was loaded (another request saved, rotated or destroyed it), so no write is lost silently. Returns the session as written, for a second save |

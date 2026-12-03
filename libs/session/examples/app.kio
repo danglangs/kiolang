@@ -3,6 +3,7 @@
 // id seen before login is worthless after; `GET /me` reads it; `POST /logout` deletes it.
 // The password check is a stand-in: a real app compares a hash from its own store.
 //   kio run app.kio --listen 127.0.0.1:8080 --kv sessions=/tmp/sessions.kv --clock clock --rng rng
+mod router;
 mod session;
 
 struct Reply { status: Int, names: List<Str>, values: List<Str>, body: Str }
@@ -93,7 +94,8 @@ fn handle(kv: Kv, clock: Clock, rng: Rng, method: Str, path: Str, cookie: Str, b
 
 fn main(req: Incoming, res: Outgoing, sessions: Kv, clock: Clock, rng: Rng) -> Result<(), WebErr> {
   let body = req.body().try_to_str().unwrap_or("");
-  let r = handle(sessions, clock, rng, req.method(), req.target(), req.header("cookie").unwrap_or(""), body);
+  // Every `Cookie` header, joined: a proxy may split them, and the session's may be in any.
+  let r = handle(sessions, clock, rng, req.method(), req.target(), router::cookies(router::request(req)), body);
   res.send(r.status, r.names, r.values, r.body.to_bytes())
 }
 

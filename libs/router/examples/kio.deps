@@ -1,4 +1,4 @@
 # libs/router, one directory up (kio guide, Dependencies)
-router  ../router.kio  sha256:82452de9f3cd913b2dbd71e0063c8ac3551d2349654743c855a84128f1067e9e
+router  ../router.kio  sha256:1629e1fa4dfc7a54c9bbf64e4b01e4677e44663ff41c9734a410a608261eccac
 # url: declared by router
 url  ../../url/url.kio  sha256:8a2c5e0ae520a365741e3fc8f15304f4a79abf5712b399ff20abcad80e6abaca

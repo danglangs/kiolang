@@ -46,5 +46,7 @@ check badpct   '400 {"error":"path parameter `rest` is not valid percent-encodin
 check delete   '204 ' "$(req DELETE /jobs/2)"
 check gone     '404 {"error":"no job 2"}' "$(req GET /jobs/2)"
 check big      '413 {"error":"body over 65536 bytes"}' "$(req POST /jobs "{\"name\":\"$(head -c 70000 /dev/zero | tr '\0' a)\"}")"
+check cookies  '200 {"cookies":"a=1; theme=dark"}' "$(curl -s -o "$BODY" -w '%{http_code}' -H 'cookie: a=1' -H 'cookie: theme=dark' "$URL/prefs"; echo " $(cat "$BODY")")"
+check setcook  'set-cookie: theme=dark; Path=/,set-cookie: lang=en; Path=/' "$(curl -s -D - -o /dev/null "$URL/prefs" | tr -d '\r' | grep -i '^set-cookie:' | paste -sd, -)"
 
 [ $fails -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

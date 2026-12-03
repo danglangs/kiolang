@@ -228,6 +228,17 @@ pub fn res_header(res: Response, name: Str) -> Option<Str> {
     header_in(res.headers, name)
 }
 
+// Every `Cookie` header's value, joined with `; `: what libs/cookie `parse`, csrf `check_pre` and
+// session `load` take. A proxy forwarding HTTP/2 cookie crumbs unjoined sends several headers,
+// and the cookie a handler wants may be in any of them. Blank values are skipped; `""` for none.
+pub fn cookies(r: Request) -> Str {
+    let mut vs: List<Str> = [];
+    for h in r.headers {
+        if h.name.to_lowercase() == "cookie" && h.value.trim() != "" { vs.push(h.value.trim()); }
+    }
+    vs.join("; ")
+}
+
 fn header_in(hs: List<Header>, name: Str) -> Option<Str> {
     let want = name.to_lowercase();
     for h in hs {
@@ -353,7 +364,14 @@ pub fn errors_with(page: fn(Int, Str) -> Response) -> fn(Request, Response) -> R
         None => res,
         Some(msg) => {
             let mut out = page(res.status, msg);
-            for h in res.headers { if h.name != "content-type" { out = with_header(out, h.name, h.value); } }
+            let mut seen: List<Str> = [];
+            for h in res.headers {
+                let n = h.name.to_lowercase();
+                if n == "content-type" { continue; }
+                // The first of a name replaces the page's; a repeat (`set-cookie`) is kept beside it.
+                out = if seen.contains(n) { add_header(out, n, h.value) } else { with_header(out, n, h.value) };
+                seen.push(n);
+            }
             out
         }
     }
@@ -367,6 +385,14 @@ pub fn with_header(res: Response, name: Str, value: Str) -> Response {
     let n = name.to_lowercase();
     let mut hs = res.headers.filter(|h| h.name.to_lowercase() != n);
     hs.push(Header { name: n, value: value });
+    Response { headers: hs, ..res }
+}
+
+// `res` with header `name` (lowercased) added after any of that name: for a header sent once per
+// value, such as `set-cookie` (one per cookie), which `with_header` would replace.
+pub fn add_header(res: Response, name: Str, value: Str) -> Response {
+    let mut hs = res.headers;
+    hs.push(Header { name: name.to_lowercase(), value: value });
     Response { headers: hs, ..res }
 }
 

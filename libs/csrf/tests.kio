@@ -10,6 +10,7 @@ const MAC_ADA: Str = "mA8N72ZvIxU0mSCng-enHvYpW47lk8atOhiMkEAmD9A";     // T0, s
 const MAC_ZERO: Str = "zjdKvXI5IzbLZQPG4bH7SHzF0sjE1yDJIv_CYJf308s";    // 0, sid-ada
 const MAC_LINES: Str = "OupPzqVijwgobqAFrNWRz_BgE0Q415-crdCRWZFAgkI";   // T0, a\nb
 const HOUR: Int = 3600000;
+const SIXTEEN: Str = "csrf: now_ms has 16 or more digits; a token's time is at most 999999999999999 (the year 33658)";
 const APP: Str = "https://app.example";
 
 fn tok(key: Hmac, sid: Str, now: Int) -> Str {
@@ -99,6 +100,11 @@ fn malformed_and_missing_tokens(key: Hmac) {
 fn caller_mistakes_are_invalid(key: Hmac) {
   assert_eq(tok(key, "", T0), "error: csrf: the session id is empty");
   assert_eq(tok(key, "sid-ada", -1), "error: csrf: now_ms is negative");
+  // 16 digits: refused at issue, not minted as a token `check` would call Malformed.
+  assert_eq(tok(key, "sid-ada", 1000000000000000), "error: " + SIXTEEN);
+  let max = tok(key, "sid-ada", 999999999999999);
+  assert(max.starts_with("999999999999999."), max);
+  assert_eq(chk(key, "sid-ada", max, 999999999999999), Ok(()));
   assert_eq(chk(key, "", "1767225600000." + MAC_ADA, T0), Err("csrf: the session id is empty"));
   assert_eq(chk(key, "", "", T0), Err("csrf: the session id is empty"));
 }
@@ -343,6 +349,19 @@ fn a_tampered_pre_token_is_refused(key: Hmac) {
 fn pre_token_caller_mistakes(key: Hmac, rng: Rng) {
   assert_eq(pre(key, rng, -1).cookie, "error: csrf: now_ms is negative");
   assert_eq(pre(key, rng, 0).field.slice(0, 2), "0.");
+  assert_eq(pre(key, rng, 1000000000000000).cookie, "error: " + SIXTEEN);
+  let p = pre(key, rng, 999999999999999);
+  assert_eq(chk_pre(key, jar(p.cookie), p.field, 999999999999999), Ok(()));
+}
+
+#[test]
+fn pre_cookie_in_a_second_cookie_header(key: Hmac, rng: Rng) {
+  // A proxy forwarding HTTP/2 cookie crumbs unjoined: `__Host-csrf` in the second header.
+  let p = pre(key, rng, T0);
+  let r = router::parse("POST", "/login", ["cookie", "content-type", "cookie"], ["theme=dark", "x", jar(p.cookie)], "".to_bytes());
+  assert_eq(chk_pre(key, router::cookies(r), p.field, T0), Ok(()));
+  // The first header alone does not carry it.
+  assert_eq(chk_pre(key, router::header(r, "cookie").unwrap_or(""), p.field, T0), Err(NO_COOKIE));
 }
 
 // Properties.

@@ -47,12 +47,21 @@ fn input(issued: Str, session_id: Str) -> Bytes { ("csrf\n" + issued + "\n" + se
 // HMAC-SHA256 of the session id and that time.
 pub fn token(key: Hmac, session_id: Str, now_ms: Int) -> Result<Str, CsrfErr> {
   if session_id == "" { return Err(CsrfErr::Invalid("the session id is empty")); }
-  if now_ms < 0 { return Err(CsrfErr::Invalid("now_ms is negative")); }
-  let issued = now_ms.to_str();
+  let issued = issued_at(now_ms)?;
   match key.sign(input(issued, session_id)) {
     Ok(mac) => Ok(issued + "." + mac.to_base64url()),
     Err(_) => Err(CsrfErr::VerifyOnly),
   }
+}
+
+// The largest issue time a token carries: 15 digits, as `parts` reads them.
+const MAX_ISSUED: Int = 999999999999999;
+
+// `now_ms` in decimal, refused when `parts` would refuse it back: negative, or 16 digits or more.
+fn issued_at(now_ms: Int) -> Result<Str, CsrfErr> {
+  if now_ms < 0 { return Err(CsrfErr::Invalid("now_ms is negative")); }
+  if now_ms > MAX_ISSUED { return Err(CsrfErr::Invalid("now_ms has 16 or more digits; a token's time is at most 999999999999999 (the year 33658)")); }
+  Ok(now_ms.to_str())
 }
 
 // 1 to 15 decimal digits (until the year 33658).
@@ -110,9 +119,8 @@ fn pre_input(issued: Str, nonce: Str) -> Bytes { ("csrf-pre\n" + issued + "\n" +
 // SameSite=Strict, an hour's Max-Age), and the field `<issued>.<mac>`: `now_ms` in decimal and
 // the unpadded base64url HMAC-SHA256 of `csrf-pre\n<issued>\n<nonce>`. Nothing is stored.
 pub fn pre_token(key: Hmac, rng: Rng, now_ms: Int) -> Result<PreToken, CsrfErr> {
-  if now_ms < 0 { return Err(CsrfErr::Invalid("now_ms is negative")); }
+  let issued = issued_at(now_ms)?;
   let nonce = rng.bytes(NONCE_BYTES).to_base64url();
-  let issued = now_ms.to_str();
   let mac = match key.sign(pre_input(issued, nonce)) { Ok(m) => m, Err(_) => return Err(CsrfErr::VerifyOnly) };
   let a = cookie::Attrs { max_age: Some(PRE_MAX_AGE_S), same_site: cookie::SameSite::Strict, ..cookie::attrs() };
   match cookie::set(PRE_COOKIE, nonce, a) {
@@ -121,8 +129,8 @@ pub fn pre_token(key: Hmac, rng: Rng, now_ms: Int) -> Result<PreToken, CsrfErr> 
   }
 }
 
-// Ok when `field` came from the `pre_token` whose cookie `cookie_header` (the request's `Cookie`)
-// carries, issued at `t` with `t <= now_ms < t + max_age_ms`. The MAC is compared in the host, in
+// Ok when `field` came from the `pre_token` whose cookie `cookie_header` (the request's `Cookie`
+// headers joined, `router::cookies(r)`) carries, issued at `t` with `t <= now_ms < t + max_age_ms`. The MAC is compared in the host, in
 // constant time, before the time is read.
 pub fn check_pre(key: Hmac, cookie_header: Str, field: Str, now_ms: Int, max_age_ms: Int) -> Result<(), CsrfErr> {
   if field == "" { return Err(CsrfErr::Missing); }

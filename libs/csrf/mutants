@@ -16,9 +16,21 @@ csrf::input: the session id is not signed, so one session's token passes for ano
 - "\n" + session_id
 + "\n"
 ---
-csrf::token: a negative time is issued
+csrf::issued_at: a negative time is issued
 - now_ms < 0
 + now_ms < -1
+---
+csrf::issued_at: a 16-digit time is issued, a token `parts` refuses
+- now_ms > MAX_ISSUED
++ now_ms > MAX_ISSUED * 10
+---
+csrf::issued_at: the 15-digit maximum is refused
+- now_ms > MAX_ISSUED
++ now_ms >= MAX_ISSUED
+---
+csrf::token: the time is not checked
+- let issued = issued_at(now_ms)?;
++ let issued = now_ms.to_str();
 ---
 csrf::token: a token is issued for an empty session id
 - if session_id == "" { return Err(CsrfErr::Invalid("the session id is empty")); }
@@ -80,9 +92,9 @@ csrf::pre_input: the same input as a session token's, so a session token for the
 - "csrf-pre\n"
 + "csrf\n"
 ---
-csrf::pre_token: a negative time is issued
-- now_ms < 0
-+ now_ms < -1
+csrf::pre_token: the time is not checked
+- let issued = issued_at(now_ms)?;
++ let issued = now_ms.to_str();
 ---
 csrf::pre_token: the cookie is Lax, so a cross-site post carries it
 - same_site: cookie::SameSite::Strict

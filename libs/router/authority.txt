@@ -1,7 +1,9 @@
+add_header : none
 after : none
 any : none
 bearer : none
 before : none
+cookies : none
 cors : none
 delete : none
 dispatch : none

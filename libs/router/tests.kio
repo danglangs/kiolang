@@ -468,3 +468,35 @@ fn res_header_any_case() {
     assert_eq(router::res_header(router::with_header(res, "x-mixed", "2"), "X-MIXED"), Some("2"));
     assert_eq(router::res_header(res, "absent"), None);
 }
+
+fn values(res: router::Response, name: Str) -> List<Str> { res.headers.filter(|h| h.name == name).map(|h| h.value) }
+
+#[test]
+fn cookies_joins_every_cookie_header() {
+    // A proxy's HTTP/2 crumbs, unjoined: the session cookie is in the second header.
+    let r = router::parse("GET", "/", ["Cookie", "accept", "cookie"], ["theme=dark ", "*/*", " __Host-session=abc; x=1"], "".to_bytes());
+    assert_eq(router::cookies(r), "theme=dark; __Host-session=abc; x=1");
+    assert_eq(router::header(r, "cookie"), Some("theme=dark "));
+    assert_eq(router::cookies(router::parse("GET", "/", ["cookie", "Cookie"], ["", " "], "".to_bytes())), "");
+    assert_eq(router::cookies(router::parse("GET", "/", ["cookie2"], ["a=1"], "".to_bytes())), "");
+    assert_eq(router::cookies(req("GET", "/")), "");
+}
+
+#[test]
+fn add_header_keeps_earlier_values() {
+    let one = router::with_header(router::text(200, "hi"), "set-cookie", "a=1");
+    let two = router::add_header(router::add_header(one, "Set-Cookie", "b=2"), "x-other", "3");
+    assert_eq(values(two, "set-cookie"), ["a=1", "b=2"]);
+    assert_eq(router::res_header(two, "x-other"), Some("3"));
+    assert_eq(two.headers.len(), 4);
+    // with_header still replaces every value of the name.
+    assert_eq(values(router::with_header(two, "set-cookie", "c=3"), "set-cookie"), ["c=3"]);
+}
+
+#[test]
+fn errors_with_keeps_repeated_headers() {
+    let e = router::add_header(router::with_header(router::error(403, "no"), "set-cookie", "a=1"), "set-cookie", "b=2");
+    let res = router::run_after(router::after(router::stack(), router::errors_with(router::html_error)), req("POST", "/"), e);
+    assert_eq(values(res, "set-cookie"), ["a=1", "b=2"]);
+    assert_eq(values(res, "content-type"), ["text/html; charset=utf-8"]);
+}

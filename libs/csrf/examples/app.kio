@@ -24,7 +24,7 @@ fn failed(e: session::SessionErr) -> router::Response { router::text(503, sessio
 
 fn form(sessions: Kv, clock: Clock, rng: Rng, key: Hmac, r: router::Request) -> Result<router::Response, session::SessionErr> {
   let st = session::store();
-  let cookie = router::header(r, "cookie").unwrap_or("");
+  let cookie = router::cookies(r);
   let mut set_cookie = "";
   let s = match session::load(sessions, st, clock, cookie)? {
     session::Loaded::Live(s) => s,
@@ -43,7 +43,7 @@ fn form(sessions: Kv, clock: Clock, rng: Rng, key: Hmac, r: router::Request) -> 
 
 fn transfer(sessions: Kv, clock: Clock, key: Hmac, origin: Str, r: router::Request) -> Result<router::Response, session::SessionErr> {
   if let Err(e) = csrf::same_origin(r, [origin]) { return Ok(refused(e)); }
-  let cookie = router::header(r, "cookie").unwrap_or("");
+  let cookie = router::cookies(r);
   let session::Loaded::Live(s) = session::load(sessions, session::store(), clock, cookie)? else {
     return Ok(router::text(403, "no session: load the form again\n"));
   };
@@ -133,4 +133,14 @@ fn a_form_left_open_expires(sessions: Kv, clock: Clock, rng: Rng, key: Hmac) {
   for _ in 0..10 { clock.sleep_ms(60000); }
   assert_eq(body(handle(sessions, clock, rng, key, APP, post(APP, c, "amount=5&csrf_token=" + t))),
     "csrf: the token is expired; reload the form\n");
+}
+
+#[test]
+fn the_session_cookie_in_a_second_cookie_header(sessions: Kv, clock: Clock, rng: Rng, key: Hmac) {
+  let f = handle(sessions, clock, rng, key, APP, get(""));
+  let t = field(f);
+  // A proxy forwarding HTTP/2 cookie crumbs unjoined: the session's cookie in the second header.
+  let r = router::parse("POST", "/transfer", ["origin", "cookie", "cookie", "content-type"],
+    [APP, "theme=dark", jar(f), FORM], ("amount=5&csrf_token=" + t).to_bytes());
+  assert_eq(body(handle(sessions, clock, rng, key, APP, r)), "sent 5\n");
 }
