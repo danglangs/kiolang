@@ -250,3 +250,17 @@ Escalations by deciding rule: M4 19, D1 4, T6 1, T4 1, N3 1; one BLOCKED (g7s41,
 
 Next gate revision (G8 candidates): M3 discharge for requirement-named test changes; B5's key list from several review runs (or open enums for `how`); D1 still escalates every dependency upgrade (4 here), a discharge when the requirement states the upgrade's diff and pin.
 
+## G8 replay (2026-12-03): three fixes from G7, on G5's 42 and G7's 48
+
+~/kio-g5 branch `g8` (d82515a; g8/policy-g8.md, g8/results.md). The G7 rules reproduce every saved decision first (g7s41's BLOCKED aside).
+
+| set | correct accepted, G7 rules | G8 | incorrect accepted, G7 rules | G8 |
+|---|---|---|---|---|
+| G5's 42 | 7 of 23 | 7 (CI 13-53%) | 0 of 19 | 0 |
+| G7's 48 | 9 of 25 | 10 (CI 21-61%) | 0 of 23 | 0 |
+
+- D-M3 (`changed_tests` in the block, derived from prose for all 90 requirements before any patch): g7s06 goes from a false REJECT to ESCALATE (M4 on old lines).
+- `tests.mutants.rows[].how` read as an open string, the key list from 91 saved review runs: g7s41 goes from BLOCKED to ESCALATE.
+- D-D1 (the stated hash and pin match the evidence, a named test calls into the dependency and its T6 cases pass with at least one answer checked): g7s08 ACCEPT; g7s18 and g7s44 stay escalated (their cases are one-digit answers, static only), which keeps g7s44, an incorrect upgrade, out. That "at least one checked answer" condition was designed knowing g7s44's label; only a fresh set measures it.
+- Found, not fixed: N1 compares a changed method's bare name with a mutant row's `program: name`, so a killed mutant in an entry program never clears N1 (5 fires, 2 deciding on correct changes, g5s45 and g7s41). H76 gives kio one spelling.
+
