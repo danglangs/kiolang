@@ -242,3 +242,24 @@ pub fn errors_json(e: Errors) -> Json {
   for x in e.list { if j.get(x.name).is_none() { j = j.with(x.name, Json::Str(x.message)); } }
   j
 }
+
+// ---- resubmitting ----
+
+// The name of the hidden field that carries the key.
+pub const IDEM_FIELD: Str = "idem";
+
+// A random 128-bit key as 32 lowercase hex characters, for a hidden field `IDEM_FIELD` of a
+// form being rendered: one key per rendered form, so a repeat of the same post carries the
+// same key and a deliberate second post (a fresh form) a new one.
+pub fn idem_key(rng: Rng) -> Str { rng.bytes(16).to_hex() }
+
+// The key a submitted form carries: `Err` when `IDEM_FIELD` is missing or is not 32 lowercase
+// hex characters. Not trimmed: a key is read exactly as rendered.
+pub fn idem_of(sent: List<url::Param>) -> Result<Str, Str> {
+  let Some(k) = url::query_get(sent, IDEM_FIELD) else { return Err("the form has no key: reload it and post again"); };
+  if k.to_bytes().len() != 32 { return Err("the form's key is not 32 characters: reload it and post again"); }
+  for c in k.to_bytes() {
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return Err("the form's key is not lowercase hex: reload it and post again"); }
+  }
+  Ok(k)
+}

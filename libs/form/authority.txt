@@ -5,6 +5,8 @@ error : none
 errors_json : none
 field : none
 has : none
+idem_key : rng bytes
+idem_of : none
 int : none
 ints : none
 text : none

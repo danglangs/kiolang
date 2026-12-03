@@ -5,6 +5,7 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - `--listen` with `--audit` (H70): each request's `end` line gains `"method"` and `"path"` (the target without its query or fragment, at most 256 bytes), and `"truncated":true` when the path was cut, after the existing keys. A script reading `end` lines by key needs no change; one matching the whole line or its last key does.
+- libs/form (LIB65): new `idem_key(rng)` (32 lowercase hex characters), `idem_of(sent)` (the key a post carries, or an `Err` saying to reload the form) and `IDEM_FIELD`; nothing existing changes. Render the key in a hidden `idem` field, store it in a nullable `UNIQUE` column in the post's transaction, and answer a `Constraint` error on it as for success (README "Resubmitting"), so a post whose answer was lost is saved once when sent again. A program pinning form re-pins: `kio deps repin .`.
 
 ## 0.1.29
 

@@ -203,3 +203,67 @@ form::one: the byte limit counts characters
 form::bytes_of: one byte is plural
 - if n == 1 { "1 byte" }
 + if n == 0 { "1 byte" }
+---
+form::idem_key: the key is 8 bytes
+- rng.bytes(16)
++ rng.bytes(8)
+---
+form::idem_of: a longer key passes
+- k.to_bytes().len() != 32
++ k.to_bytes().len() < 32
+---
+form::idem_of: a shorter key passes
+- k.to_bytes().len() != 32
++ k.to_bytes().len() > 32
+---
+form::idem_of: the length is not checked
+- k.to_bytes().len() != 32
++ false
+---
+form::idem_of: 0 is refused
+- c >= 48 &&
++ c > 48 &&
+---
+form::idem_of: / is accepted
+- c >= 48 &&
++ c >= 47 &&
+---
+form::idem_of: 9 is refused
+- c <= 57)
++ c < 57)
+---
+form::idem_of: : is accepted
+- c <= 57)
++ c <= 58)
+---
+form::idem_of: a is refused
+- c >= 97 &&
++ c > 97 &&
+---
+form::idem_of: ` is accepted
+- c >= 97 &&
++ c >= 96 &&
+---
+form::idem_of: uppercase is accepted
+- c >= 97 &&
++ c >= 65 &&
+---
+form::idem_of: f is refused
+- c <= 102)
++ c < 102)
+---
+form::idem_of: g is accepted
+- c <= 102)
++ c <= 103)
+---
+form::idem_of: a digit range needs only one end
+- c >= 48 && c <= 57
++ c >= 48 || c <= 57
+---
+form::idem_of: a letter range needs only one end
+- c >= 97 && c <= 102
++ c >= 97 || c <= 102
+---
+form::idem_of: the characters are not checked
+- !((c >= 48
++ (false && (c >= 48

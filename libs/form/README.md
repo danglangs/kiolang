@@ -1,8 +1,8 @@
 # form
 
-A form described as data: each field's name, kind, whether it is required and its length in characters. `validate` reads the submitted fields (`url::Param`s, from `router::form` or `url::form_parse`) into typed values, or reports every failing field with a short message to show beside it, in the order of the fields; `echo` gives back what the user typed, to re-render the form. Uses url (`Param`, `parse_http` for `Url`) and jsonschema (its `email` rule, `is_email`). One file, `form.kio`.
+A form described as data: each field's name, kind, whether it is required and its length in characters. `validate` reads the submitted fields (`url::Param`s, from `router::form` or `url::form_parse`) into typed values, or reports every failing field with a short message to show beside it, in the order of the fields; `echo` gives back what the user typed, to re-render the form; `idem_key` and `idem_of` make a post safe to send twice ("Resubmitting"). Uses url (`Param`, `parse_http` for `Url`) and jsonschema (its `email` rule, `is_email`). One file, `form.kio`.
 
-**Authority: none.** No function takes a capability ([authority.txt](authority.txt)).
+**Authority: none**, but `idem_key`: the `Rng` passed in, for the key ([authority.txt](authority.txt)).
 
 ## Use it
 
@@ -74,8 +74,37 @@ there"></label>
 | `error(Errors, name) -> Str` | the field's message; `""` when it passed |
 | `errors_json(Errors) -> Json` | `{"title": "required", ..}`, failing fields only (the first message of a name), for `{{#errors.title}}..{{/errors.title}}` |
 | `echo(List<url::Param>, name) -> Str` | the first value sent, raw (`""` when none): escape it as any text |
+| `IDEM_FIELD` (`"idem"`), `idem_key(Rng) -> Str` | the hidden field's name; a random 128-bit key, 32 lowercase hex characters |
+| `idem_of(List<url::Param>) -> Result<Str, Str>` | the key a post carries; `Err` (what to show, ending `reload it and post again`) when it is missing, not 32 characters or not lowercase hex. The first value of `idem`, read exactly (not trimmed) |
 
 The typed accessors return the empty value for a name not declared, or one of another kind: test with `has` where it matters, and keep field names in one place (a `fields()` function).
+
+## Resubmitting
+
+A request can be killed after its transaction committed and before its answer: the user sees a cut connection, the post is saved, and posting again saves it twice. Put a key in the form when it is rendered, and let the database refuse the second:
+
+```
+// rendering: one key per page shown (`rng` is the Rng passed to main)
+<input type="hidden" name="idem" value="{{idem}}">      // data.with("idem", Json::Str(form::idem_key(rng)))
+
+// posting: the key in a UNIQUE column, written in the same transaction as the post
+let key = form::idem_of(sent).map_err(|m| router::text(400, m))?;
+match db.transaction_rows(["INSERT INTO posts (.., idem) VALUES (.., ?) RETURNING id"], [[.., SqlValue::Text(key)]]) {
+  Ok(rows) => Ok(router::redirect(303, "/t/" + thread(rows))),
+  Err(DbErr::Constraint(_)) => {                         // already posted: answer as for success
+    let first = db.query("SELECT id, thread_id FROM posts WHERE idem = ?", [SqlValue::Text(key)])?;
+    Ok(router::redirect(303, "/t/" + thread_of(first)))
+  }
+  Err(e) => Err(..),
+}
+```
+
+- The column is nullable and `UNIQUE` (SQLite adds one to an existing table as a column and `CREATE UNIQUE INDEX`, which allows any number of `NULL`s): rows posted before it have none, and a migration needs no backfill.
+- A key belongs to one rendered form. A repeat of that post carries the same key; a second, deliberate post is from a new page and has a new key. A refused post (400) shows its form with the key it came with, since nothing was saved.
+- `Constraint` is also what a foreign key or `CHECK` raises: look the key up, and only when a row has it is the post a repeat; otherwise report the error as before.
+- The key is not a token: keep the session and `csrf` checks. A repeat finds the post by its key, so answer it as the first request was answered (a redirect), never with the post's content.
+
+Runnable end to end in kio-web's examples/board (`board::start`, `reply`, `saved`; its tests post each form twice).
 
 ## Rules
 
@@ -87,7 +116,7 @@ The typed accessors return the empty value for a name not declared, or one of an
 
 ## Tests
 
-`kio test tests.kio`: 17 tests, 2 of them properties. Each kind at its boundaries: lengths at `min_len` and `max_len` in characters of 1 to 4 bytes, the default cap; `max_bytes` at its edge, under the character cap and over the byte cap, both over (characters reported), in `Lines`, a `many` item, ignored by `Int`, reported with other failing fields; every control class in `Text` and `Lines`, CRLF counted once; `Int` at its ends, `i64`'s limits, overflow, signs, decimals; `Email` through jsonschema's rule (its 64-byte local part); `Url` refusing other schemes, user info, no host; `OneOf` exactly; each checkbox value; required and optional of every kind; every failing field in order with undeclared names ignored; accessors of another kind or name; message overrides; repeated fields (the first wins, even empty; `many` in order, its failing item named); every declaration mistake and the edges that are fine; `echo`, `error`, `errors_json` (first message of a name). Properties: a valid form's values written back as a form (and through `url::query_build` and `form_parse`) validate to the same values, `text` is the echo trimmed; any subset of six failing fields is reported exactly. [mutants](mutants): 51, all killed. [examples/newthread.kio](examples/newthread.kio) has 1 more over the re-rendered page.
+`kio test tests.kio`: 20 tests, 2 of them properties. Each kind at its boundaries: lengths at `min_len` and `max_len` in characters of 1 to 4 bytes, the default cap; `max_bytes` at its edge, under the character cap and over the byte cap, both over (characters reported), in `Lines`, a `many` item, ignored by `Int`, reported with other failing fields; every control class in `Text` and `Lines`, CRLF counted once; `Int` at its ends, `i64`'s limits, overflow, signs, decimals; `Email` through jsonschema's rule (its 64-byte local part); `Url` refusing other schemes, user info, no host; `OneOf` exactly; each checkbox value; required and optional of every kind; every failing field in order with undeclared names ignored; accessors of another kind or name; message overrides; repeated fields (the first wins, even empty; `many` in order, its failing item named); every declaration mistake and the edges that are fine; `echo`, `error`, `errors_json` (first message of a name); `idem_key` (32 lowercase hex, two keys differ) and `idem_of` (read back; missing, empty, 31 and 33 characters, a leading space, uppercase and each character just outside `0-9a-f` refused; the first of two keys read; each message names the fault). Properties: a valid form's values written back as a form (and through `url::query_build` and `form_parse`) validate to the same values, `text` is the echo trimmed; any subset of six failing fields is reported exactly. [mutants](mutants): 67, all killed. [examples/newthread.kio](examples/newthread.kio) has 1 more over the re-rendered page.
 
 ## Cost
 

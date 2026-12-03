@@ -364,3 +364,39 @@ fn a_byte_error_is_reported_with_the_other_fields() {
     "title: must be at most 6 bytes, not 9", "email: must be an email address, like name@example.com", "body: too long"]);
   assert_eq(errs(fields, "title=%E6%97%A5%E6%9C%AC&email=a@b.co&body=ok"), []);
 }
+
+#[test]
+fn idem_key_is_32_lowercase_hex_and_fresh(rng: Rng) {
+  let a = form::idem_key(rng);
+  let b = form::idem_key(rng);
+  assert_eq(a.to_bytes().len(), 32);
+  assert(a != b, "two keys differ");
+  assert_eq(form::idem_of(q("idem=" + a + "&title=x")), Ok(a));
+}
+
+#[test]
+fn idem_of_reads_the_key_exactly() {
+  let k = "0123456789abcdef0123456789abcdef";
+  assert_eq(form::idem_of(q("title=x&idem=" + k + "&idem=ffffffffffffffffffffffffffffffff")), Ok(k));
+  assert_eq(form::idem_of(q("a=1")).is_err(), true);
+  assert_eq(form::idem_of(q("idem=")).is_err(), true);
+  assert_eq(form::idem_of(q("idem=" + k + "0")).is_err(), true);
+  assert_eq(form::idem_of(q("idem=0123456789abcdef0123456789abcde")).is_err(), true);
+  assert_eq(form::idem_of(q("idem=%200123456789abcdef0123456789abcde")).is_err(), true);
+  assert_eq(form::idem_of(q("idem=0123456789ABCDEF0123456789abcdef")).is_err(), true);
+  assert_eq(form::idem_of(q("idem=0123456789abcdeg0123456789abcdef")).is_err(), true);
+  assert_eq(form::idem_of(q("idem=0123456789abcdef0123456789abcdeG")).is_err(), true);
+  assert_eq(form::idem_of(q("idem=0123456789abcde%2F0123456789abcdef")).is_err(), true);
+  assert_eq(form::idem_of(q("idem=0123456789abcde:0123456789abcdef")).is_err(), true);
+  assert_eq(form::idem_of(q("idem=0123456789abcde%600123456789abcdef")).is_err(), true);
+  assert_eq(form::idem_of(q("idem=0123456789abcde%400123456789abcdef")).is_err(), true);
+  assert_eq(form::idem_of(q("idem=g123456789abcdef0123456789abcdef")).is_err(), true);
+  assert_eq(form::idem_of(q("idem=0123456789abcdef0123456789abcdef0")).is_err(), true);
+}
+
+#[test]
+fn idem_of_names_what_is_wrong() {
+  assert(form::idem_of([]).unwrap_err().contains("no key"), "names the problem");
+  assert(form::idem_of(q("idem=ab")).unwrap_err().contains("32 characters"), "names the problem");
+  assert(form::idem_of(q("idem=zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")).unwrap_err().contains("lowercase hex"), "names the problem");
+}
