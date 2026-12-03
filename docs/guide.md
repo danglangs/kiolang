@@ -439,6 +439,18 @@ thread 3, post 2; next thread 4; failed: true; threads 4
 
 **A server and a job on one file.** A `--listen` server and a `kio run` job may grant the same database: SQLite takes one write at a time across processes (WAL: reads go on during a write), and a statement that waits over 2 s is `Busy`, so keep each `transaction` short and retry a `Busy`. Grant a process that only reads with `:ro`. A job that makes many calls (an `Http` request per row) raises `--timeout` (10 s) and `--calls` (10,000) to fit ([Limits](#limits)).
 
+**Which `DbErr` is the operator's, which is a bug.** `Busy` (another process or request held the database over 2 s) and `TooLarge` (a write past `--db-mb`, or a result or statement over the limits) can happen to a correct program: answer `503`, with `retry-after` for `Busy`; `TooLarge` from `--db-mb` is the operator's to raise. `Invalid`, `Denied` and `Constraint` mean the program's SQL or data is wrong (a `Constraint` from user input is a 4xx you choose); a 500 is right. One function per app (kio-web's board):
+
+```
+fn dberr(st: Startup, e: DbErr) -> router::Response {
+  match e {
+    DbErr::Busy => router::with_header(fail(st, 503, "the database is busy; try again"), "retry-after", "5"),
+    DbErr::TooLarge => fail(st, 503, "the database is full (its operator raises --db-mb)"),
+    _ => fail(st, 500, "database: " + e.to_str()),
+  }
+}
+```
+
 **Backing up and restoring.** kio cannot copy a database (`ATTACH` and `VACUUM INTO` are fenced); the operator does, outside kio. A file in WAL mode is up to three files: `app.db`, and while a process has it open `app.db-wal` (commits not yet copied into `app.db`) and `app.db-shm`; the last connection to close folds the WAL in and removes both. So:
 
 - With no kio process holding the file (the server and jobs stopped), copy `app.db`, and `app.db-wal` beside it if one is left: a process that was killed leaves its commits there.
@@ -479,6 +491,8 @@ listening on ws://127.0.0.1:8080
 |---|---|
 | `--host app.example` | on a loopback `--listen`, a request's `Host` must be `localhost`, `127.0.0.1` or `[::1]` (against DNS rebinding); this allows another name, and is the only restriction on a non-loopback bind |
 | `--ws-origin https://app.example` | a browser may open a WebSocket only from the server's own host; this allows another origin. Clients that send no `Origin` (websocat) are not browsers and are accepted |
+
+Under load, the host queues: a request with no free worker (2 per CPU thread) waits for one, at most 1 s, and at most 100 may wait. A request past either gets an empty-body `503` from the host, before the program starts. The program cannot shape or replace it, so a client of a busy server retries on a 503. Those two limits are constants in the host (`QUEUE_WAIT`, `MAX_QUEUED`), not flags.
 
 Throughput: 73,800 requests/s with keep-alive (kio-web hello, roadmap.md "Speed today"), 17,800-20,200 without ([perf.md](perf.md)), a fresh sandbox per request.
 
