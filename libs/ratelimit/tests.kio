@@ -172,6 +172,45 @@ fn invalid_limits_and_errors(kv: Kv, clock: Clock) {
 }
 
 #[test]
+fn allow_or_refuse_turns_busy_into_a_refusal(kv: Kv, clock: Clock) {
+  match ratelimit::refuse_busy(Err(ratelimit::RlErr::Busy)) {
+    Ok(d) => {
+      assert_eq(seen(d), no(1000));
+      assert_eq(ratelimit::retry_after_secs(d), 1);
+    }
+    Err(e) => assert(false, ratelimit::err_to_str(e)),
+  }
+  let ok = ratelimit::refuse_busy(Ok(ratelimit::Decision { ok: true, retry_after_ms: 0, remaining: 3 }));
+  assert_eq(ok.map(seen).ok(), Some(yes(3)));
+  let slow = ratelimit::refuse_busy(Ok(ratelimit::Decision { ok: false, retry_after_ms: 250, remaining: 0 }));
+  assert_eq(slow.map(seen).ok(), Some(no(250)));
+  let inv = ratelimit::refuse_busy(Err(ratelimit::RlErr::Invalid("x")));
+  assert_eq(inv.err().map(ratelimit::err_to_str), Some("rate limit: x"));
+  // Through the store: an allowed call passes through, a refused one keeps its exact wait.
+  let l = ratelimit::token_bucket(1, 1, 1000);
+  match ratelimit::allow_or_refuse(kv, clock, l, "k") {
+    Ok(d) => assert_eq(seen(d), yes(0)),
+    Err(e) => assert(false, ratelimit::err_to_str(e)),
+  }
+  match ratelimit::allow_or_refuse(kv, clock, l, "k") {
+    Ok(d) => assert_eq(seen(d), no(1000)),
+    Err(e) => assert(false, ratelimit::err_to_str(e)),
+  }
+  clock.sleep_ms(400);
+  match ratelimit::allow_or_refuse(kv, clock, l, "k") {
+    Ok(d) => assert_eq(seen(d), no(600)),
+    Err(e) => assert(false, ratelimit::err_to_str(e)),
+  }
+  // A store error stays an error.
+  let mut long = "".to_bytes();
+  for _ in 0..1100 { long.push(97); }
+  let too_long = ratelimit::allow_or_refuse(kv, clock, l, long.to_str());
+  assert_eq(too_long.err().map(ratelimit::err_to_str), Some("rate limit store: too large"));
+  let bad = ratelimit::allow_or_refuse(kv, clock, ratelimit::token_bucket(0, 1, 1000), "k");
+  assert_eq(bad.err().map(ratelimit::err_to_str), Some("rate limit: burst must be 1 to 1000000, not 0"));
+}
+
+#[test]
 fn retry_after_secs_rounds_up() {
   let d = ratelimit::Decision { ok: false, retry_after_ms: 1001, remaining: 0 };
   assert_eq(ratelimit::retry_after_secs(d), 2);

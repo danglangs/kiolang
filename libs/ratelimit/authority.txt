@@ -1,8 +1,10 @@
 allow : kv get swap, clock now_ms
+allow_or_refuse : kv get swap, clock now_ms
 check : none
 err_to_str : none
 fixed_window : none
 peer_key : none
+refuse_busy : none
 retry_after_secs : none
 step : none
 sweep : kv scan swap, clock now_ms

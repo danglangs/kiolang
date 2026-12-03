@@ -55,3 +55,15 @@ ratelimit::groups_of: an all-zero group becomes empty
 ratelimit::groups_of: "" splits as one empty group, so `::1` is refused
 - if s == "" { return Some(out); }
 +
+---
+ratelimit::refuse_busy: a busy key is refused with no wait
+- retry_after_ms: BUSY_RETRY_MS
++ retry_after_ms: 0
+---
+ratelimit::refuse_busy: a busy key is allowed
+- Decision { ok: false, retry_after_ms: BUSY_RETRY_MS
++ Decision { ok: true, retry_after_ms: BUSY_RETRY_MS
+---
+ratelimit::refuse_busy: any error is turned into a refusal
+- Err(RlErr::Busy) =>
++ Err(_) =>

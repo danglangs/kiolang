@@ -21,6 +21,7 @@ pub const PREFIX: Str = "ratelimit:";
 const MAX_COUNT: Int = 1000000;
 const MAX_PER_MS: Int = 31536000000;
 const TRIES: Int = 8;
+const BUSY_RETRY_MS: Int = 1000;
 
 pub fn token_bucket(burst: Int, rate: Int, per_ms: Int) -> Limit {
   Limit { kind: Kind::TokenBucket, burst: burst, rate: rate, per_ms: per_ms, prefix: PREFIX }
@@ -160,6 +161,20 @@ pub fn allow(kv: Kv, clock: Clock, l: Limit, key: Str) -> Result<Decision, RlErr
     if kv.swap(k, old, Some(new)).map_err(|e| RlErr::Kv(e))? { return Ok(s.d); }
   }
   Err(RlErr::Busy)
+}
+
+// `r` with `Busy` turned into a refusal: `retry_after_ms` 1000, `remaining` 0. Else as it is.
+pub fn refuse_busy(r: Result<Decision, RlErr>) -> Result<Decision, RlErr> {
+  match r {
+    Err(RlErr::Busy) => Ok(Decision { ok: false, retry_after_ms: BUSY_RETRY_MS, remaining: 0 }),
+    other => other,
+  }
+}
+
+// `allow`, but a key so contended that 8 tries lost (`Busy`) is a refusal to retry in 1 s,
+// not an error: see the README's Contention. Store errors are still `Err`.
+pub fn allow_or_refuse(kv: Kv, clock: Clock, l: Limit, key: Str) -> Result<Decision, RlErr> {
+  refuse_busy(allow(kv, clock, l, key))
 }
 
 // Whether a stored state is the same as none at `now_ms`: a full bucket, an old window.
