@@ -135,3 +135,23 @@ Replay, gate alone (kio 11 incorrect, 12 correct; Python 13 and 11):
   branch; a helper that makes a named test vacuous; a route NEW's script does not exercise.
 
 Next: G5 (product-todo.md): freeze, then a fresh kio-only set of 48 A1-style changes; H68, H69 for the fields.
+
+## G5 frozen (2026-12-02)
+
+Tag `policy-frozen-g5` (~/kio-g1 branch `g5-frozen`, 1b7b5f7): g5/policy-g5.md, gate.py, keys.json from one
+`kio review --json` of kio 0.1.28 (01cc351), `--mutants 60`; four before/after pairs under g5/pairs ran through
+the gate on that kio and every field a rule reads was present. Changes from the draft:
+
+| Draft | Frozen |
+|---|---|
+| Q1/Q2, D-M4b, D-M5b over the gate's own source scanner | `not_checked.methods[].statements` (H68), row `in_old` with `tests.changed_detail[].own`/`reaches`, D-M4a over the row's quoted line; no scanner |
+| D-M5b: a constant's users all killed | retired: a constant's mutant (H69, row `constant: true`) is an M4 survivor like any other; a constant in `unmutated_changed` (`no_test`, `no_sites`) is M5 with no discharge |
+| M5 over `unmutated`, `constants` | over `unmutated_changed[]`: constants (any reason), functions `no_sites`/`not_drawn`/`not_run`/`dependency`; `no_test` is T4's, `no_main` D-M5a's |
+| `main` authority line free text | B8 when it holds `via` (L53: `gained[].method` is always a method) |
+
+Replay set F (C5 assumed): kio 0 of 11 incorrect, 2 of 12 correct accepted (m23, m25), 15 escalations, 6
+rejects; the draft's third accept, m31, now escalates: its changed `MAX_BODY` was discharged by D-M5b, and the
+saved 0.1.12 artifacts cannot say whether its own `+1` mutant dies (the proxy counts a reader's D-M4b-discharged
+survivors against it). Python unchanged (0 / 1). For step 2: the base app's `test.sh` must exist in OLD for
+D-T4/D-N3 to apply; the harness, not the gate, sandboxes C5; a constant-only change reaches the gate only
+through M5/M4 (no `tests.changed`), so the generator is told a changed constant needs its boundary test.
