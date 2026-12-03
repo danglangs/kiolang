@@ -5,8 +5,9 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - libs/markdown states and tests a cost bound (P25): any input at most 40,000 fuel a byte, deeply nested quotes with lazy lines 125,279 -> 30,463; output unchanged. A server rendering untrusted Markdown sizes `--fuel` from it (or from post length).
+- libs/ (LIB54): csrf `pre_token(key, rng, now_ms)` and `check_pre(key, cookie_header, field, now_ms, max_age_ms)`: a login or signup form's token bound to a nonce in a short-lived `__Host-csrf` cookie, so a form before login needs no session record. `CsrfErr` gains `NoCookie`: a `match` on `CsrfErr` without a `_` arm needs one more arm (`err_to_str` needs none); to find them: `grep -rn 'CsrfErr::Invalid' --include='*.kio' .`. csrf now declares `mod cookie;`, so a program using csrf pins cookie and datetime too: `kio deps pin app.kio` adds them; re-pin with `kio deps repin .`.
 
-None breaking.
+Breaking for a program matching `CsrfErr` exhaustively (LIB54; grep above).
 
 ## 0.1.26
 

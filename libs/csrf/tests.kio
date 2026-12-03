@@ -237,6 +237,114 @@ fn error_texts() {
   assert_eq(csrf::err_to_str(csrf::CsrfErr::Invalid("why")), "csrf: why");
 }
 
+// ---- pre-session tokens ----
+
+// HMAC-SHA256 under testdata/session.key of `csrf-pre\n1767225600000\n<NONCE_ZERO>`, by Python's
+// hmac, unpadded base64url; NONCE_ZERO is 16 zero bytes.
+const NONCE_ZERO: Str = "AAAAAAAAAAAAAAAAAAAAAA";
+const PRE_ZERO: Str = "1767225600000.wGpZUcMDKs_JLj5re_FkdjkQVNVRa9ykfeFjO9AmIRw";
+const PRE_ATTRS: Str = "; Path=/; Max-Age=3600; Secure; HttpOnly; SameSite=Strict";
+const NO_COOKIE: Str = "csrf: the form's cookie was not sent; load the form again (with cookies on)";
+
+fn pre(key: Hmac, rng: Rng, now: Int) -> csrf::PreToken {
+  match csrf::pre_token(key, rng, now) { Ok(p) => p, Err(e) => csrf::PreToken { cookie: "error: " + csrf::err_to_str(e), field: "" } }
+}
+
+// The `name=value` a browser sends back for a `Set-Cookie` value.
+fn jar(set_cookie: Str) -> Str { set_cookie.split(";")[0] }
+
+fn chk_pre(key: Hmac, header: Str, field: Str, now: Int) -> Result<(), Str> {
+  csrf::check_pre(key, header, field, now, HOUR).map_err(csrf::err_to_str)
+}
+
+#[test]
+fn pre_token_matches_an_independent_hmac(key: Hmac, ro: Hmac) {
+  assert_eq(chk_pre(ro, "__Host-csrf=" + NONCE_ZERO, PRE_ZERO, T0), Ok(()));
+  // The same nonce as a session id: a session token's MAC is not a pre-session one, nor back.
+  assert_eq(chk_pre(ro, "__Host-csrf=" + NONCE_ZERO, tok(key, NONCE_ZERO, T0), T0), Err(MISMATCH));
+  assert_eq(chk(ro, NONCE_ZERO, PRE_ZERO, T0), Err(MISMATCH));
+}
+
+#[test]
+fn pre_token_sets_a_host_cookie(key: Hmac, rng: Rng) {
+  let p = pre(key, rng, T0);
+  let c = jar(p.cookie);
+  assert(c.starts_with("__Host-csrf="), p.cookie);
+  assert_eq(p.cookie, c + PRE_ATTRS);
+  let nonce = c.slice(12, c.len());
+  assert_eq(nonce.len(), 22);
+  assert_eq(nonce.from_base64url().unwrap().len(), 16);
+  assert(p.field.starts_with("1767225600000."), p.field);
+  assert_eq(csrf::PRE_COOKIE, "__Host-csrf");
+  assert_eq(csrf::PRE_MAX_AGE_S, 3600);
+  // Each call draws a new nonce.
+  let q = pre(key, rng, T0);
+  assert(jar(q.cookie) != c, q.cookie);
+}
+
+#[test]
+fn pre_round_trip_until_max_age(key: Hmac, ro: Hmac, rng: Rng) {
+  let p = pre(key, rng, T0);
+  let c = jar(p.cookie);
+  assert_eq(chk_pre(ro, c, p.field, T0), Ok(()));
+  assert_eq(chk_pre(ro, "session=x; " + c + "; theme=dark", p.field, T0 + HOUR - 1), Ok(()));
+  assert_eq(chk_pre(ro, c, p.field, T0 + HOUR), Err(EXPIRED));
+  assert_eq(chk_pre(ro, c, p.field, T0 - 1), Err(EXPIRED));
+  assert_eq(csrf::check_pre(ro, c, p.field, T0, 0), Err(csrf::CsrfErr::Expired));
+}
+
+#[test]
+fn pre_without_its_cookie_is_refused(key: Hmac, rng: Rng) {
+  let p = pre(key, rng, T0);
+  for h in ["", "session=x", "__Host-csrf=", "__host-csrf=" + NONCE_ZERO, "__Host-csrf2=" + NONCE_ZERO, "csrf=" + NONCE_ZERO] {
+    assert_eq(csrf::check_pre(key, h, p.field, T0, HOUR), Err(csrf::CsrfErr::NoCookie));
+  }
+  assert_eq(chk_pre(key, "", p.field, T0), Err(NO_COOKIE));
+  // No field: Missing, cookie or not.
+  assert_eq(csrf::check_pre(key, jar(p.cookie), "", T0, HOUR), Err(csrf::CsrfErr::Missing));
+  assert_eq(csrf::check_pre(key, "", "", T0, HOUR), Err(csrf::CsrfErr::Missing));
+}
+
+#[test]
+fn pre_with_another_nonce_or_key_is_a_mismatch(key: Hmac, other: Hmac, rng: Rng) {
+  let a = pre(key, rng, T0);
+  let b = pre(key, rng, T0);
+  assert_eq(chk_pre(key, jar(a.cookie), b.field, T0), Err(MISMATCH));
+  assert_eq(chk_pre(key, jar(b.cookie), a.field, T0), Err(MISMATCH));
+  assert_eq(chk_pre(key, "__Host-csrf=" + NONCE_ZERO, a.field, T0), Err(MISMATCH));
+  assert_eq(chk_pre(other, jar(a.cookie), a.field, T0), Err(MISMATCH));
+  let o = pre(other, rng, T0);
+  assert_eq(csrf::check_pre(key, jar(o.cookie), o.field, T0, HOUR), Err(csrf::CsrfErr::Mismatch));
+  // The first `__Host-csrf` is the one read.
+  assert_eq(chk_pre(key, jar(a.cookie) + "; " + jar(b.cookie), a.field, T0), Ok(()));
+  assert_eq(chk_pre(key, jar(b.cookie) + "; " + jar(a.cookie), a.field, T0), Err(MISMATCH));
+}
+
+#[test]
+fn a_tampered_pre_token_is_refused(key: Hmac) {
+  let c = "__Host-csrf=" + NONCE_ZERO;
+  let mac = PRE_ZERO.slice(14, PRE_ZERO.len());
+  // A later issue time under the same MAC, a changed MAC, a cut one.
+  assert_eq(chk_pre(key, c, "1767225600001." + mac, T0 + 1), Err(MISMATCH));
+  assert_eq(chk_pre(key, c, "01767225600000." + mac, T0), Err(MISMATCH));
+  assert_eq(chk_pre(key, c, "1767225600000." + mac.replace("G", "H"), T0), Err(MISMATCH));
+  assert_eq(chk_pre(key, c, PRE_ZERO.slice(0, PRE_ZERO.len() - 3), T0), Err(MISMATCH));
+  for f in ["x", "1767225600000", "." + mac, "-1." + mac, "1000000000000000." + mac, PRE_ZERO + "="] {
+    assert_eq(csrf::check_pre(key, c, f, T0, HOUR), Err(csrf::CsrfErr::Malformed));
+  }
+  // A nonce that is not 16 bytes of base64url, or a changed one.
+  for n in ["AAAA", "AAAAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAA+", "AAAAAAAAAAAAAAAAAAAAAA=="] {
+    assert_eq(csrf::check_pre(key, "__Host-csrf=" + n, PRE_ZERO, T0, HOUR), Err(csrf::CsrfErr::Malformed));
+  }
+  assert_eq(chk_pre(key, "__Host-csrf=" + "AAAAAAAAAAAAAAAAAAAAAQ", PRE_ZERO, T0), Err(MISMATCH));
+}
+
+#[test]
+fn pre_token_caller_mistakes(key: Hmac, rng: Rng) {
+  assert_eq(pre(key, rng, -1).cookie, "error: csrf: now_ms is negative");
+  assert_eq(pre(key, rng, 0).field.slice(0, 2), "0.");
+}
+
 // Properties.
 
 #[test]
@@ -260,5 +368,18 @@ fn a_changed_byte_never_checks(key: Hmac, sid: Str, at: Int, delta: Int) -> Resu
   let i = at.within(0, b.len());
   b[i] = (b[i] + delta.within(1, 256)) % 256;
   assert(csrf::check(key, s, b.to_str_lossy(), T0, HOUR).is_err(), b.to_str_lossy());
+  Ok(())
+}
+
+#[test]
+fn a_pre_token_checks_with_its_cookie_only(key: Hmac, ro: Hmac, rng: Rng, now: Int, age: Int) -> Result<(), Str> {
+  let t0 = now.within(0, 100000000000000);
+  let max = age.within(1, 1000000000);
+  let p = csrf::pre_token(key, rng, t0).map_err(csrf::err_to_str)?;
+  let q = csrf::pre_token(key, rng, t0).map_err(csrf::err_to_str)?;
+  assert_eq(csrf::check_pre(ro, jar(p.cookie), p.field, t0, max), Ok(()));
+  assert_eq(csrf::check_pre(ro, jar(p.cookie), p.field, t0 + max - 1, max), Ok(()));
+  assert_eq(csrf::check_pre(ro, jar(p.cookie), p.field, t0 + max, max), Err(csrf::CsrfErr::Expired));
+  assert_eq(csrf::check_pre(ro, jar(q.cookie), p.field, t0, max), Err(csrf::CsrfErr::Mismatch));
   Ok(())
 }

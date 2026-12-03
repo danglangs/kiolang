@@ -1,4 +1,6 @@
-# csrf.kio declares `mod router;` (same_origin, submitted) and `mod url;` (origins, form
-# bodies); router declares url too
+# csrf.kio declares `mod cookie;` (the pre-session cookie), `mod router;` (same_origin,
+# submitted) and `mod url;` (origins, form bodies); cookie declares datetime, router url
+cookie  ../cookie/cookie.kio  sha256:905eb800b7cc2129921dee96e87a9f371a987e479b063d714d94d0b38d83d6f3
+datetime  ../datetime/datetime.kio  sha256:ad2c132f1823d4186b298d3612b4140e7b12b3ba921b90d8310f30dee1b12a86
 router  ../router/router.kio  sha256:82452de9f3cd913b2dbd71e0063c8ac3551d2349654743c855a84128f1067e9e
 url  ../url/url.kio  sha256:8a2c5e0ae520a365741e3fc8f15304f4a79abf5712b399ff20abcad80e6abaca

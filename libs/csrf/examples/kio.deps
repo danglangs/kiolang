@@ -1,5 +1,5 @@
 # csrf one directory up, session beside it, and what they use
-csrf      ../csrf.kio  sha256:8fb9901de9eb7e4d31d0f972a4283bded7d63d5096ed68cb65c917b3f2a01fa3
+csrf      ../csrf.kio  sha256:ce35fa23aae45c614b482080c44610dd46aa58a61fb60d87e5d21ff2695ce8cf
 router    ../../router/router.kio  sha256:82452de9f3cd913b2dbd71e0063c8ac3551d2349654743c855a84128f1067e9e
 url       ../../url/url.kio  sha256:8a2c5e0ae520a365741e3fc8f15304f4a79abf5712b399ff20abcad80e6abaca
 session   ../../session/session.kio  sha256:c8f5c20e5aa0f5b5f2d49d11dbc9670ab50da482a82216fd6a4fb8fa281848dc

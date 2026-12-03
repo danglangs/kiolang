@@ -1,7 +1,9 @@
 check : key verify
+check_pre : key verify
 err_to_str : none
 form_field : none
 hidden_input : none
+pre_token : key sign, rng bytes
 safe : none
 same_origin : none
 same_origin_host : none

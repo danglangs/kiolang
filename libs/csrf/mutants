@@ -49,16 +49,84 @@ csrf::check: no token is reported as malformed
 +
 ---
 csrf::check: the MAC is never compared
-- if !key.verify(input(issued, session_id), mac)
-+ if false && !key.verify(input(issued, session_id), mac)
+- if !key.verify(input(p.issued, session_id), p.mac)
++ if false && !key.verify(input(p.issued, session_id), p.mac)
 ---
-csrf::check: a token is good at the instant it expires
+csrf::check: the time is never read
+- fresh(p.issued, now_ms, max_age_ms)
++ Ok(())
+---
+csrf::fresh: a token is good at the instant it expires
 - now_ms - t >= max_age_ms
 + now_ms - t > max_age_ms
 ---
-csrf::check: a token issued after now passes
+csrf::fresh: a token issued after now passes
 - now_ms < t ||
 +
+---
+csrf::parts: the issue time's digits are not checked
+- if !digits(issued) { return Err(CsrfErr::Malformed); }
++
+---
+csrf::pre_input: the issue time is not signed, so a pre-session token's life can be stretched
+- "csrf-pre\n" + issued + "\n" + nonce
++ "csrf-pre\n\n" + nonce
+---
+csrf::pre_input: the nonce is not signed, so any cookie passes with any field
+- "\n" + nonce
++ "\n"
+---
+csrf::pre_input: the same input as a session token's, so a session token for the nonce passes
+- "csrf-pre\n"
++ "csrf\n"
+---
+csrf::pre_token: a negative time is issued
+- now_ms < 0
++ now_ms < -1
+---
+csrf::pre_token: the cookie is Lax, so a cross-site post carries it
+- same_site: cookie::SameSite::Strict
++ same_site: cookie::SameSite::Lax
+---
+csrf::pre_token: the cookie never expires
+- max_age: Some(PRE_MAX_AGE_S),
++ max_age: None,
+---
+csrf::pre_token: the cookie may be read by script
+- ..cookie::attrs()
++ http_only: false, ..cookie::attrs()
+---
+csrf::pre_token: a nonce of 8 bytes
+- rng.bytes(NONCE_BYTES)
++ rng.bytes(8)
+---
+csrf::pre_token: the field's MAC is written in hex
+- mac.to_base64url()
++ mac.to_hex()
+---
+csrf::check_pre: no field is reported as a missing cookie
+- if field == "" { return Err(CsrfErr::Missing); }
++
+---
+csrf::check_pre: an empty cookie is read as a nonce
+- if nonce == "" { return Err(CsrfErr::NoCookie); }
++
+---
+csrf::check_pre: the cookie is read by another name
+- cookie::get(cookie::parse(cookie_header), PRE_COOKIE)
++ cookie::get(cookie::parse(cookie_header), "csrf")
+---
+csrf::check_pre: a nonce of any length is taken
+- if raw.len() != NONCE_BYTES { return Err(CsrfErr::Malformed); }
++
+---
+csrf::check_pre: the MAC is never compared
+- if !key.verify(pre_input(p.issued, nonce), p.mac)
++ if false && !key.verify(pre_input(p.issued, nonce), p.mac)
+---
+csrf::check_pre: the time is never read
+- fresh(p.issued, now_ms, max_age_ms)
++ Ok(())
 ---
 csrf::origin_of: the origin is not normalized, so `HTTPS://App.Example:443` is another origin
 - let n = url::normalize(u);

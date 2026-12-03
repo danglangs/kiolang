@@ -1,15 +1,17 @@
-// csrf: tokens that tie a form post to the session that loaded the form, and Origin/Referer
-// checks, for `kio run --listen` handlers. Tokens are MACs through a passed `Hmac`; the key
-// stays in the host.
+// csrf: tokens that tie a form post to the session that loaded the form (or, before there is a
+// session, to a short-lived cookie), and Origin/Referer checks, for `kio run --listen` handlers.
+// Tokens are MACs through a passed `Hmac`; the key stays in the host.
 
+mod cookie;
 mod router;
 mod url;
 
-// Each refusal, told apart. `Mismatch`: not issued under this key for this session (another
-// session's token, a changed byte). `Invalid`: the caller's mistake (an empty session id, a
-// negative time, an allowed entry that is not an origin), with why.
+// Each refusal, told apart. `Mismatch`: not issued under this key for this session or cookie
+// (another session's token, a changed byte). `Invalid`: the caller's mistake (an empty session
+// id, a negative time, an allowed entry that is not an origin), with why. `NoCookie`:
+// `check_pre` got a token but no pre-session cookie.
 pub enum CsrfErr {
-  Missing, Malformed, Mismatch, Expired, VerifyOnly, NoOrigin, CrossOrigin(Str), Invalid(Str),
+  Missing, Malformed, Mismatch, Expired, VerifyOnly, NoOrigin, CrossOrigin(Str), Invalid(Str), NoCookie,
 }
 
 pub fn err_to_str(e: CsrfErr) -> Str {
@@ -22,6 +24,7 @@ pub fn err_to_str(e: CsrfErr) -> Str {
     CsrfErr::NoOrigin => "csrf: the request has neither Origin nor Referer",
     CsrfErr::CrossOrigin(o) => "csrf: the request comes from `" + o + "`, not an allowed origin",
     CsrfErr::Invalid(m) => "csrf: " + m,
+    CsrfErr::NoCookie => "csrf: the form's cookie was not sent; load the form again (with cookies on)",
   }
 }
 
@@ -59,19 +62,77 @@ fn digits(s: Str) -> Bool {
   true
 }
 
+// A token's two parts, `<issued>.<mac>`: 1 to 15 digits, a base64url MAC.
+struct Parts { issued: Str, mac: Bytes }
+
+fn parts(token: Str) -> Result<Parts, CsrfErr> {
+  let Some(dot) = token.find(".") else { return Err(CsrfErr::Malformed); };
+  let issued = token.slice(0, dot);
+  if !digits(issued) { return Err(CsrfErr::Malformed); }
+  let Some(mac) = token.slice(dot + 1, token.len()).from_base64url() else { return Err(CsrfErr::Malformed); };
+  Ok(Parts { issued: issued, mac: mac })
+}
+
+// Ok when `issued <= now_ms < issued + max_age_ms`; read only once the MAC has verified.
+fn fresh(issued: Str, now_ms: Int, max_age_ms: Int) -> Result<(), CsrfErr> {
+  let Some(t) = issued.parse_int() else { return Err(CsrfErr::Malformed); };
+  if now_ms < t || now_ms - t >= max_age_ms { return Err(CsrfErr::Expired); }
+  Ok(())
+}
+
 // Ok when `token` came from `token(key, session_id, t)` with `t <= now_ms < t + max_age_ms`.
 // The MAC is compared in the host, in constant time, before the time is read.
 pub fn check(key: Hmac, session_id: Str, token: Str, now_ms: Int, max_age_ms: Int) -> Result<(), CsrfErr> {
   if session_id == "" { return Err(CsrfErr::Invalid("the session id is empty")); }
   if token == "" { return Err(CsrfErr::Missing); }
-  let Some(dot) = token.find(".") else { return Err(CsrfErr::Malformed); };
-  let issued = token.slice(0, dot);
-  if !digits(issued) { return Err(CsrfErr::Malformed); }
-  let Some(mac) = token.slice(dot + 1, token.len()).from_base64url() else { return Err(CsrfErr::Malformed); };
-  if !key.verify(input(issued, session_id), mac) { return Err(CsrfErr::Mismatch); }
-  let Some(t) = issued.parse_int() else { return Err(CsrfErr::Malformed); };
-  if now_ms < t || now_ms - t >= max_age_ms { return Err(CsrfErr::Expired); }
-  Ok(())
+  let p = parts(token)?;
+  if !key.verify(input(p.issued, session_id), p.mac) { return Err(CsrfErr::Mismatch); }
+  fresh(p.issued, now_ms, max_age_ms)
+}
+
+// ---- before a session: login and signup forms ----
+
+// The pre-session cookie's name and life. `__Host-`: Secure, `Path=/`, no `Domain`, so only this
+// origin can set it, not a sibling subdomain; `SameSite=Strict`, so a cross-site post lacks it.
+pub const PRE_COOKIE: Str = "__Host-csrf";
+pub const PRE_MAX_AGE_S: Int = 3600;
+const NONCE_BYTES: Int = 16;
+
+// `cookie`: the `Set-Cookie` value to send with the form; `field`: the form's token, for
+// `hidden_input`.
+pub struct PreToken { cookie: Str, field: Str }
+
+// The MAC input: `csrf-pre`, the issue time and the nonce, line-separated. A session token's
+// input begins `csrf\n`, so neither passes for the other; nor does a libs/cookie or JWT MAC.
+fn pre_input(issued: Str, nonce: Str) -> Bytes { ("csrf-pre\n" + issued + "\n" + nonce).to_bytes() }
+
+// A random 128-bit nonce in the `__Host-csrf` cookie (unpadded base64url; Secure, HttpOnly,
+// SameSite=Strict, an hour's Max-Age), and the field `<issued>.<mac>`: `now_ms` in decimal and
+// the unpadded base64url HMAC-SHA256 of `csrf-pre\n<issued>\n<nonce>`. Nothing is stored.
+pub fn pre_token(key: Hmac, rng: Rng, now_ms: Int) -> Result<PreToken, CsrfErr> {
+  if now_ms < 0 { return Err(CsrfErr::Invalid("now_ms is negative")); }
+  let nonce = rng.bytes(NONCE_BYTES).to_base64url();
+  let issued = now_ms.to_str();
+  let mac = match key.sign(pre_input(issued, nonce)) { Ok(m) => m, Err(_) => return Err(CsrfErr::VerifyOnly) };
+  let a = cookie::Attrs { max_age: Some(PRE_MAX_AGE_S), same_site: cookie::SameSite::Strict, ..cookie::attrs() };
+  match cookie::set(PRE_COOKIE, nonce, a) {
+    Ok(c) => Ok(PreToken { cookie: c, field: issued + "." + mac.to_base64url() }),
+    Err(e) => Err(CsrfErr::Invalid(cookie::err_text(e))),
+  }
+}
+
+// Ok when `field` came from the `pre_token` whose cookie `cookie_header` (the request's `Cookie`)
+// carries, issued at `t` with `t <= now_ms < t + max_age_ms`. The MAC is compared in the host, in
+// constant time, before the time is read.
+pub fn check_pre(key: Hmac, cookie_header: Str, field: Str, now_ms: Int, max_age_ms: Int) -> Result<(), CsrfErr> {
+  if field == "" { return Err(CsrfErr::Missing); }
+  let nonce = cookie::get(cookie::parse(cookie_header), PRE_COOKIE).unwrap_or("");
+  if nonce == "" { return Err(CsrfErr::NoCookie); }
+  let p = parts(field)?;
+  let Some(raw) = nonce.from_base64url() else { return Err(CsrfErr::Malformed); };
+  if raw.len() != NONCE_BYTES { return Err(CsrfErr::Malformed); }
+  if !key.verify(pre_input(p.issued, nonce), p.mac) { return Err(CsrfErr::Mismatch); }
+  fresh(p.issued, now_ms, max_age_ms)
 }
 
 // `scheme://host[:port]` of an http(s) URL: lowercased, the default port dropped.
