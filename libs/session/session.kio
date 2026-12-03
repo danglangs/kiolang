@@ -22,6 +22,7 @@ const MIN_IDLE_MS: Int = 120000;
 const MAX_MS: Int = 31536000000;
 const ID_BYTES: Int = 16;
 const TRIES: Int = 8;
+const MAX_SWEEP: Int = 1000;
 
 // `__Host-session`, keys under `session:`, 30 minutes idle, 12 hours at most.
 pub fn store() -> Store {
@@ -170,4 +171,29 @@ pub fn destroy(kv: Kv, st: Store, s: Session) -> Result<Str, SessionErr> {
 // The `Set-Cookie` value that clears the cookie, for a request with no session to destroy.
 pub fn clear_cookie(st: Store) -> Result<Str, SessionErr> {
   cookie::clear(st.name, cookie::attrs()).map_err(|e| SessionErr::Invalid(cookie::err_text(e)))
+}
+
+// What one `sweep` page did: records `deleted`, records `looked` at, and where to resume.
+pub struct Swept { deleted: Int, looked: Int, next: Option<Str> }
+
+// One page of the store's records, `limit` (1 to 1000) of them after the key `after` (`None`: from
+// the start): each one past its absolute or idle limit, or one that does not parse, is deleted
+// (and counted in `deleted`). `next` is the last key looked at, to pass as `after`; `None` when
+// the page was short, the end of the store. A live record is not touched.
+pub fn sweep(kv: Kv, st: Store, clock: Clock, after: Option<Str>, limit: Int) -> Result<Swept, SessionErr> {
+  valid(st)?;
+  if limit < 1 || limit > MAX_SWEEP { return Err(SessionErr::Invalid("sweep limit must be 1 to 1000, not " + limit.to_str())); }
+  let now = clock.now_ms();
+  let page = kv.scan(st.prefix, after, limit).map_err(kv_err)?;
+  let mut deleted = 0;
+  let mut last: Option<Str> = None;
+  for e in page {
+    if live(st, read("", e.value), now).is_none() {
+      kv.delete(e.key).map_err(kv_err)?;
+      deleted += 1;
+    }
+    last = Some(e.key);
+  }
+  let next = if page.len() < limit { None } else { last };
+  Ok(Swept { deleted: deleted, looked: page.len(), next: next })
 }

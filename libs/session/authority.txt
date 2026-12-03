@@ -8,3 +8,4 @@ load : kv delete get swap, clock now_ms
 rotate : kv swap, clock now_ms, rng bytes
 save : kv swap
 store : none
+sweep : kv delete scan, clock now_ms

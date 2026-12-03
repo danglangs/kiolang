@@ -127,3 +127,63 @@ session::ends_at: the idle end counts from creation, not the last touch
 session::ends_at: the absolute end is off by a millisecond
 - let abs = s.created_ms + st.absolute_ms;
 + let abs = s.created_ms + st.absolute_ms + 1;
+---
+session::sweep: a bad store is swept anyway
+- valid(st)?;
++
+---
+session::sweep: a limit of 1001 passes
+- limit > MAX_SWEEP
++ limit > MAX_SWEEP + 1
+---
+session::sweep: a limit of 0 passes
+- limit < 1 ||
++ limit < 0 ||
+---
+session::sweep: nothing is deleted
+- kv.delete(e.key).map_err(kv_err)?;
++
+---
+session::sweep: the count misses the deleted
+- deleted += 1;
++ deleted += 0;
+---
+session::sweep: a live record is deleted
+- if live(st, read("", e.value), now).is_none() {
++ if true {
+---
+session::sweep: an unparseable record is kept
+- if live(st, read("", e.value), now).is_none() {
++ if read("", e.value).is_some() && live(st, read("", e.value), now).is_none() {
+---
+session::sweep: the sweep reads the whole store, not the store's prefix
+- kv.scan(st.prefix, after, limit)
++ kv.scan("", after, limit)
+---
+session::sweep: the cursor is ignored
+- kv.scan(st.prefix, after, limit)
++ kv.scan(st.prefix, None, limit)
+---
+session::sweep: the page is one short
+- kv.scan(st.prefix, after, limit)
++ kv.scan(st.prefix, after, limit - 1)
+---
+session::sweep: a full page never ends
+- if page.len() < limit { None } else { last }
++ last
+---
+session::sweep: the end is called one record early
+- if page.len() < limit { None } else { last }
++ if page.len() <= limit { None } else { last }
+---
+session::sweep: next is the first key of the page, not the last
+- last = Some(e.key);
++ if last.is_none() { last = Some(e.key); }
+---
+session::sweep: looked counts the deleted only
+- looked: page.len(),
++ looked: deleted,
+---
+session::sweep: the sweep uses the clock's zero
+- let now = clock.now_ms();
++ let now = 0;

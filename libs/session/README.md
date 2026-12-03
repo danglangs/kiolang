@@ -4,7 +4,7 @@ Server-side sessions for `--listen` handlers: the cookie carries only a random i
 
 ## Authority
 
-Only what you pass ([authority.txt](authority.txt)): `create` and `rotate` draw 16 bytes from the `Rng`, read the `Clock` and `swap` a new key into the `Kv`; `load` reads the `Clock` and calls `get`, `swap` (a touch) and `delete` (an expired or unreadable record); `save` calls `swap`; `destroy` calls `delete`. No `set`, `keys` or `scan`. A route that only reads a session still holds `get swap delete`, since a load touches and expires.
+Only what you pass ([authority.txt](authority.txt)): `create` and `rotate` draw 16 bytes from the `Rng`, read the `Clock` and `swap` a new key into the `Kv`; `load` reads the `Clock` and calls `get`, `swap` (a touch) and `delete` (an expired or unreadable record); `save` calls `swap`; `destroy` calls `delete`; `sweep` reads the `Clock` and calls `scan` and `delete`. No `set` or `keys`. A route that only reads a session still holds `get swap delete`, since a load touches and expires.
 
 ## Use it
 
@@ -64,6 +64,7 @@ session::save    : kv swap
 | `rotate(kv, st, clock, rng, s, data) -> Result<Created, SessionErr>` | after login (or any privilege change): a new id holding `data`, the old record deleted; `created_ms` carried over, so rotating never extends the absolute timeout. `Conflict`, and nothing changed, when `s` is stale |
 | `destroy(kv, st, s) -> Result<Str, SessionErr>` | deletes the record; the `Set-Cookie` value that clears the cookie (`Max-Age=0`) |
 | `clear_cookie(st) -> Result<Str, SessionErr>` | that clearing value alone, for a logout without a session |
+| `sweep(kv, st, clock, after: Option<Str>, limit) -> Result<Swept, SessionErr>` | one page of the store: `limit` (1 to 1000, else `Invalid`) records after the key `after` (`None`: from the start); each past its absolute or idle limit, and each that does not parse, is deleted. A live record is not touched. `Swept { deleted, looked, next }`: `next` is the last key looked at, to pass as `after`, and `None` when the page was short (the end) |
 | `SessionErr`: `Kv(KvErr)`, `Invalid(Str)`, `Conflict`, `Busy`; `err_to_str(e)` | a store error (data over 1 MB is `Kv(TooLarge)`, a full store `Kv(Full)`); a refused `Store`; a stale `save` or `rotate`; 8 touches in a row lost to other requests |
 
 ## Rules
@@ -74,7 +75,20 @@ session::save    : kv swap
 - **Rotate or restart at login.** A visitor's id from before login (one an attacker could have planted or read) is deleted by `rotate`, so it is `Refused` afterwards (session fixation). `rotate` keeps `created_ms`, so it fits a change of privilege inside one session (an anonymous session that logs in, a step-up to admin): the absolute end does not move. A fresh login over a live session that was already someone's (a new token, another owner) wants `destroy` then `create`: a new id, and `absolute_ms` counted from now. `examples/app.kio` does both: rotate when the session holds no user, destroy and create when it does.
 - **Concurrent requests.** Every write is a `swap` against the record as read: a `save` from a stale session is `Conflict` rather than overwriting another request's change; load again and redo the change. A touch that loses a race re-reads.
 - **CSRF.** `SameSite=Lax` keeps the cookie off cross-site `POST`s in current browsers; a state-changing `GET` still needs its own check, and a form its token and origin check ([libs/csrf](../csrf)).
-- **The store grows** by one record per session; an abandoned session's record stays until a load finds it expired. Size the store with `--kv-mb`; a full store makes `create` a `Kv(Full)` error.
+- **The store grows** by one record per session, and an abandoned session's record stays until a load finds it expired or a `sweep` passes it: a login that is never followed by a request, a browser closed for good. Size the store with `--kv-mb` (about 8,300 records at `--kv-mb 1`); a full store makes `create` a `Kv(Full)` error, so every login is a 503.
+- **Sweep from the server.** A `Kv` file has one writer process (a second `kio run --kv` beside the server stops with "in use by another process"), so a sweep job cannot run beside it: sweep inside the handlers, a few records per login. `create` or `rotate` is the place, since the store grows only there:
+
+```
+fn login(kv: Kv, clock: Clock, rng: Rng, ...) -> Result<Str, session::SessionErr> {
+  let st = session::store();
+  // 16 records from a random point (a fixed start would look at the same oldest records every time).
+  let from = rng.bytes(8).to_hex();                      // keys are hex digests: a random hex prefix is a random point
+  session::sweep(kv, st, clock, Some(st.prefix + from), 16)?;
+  ...
+}
+```
+
+  A page past the last key is empty (`next: None`); the next login's random start finds the rest. For one process that can keep a cursor (a loop in `init`'s state, a field in a `Kv` key of another prefix), pass the last `next` back instead, and restart from `None` when it is `None`.
 
 ## Cost
 
@@ -82,4 +96,4 @@ With a small `data`: `create` about 49,000 fuel, `load` about 50,000 (59,000 whe
 
 ## Tests
 
-`kio test tests.kio`: 22 tests under kio test's fixed clock (moved by `sleep_ms`) and `seed:1` Rng: create and load; ids 16 random bytes, only their hash a key; no cookie or another cookie name is `None`, ids that are not ids, a forged id, a logged-out, expired or unreadable one are `Refused`, nothing written for a forged one; `ends_at` at the idle and the absolute limit, and the session gone at it; idle and absolute expiry at the exact millisecond, the record deleted; a load writes `seen_ms` at most once a minute and returns what it wrote; a busy session still ends at 12 hours; save, save again, save keeps the times; a concurrent save, and a save after destroy, is `Conflict`; rotate moves the data to a new id, deletes the old, keeps `created_ms`; a stolen pre-login id is `None` after rotate; a stale rotate changes nothing; destroy; unreadable records; two stores apart by prefix and name; every `check` message; error texts; data over 1 MB. [mutants](mutants) (32) cover them. [examples/app.kio](examples/app.kio) has 6 more over the login flow.
+`kio test tests.kio`: 27 tests under kio test's fixed clock (moved by `sleep_ms`) and `seed:1` Rng: create and load; ids 16 random bytes, only their hash a key; no cookie or another cookie name is `None`, ids that are not ids, a forged id, a logged-out, expired or unreadable one are `Refused`, nothing written for a forged one; `ends_at` at the idle and the absolute limit, and the session gone at it; idle and absolute expiry at the exact millisecond, the record deleted; `sweep` deleting by either limit at the exact millisecond and the unparseable, keeping live records and keys under another prefix, resuming from `next` to the end, its limit bounds and a thousand-record page; a load writes `seen_ms` at most once a minute and returns what it wrote; a busy session still ends at 12 hours; save, save again, save keeps the times; a concurrent save, and a save after destroy, is `Conflict`; rotate moves the data to a new id, deletes the old, keeps `created_ms`; a stolen pre-login id is `None` after rotate; a stale rotate changes nothing; destroy; unreadable records; two stores apart by prefix and name; every `check` message; error texts; data over 1 MB. [mutants](mutants) (47) cover them. [examples/app.kio](examples/app.kio) has 6 more over the login flow.

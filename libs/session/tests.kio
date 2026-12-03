@@ -387,3 +387,91 @@ fn ends_at_is_the_earlier_of_idle_and_absolute(kv: Kv, clock: Clock, rng: Rng) -
   assert_eq(kind(kv, clock, sent(c.set_cookie)), "refused");
   Ok(())
 }
+
+// A record under `session:` as `sweep` reads it; `c` and `s` are the times.
+fn put(kv: Kv, k: Str, c: Int, s: Int) -> Result<(), KvErr> {
+  kv.set("session:" + k, ("{\"c\":" + c.to_str() + ",\"s\":" + s.to_str() + ",\"d\":1}").to_bytes())
+}
+
+fn sweep(kv: Kv, clock: Clock, after: Option<Str>, limit: Int) -> session::Swept {
+  session::sweep(kv, st(), clock, after, limit).map_err(session::err_to_str).unwrap()
+}
+
+#[test]
+fn sweep_deletes_what_is_past_either_limit(kv: Kv, clock: Clock) -> Result<(), KvErr> {
+  wait(clock, ABS + 2 * MIN);
+  let now = T0 + ABS + 2 * MIN;
+  put(kv, "a-live", now - 12 * MIN, now - 12 * MIN)?;           // young and recently seen
+  put(kv, "b-idle", now - 2 * MIN, now - IDLE)?;                // idle exactly at the limit
+  put(kv, "c-idle-1", now - 2 * MIN, now - IDLE + 1)?;          // one millisecond short of it
+  put(kv, "d-abs", now - ABS, now - MIN)?;                      // absolute exactly at the limit, seen a minute ago
+  put(kv, "e-abs-1", now - ABS + 1, now - MIN)?;
+  let r = sweep(kv, clock, None, 100);
+  assert_eq(r, session::Swept { deleted: 2, looked: 5, next: None });
+  assert_eq(kv.keys("session:")?, ["session:a-live", "session:c-idle-1", "session:e-abs-1"]);
+  Ok(())
+}
+
+#[test]
+fn sweep_deletes_the_unparseable_and_leaves_other_prefixes(kv: Kv, clock: Clock) -> Result<(), KvErr> {
+  let n = T0.to_str();
+  kv.set("session:a", "not json".to_bytes())?;
+  kv.set("session:b", ("{\"c\":" + n + ",\"s\":" + n + "}").to_bytes())?;     // no data
+  kv.set("session:c", "ff".from_hex().unwrap())?;
+  put(kv, "d", T0, T0)?;
+  kv.set("sessio", "x".to_bytes())?;
+  kv.set("session", "x".to_bytes())?;
+  kv.set("sessions:a", "x".to_bytes())?;
+  kv.set("other:a", "not json".to_bytes())?;
+  let r = sweep(kv, clock, None, 100);
+  assert_eq(r, session::Swept { deleted: 3, looked: 4, next: None });
+  assert_eq(kv.keys("")?, ["other:a", "sessio", "session", "session:d", "sessions:a"]);
+  Ok(())
+}
+
+#[test]
+fn sweep_resumes_from_next_and_ends(kv: Kv, clock: Clock) -> Result<(), KvErr> {
+  wait(clock, ABS);
+  for i in 0..5 { put(kv, "k" + i.to_str(), T0, T0)?; }          // all past the absolute limit
+  put(kv, "k5", T0 + ABS, T0 + ABS)?;                           // live
+  let a = sweep(kv, clock, None, 2);
+  assert_eq(a, session::Swept { deleted: 2, looked: 2, next: Some("session:k1") });
+  let b = sweep(kv, clock, a.next, 2);
+  assert_eq(b, session::Swept { deleted: 2, looked: 2, next: Some("session:k3") });
+  let c = sweep(kv, clock, b.next, 2);
+  assert_eq(c, session::Swept { deleted: 1, looked: 2, next: Some("session:k5") });
+  // A full page that happens to end the store points at an empty one.
+  let d = sweep(kv, clock, c.next, 2);
+  assert_eq(d, session::Swept { deleted: 0, looked: 0, next: None });
+  assert_eq(kv.keys("session:")?, ["session:k5"]);
+  // Starting after a key skips the earlier ones.
+  put(kv, "k0", T0, T0)?;
+  assert_eq(sweep(kv, clock, Some("session:k0"), 10), session::Swept { deleted: 0, looked: 1, next: None });
+  assert_eq(kv.keys("session:")?, ["session:k0", "session:k5"]);
+  Ok(())
+}
+
+#[test]
+fn sweep_limit_is_1_to_1000(kv: Kv, clock: Clock) -> Result<(), KvErr> {
+  for bad in [0, -1, 1001] {
+    assert_eq(session::sweep(kv, st(), clock, None, bad).map_err(session::err_to_str).unwrap_err(),
+      "session: sweep limit must be 1 to 1000, not " + bad.to_str());
+  }
+  put(kv, "a", T0, T0)?;
+  assert_eq(sweep(kv, clock, None, 1), session::Swept { deleted: 0, looked: 1, next: Some("session:a") });
+  assert_eq(sweep(kv, clock, None, 1000).looked, 1);
+  let bad_store = session::Store { prefix: "", ..st() };
+  assert(session::sweep(kv, bad_store, clock, None, 10).is_err(), "a bad store is refused");
+  Ok(())
+}
+
+#[test]
+fn sweep_pages_of_a_thousand(kv: Kv, clock: Clock) -> Result<(), KvErr> {
+  for i in 0..1001 { put(kv, "k" + i.to_str().pad_start(4, "0"), T0 - ABS, T0 - ABS)?; }
+  let a = sweep(kv, clock, None, 1000);
+  assert_eq(a.deleted, 1000);
+  assert_eq(a.next, Some("session:k0999"));
+  assert_eq(sweep(kv, clock, a.next, 1000), session::Swept { deleted: 1, looked: 1, next: None });
+  assert_eq(kv.keys("session:")?, []);
+  Ok(())
+}

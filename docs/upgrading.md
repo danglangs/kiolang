@@ -4,7 +4,7 @@ What a program, a grants file or a script must change for each release, newest f
 
 ## Unreleased
 
-None yet.
+- libs/session (LIB60): `sweep(kv, st, clock, after, limit)` deletes one page of expired or unparseable records and returns `Swept { deleted, looked, next }`; nothing existing changes. Call it a few records at a time from the login handler (README), so a store of abandoned sessions does not fill. A program pinning session re-pins: `kio deps repin .`.
 
 ## 0.1.28
 
