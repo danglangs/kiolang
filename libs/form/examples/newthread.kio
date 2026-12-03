@@ -1,0 +1,44 @@
+// A board's new-thread form: the posted body (data/post.txt, as a browser sends it) validated by
+// libs/form; on success the thread's title and text, otherwise the form again (data/new.html,
+// libs/template) with what the user typed and each field's message beside it.
+//   kio run newthread.kio --dir input=data:ro
+//   kio test newthread.kio
+mod form;
+mod url;
+mod template;
+
+fn fields() -> List<form::Field> {
+  [form::Field { max_len: 120, ..form::field("title", form::Kind::Text) },
+   form::Field { max_len: 4000, message: "write something to post", ..form::field("body", form::Kind::Lines) }]
+}
+
+// The page for a posted form body: what would be stored, or the form re-rendered.
+fn page(page: template::Template, body: Str) -> Result<Str, Str> {
+  let sent = url::form_parse(body.to_bytes()).map_err(url::err_text)?;
+  match form::validate(fields(), sent) {
+    Ok(v) => Ok("posted: " + form::text(v, "title") + "\n" + form::text(v, "body") + "\n"),
+    Err(e) => {
+      let typed = Json::obj().with("title", Json::Str(form::echo(sent, "title"))).with("body", Json::Str(form::echo(sent, "body")));
+      template::render(page, Json::obj().with("form", typed).with("errors", form::errors_json(e))).map_err(template::err_to_str)
+    }
+  }
+}
+
+fn read(input: Dir, name: Str) -> Result<Str, Str> {
+  input.read(name).map_err(|e| name + ": " + e.to_str())?.try_to_str().ok_or(name + " is not UTF-8")
+}
+
+fn main(input: Dir) -> Result<Str, Str> {
+  let t = template::parse(read(input, "new.html")?).map_err(template::err_to_str)?;
+  page(t, read(input, "post.txt")?.trim())
+}
+
+#[test]
+fn posts_or_shows_the_form_again() {
+  // A field that passed has no `errors` entry: a template shows a message inside its section.
+  let t = template::parse("{{form.title}}|{{#errors.title}}{{errors.title}}{{/errors.title}}|{{form.body}}|{{#errors.body}}{{errors.body}}{{/errors.body}}").unwrap();
+  assert_eq(page(t, "title=Hello&body=A%0D%0Apost.%0D%0A"), Ok("posted: Hello\nA\npost.\n"));
+  assert_eq(page(t, "title=%3Cb%3E%0Ax&body=x"), Ok("&lt;b&gt;\nx|holds a line break or control character|x|"));
+  assert_eq(page(t, "title=" + "é".repeat(121) + "&body="), Ok("é".repeat(121) + "|must be at most 120 characters, not 121||write something to post"));
+  assert_eq(page(t, "title=%zz").is_err(), true);
+}

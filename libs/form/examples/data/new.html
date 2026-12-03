@@ -1,0 +1,7 @@
+<form method="post" action="/t">
+<label>Title <input name="title" value="{{form.title}}"></label>
+{{#errors.title}}<p class="error">{{errors.title}}</p>
+{{/errors.title}}<label>Post <textarea name="body">{{form.body}}</textarea></label>
+{{#errors.body}}<p class="error">{{errors.body}}</p>
+{{/errors.body}}<button>Post</button>
+</form>

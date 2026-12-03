@@ -45,6 +45,7 @@ and on a bad one (from its tests):
 | `compile(Json) -> Result<Schema, List<SchemaErr>>` | checks every keyword; all problems, not the first |
 | `validate(Schema, Json) -> List<Error>` | every failure; empty when valid |
 | `is_valid(Schema, Json) -> Bool` | |
+| `is_email(Str) -> Bool` | the `email` format alone (below); libs/form's `Email` uses it |
 | `property_path(Error) -> Str` | the error's `path`, but a missing `required` property at the pointer it would have (`/services/2/port`), for a report by field |
 | `errors_text(List<Error>) -> Str` | `<path>: <msg>` per line, the whole value as `(root)` |
 | `schema_errors_text(List<SchemaErr>) -> Str` | `schema<at>: <msg>` per line |

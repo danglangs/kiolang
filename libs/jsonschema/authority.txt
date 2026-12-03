@@ -1,5 +1,6 @@
 compile : none
 errors_text : none
+is_email : none
 is_valid : none
 pointer : none
 property_path : none

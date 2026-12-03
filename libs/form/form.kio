@@ -1,0 +1,237 @@
+// form: a form described as data, its submitted fields (`url::Param`s, from `router::form` or
+// `url::form_parse`) validated into typed values, or every failing field's message in order,
+// for re-rendering the form with the user's input. Pure: no capability parameters.
+
+mod url;
+mod jsonschema;
+
+// What a field holds. `Text`: one line; `Lines`: a textarea, its line ends read as LF, tabs
+// allowed; `Int(min, max)`: a whole number from `min` to `max`; `Email`: jsonschema's `email`
+// format; `Url`: an http(s) URL with a host (`url::parse_http`); `OneOf`: one of the listed
+// values exactly; `Bool`: a checkbox, absent when unchecked.
+pub enum Kind { Text, Lines, Int(Int, Int), Email, Url, OneOf(List<Str>), Bool }
+
+// `required`: present and not empty (a `Bool`: checked). `min_len`, `max_len`: in characters,
+// of the trimmed text (each value's, when `many`). `many`: every value of the name, in order;
+// otherwise the first. `message`: when not "", every error of this field says this instead.
+pub struct Field { name: Str, kind: Kind, required: Bool, min_len: Int, max_len: Int, many: Bool, message: Str }
+
+pub const MAX_LEN: Int = 1000;
+
+// Required, one value, at most `MAX_LEN` characters: change the rest with `Field { .., ..form::field(..) }`.
+pub fn field(name: Str, kind: Kind) -> Field {
+  Field { name: name, kind: kind, required: true, min_len: 0, max_len: MAX_LEN, many: false, message: "" }
+}
+
+// One failing field: its name and a short message to show beside it.
+pub struct FieldError { name: Str, message: Str }
+
+// Every failing field, in the order of the fields. Add your own (`e.list.push(..)`) for a check
+// only the app can make.
+pub struct Errors { list: List<FieldError> }
+
+pub enum Val { Text(Str), Int(Int), Bool(Bool), Texts(List<Str>), Ints(List<Int>) }
+
+pub struct Got { name: Str, value: Val }
+
+// The valid values, built only by `validate`. A field not sent and not required has none.
+pub struct Values { priv got: List<Got> }
+
+// ---- declaring ----
+
+fn same_kind(a: Kind, b: Kind) -> Bool {
+  match a {
+    Kind::Int(_, _) => match b { Kind::Int(_, _) => true, _ => false },
+    Kind::OneOf(_) => match b { Kind::OneOf(_) => true, _ => false },
+    _ => a == b,
+  }
+}
+
+// The mistakes in a form's declaration, each under its field: an empty or repeated name,
+// lengths out of order, an empty range or list, a `many` checkbox. `validate` reports these
+// alone, so a test of `validate(fields, [])` or of `check(fields)` finds them.
+pub fn check(fields: List<Field>) -> List<FieldError> {
+  let mut out: List<FieldError> = [];
+  let mut seen: List<Str> = [];
+  for f in fields {
+    let mut why = "";
+    if f.name == "" { why = "the name is empty"; }
+    else if seen.contains(f.name) { why = "the name is declared twice"; }
+    else if f.min_len < 0 || f.max_len < f.min_len { why = "min_len is " + f.min_len.to_str() + " and max_len " + f.max_len.to_str() + "; need 0 <= min_len <= max_len"; }
+    else if f.many && same_kind(f.kind, Kind::Bool) { why = "a Bool field cannot be `many`"; }
+    else {
+      match f.kind {
+        Kind::Int(lo, hi) => if lo > hi { why = "Int(" + lo.to_str() + ", " + hi.to_str() + ") is empty"; },
+        Kind::OneOf(xs) => if xs.is_empty() { why = "OneOf lists no values"; },
+        _ => {}
+      }
+    }
+    seen.push(f.name);
+    if why != "" { out.push(FieldError { name: f.name, message: "form: " + why }); }
+  }
+  out
+}
+
+// ---- validating ----
+
+// Characters of UTF-8 text: the bytes that do not continue one.
+fn chars(s: Str) -> Int {
+  let mut n = 0;
+  for b in s.to_bytes() { if b < 128 || b >= 192 { n += 1; } }
+  n
+}
+
+// A C0 control (below U+0020; LF and tab allowed in `Lines`), DEL, or a C1 control (U+0080 to
+// U+009F, UTF-8 `C2 80` to `C2 9F`).
+fn control(s: Str, lines: Bool) -> Bool {
+  let b = s.to_bytes();
+  for i in 0..b.len() {
+    let c = b[i];
+    if c < 32 && !(lines && (c == b'\n' || c == b'\t')) { return true; }
+    if c == 127 { return true; }
+    if c == 194 && i + 1 < b.len() && b[i + 1] >= 128 && b[i + 1] < 160 { return true; }
+  }
+  false
+}
+
+fn plural(n: Int) -> Str { if n == 1 { "1 character" } else { n.to_str() + " characters" } }
+
+// `-?[0-9]+` from `lo` to `hi`.
+fn int_of(s: Str, lo: Int, hi: Int) -> Result<Int, Str> {
+  let b = s.to_bytes();
+  let from = if b.len() > 0 && b[0] == b'-' { 1 } else { 0 };
+  if from == b.len() { return Err("must be a whole number"); }
+  for i in from..b.len() { if b[i] < b'0' || b[i] > b'9' { return Err("must be a whole number"); } }
+  let range = "must be " + lo.to_str() + " to " + hi.to_str();
+  let Some(n) = s.parse_int() else { return Err(range); };
+  if n < lo || n > hi { return Err(range); }
+  Ok(n)
+}
+
+// One sent, non-empty value (as trimmed) of field `f`, or why not.
+fn one(f: Field, s: Str) -> Result<Val, Str> {
+  match f.kind {
+    Kind::Int(lo, hi) => return int_of(s, lo, hi).map(|n| Val::Int(n)),
+    Kind::Bool => return match s { "on" | "true" | "1" => Ok(Val::Bool(true)), "off" | "false" | "0" => Ok(Val::Bool(false)), _ => Err("must be on or off") },
+    _ => {}
+  }
+  let lines = same_kind(f.kind, Kind::Lines);
+  if control(s, lines) { return Err(if lines { "holds a control character" } else { "holds a line break or control character" }); }
+  let n = chars(s);
+  if n < f.min_len { return Err("must be at least " + plural(f.min_len)); }
+  if n > f.max_len { return Err("must be at most " + plural(f.max_len) + ", not " + n.to_str()); }
+  match f.kind {
+    Kind::Email => if !jsonschema::is_email(s) { return Err("must be an email address, like name@example.com"); },
+    Kind::Url => if url::parse_http(s).is_err() { return Err("must be a web address starting http:// or https://"); },
+    Kind::OneOf(xs) => if !xs.contains(s) { return Err("must be one of: " + xs.join(", ")); },
+    _ => {}
+  }
+  Ok(Val::Text(s))
+}
+
+// What a field reads of a sent value: `Lines` with CRLF and CR as LF; every kind trimmed.
+fn clean(f: Field, s: Str) -> Str {
+  if same_kind(f.kind, Kind::Lines) { s.replace("\r\n", "\n").replace("\r", "\n").trim() } else { s.trim() }
+}
+
+// The field's value, `None` when not sent (or sent empty) and not required.
+fn read(f: Field, form: List<url::Param>) -> Result<Option<Val>, Str> {
+  let mut sent: List<Str> = [];
+  for p in form {
+    if p.name != f.name { continue; }
+    let s = clean(f, p.value);
+    if s != "" { sent.push(s); }
+    if !f.many { break; }
+  }
+  if sent.is_empty() {
+    if f.required { return Err("required"); }
+    return Ok(None);
+  }
+  if !f.many {
+    let v = one(f, sent[0])?;
+    if v == Val::Bool(false) && f.required { return Err("required"); }
+    return Ok(Some(v));
+  }
+  let mut texts: List<Str> = [];
+  let mut ints: List<Int> = [];
+  for i in 0..sent.len() {
+    match one(f, sent[i]) {
+      Ok(Val::Int(n)) => ints.push(n),
+      Ok(Val::Text(t)) => texts.push(t),
+      Ok(_) => {}
+      Err(m) => return Err("item " + (i + 1).to_str() + ": " + m),
+    }
+  }
+  match f.kind { Kind::Int(_, _) => Ok(Some(Val::Ints(ints))), _ => Ok(Some(Val::Texts(texts))) }
+}
+
+// Each field of `fields` read from `form` (first value wins unless `many`; names not declared
+// ignored), or every failing field's message, in the order of `fields`. A misdeclared form
+// (`check`) gives only its mistakes.
+pub fn validate(fields: List<Field>, form: List<url::Param>) -> Result<Values, Errors> {
+  let bad = check(fields);
+  if !bad.is_empty() { return Err(Errors { list: bad }); }
+  let mut got: List<Got> = [];
+  let mut errs: List<FieldError> = [];
+  for f in fields {
+    match read(f, form) {
+      Ok(Some(v)) => got.push(Got { name: f.name, value: v }),
+      Ok(None) => {}
+      Err(m) => errs.push(FieldError { name: f.name, message: if f.message == "" { m } else { f.message } }),
+    }
+  }
+  if errs.is_empty() { Ok(Values { got: got }) } else { Err(Errors { list: errs }) }
+}
+
+// ---- reading the values ----
+
+fn get(v: Values, name: Str) -> Option<Val> {
+  for g in v.got { if g.name == name { return Some(g.value); } }
+  None
+}
+
+// Whether `name` has a value: false for an optional field not sent.
+pub fn has(v: Values, name: Str) -> Bool { get(v, name).is_some() }
+
+// A `Text`, `Lines`, `Email`, `Url` or `OneOf` field's value; "" when it has none.
+pub fn text(v: Values, name: Str) -> Str {
+  match get(v, name) { Some(Val::Text(s)) => s, _ => "" }
+}
+
+// An `Int` field's value; 0 when it has none.
+pub fn int(v: Values, name: Str) -> Int {
+  match get(v, name) { Some(Val::Int(n)) => n, _ => 0 }
+}
+
+// A `Bool` field's value; false when unchecked.
+pub fn checked(v: Values, name: Str) -> Bool {
+  match get(v, name) { Some(Val::Bool(b)) => b, _ => false }
+}
+
+// A `many` field's values, in order; [] when it has none.
+pub fn texts(v: Values, name: Str) -> List<Str> {
+  match get(v, name) { Some(Val::Texts(xs)) => xs, _ => [] }
+}
+
+pub fn ints(v: Values, name: Str) -> List<Int> {
+  match get(v, name) { Some(Val::Ints(xs)) => xs, _ => [] }
+}
+
+// ---- re-rendering ----
+
+// The first value sent for `name`, raw ("" when none), to put back in the form: escape it as
+// any text (libs/template does).
+pub fn echo(form: List<url::Param>, name: Str) -> Str { url::query_get(form, name).unwrap_or("") }
+
+// `name`'s message, "" when it passed.
+pub fn error(e: Errors, name: Str) -> Str {
+  for x in e.list { if x.name == name { return x.message; } }
+  ""
+}
+
+// `{"<name>": "<message>", ..}` in order, for a template: `{{#errors.title}}..{{/errors.title}}`.
+pub fn errors_json(e: Errors) -> Json {
+  let mut j = Json::obj();
+  for x in e.list { if j.get(x.name).is_none() { j = j.with(x.name, Json::Str(x.message)); } }
+  j
+}

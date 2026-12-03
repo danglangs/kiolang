@@ -5,6 +5,8 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - libs/markdown (P26): a lazy continuation line is decided once for every level, so the bound falls to **N = 8,000 fuel a byte** (LIB55's costliest 12,236 -> 3,208; the costliest found now 6,199). Output changes only where the levels used to disagree about a lazy line, about 1% of generated deeply nested documents and none of the CommonMark examples: any number of lazy lines in one container continue it (a quote of five list items, each with a lazy line, ended its fifth item early), and a line after a lazy line is placed by what the levels inside made of it (`>>>===` `a` `>>>===` `a`: the last `a` follows the quotes). To find them: documents with lines quoted or listed more than one level deep followed by lines without their markers.
+- libs/form (LIB57), new: a form declared as data (`Field`, `Kind`), `validate` into typed values or every failing field's message, `echo` for re-rendering. It declares `mod url;` and `mod jsonschema;`: `kio deps pin app.kio` adds them.
+- libs/jsonschema: `is_email` is `pub` (form uses jsonschema's email rule); behaviour unchanged. A program pinning jsonschema re-pins: `kio deps repin .`.
 
 Breaking for a program comparing rendered Markdown byte for byte on deeply nested documents with lazy lines (P26; 1.2% of generated documents nested 1-12 deep).
 

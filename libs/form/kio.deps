@@ -1,0 +1,3 @@
+# form.kio declares `mod url;` (Param, parse_http) and `mod jsonschema;` (the email rule)
+url         ../url/url.kio  sha256:8a2c5e0ae520a365741e3fc8f15304f4a79abf5712b399ff20abcad80e6abaca
+jsonschema  ../jsonschema/jsonschema.kio  sha256:c1e209e632bc3fac31eed9f0e08804eac546821d33d7a01c8dcbb4d3458faa89

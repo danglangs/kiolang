@@ -1,0 +1,329 @@
+// kio test tests.kio
+mod form;
+mod url;
+
+fn q(s: Str) -> List<url::Param> { url::query_parse(s) }
+
+// The one field `x` of kind `k` against `x=<sent>` (form-encoded here): its text or the error.
+fn run(f: form::Field, sent: Str) -> Result<form::Values, Str> {
+  form::validate([f], [url::Param { name: f.name, value: sent }]).map_err(|e| form::error(e, f.name))
+}
+
+fn txt(f: form::Field, sent: Str) -> Result<Str, Str> { run(f, sent).map(|v| form::text(v, f.name)) }
+
+fn num(f: form::Field, sent: Str) -> Result<Int, Str> { run(f, sent).map(|v| form::int(v, f.name)) }
+
+fn errs(fields: List<form::Field>, sent: Str) -> List<Str> {
+  match form::validate(fields, q(sent)) {
+    Ok(_) => [],
+    Err(e) => e.list.map(|x| x.name + ": " + x.message),
+  }
+}
+
+fn x(k: form::Kind) -> form::Field { form::field("x", k) }
+
+#[test]
+fn text_is_trimmed_and_bounded_in_characters() {
+  let f = form::Field { min_len: 2, max_len: 4, ..x(form::Kind::Text) };
+  assert_eq(txt(f, "  ab  "), Ok("ab"));
+  assert_eq(txt(f, "a"), Err("must be at least 2 characters"));
+  assert_eq(txt(f, "abcd"), Ok("abcd"));
+  assert_eq(txt(f, "abcde"), Err("must be at most 4 characters, not 5"));
+  // Characters, not bytes: four of 2, 3 and 4 bytes each pass; five do not.
+  assert_eq(txt(f, "éééé"), Ok("éééé"));
+  assert_eq(txt(f, "日本語字"), Ok("日本語字"));
+  assert_eq(txt(f, "😀😀😀😀"), Ok("😀😀😀😀"));
+  assert_eq(txt(f, "😀😀😀😀😀"), Err("must be at most 4 characters, not 5"));
+  assert_eq(txt(f, "é"), Err("must be at least 2 characters"));
+  let one = form::Field { min_len: 1, max_len: 1, ..x(form::Kind::Text) };
+  assert_eq(txt(one, "ab"), Err("must be at most 1 character, not 2"));
+  assert_eq(txt(form::Field { min_len: 3, ..x(form::Kind::Text) }, "é"), Err("must be at least 3 characters"));
+  // The default cap.
+  assert_eq(form::MAX_LEN, 1000);
+  assert_eq(txt(x(form::Kind::Text), "é".repeat(1000)).is_ok(), true);
+  assert_eq(txt(x(form::Kind::Text), "a".repeat(1001)), Err("must be at most 1000 characters, not 1001"));
+}
+
+#[test]
+fn control_characters_are_refused() {
+  let t = x(form::Kind::Text);
+  let line: Result<Str, Str> = Err("holds a line break or control character");
+  assert_eq(txt(t, "a\nb"), line);
+  assert_eq(txt(t, "a\rb"), line);
+  assert_eq(txt(t, "a\tb"), line);
+  assert_eq(txt(t, "a\0b"), line);
+  assert_eq(txt(t, "a\x1fb"), line);
+  assert_eq(txt(t, "a\x7fb"), line);
+  assert_eq(txt(t, "a\u{80}b"), line);
+  assert_eq(txt(t, "a\u{9f}b"), line);
+  assert_eq(txt(t, "a\u{a0}b"), Ok("a\u{a0}b"));
+  assert_eq(txt(t, "a b~"), Ok("a b~"));
+  // Trimmed first: an outer line break goes.
+  assert_eq(txt(t, "\r\nab\n"), Ok("ab"));
+  // Lines: LF and tab allowed, CRLF and CR read as LF, other controls refused.
+  let l = x(form::Kind::Lines);
+  assert_eq(txt(l, "a\r\nb\rc\n\td"), Ok("a\nb\nc\n\td"));
+  assert_eq(txt(l, "a\0b"), Err("holds a control character"));
+  assert_eq(txt(l, "a\x7fb"), Err("holds a control character"));
+  assert_eq(txt(l, "a\u{85}b"), Err("holds a control character"));
+  // CRLF counts as one character.
+  assert_eq(txt(form::Field { max_len: 3, ..l }, "a\r\nb"), Ok("a\nb"));
+}
+
+#[test]
+fn ints_and_their_range() {
+  let f = x(form::Kind::Int(-5, 10));
+  assert_eq(num(f, "-5"), Ok(-5));
+  assert_eq(num(f, "10"), Ok(10));
+  assert_eq(num(f, " 007 "), Ok(7));
+  assert_eq(num(f, "11"), Err("must be -5 to 10"));
+  assert_eq(num(f, "-6"), Err("must be -5 to 10"));
+  assert_eq(num(f, "99999999999999999999"), Err("must be -5 to 10"));
+  assert_eq(num(f, "1.5"), Err("must be a whole number"));
+  assert_eq(num(f, "+3"), Err("must be a whole number"));
+  assert_eq(num(f, "-"), Err("must be a whole number"));
+  assert_eq(num(f, "3a"), Err("must be a whole number"));
+  assert_eq(num(f, "a3"), Err("must be a whole number"));
+  assert_eq(num(f, "1e3"), Err("must be a whole number"));
+  let all = x(form::Kind::Int(-9223372036854775807 - 1, 9223372036854775807));
+  assert_eq(num(all, "-9223372036854775808"), Ok(-9223372036854775807 - 1));
+  assert_eq(num(all, "9223372036854775807"), Ok(9223372036854775807));
+  assert_eq(num(all, "9223372036854775808"), Err("must be -9223372036854775808 to 9223372036854775807"));
+  // Lengths do not apply to a number.
+  assert_eq(num(form::Field { max_len: 1, ..x(form::Kind::Int(0, 1000)) }, "1000"), Ok(1000));
+}
+
+#[test]
+fn emails_through_jsonschemas_rule() {
+  let f = x(form::Kind::Email);
+  let no: Result<Str, Str> = Err("must be an email address, like name@example.com");
+  assert_eq(txt(f, " ada@example.com "), Ok("ada@example.com"));
+  assert_eq(txt(f, "a.b+c@x-y.example"), Ok("a.b+c@x-y.example"));
+  assert_eq(txt(f, "a@b"), Ok("a@b"));
+  assert_eq(txt(f, "ada"), no);
+  assert_eq(txt(f, "a@b@c"), no);
+  assert_eq(txt(f, "a..b@x"), no);
+  assert_eq(txt(f, "a@-x"), no);
+  assert_eq(txt(f, "é@x"), no);
+  assert_eq(txt(f, ("a".repeat(64) + "@x")), Ok("a".repeat(64) + "@x"));
+  assert_eq(txt(f, ("a".repeat(65) + "@x")), no);
+  // The length is checked before the format.
+  assert_eq(txt(form::Field { max_len: 5, ..f }, "ab@cde"), Err("must be at most 5 characters, not 6"));
+}
+
+#[test]
+fn urls_through_parse_http() {
+  let f = x(form::Kind::Url);
+  let no: Result<Str, Str> = Err("must be a web address starting http:// or https://");
+  assert_eq(txt(f, "https://example.com/a?b#c"), Ok("https://example.com/a?b#c"));
+  assert_eq(txt(f, "http://[::1]:8080/"), Ok("http://[::1]:8080/"));
+  assert_eq(txt(f, "ftp://example.com/"), no);
+  assert_eq(txt(f, "javascript:alert(1)"), no);
+  assert_eq(txt(f, "https://bank.example@evil.example/"), no);
+  assert_eq(txt(f, "example.com"), no);
+  assert_eq(txt(f, "https://a b/"), no);
+  assert_eq(txt(f, "http:///a"), no);
+}
+
+#[test]
+fn one_of_is_exact() {
+  let f = x(form::Kind::OneOf(["red", "green"]));
+  assert_eq(txt(f, "green"), Ok("green"));
+  assert_eq(txt(f, " red "), Ok("red"));
+  assert_eq(txt(f, "Red"), Err("must be one of: red, green"));
+  assert_eq(txt(f, "blue"), Err("must be one of: red, green"));
+}
+
+#[test]
+fn checkboxes() {
+  let opt = form::Field { required: false, ..x(form::Kind::Bool) };
+  let on = |sent: Str| run(opt, sent).map(|v| form::checked(v, "x"));
+  assert_eq(on("on"), Ok(true));
+  assert_eq(on("true"), Ok(true));
+  assert_eq(on("1"), Ok(true));
+  assert_eq(on("off"), Ok(false));
+  assert_eq(on("false"), Ok(false));
+  assert_eq(on("0"), Ok(false));
+  assert_eq(on(""), Ok(false));
+  assert_eq(on("yes"), Err("must be on or off"));
+  // Unchecked: not sent at all.
+  let v = form::validate([opt], []).unwrap();
+  assert_eq([form::checked(v, "x"), form::has(v, "x")], [false, false]);
+  // A required checkbox must be checked.
+  let must = x(form::Kind::Bool);
+  assert_eq(run(must, "on").map(|v| form::checked(v, "x")), Ok(true));
+  assert_eq(run(must, "off").map(|v| form::checked(v, "x")), Err("required"));
+  assert_eq(form::validate([must], []).map_err(|e| form::error(e, "x")).is_err(), true);
+}
+
+#[test]
+fn required_and_optional() {
+  let f = x(form::Kind::Text);
+  assert_eq(txt(f, ""), Err("required"));
+  assert_eq(txt(f, "   "), Err("required"));
+  assert_eq(errs([f], ""), ["x: required"]);
+  assert_eq(errs([f], "y=1"), ["x: required"]);
+  // Optional: not sent, or sent empty, has no value and no error, whatever its kind.
+  for k in [form::Kind::Text, form::Kind::Int(1, 2), form::Kind::Email, form::Kind::Url, form::Kind::OneOf(["a"])] {
+    let o = form::Field { required: false, min_len: 3, ..x(k) };
+    let v = form::validate([o], q("x=+")).unwrap();
+    assert_eq([form::has(v, "x"), form::text(v, "x") == "", form::int(v, "x") == 0], [false, true, true]);
+    assert_eq(form::validate([o], []).is_ok(), true);
+  }
+  // An optional field sent is checked.
+  assert_eq(txt(form::Field { required: false, ..x(form::Kind::Email) }, "nope"), Err("must be an email address, like name@example.com"));
+}
+
+fn signup() -> List<form::Field> {
+  [form::Field { max_len: 20, ..form::field("name", form::Kind::Text) }, form::field("email", form::Kind::Email),
+   form::field("age", form::Kind::Int(13, 130)), form::field("site", form::Kind::Url),
+   form::field("plan", form::Kind::OneOf(["free", "pro"])), form::field("terms", form::Kind::Bool)]
+}
+
+#[test]
+fn every_failing_field_is_reported_in_order() {
+  assert_eq(errs(signup(), "plan=gold&age=x&csrf_token=t"), [
+    "name: required", "email: required", "age: must be a whole number", "site: required",
+    "plan: must be one of: free, pro", "terms: required"]);
+  assert_eq(errs(signup(), "terms=on&site=ftp://a&plan=pro&age=12&email=a&name=" + "n".repeat(21)), [
+    "name: must be at most 20 characters, not 21", "email: must be an email address, like name@example.com",
+    "age: must be 13 to 130", "site: must be a web address starting http:// or https://"]);
+  let v = form::validate(signup(), q("name=+Ada+&email=ada%40example.com&age=36&site=https%3A%2F%2Fada.example&plan=pro&terms=on&extra=1")).unwrap();
+  assert_eq([form::text(v, "name"), form::text(v, "email"), form::text(v, "site"), form::text(v, "plan")], ["Ada", "ada@example.com", "https://ada.example", "pro"]);
+  assert_eq([form::int(v, "age")], [36]);
+  assert_eq([form::checked(v, "terms"), form::has(v, "extra")], [true, false]);
+  // The wrong accessor, or a name not declared, gives the empty value.
+  assert_eq([form::text(v, "age"), form::text(v, "nope")], ["", ""]);
+  assert_eq([form::int(v, "name"), form::int(v, "nope")], [0, 0]);
+  assert_eq([form::checked(v, "name"), form::has(v, "nope")], [false, false]);
+  assert_eq(form::texts(v, "name").len() + form::ints(v, "age").len(), 0);
+}
+
+#[test]
+fn messages_can_be_overridden() {
+  let f = form::Field { message: "pick a name of 2 to 4 letters", min_len: 2, max_len: 4, ..form::field("n", form::Kind::Text) };
+  assert_eq(errs([f], ""), ["n: pick a name of 2 to 4 letters"]);
+  assert_eq(errs([f], "n=abcde"), ["n: pick a name of 2 to 4 letters"]);
+  assert_eq(errs([f, form::field("m", form::Kind::Text)], "n=a"), ["n: pick a name of 2 to 4 letters", "m: required"]);
+  assert_eq(errs([f], "n=abc"), []);
+}
+
+#[test]
+fn repeated_fields() {
+  // The first wins, even when a later one would fail, or when the first is empty.
+  assert_eq(txt(x(form::Kind::Text), "a"), Ok("a"));
+  let v = form::validate([x(form::Kind::Int(1, 9))], q("x=3&x=zz")).unwrap();
+  assert_eq(form::int(v, "x"), 3);
+  assert_eq(errs([x(form::Kind::Int(1, 9))], "x=zz&x=3"), ["x: must be a whole number"]);
+  assert_eq(errs([x(form::Kind::Text)], "x=&x=b"), ["x: required"]);
+  // `many`: every non-empty value in order, each checked; the first failing one named.
+  let tags = form::Field { many: true, max_len: 3, ..form::field("tag", form::Kind::Text) };
+  let v2 = form::validate([tags], q("tag=a&x=1&tag=&tag=+bc+&tag=a")).unwrap();
+  assert_eq(form::texts(v2, "tag"), ["a", "bc", "a"]);
+  assert_eq(form::text(v2, "tag"), "");
+  assert_eq(errs([tags], "tag=a&tag=abcd&tag=b%0A"), ["tag: item 2: must be at most 3 characters, not 4"]);
+  assert_eq(errs([tags], "tag=&tag=+"), ["tag: required"]);
+  let opt = form::Field { required: false, ..tags };
+  assert_eq(form::has(form::validate([opt], q("tag=")).unwrap(), "tag"), false);
+  let ns = form::Field { many: true, ..form::field("n", form::Kind::Int(0, 9)) };
+  assert_eq(form::ints(form::validate([ns], q("n=3&n=0&n=9")).unwrap(), "n"), [3, 0, 9]);
+  assert_eq(errs([ns], "n=3&n=10"), ["n: item 2: must be 0 to 9"]);
+  let picks = form::Field { many: true, ..form::field("p", form::Kind::OneOf(["a", "b"])) };
+  assert_eq(form::texts(form::validate([picks], q("p=b&p=a")).unwrap(), "p"), ["b", "a"]);
+  assert_eq(errs([picks], "p=b&p=c"), ["p: item 2: must be one of: a, b"]);
+}
+
+#[test]
+fn a_misdeclared_form_reports_only_its_mistakes() {
+  let t = form::field("t", form::Kind::Text);
+  let bad = [
+    form::field("", form::Kind::Text), t, t,
+    form::Field { min_len: -1, ..form::field("a", form::Kind::Text) },
+    form::Field { min_len: 5, max_len: 4, ..form::field("b", form::Kind::Text) },
+    form::field("c", form::Kind::Int(2, 1)), form::field("d", form::Kind::OneOf([])),
+    form::Field { many: true, ..form::field("e", form::Kind::Bool) },
+  ];
+  assert_eq(form::check(bad).map(|e| e.name + ": " + e.message), [
+    ": form: the name is empty", "t: form: the name is declared twice",
+    "a: form: min_len is -1 and max_len 1000; need 0 <= min_len <= max_len",
+    "b: form: min_len is 5 and max_len 4; need 0 <= min_len <= max_len",
+    "c: form: Int(2, 1) is empty", "d: form: OneOf lists no values", "e: form: a Bool field cannot be `many`"]);
+  assert_eq(errs(bad, "t=ok"), form::check(bad).map(|e| e.name + ": " + e.message));
+  // Edges that are fine.
+  let fine = [form::Field { min_len: 4, max_len: 4, ..form::field("f", form::Kind::Text) }, form::field("g", form::Kind::Int(1, 1)),
+    form::field("h", form::Kind::OneOf(["x"])), form::Field { many: true, ..form::field("i", form::Kind::Int(0, 1)) },
+    form::Field { min_len: 0, max_len: 0, required: false, ..form::field("j", form::Kind::Text) }];
+  assert_eq(form::check(fine).len(), 0);
+  assert_eq(form::check(signup()).len(), 0);
+}
+
+#[test]
+fn echo_and_errors_for_re_rendering() {
+  let f = q("title=+%3Cb%3E+&title=second&body=");
+  assert_eq(form::echo(f, "title"), " <b> ");
+  assert_eq(form::echo(f, "body"), "");
+  assert_eq(form::echo(f, "nope"), "");
+  let e = form::validate([form::field("title", form::Kind::Text), form::field("body", form::Kind::Lines)], f).unwrap_err();
+  assert_eq(form::error(e, "body"), "required");
+  assert_eq(form::error(e, "title"), "");
+  assert_eq(form::errors_json(e).to_json(), r#"{"body":"required"}"#);
+  let mine = form::Errors { list: [form::FieldError { name: "a", message: "taken" }, form::FieldError { name: "b", message: "x" }, form::FieldError { name: "a", message: "later" }] };
+  assert_eq(form::errors_json(mine).to_json(), r#"{"a":"taken","b":"x"}"#);
+  assert_eq(form::error(mine, "a"), "taken");
+}
+
+// A form of every kind, built from generated input: when it validates, the values written back
+// as a form validate to the same values, and each text value is its echo trimmed.
+fn all_kinds() -> List<form::Field> {
+  [form::Field { required: false, ..form::field("t", form::Kind::Text) },
+   form::Field { required: false, ..form::field("l", form::Kind::Lines) },
+   form::Field { required: false, ..form::field("n", form::Kind::Int(-100, 100)) },
+   form::Field { required: false, ..form::field("b", form::Kind::Bool) },
+   form::Field { required: false, ..form::field("o", form::Kind::OneOf(["a", "b c"])) },
+   form::Field { required: false, many: true, ..form::field("m", form::Kind::Text) }]
+}
+
+fn back(v: form::Values) -> List<url::Param> {
+  let mut out: List<url::Param> = [];
+  for name in ["t", "l", "o"] { if form::has(v, name) { out.push(url::Param { name: name, value: form::text(v, name) }); } }
+  if form::has(v, "n") { out.push(url::Param { name: "n", value: form::int(v, "n").to_str() }); }
+  if form::has(v, "b") { out.push(url::Param { name: "b", value: if form::checked(v, "b") { "on" } else { "off" } }); }
+  for m in form::texts(v, "m") { out.push(url::Param { name: "m", value: m }); }
+  out
+}
+
+#[test]
+fn valid_values_round_trip(t: Str, l: Str, n: Int, b: Bool, o: Bool, m: List<Str>) {
+  let mut f = [url::Param { name: "t", value: t }, url::Param { name: "l", value: l }, url::Param { name: "n", value: n.within(-150, 150).to_str() },
+    url::Param { name: "b", value: if b { "on" } else { "" } }, url::Param { name: "o", value: if o { " b c" } else { "z" } }];
+  for x in m { f.push(url::Param { name: "m", value: x }); }
+  match form::validate(all_kinds(), f) {
+    Ok(v) => {
+      assert_eq(form::validate(all_kinds(), back(v)), Ok(v));
+      // Through a form body too.
+      assert_eq(form::validate(all_kinds(), url::form_parse(url::query_build(back(v)).to_bytes()).unwrap()), Ok(v));
+      assert_eq(form::text(v, "t"), form::echo(f, "t").trim());
+    }
+    Err(e) => {
+      assert(!e.list.is_empty(), "an error names a field");
+      for x in e.list { assert(["t", "l", "n", "o", "m"].contains(x.name), x.name); }
+    }
+  }
+}
+
+// Every field's error is reported: each of the six fails on its own, and all together.
+#[test]
+fn each_failure_is_reported_with_the_rest(bad: List<Bool>) {
+  let good = ["t=a", "l=b", "n=1", "b=on", "o=a", "m=x"];
+  let worse = ["t=a%0Ab", "l=a%00b", "n=x", "b=maybe", "o=c", "m=a%7F"];
+  let names = ["t", "l", "n", "b", "o", "m"];
+  let mut sent: List<Str> = [];
+  let mut want: List<Str> = [];
+  for i in 0..6 {
+    let fail = i < bad.len() && bad[i];
+    sent.push(if fail { worse[i] } else { good[i] });
+    if fail { want.push(names[i]); }
+  }
+  let got = match form::validate(all_kinds(), q(sent.join("&"))) { Ok(_) => [], Err(e) => e.list.map(|x| x.name) };
+  assert_eq(got, want);
+}

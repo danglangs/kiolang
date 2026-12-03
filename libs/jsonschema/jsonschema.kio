@@ -783,10 +783,10 @@ fn is_hex(c: Int) -> Bool { (c >= b'0' && c <= b'9') || (c >= b'a' && c <= b'f')
 // ---- format: `email` (RFC 5321's Mailbox, ASCII, without quoted local parts or address
 // literals) and `uri` (RFC 3986's URI: a scheme, then its characters). See README, Rules.
 
-// `local@domain`: the local part a dot-atom of RFC 5322 atext (1 to 64 bytes), the domain
-// host names (labels of letters, digits and `-`, 1 to 63 bytes, not starting or ending with
-// `-`), 254 bytes in all.
-fn is_email(s: Str) -> Bool {
+// The `email` format, also libs/form's. `local@domain`: the local part a dot-atom of RFC 5322
+// atext (1 to 64 bytes), the domain host names (labels of letters, digits and `-`, 1 to 63
+// bytes, not starting or ending with `-`), 254 bytes in all.
+pub fn is_email(s: Str) -> Bool {
   let b = s.to_bytes();
   let n = b.len();
   if n > 254 { return false; }

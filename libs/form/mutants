@@ -1,0 +1,177 @@
+# Written mutants of form.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+form::field: fields are optional unless marked, so a missing field passes
+- required: true
++ required: false
+---
+form::field: no length cap by default
+- max_len: MAX_LEN,
++ max_len: MAX_LEN + 1,
+---
+form::same_kind: every kind is `Lines`, so a one-line field takes line breaks
+- _ => a == b,
++ _ => true,
+---
+form::check: a repeated name passes
+- else if seen.contains(f.name) {
++ else if false {
+---
+form::check: a negative min_len passes
+- f.min_len < 0 ||
++
+---
+form::check: min_len equal to max_len is refused
+- f.max_len < f.min_len
++ f.max_len <= f.min_len
+---
+form::check: an empty Int range passes
+- if lo > hi {
++ if lo > hi + 1 {
+---
+form::check: a one-value Int range is refused
+- if lo > hi {
++ if lo >= hi {
+---
+form::check: an empty OneOf passes
+- if xs.is_empty() {
++ if false {
+---
+form::check: a `many` checkbox passes
+- else if f.many && same_kind(f.kind, Kind::Bool) {
++ else if false {
+---
+form::chars: lengths in bytes
+- b < 128 || b >= 192
++ b < 128 || b >= 128
+---
+form::control: U+001F passes
+- c < 32 &&
++ c < 31 &&
+---
+form::control: DEL passes
+- if c == 127 { return true; }
++
+---
+form::control: U+009F passes
+- b[i + 1] < 160
++ b[i + 1] < 159
+---
+form::control: U+0080 passes
+- b[i + 1] >= 128
++ b[i + 1] >= 129
+---
+form::control: U+00A0 is refused
+- b[i + 1] < 160
++ b[i + 1] < 161
+---
+form::control: a one-line field takes line breaks
+- !(lines && (c == b'\n'
++ !((c == b'\n'
+---
+form::control: a tab is refused in Lines
+- || c == b'\t'
++
+---
+form::int_of: a negative number is not a number
+- if b.len() > 0 && b[0] == b'-' { 1 } else { 0 }
++ 0
+---
+form::int_of: a lone `-` is out of range, not malformed
+- if from == b.len() { return Err("must be a whole number"); }
++
+---
+form::int_of: `+3` passes (parse_int reads it)
+- if b[i] < b'0' || b[i] > b'9' { return Err("must be a whole number"); }
++
+---
+form::int_of: the minimum is refused
+- n < lo
++ n <= lo
+---
+form::int_of: the maximum is refused
+- n > hi
++ n >= hi
+---
+form::one: `1` is not a checked box
+- "on" | "true" | "1"
++ "on" | "true"
+---
+form::one: `0` is not an unchecked box
+- "off" | "false" | "0"
++ "off" | "false"
+---
+form::one: min_len characters is too short
+- n < f.min_len
++ n <= f.min_len
+---
+form::one: max_len characters is too long
+- n > f.max_len
++ n >= f.max_len
+---
+form::one: any text is an email
+- if !jsonschema::is_email(s) {
++ if false {
+---
+form::one: any text is a URL
+- if url::parse_http(s).is_err() {
++ if url::parse(s).is_err() {
+---
+form::one: any text is one of the list
+- if !xs.contains(s) {
++ if false {
+---
+form::one: control characters pass
+- if control(s, lines) {
++ if false {
+---
+form::clean: CRLF is two characters and kept
+- s.replace("\r\n", "\n").replace("\r", "\n").trim()
++ s.replace("\r", "\n").trim()
+---
+form::clean: a one-line field is not trimmed
+- } else { s.trim() }
++ } else { s }
+---
+form::read: a repeated one-value field takes the first non-empty value
+- if !f.many { break; }
++
+---
+form::read: an unchecked required box passes
+- if v == Val::Bool(false) && f.required { return Err("required"); }
++
+---
+form::read: an empty `many` field passes when required
+- if f.required { return Err("required"); }
++ if f.required && !f.many { return Err("required"); }
+---
+form::read: items counted from 0
+- "item " + (i + 1).to_str()
++ "item " + i.to_str()
+---
+form::validate: a misdeclared form is validated anyway
+- if !bad.is_empty() { return Err(Errors { list: bad }); }
++
+---
+form::validate: the message is not overridable
+- if f.message == "" { m } else { f.message }
++ m
+---
+form::validate: only the first error is reported
+- if errs.is_empty() { Ok(Values { got: got }) } else { Err(Errors { list: errs }) }
++ if errs.is_empty() { Ok(Values { got: got }) } else { Err(Errors { list: [errs[0]] }) }
+---
+form::echo: the last value is echoed
+- url::query_get(form, name).unwrap_or("")
++ url::query_get(form.filter(|p| p.name == name).slice(form.filter(|p| p.name == name).len().max(1) - 1, form.filter(|p| p.name == name).len()), name).unwrap_or("")
+---
+form::error: no message is found
+- return x.message;
++ return "";
+---
+form::errors_json: a field's later message replaces its first
+- if j.get(x.name).is_none() {
++ if true {
+---
+form::has: a missing field has a value
+- get(v, name).is_some()
++ true
