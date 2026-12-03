@@ -281,7 +281,7 @@ Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", reset 20
 1. Done: one substantial application survives maintenance (A1: kio-web's board through changing requirements, library upgrades, a schema migration, concurrent requests, failures and recovery; measured, [a1-maintenance.md](proposals/a1-maintenance.md)).
 2. Capability-taking function values done (PROP-FV, L53); LIB13 option (c) (a guard whose capabilities the caller chooses, rows 221, 222) is open for the maintainer. Then package structure and typed JSON decoding where apps justify them.
 3. G5 done; G6 replayed (0 of 19 incorrect accepted); G7 freeze running, then a fresh set.
-4. Next language work (2026-12-03): checked contracts as an experiment: PROP-CT proposal (execution mode first), one prototype on flow's job-state transition, scope decided from it; then TR1.
+4. Next language work (reordered 2026-12-03): checked contracts on pure functions. PROP-CT written ([contracts.md](proposals/contracts.md)); the prototype PROP-CT-P1 (flow's job-state transition, interpreter only, planted bugs) next, a scratch prototype; the one-way doors below are decided from its numbers; then TR1 against Truss.
 5. A bounded execution model for larger workloads: streaming, cancellation, concurrency (L18/L19), explicit authority and limits kept.
 6. A dependable release line: compatibility expectations, upgrade tests (REL1 done: CI runs the latest release's libraries and kio-web apps under each push, 0 failures on v0.1.28 and v0.1.29), reproducible deployment, realistic performance baselines.
 
@@ -296,6 +296,7 @@ Releases: v0.1.0 to v0.1.29, 2026-11-12 to 2026-12-03; each release's contents i
 | Item | Recommendation |
 |---|---|
 | W1 participants | recruit; the packet needs no further setup |
+| PROP-CT one-way doors ([contracts.md](proposals/contracts.md)): execution mode, attribute syntax, no `old`, review exit 3 on a weakened clause, discard on a property's direct `requires` violation | test-only with a `--contracts` switch (default off), `#[requires]`/`#[ensures]` attributes, no `old`, exit 3, discard; then run PROP-CT-P1 |
 | LIB13: the language questions left from the libraries (libs/FRICTION.md rows): `seed:` stream stability (43), steering generators (52), test-only modules (54, 55), `Bytes` constants (58), `DbErr` naming the statement (59), a type containing itself through `Option` (68), a multi-command program's authority (76), per-test fixtures (81), a per-run `Value` (83), decoder offsets and a percent-encoder's kept set (94, 95), re-exported types (100), `==` typed by the other operand (103), `transaction` caps (150) | per row in [proposals/lib-frictions.md](proposals/lib-frictions.md); plus 221, 222 (a guard whose capabilities the caller chooses: fn-caps.md option (c)) |
 | Signing the macOS binary (#232) | needs an Apple account |
 | P22b: `sha256` hashed in the host at a stated fuel rate (a caps.wit import; fuel for that built-in then counts a host rate, not guest instructions) | take it if uploads must fit the default 10 M fuel: about 1 a byte against 82 (filedrop's 100 KB upload 9.1 M -> under 1 M); otherwise leave P22 as is (FRICTION 181 rest) |
