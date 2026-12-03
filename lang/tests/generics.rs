@@ -297,7 +297,7 @@ fn type_parameters_are_never_capabilities() {
     let p = check(src, &common::caps()).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(report(&p), "keep : d read\nmain : input read");
     let (msg, _, _) = reject("fn keep<T>(d: Dir, x: T) -> T { x } fn main() { let f = keep::<Int>; }");
-    assert_eq!(msg, "function values cannot take or return capabilities");
+    assert_eq!(msg, "a function taking a capability is a value only as an argument");
 }
 
 #[test]

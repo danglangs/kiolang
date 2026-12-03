@@ -1700,30 +1700,56 @@ fn function_values() {
 
 #[test]
 fn function_values_carry_no_capability() {
+    // L53: a `fn` type takes a capability only as a parameter's whole type (lang/tests/fn_caps.rs
+    // has the accepted forms); anywhere else, a function taking one is no value.
     let caps = common::caps();
-    let fn_cap = |src: &str| {
+    let fn_cap = |src: &str, msg: &str, hint: &str| {
         let d = &check(src, &caps).expect_err(src)[0];
-        assert_eq!(d.msg, "function values cannot take or return capabilities", "{src}");
-        assert_eq!(
-            d.hint.as_deref(),
-            Some("pass the capability to a named function instead")
-        );
+        assert_eq!((d.msg.as_str(), d.hint.as_deref()), (msg, Some(hint)), "{src}");
         src[d.span.start..d.span.end].to_string()
     };
-    assert_eq!(fn_cap("fn f(g: fn(Dir)) {} fn main() {}"), "fn(Dir)");
-    assert_eq!(fn_cap("fn f() -> fn() -> Dir { f() } fn main() {}"), "fn() -> Dir");
+    const PLACE: &str = "a `fn` type taking a capability may be only a parameter's type";
+    const PLACE_HINT: &str = "capabilities, and the functions that take them, are parameters only (rule 1)";
+    const VALUE: &str = "a function taking a capability is a value only as an argument";
+    check("fn f(g: fn(Dir)) {} fn main() {}", &caps).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(
-        fn_cap("fn f(g: List<fn(Option<Dir>) -> Int>) {} fn main() {}"),
+        fn_cap(
+            "fn f() -> fn() -> Dir { f() } fn main() {}",
+            "function values cannot return capabilities",
+            "return data; the caller keeps the capability"
+        ),
+        "fn() -> Dir"
+    );
+    assert_eq!(
+        fn_cap(
+            "fn f(g: List<fn(Option<Dir>) -> Int>) {} fn main() {}",
+            "capability nested in `fn(Option<Dir>) -> Int`",
+            "a function value takes a capability only whole: `fn(Dir)`"
+        ),
         "List<fn(Option<Dir>) -> Int>"
     );
-    assert_eq!(fn_cap("struct S { h: fn(Int, Http) } fn main() {}"), "fn(Int, Http)");
-    assert_eq!(fn_cap("enum E { A(fn(fn(Dir))) } fn main() {}"), "fn(fn(Dir))");
+    assert_eq!(
+        fn_cap("fn f(g: List<fn(Dir) -> Int>) {} fn main() {}", PLACE, PLACE_HINT),
+        "List<fn(Dir) -> Int>"
+    );
+    assert_eq!(
+        fn_cap("struct S { h: fn(Int, Http) } fn main() {}", PLACE, PLACE_HINT),
+        "fn(Int, Http)"
+    );
+    assert_eq!(
+        fn_cap("enum E { A(fn(fn(Dir))) } fn main() {}", PLACE, PLACE_HINT),
+        "fn(fn(Dir))"
+    );
     let src = "fn load(d: Dir) {} fn main(d: Dir) { let g: fn(Dir) = load; }";
-    assert_eq!(fn_cap(src), "fn(Dir)");
+    assert_eq!(fn_cap(src, PLACE, PLACE_HINT), "fn(Dir)");
     // A function with a capability parameter, used as a value: at its name.
-    assert_eq!(fn_cap("fn load(d: Dir) {} fn main(d: Dir) { let g = load; }"), "load");
+    let hint = "pass `load` where a `fn(Dir, ..)` parameter is, or call it";
+    assert_eq!(
+        fn_cap("fn load(d: Dir) {} fn main(d: Dir) { let g = load; }", VALUE, hint),
+        "load"
+    );
     let src = "fn load(d: Dir, n: Int) {} fn take(x: Int) {} fn main() { take(load); }";
-    assert_eq!(fn_cap(src), "load");
+    assert_eq!(fn_cap(src, VALUE, hint), "load");
     // A capability cannot be passed through a value of `fn` type.
     let src = format!("{DOUBLE}fn main(d: Dir) {{ let g = double; g(d); }}");
     assert_eq!(check(&src, &caps).unwrap_err()[0].msg, "expected Int, found Dir");
@@ -2221,26 +2247,39 @@ fn closures_cannot_reach_capabilities() {
         "kv",
         "Kv",
     );
-    // The hint's fix is rejected by the `fn` type rule: the real fix is a named function.
-    let fn_cap = |src: &str| {
+    // A closure with a capability parameter is a value only as the argument of a `fn(Dir, ..)`
+    // parameter (L53); here it is bound to a local.
+    let fn_cap = |src: &str, msg: &str, hint: &str| {
         let d = &check(src, &caps).expect_err(src)[0];
-        assert_eq!(d.msg, "function values cannot take or return capabilities", "{src}");
-        assert_eq!(
-            d.hint.as_deref(),
-            Some("pass the capability to a named function instead")
-        );
+        assert_eq!((d.msg.as_str(), d.hint.as_deref()), (msg, Some(hint)), "{src}");
         src[d.span.start..d.span.end].to_string()
     };
     assert_eq!(
-        fn_cap("fn main(out: Dir) { let f = |out: Dir| out.read(\"a\"); }"),
-        "Dir"
+        fn_cap(
+            "fn main(out: Dir) { let f = |out: Dir| out.read(\"a\"); }",
+            "a function taking a capability is a value only as an argument",
+            "write the closure where a `fn(Dir, ..)` parameter is"
+        ),
+        "|out: Dir| out.read(\"a\")"
     );
     assert_eq!(
-        fn_cap("fn main() { let f = |x: Int, o: Option<Dir>| x; }"),
+        fn_cap(
+            "fn main() { let f = |x: Int, o: Option<Dir>| x; }",
+            "capability nested in `fn(Option<Dir>)`",
+            "a function value takes a capability only whole: `fn(Dir)`"
+        ),
         "Option<Dir>"
     );
-    assert_eq!(fn_cap("fn main() { let f = |g: fn(Dir)| 1; }"), "fn(Dir)");
-    assert_eq!(fn_cap("fn main() { let f: fn(Dir) = |d| {}; }"), "fn(Dir)");
+    let place = "a `fn` type taking a capability may be only a parameter's type";
+    let place_hint = "capabilities, and the functions that take them, are parameters only (rule 1)";
+    assert_eq!(
+        fn_cap("fn main() { let f = |g: fn(Dir)| 1; }", place, place_hint),
+        "fn(Dir)"
+    );
+    assert_eq!(
+        fn_cap("fn main() { let f: fn(Dir) = |d| {}; }", place, place_hint),
+        "fn(Dir)"
+    );
     // A parameter that shadows a capability is a plain value, not a capture.
     assert!(check("fn main(out: Dir) { let f = |out: Int| out + 1; }", &caps).is_ok());
     // A named function with the capability parameter is the way.
@@ -2482,17 +2521,14 @@ fn main(db: Db) -> Result<Int, DbErr> { f(Env { db: db }) }"#;
 /// function"); the signature's error is the one shown.
 #[test]
 fn refused_signature_is_not_reported_again() {
-    let src = "fn twice(op: fn(Http) -> Int, api: Http) -> Int { op(api) }
+    let src = "fn twice(op: fn(Int) -> Http, api: Http) -> Int { 1 }
 fn main(api: Http) -> Int { twice(|a| 1, api) + twice(|a| 2, api) }";
     let diags = check(src, &caps()).expect_err("refused");
     assert_eq!(diags.len(), 1, "{diags:?}");
     let d = &diags[0];
-    assert_eq!(d.msg, "function values cannot take or return capabilities");
-    assert_eq!(
-        d.hint.as_deref(),
-        Some("pass the capability to a named function instead")
-    );
-    assert_eq!(&src[d.span.start..d.span.end], "fn(Http) -> Int");
+    assert_eq!(d.msg, "function values cannot return capabilities");
+    assert_eq!(d.hint.as_deref(), Some("return data; the caller keeps the capability"));
+    assert_eq!(&src[d.span.start..d.span.end], "fn(Int) -> Http");
     // Across modules: the private type in `f`'s signature is the only error.
     let files = [
         (

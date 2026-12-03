@@ -35,18 +35,20 @@ url     path/to/libs/url/url.kio
 
 router.kio declares `mod url;` ([libs/url](../url): `query` is `url::query_parse_strict`); `kio deps pin` adds it.
 
-[examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 24 requests with curl (two `Cookie` headers joined, two `Set-Cookie` in one response); `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 40 tests (2 properties).
+[examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 24 requests with curl (two `Cookie` headers joined, two `Set-Cookie` in one response); `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 42 tests (2 properties).
 
 ## Authority
 
-Only the two adapters take a capability; everything else is pure. From `kio check router.kio` (every `pub fn`; authority.txt):
+Only the two adapters call a capability; everything else is pure. `dispatch_as` and `around` take a `Kv` and hand it to the guard or handler they are given, calling nothing on it themselves (`via`). From `kio check router.kio` (every `pub fn`; authority.txt):
 
 ```
+around       : tokens via next
+dispatch_as  : tokens via authorize
 request      : req body header_names header_values method target
 send         : res send
 ```
 
-A handler's line is its own: `show : jobs get`, `list : jobs scan`. Routes, middleware and dispatch add nothing to any line.
+A handler's line is its own: `show : jobs get`, `list : jobs scan`; the guard's too (`authorize : tokens get`), and the app's line has both. Routes, middleware and dispatch add nothing to any line.
 
 ## API
 
@@ -55,9 +57,11 @@ A handler's line is its own: `show : jobs get`, `list : jobs scan`. Routes, midd
 | `request(req)`, `send(res, r)` | host `Incoming` to `Request`; `Response` to `Outgoing` |
 | `parse(method, target, names, values, body)` | a `Request` from raw parts (tests; header names lowercased, target split at the first `?`) |
 | `get`, `post`, `put`, `patch`, `delete`, `any` `(pattern, action)` | a `Route<A>`; `any` matches every method |
+| `protected(route)` | the route marked for `dispatch_as`'s guard (`Route.protected`, `Matched.protected`) |
 | `match_path(pattern, path)` | raw (encoded) params or `None` |
 | `dispatch(routes, r) -> Outcome<A>` | `Found(Matched)`, `NotFound`, `NotAllowed(methods)` or `BadPath(param)` |
 | `found(outcome)`, `route(routes, r)` | `Ok(Matched)` or the error `Response` (404; 405 + `allow`; 400) |
+| `dispatch_as(routes, r, tokens: Kv, authorize: fn(Kv, Request) -> Result<(), Response>)` | `route`, then `authorize(tokens, r)` once when the match is `protected`, its `Err` the answer; an open route never calls it, so no handler branch can forget the check |
 | `param(m, name)`, `param_int(m, name)` | a path parameter, decoded (`""` if absent); as `Int` or a 400 |
 | `problems(routes)` | table mistakes as messages: no leading `/`, empty or repeated name, `*` not last, a shadowed route. Assert `[]` in a test |
 | `query(r)` | `Map<Str, List<Str>>`, form-decoded, repeats kept in order; on bad encoding a 400 naming the parameter, why and the byte: ``query parameter `a`: the decoded bytes are not UTF-8 (at byte 2)`` |
@@ -77,12 +81,13 @@ A handler's line is its own: `show : jobs get`, `list : jobs scan`. Routes, midd
 | `error_message(res) -> Option<Str>` | the message of a response `error` made: status 400 or more, `content-type: application/json`, a body exactly `{"error": <string>}`; `None` otherwise; the type must be exactly `application/json`, so an error re-typed with a `charset` parameter stays JSON under `errors_with` |
 | `errors_with(page: fn(Int, Str) -> Response)` | `after` middleware: each response `error_message` reads becomes `page(status, msg)` with the error's other headers (`allow`, `www-authenticate`; a repeated one, such as two `set-cookie`, kept repeated) set on it; anything else passes. `errors_with(html_error)`, or a closure rendering the app's own page. Add it before other `after` middleware (they run in order). A mixed HTML and JSON app turns JSON API errors into pages too: keep one stack per kind |
 | `stack()`, `before(s, f)`, `after(s, f)`, `run_before(s, r)`, `run_after(s, r, res)` | middleware |
+| `around(s, r, tokens: Kv, next: fn(Kv, Request) -> Response)` | `before` on `r`, then `next(tokens, r2)` (skipped by an early answer), then `after`: the handler with its capability in the middle of the stack |
 | `max_body(n)`, `require_json`, `trim_slash`, `preflight(origin, methods)` | `before` middleware: 413, 415, `/a/` as `/a`, CORS preflight 204 |
 | `nosniff`, `cors(origin)` | `after` middleware |
 
 **Matching.** First route in list order wins. Segments compare exactly (case-sensitive; `/jobs/` is not `/jobs`, unless `trim_slash` runs). `:name` matches one non-empty segment; a last `*name` matches the rest, possibly empty, slashes included. HEAD matches GET routes. Params are `url_decode`d (`+` stays `+`); a `%2F` in `:id` decodes to `/`, and a `*path` may hold `..`: check before using it as a file name.
 
-**Middleware.** `before`: `fn(Request) -> Result<Request, Response>`, in order, `Err` answers early. `after`: `fn(Request, Response) -> Response`, in order, on every response (an early one included). Function values cannot hold capabilities (rule 1), so there is no "around" middleware and an auth check that needs a `Secret` or `Kv` is a named function the app calls itself:
+**Middleware.** `before`: `fn(Request) -> Result<Request, Response>`, in order, `Err` answers early. `after`: `fn(Request, Response) -> Response`, in order, on every response (an early one included). A function value holds no capability (rule 1); one that needs a `Kv` takes it as a parameter and the router hands it in: `dispatch_as` runs the guard for every `protected` route, `around` runs the handler between the two halves. An auth check against a `Kv`:
 
 ```rust
 fn authorize(tokens: Kv, r: router::Request) -> Result<(), router::Response> {
@@ -95,13 +100,18 @@ fn authorize(tokens: Kv, r: router::Request) -> Result<(), router::Response> {
 }
 ```
 
-Middleware then wraps the handler:
+Then the table marks what it guards and the stack wraps the handler:
 
 ```rust
+let routes = [router::get("/jobs", Act::List), router::protected(router::post("/jobs", Act::Create))];
+fn handle(tokens: Kv, r: router::Request) -> router::Response {
+    match router::dispatch_as(routes, r, tokens, authorize) { Ok(m) => .., Err(e) => e }
+}
 let mw = router::after(router::before(router::stack(), router::max_body(65536)), router::nosniff);
-let out = match router::run_before(mw, r) { Ok(r2) => handle(r2, jobs), Err(early) => early };
-router::send(res, router::run_after(mw, r, out))
+router::send(res, router::around(mw, r, tokens, handle))
 ```
+
+`handle`'s line is its own (`tokens get`, through `authorize`); the router's say `tokens via authorize` and `tokens via next`. A guard that needs another capability (a `Secret`, a `Db`) is still a named call the app makes before dispatch.
 
 **Cost.** One non-matching route costs about 3,600 fuel; a 30-route table missed entirely about 120,000 (1.2% of a request's 10,000,000).
 

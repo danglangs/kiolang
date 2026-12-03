@@ -1,6 +1,6 @@
 # Function values that take capabilities (PROP-FV)
 
-Proposal, 2026-12-03, for the maintainer (a change to rule 1 and the report's grammar is a one-way door). Pinned as L53 in [lang-todo.md](../lang-todo.md). Evidence: libs/FRICTION.md rows 15, 34, 36, 46, 85 (LIB13); roadmap "Order of work" item 2.
+Proposal, 2026-12-03, for the maintainer (a change to rule 1 and the report's grammar is a one-way door). Pinned as L53 in [lang-todo.md](../lang-todo.md); option (a) taken (open_questions 740) and landed as L53 (rows 758-765 record where the implementation departs from the tables below). Evidence: libs/FRICTION.md rows 15, 34, 36, 46, 85 (LIB13); roadmap "Order of work" item 2.
 
 ## The problem
 

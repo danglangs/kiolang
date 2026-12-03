@@ -311,9 +311,9 @@ fn rule_1_no_type_argument_holds_a_capability() {
     );
     rejected(
         "struct Box<T> { v: T } fn main() { let b: Box<fn(Dir)> = Box { v: |d: Dir| {} }; }",
-        "`T` cannot be `fn(Dir)`: capabilities are parameters only",
+        "`T` cannot be `fn(Dir)`: it takes a capability",
         "fn(Dir)",
-        hint,
+        "take the function as a parameter of its own type",
     );
     rejected(
         "enum E<T> { A(T), B } fn take(d: Dir) {} fn f<T>(e: E<T>) -> T { match e { E::A(x) => x, E::B => { loop {} } } } fn main(d: Dir) { take(f(E::B)); }",

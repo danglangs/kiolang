@@ -1,12 +1,14 @@
 add_header : none
 after : none
 any : none
+around : tokens via next
 bearer : none
 before : none
 cookies : none
 cors : none
 delete : none
 dispatch : none
+dispatch_as : tokens via authorize
 error : none
 error_message : none
 errors_with : none
@@ -30,6 +32,7 @@ patch : none
 post : none
 preflight : none
 problems : none
+protected : none
 put : none
 query : none
 query_int : none

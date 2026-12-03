@@ -50,7 +50,8 @@ httpjson.kio declares `mod retry;` ([libs/retry](../retry): `retry::Policy` and 
 | `err_to_str(e)` | `timed out`, `status 404: <body, at most 200 bytes>`, `status 200: body is not JSON: ..`, `pagination repeats /x` |
 | `err_json(e)` | a `Status`'s body as `Json` (the API's error object), else `None` |
 | `retryable(e)` | libs/retry's `retryable_http` (`Timeout`, `Unreachable`) and `retryable_status` (408, 429, 500, 502, 503, 504) |
-| `get_retrying(api, c, path, p: retry::Policy, clock: Clock, rng: Rng)` | `get` in retry's loop: a `retryable` failure tried again after `p`'s backoff (slept on `clock`, jitter from `rng`), each try's timeout `c.timeout_ms` cut to what is left of `p`'s deadline; once `p` stops, the last error |
+| `retrying<T>(op: fn(Http, Client, Str) -> Result<T, Error>, api, c, path, p: retry::Policy, clock: Clock, rng: Rng)` | `op(api, c, path)` in retry's loop: a `retryable` failure tried again after `p`'s backoff (slept on `clock`, jitter from `rng`), each try's timeout `c.timeout_ms` cut to what is left of `p`'s deadline; once `p` stops, the last error. `op` is a verb (`get`, `delete`, `get_text`) or a closure around one (`\|a, c, p\| put(a, c, p, body)`) |
+| `get_retrying(api, c, path, p, clock, rng)` | `retrying(get, ..)` |
 | `segment(s)` | one path segment, url-encoded; `.` and `..` as `%2E`, `%2E%2E` |
 | `param(path, name, value)` | `path` plus `?` or `&` and the encoded `name=value` |
 | `header(headers, name)` | the first value by name, any case, trimmed |
@@ -71,7 +72,7 @@ httpjson.kio declares `mod retry;` ([libs/retry](../retry): `retry::Policy` and 
 
 **Secrets.** `with_bearer` puts the token in the program. Prefer the host's `--http-header api=Authorization:env:API_AUTH`: the program never holds the key; sending an `authorization` header as well (a bearer) is then `Http(Invalid)`.
 
-**Retries.** `get_retrying` and `follow_*_retrying` retry GETs with a `retry::Policy` (`retry::policy()`: 5 tries, 100 ms doubling, full jitter, 30 s deadline) over the `Clock` and `Rng` you pass; their report lines add `clock now_ms sleep_ms, rng int`, so a program that does not retry calls the plain ones and needs neither grant. To retry another verb, write retry's loop with `retryable` as the predicate, as `get_retrying` does (httpjson.kio). Retry a POST only when the API makes it idempotent (an idempotency-key header): a timeout may have been applied.
+**Retries.** `retrying(op, ..)` runs any verb under a `retry::Policy` (`retry::policy()`: 5 tries, 100 ms doubling, full jitter, 30 s deadline) over the `Clock` and `Rng` you pass; `get_retrying` and `follow_*_retrying` are GETs through it. Their report lines add `clock now_ms sleep_ms, rng int`, so a program that does not retry calls the plain ones and needs neither grant; `retrying`'s own line is `api via op`: it sends nothing itself, and the caller's line names the verb it passed (`retrying(delete, ..)` is `api send DELETE` on the caller). Retry a POST only when the API makes it idempotent (an idempotency-key header): a timeout may have been applied.
 
 **Signing a body.** Sign the bytes you send: `let b = httpjson::body_bytes(j);`, sign or hash `b`, then `post_bytes(api, c, path, "application/json", b)` sends those bytes and no re-serialization.
 
@@ -79,7 +80,7 @@ Not done: `Retry-After` (a `Failure` keeps its headers for it), streaming, non-J
 
 ## Authority
 
-httpjson takes only the `Http` passed in, and the `Clock` and `Rng` for a retrying GET; each function's line names the method it sends. From `kio check httpjson.kio` (authority.txt):
+httpjson takes only the `Http` passed in, and the `Clock` and `Rng` for a retry; each function's line names the method it sends, and `retrying` sends nothing of its own (`api via op`: the verb it is given does). From `kio check httpjson.kio` (authority.txt):
 
 ```
 delete                 : api send DELETE
@@ -94,6 +95,7 @@ patch                  : api send PATCH
 post                   : api send POST
 post_bytes             : api send POST
 put                    : api send PUT
+retrying               : api via op, clock now_ms sleep_ms, rng int
 ```
 
 Everything else uses no capability. A program calling `get` and `post` gets `api send GET POST` and needs `--http-methods api=POST`.
@@ -104,4 +106,4 @@ From `kio test --verbose`: a `get` with a small JSON reply about 35,000 fuel, a 
 
 ## Tests
 
-`kio test tests.kio --grants tests.grants`: 41 tests (4 properties) against the fake [api.http](api.http), with `--http-record api=sent` to assert each request's exact bytes: every verb's method, headers and body; bearer and extra headers (`with_headers` in order); `get_text` on text, HTML, JSON, empty, 3xx, 4xx, 5xx and no answer; `decode_raw` on bytes that are not UTF-8 and at the 2xx edges; `post_bytes` sending exactly its bytes and content type, and `post` sending `body_bytes`; empty bodies; 4xx and 5xx with their bodies, a 3xx, a 2xx that is not JSON, timeout, unreachable, the host's refusals (no entry, a negative timeout, a framing header, another host) and which are retryable; both pagination styles to the end, cut at `max_pages` with `next`, a loop, a link to another origin, an error mid-way; `get_retrying` retrying a 503 once (one 100 ms wait), stopping at the policy's tries, not retrying a 404; both retrying followers retrying each page (a 503, no answer, a 500, a 429), refusing a loop, stopping at `max_pages`; `to_path` on case, fragments, user info, ports and URLs that do not parse; properties: `segment` is one segment and decodes back, `param` adds exactly one pair, `link` finds what was written, `to_path` never leaves the host (its scheme, host, port and user checked through `url::parse`). Not testable through the fake: a body that is not UTF-8 (the fake file is UTF-8; `decode_raw` and `decode` are tested on one directly). [mutants](mutants): 20 wrong behaviours in the LIB32 additions and LIB39's retry path, each failing a test (the code before has none written yet).
+`kio test tests.kio --grants tests.grants`: 42 tests (4 properties) against the fake [api.http](api.http), with `--http-record api=sent` to assert each request's exact bytes: every verb's method, headers and body; bearer and extra headers (`with_headers` in order); `get_text` on text, HTML, JSON, empty, 3xx, 4xx, 5xx and no answer; `decode_raw` on bytes that are not UTF-8 and at the 2xx edges; `post_bytes` sending exactly its bytes and content type, and `post` sending `body_bytes`; empty bodies; 4xx and 5xx with their bodies, a 3xx, a 2xx that is not JSON, timeout, unreachable, the host's refusals (no entry, a negative timeout, a framing header, another host) and which are retryable; both pagination styles to the end, cut at `max_pages` with `next`, a loop, a link to another origin, an error mid-way; `get_retrying` retrying a 503 once (one 100 ms wait), stopping at the policy's tries, not retrying a 404; both retrying followers retrying each page (a 503, no answer, a 500, a 429), refusing a loop, stopping at `max_pages`; `to_path` on case, fragments, user info, ports and URLs that do not parse; properties: `segment` is one segment and decodes back, `param` adds exactly one pair, `link` finds what was written, `to_path` never leaves the host (its scheme, host, port and user checked through `url::parse`). Not testable through the fake: a body that is not UTF-8 (the fake file is UTF-8; `decode_raw` and `decode` are tested on one directly). [mutants](mutants): 23 wrong behaviours in the LIB32 additions, LIB39's retry path and L53's `retrying`, each failing a test (the code before has none written yet).

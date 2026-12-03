@@ -51,6 +51,9 @@ pub fn lower_entry(p: &Program, caps: &CapTable, entry: &str) -> Module {
         structs: Types::new(structs),
         enums: Types::new(enums),
         caps: index(&caps.caps.iter().map(|c| c.name.clone()).collect::<Vec<_>>()),
+        groups: (p.structs.keys().filter(|k| p.is_group(k)))
+            .map(|k| (k.clone(), p.fields[k].iter().map(|(_, t)| t.clone()).collect()))
+            .collect(),
         lifted: RefCell::new(Vec::new()),
         instances: RefCell::new(HashMap::new()),
         pending: RefCell::new(Vec::new()),
@@ -148,6 +151,9 @@ struct Ids {
     structs: Types,
     enums: Types,
     caps: HashMap<String, u32>,
+    /// The field types of each capability struct, by key: a `fn` type's capability struct
+    /// parameter is one parameter per field (L53), as a function's is (L32).
+    groups: HashMap<String, Vec<check::Ty>>,
     /// Closures lifted to functions and instances of generic functions, which follow the
     /// named ones in the order they are found; `None` until lowered.
     lifted: RefCell<Vec<Option<Func>>>,
@@ -201,10 +207,18 @@ impl Ids {
             check::Ty::Map(k, v) => Ty::Map(inner(k), inner(v)),
             check::Ty::HashMap(k, v) => Ty::HashMap(inner(k), inner(v)),
             check::Ty::Cap(c) => Ty::Cap(CapId(self.caps[c])),
-            check::Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(|t| self.held(t)).collect(), inner(r)),
+            check::Ty::Fn(ps, r) => Ty::Fn(ps.iter().flat_map(|t| self.flat(t)).collect(), inner(r)),
             check::Ty::Never => Ty::Never,
             check::Ty::Param(t) => unreachable!("type parameter `{t}` outside an instance"),
             check::Ty::Group(g) => unreachable!("capability struct `{g}` is flattened to its fields"),
+        }
+    }
+
+    /// A parameter type of a `fn` type: a capability struct is its fields' types (L53).
+    fn flat(&self, t: &check::Ty) -> Vec<Ty> {
+        match t {
+            check::Ty::Group(g) => self.groups[g].iter().map(|t| self.held(t)).collect(),
+            t => vec![self.held(t)],
         }
     }
 
@@ -800,7 +814,7 @@ impl<'a> Lowerer<'a> {
                 ExprKind::Path(_, v) => return self.variant_value(ty, v, args),
                 _ => unreachable!("checked callee"),
             },
-            _ => return ir::ExprKind::CallValue(Box::new(self.expr(callee)), self.exprs(args)),
+            _ => return ir::ExprKind::CallValue(Box::new(self.expr(callee)), self.args(args)),
         };
         ir::ExprKind::Call(self.func(callee.span, &k), self.args(args))
     }
@@ -839,16 +853,24 @@ impl<'a> Lowerer<'a> {
             captured.push(x);
         }
         for (p, t) in params.iter().zip(tys) {
-            inner.bind(&p.name, t, p.span);
+            let check::Ty::Group(g) = t else {
+                inner.bind(&p.name, t, p.span);
+                continue;
+            };
+            let leaves = (self.p.fields[g].iter())
+                .map(|(field, t)| inner.slot(format!("{}.{field}", p.name), self.ids.held(t), p.span))
+                .collect();
+            inner.groups.push((&p.name, leaves));
         }
         let n = self.ids.closures.get();
         self.ids.closures.set(n + 1);
         let (index, id) = self.ids.reserve();
+        let nparams = inner.locals.len() as u32;
         let body = inner.expr(body);
         let f = Func {
             name: format!("{}::{{closure#{n}}}", self.owner),
             locals: inner.locals,
-            params: (names.len() + params.len()) as u32,
+            params: nparams,
             ret: self.ids.ty(ret),
             body: Block {
                 stmts: Vec::new(),

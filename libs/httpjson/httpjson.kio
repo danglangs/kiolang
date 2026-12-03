@@ -122,13 +122,15 @@ pub fn retryable(e: Error) -> Bool {
   }
 }
 
-// `get` in libs/retry's loop: a `retryable` failure is tried again after `p`'s backoff, slept on
-// `clock` with jitter from `rng`, each try's timeout (`c.timeout_ms`) cut to what is left of the
-// deadline; once `p` stops, the last error.
-pub fn get_retrying(api: Http, c: Client, path: Str, p: retry::Policy, clock: Clock, rng: Rng) -> Result<Reply, Error> {
+// `op(api, c, path)` in libs/retry's loop: a `retryable` failure is tried again after `p`'s
+// backoff, slept on `clock` with jitter from `rng`, each try's timeout (`c.timeout_ms`) cut to
+// what is left of the deadline; once `p` stops, the last error. `op` is a verb of this library
+// (`get`, `delete`, `get_text`) or a closure around one (`|a, c, p| put(a, c, p, body)`): this
+// function sends nothing itself (its line: `api via op`), the caller's line names the verb.
+pub fn retrying<T>(op: fn(Http, Client, Str) -> Result<T, Error>, api: Http, c: Client, path: Str, p: retry::Policy, clock: Clock, rng: Rng) -> Result<T, Error> {
   let mut st = retry::start(clock);
   loop {
-    let err = match get(api, with_timeout(c, retry::timeout_ms(p, st, c.timeout_ms, clock)), path) {
+    let err = match op(api, with_timeout(c, retry::timeout_ms(p, st, c.timeout_ms, clock)), path) {
       Ok(r) => return Ok(r),
       Err(e) => e,
     };
@@ -137,6 +139,11 @@ pub fn get_retrying(api: Http, c: Client, path: Str, p: retry::Policy, clock: Cl
       retry::Next::Stop(_, _) => return Err(err),
     }
   }
+}
+
+// `retrying(get, ..)`.
+pub fn get_retrying(api: Http, c: Client, path: Str, p: retry::Policy, clock: Clock, rng: Rng) -> Result<Reply, Error> {
+  retrying(get, api, c, path, p, clock, rng)
 }
 
 pub fn err_to_str(e: Error) -> Str {

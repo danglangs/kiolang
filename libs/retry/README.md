@@ -10,12 +10,22 @@ Exponential backoff with jitter, a try limit and a deadline, over the `Clock` an
 retry  path/to/libs/retry/retry.kio
 ```
 
-A closure cannot hold a capability, so retry cannot call your `Http` for you. You make each try in a loop and ask `retry::failed` what comes next:
+`attempt` runs your call, a closure or a named function that takes the `Http`, until it succeeds or the policy stops; you pass the `Http` beside it, and your line, not retry's, says what the call does (`fetch : api send GET`):
 
 ```rust
 mod retry;
 
 pub fn fetch(api: Http, path: Str, clock: Clock, rng: Rng) -> Result<Str, Str> {
+  retry::attempt(|a| {
+    let r = a.send("GET", path, [], "".to_bytes(), 2000)?;
+    if r.status >= 200 && r.status < 300 { Ok(r.body.try_to_str().unwrap_or("")) } else { Err(HttpErr::Status(r.status)) }
+  }, api, retry::policy(), clock, rng)
+}
+```
+
+A caller that wants the state between tries (a per-try timeout cut to the deadline, its own error type or predicate) makes each try itself and asks `retry::failed` what comes next:
+
+```rust
   let p = retry::policy();
   let mut st = retry::start(clock);
   loop {
@@ -29,10 +39,9 @@ pub fn fetch(api: Http, path: Str, clock: Clock, rng: Rng) -> Result<Str, Str> {
       retry::Next::Stop(why, last) => return Err(err.to_str() + " after " + last.tries.to_str() + " tries (" + retry::reason_str(why) + ")"),
     }
   }
-}
 ```
 
-[examples/fetch.kio](examples/fetch.kio) is this program with tests against a fake host (`cd examples && kio test fetch.kio --grants test.grants`).
+[examples/fetch.kio](examples/fetch.kio) is both forms with tests against a fake host (`cd examples && kio test fetch.kio --grants test.grants`).
 
 ## API
 
@@ -43,6 +52,7 @@ pub fn fetch(api: Http, path: Str, clock: Clock, rng: Rng) -> Result<Str, Str> {
 | `policy() -> Policy` | 5 tries, 100 ms doubling to 10 s, `Full`, 30 s deadline |
 | `check(Policy) -> Option<Str>` | `None`, or which field is out of range |
 | `start(Clock) -> State` | before the first try; `State { tries, started_ms, waited_ms, last_wait_ms }` |
+| `attempt<T>(op: fn(Http) -> Result<T, HttpErr>, api: Http, Policy, Clock, Rng) -> Result<T, Str>` | runs `op(api)` until it succeeds or the policy stops (`retryable_http` decides, the backoff is slept on the clock); then the last error as text: `timed out after 5 tries, 1255 ms waiting (out of tries)` |
 | `failed<E>(Policy, State, E, fn(E) -> Bool, Clock, Rng) -> Next` | after a failed try: `Stop(Fatal, st)` if the predicate says no, `Stop(Exhausted, st)` after `attempts` tries, `Stop(Deadline, st)` if the next try would start at or past the deadline (nothing slept); else sleeps the jittered wait and returns `Retry(next)` |
 | `retryable_http(HttpErr) -> Bool` | `Unreachable`, `Timeout`, `Status` 408, 429, 500, 502, 503, 504 |
 | `retryable_status(Int) -> Bool` | the same statuses, for a `send` response |
@@ -57,9 +67,10 @@ Not done: `Retry-After`, a `Float` factor, a budget shared across calls (a `Kv` 
 
 ## Authority
 
-retry takes capabilities only as parameters and reaches nothing else: no `Http`, `Dir`, `Kv` or `Log`. What it can call, from `kio check retry.kio` (authority.txt):
+retry takes capabilities only as parameters and reaches nothing else: no `Dir`, `Kv` or `Log`, and on the `Http` given to `attempt` nothing of its own: `api via op` says it hands the `Http` to the function it is given and calls nothing on it itself; the caller's line names the method. What it can call, from `kio check retry.kio` (authority.txt):
 
 ```
+attempt          : api via op, clock now_ms sleep_ms, rng int
 delay            : rng int
 failed           : clock now_ms sleep_ms, rng int
 remaining_ms     : clock now_ms

@@ -41,23 +41,26 @@ pub fn send(res: Outgoing, r: Response) -> Result<(), WebErr> {
 // A route selects `action`, a value the app defines (usually an enum). Handlers that use a
 // capability cannot be function values (kio's rule 1), so the app matches on the action.
 // `method` "*" matches any method.
-pub struct Route<A> { method: Str, pattern: Str, action: A }
+pub struct Route<A> { method: Str, pattern: Str, action: A, protected: Bool }
 
 // The route a request selected and its path parameters, percent-decoded, keyed by name
 // without the `:` or `*`.
-pub struct Matched<A> { action: A, params: Map<Str, Str> }
+pub struct Matched<A> { action: A, params: Map<Str, Str>, protected: Bool }
 
 // What `dispatch` found: a route; no pattern matched the path; patterns matched but none for
 // this method (the methods that would, for `allow`); or a parameter that is not valid
 // percent-encoding (its name).
 pub enum Outcome<A> { Found(Matched<A>), NotFound, NotAllowed(List<Str>), BadPath(Str) }
 
-pub fn get<A>(pattern: Str, action: A) -> Route<A> { Route { method: "GET", pattern: pattern, action: action } }
-pub fn post<A>(pattern: Str, action: A) -> Route<A> { Route { method: "POST", pattern: pattern, action: action } }
-pub fn put<A>(pattern: Str, action: A) -> Route<A> { Route { method: "PUT", pattern: pattern, action: action } }
-pub fn patch<A>(pattern: Str, action: A) -> Route<A> { Route { method: "PATCH", pattern: pattern, action: action } }
-pub fn delete<A>(pattern: Str, action: A) -> Route<A> { Route { method: "DELETE", pattern: pattern, action: action } }
-pub fn any<A>(pattern: Str, action: A) -> Route<A> { Route { method: "*", pattern: pattern, action: action } }
+pub fn get<A>(pattern: Str, action: A) -> Route<A> { Route { method: "GET", pattern: pattern, action: action, protected: false } }
+pub fn post<A>(pattern: Str, action: A) -> Route<A> { Route { method: "POST", pattern: pattern, action: action, protected: false } }
+pub fn put<A>(pattern: Str, action: A) -> Route<A> { Route { method: "PUT", pattern: pattern, action: action, protected: false } }
+pub fn patch<A>(pattern: Str, action: A) -> Route<A> { Route { method: "PATCH", pattern: pattern, action: action, protected: false } }
+pub fn delete<A>(pattern: Str, action: A) -> Route<A> { Route { method: "DELETE", pattern: pattern, action: action, protected: false } }
+pub fn any<A>(pattern: Str, action: A) -> Route<A> { Route { method: "*", pattern: pattern, action: action, protected: false } }
+
+// The route marked protected: `dispatch_as` runs its guard before answering it.
+pub fn protected<A>(r: Route<A>) -> Route<A> { Route { protected: true, ..r } }
 
 // Match `path` against `pattern`, giving the raw (still encoded) parameters. Segments split
 // at `/` and compare exactly; `:name` matches one non-empty segment; a last segment `*name`
@@ -106,7 +109,7 @@ pub fn dispatch<A>(routes: List<Route<A>>, r: Request) -> Outcome<A> {
                 let Some(v) = raw.get(k).unwrap_or("").url_decode() else { return Outcome::BadPath(k); };
                 params.insert(k, v);
             }
-            return Outcome::Found(Matched { action: rt.action, params: params });
+            return Outcome::Found(Matched { action: rt.action, params: params, protected: rt.protected });
         }
         if !allow.contains(rt.method) { allow.push(rt.method); }
         if rt.method == "GET" && !allow.contains("HEAD") { allow.push("HEAD"); }
@@ -127,6 +130,16 @@ pub fn found<A>(o: Outcome<A>) -> Result<Matched<A>, Response> {
 // `found(dispatch(routes, r))`.
 pub fn route<A>(routes: List<Route<A>>, r: Request) -> Result<Matched<A>, Response> {
     found(dispatch(routes, r))
+}
+
+// `route`, with every `protected` route guarded here: `authorize(tokens, r)` runs once for a
+// protected match and its `Err` is the answer, so no handler branch can forget it; an open
+// route never calls it. The router adds nothing of its own (`tokens via authorize`): the
+// guard's line is the app's.
+pub fn dispatch_as<A>(routes: List<Route<A>>, r: Request, tokens: Kv, authorize: fn(Kv, Request) -> Result<(), Response>) -> Result<Matched<A>, Response> {
+    let m = route(routes, r)?;
+    if m.protected { authorize(tokens, r)?; }
+    Ok(m)
 }
 
 // The path parameter `name`, or "" when the route has none by that name.
@@ -400,8 +413,8 @@ pub fn add_header(res: Response, name: Str, value: Str) -> Response {
 
 // Middleware is plain function values: `before` ones run in order on the request and may
 // answer early; `after` ones run in order on every response, an early one included. They
-// hold no capability (rule 1): an auth check that needs a Secret or Kv is a named function
-// the app calls before dispatch.
+// hold no capability (rule 1): a check that needs a Kv is `dispatch_as`'s guard, or the
+// handler `around` runs between the two halves.
 pub struct Stack {
     before: List<fn(Request) -> Result<Request, Response>>,
     after: List<fn(Request, Response) -> Response>,
@@ -433,6 +446,14 @@ pub fn run_after(s: Stack, r: Request, res: Response) -> Response {
     let mut cur = res;
     for f in s.after { cur = f(r, cur); }
     cur
+}
+
+// The stack around a handler that takes a capability: `before` on `r`, then `next(tokens, r2)`
+// with the request they leave (an early answer skips it), then `after` on the response. The
+// router calls nothing on `tokens` (`tokens via next`); the handler's line is the app's.
+pub fn around(s: Stack, r: Request, tokens: Kv, next: fn(Kv, Request) -> Response) -> Response {
+    let out = match run_before(s, r) { Ok(r2) => next(tokens, r2), Err(early) => early };
+    run_after(s, r, out)
 }
 
 // A 413 for a body over `n` bytes.

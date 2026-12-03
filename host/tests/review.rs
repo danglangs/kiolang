@@ -3672,3 +3672,61 @@ fn h68_statements_in_old_and_constants_users() {
         "{out}"
     );
 }
+
+/// L53: a grant's new method reached through a capability-taking `fn` parameter (`via op`) is
+/// attributed to the function named as the argument, not to the library that calls `op`.
+#[test]
+fn a_method_through_a_fn_parameter_names_its_function() {
+    const WITH: &str = "fn with<T>(op: fn(Dir) -> Result<T, IoErr>, d: Dir) -> Result<T, IoErr> { op(d) }\n";
+    let old =
+        format!("{WITH}fn main(d: Dir) -> Result<(), IoErr> {{ with(|x| x.exists(\"a.txt\").map(|_| ()), d) }}\n");
+    let new = format!(
+        "{WITH}fn load(x: Dir) -> Result<(), IoErr> {{ let _ = x.read(\"a.txt\")?; Ok(()) }}
+fn main(d: Dir) -> Result<(), IoErr> {{ with(load, d) }}\n"
+    );
+    let s = Sides::new(&old, &new);
+    let (code, out, err) = s.review(&[]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert_eq!(
+        Sides::section(&out, "Authority"),
+        [
+            "  enforced     ~ d: Dir (+read -exists)",
+            "  derived        read in load"
+        ],
+        "{out}"
+    );
+    // The library's own line is unchanged on both sides: `with : d via op`.
+    assert!(!out.contains("with:"), "{out}");
+}
+
+/// L53 review: a function reached only through an argument closure is attributed as one named
+/// as the argument: the derivation names it, and the L32 "which call uses which" row appears.
+#[test]
+fn a_function_reached_through_a_closure_is_attributed() {
+    const WITH: &str = "fn with<T>(op: fn(Dir) -> T, d: Dir) -> T { op(d) }\n";
+    let helper = "fn helper(a: Dir) -> Int { match a.read(\"a.txt\") { Ok(b) => b.len(), Err(_) => 0 } }\n";
+    let old = format!("{WITH}{helper}fn main(d: Dir) -> Int {{ with(|a| 1, d) }}\n");
+    for arg in ["|a| helper(a)", "helper"] {
+        let new = format!("{WITH}{helper}fn main(d: Dir) -> Int {{ with({arg}, d) }}\n");
+        let s = Sides::new(&old, &new);
+        let (code, out, err) = s.review(&[]);
+        assert_eq!(code, 3, "{out}{err}");
+        assert_eq!(
+            Sides::section(&out, "Authority"),
+            ["  enforced     ~ d: Dir (+read)", "  derived        read in helper"],
+            "{arg}: {out}"
+        );
+    }
+    let rd = "fn rd(a: Dir) -> Int { match a.read(\"a.txt\") { Ok(b) => b.len(), Err(_) => 0 } }\n";
+    let old = format!("{WITH}{rd}fn main(x: Dir, y: Dir) -> Int {{ 0 }}\n");
+    for arg in ["|a| rd(a)", "rd"] {
+        let new = format!("{WITH}{rd}fn main(x: Dir, y: Dir) -> Int {{ with({arg}, x) + with({arg}, y) }}\n");
+        let s = Sides::new(&old, &new);
+        let (_, out, _) = s.review(&[]);
+        let row = "  not checked  rd: a from x, y; which call uses which is behaviour (changed: main)";
+        assert!(
+            Sides::section(&out, "Not checked").contains(&row.to_string()),
+            "{arg}: {out}"
+        );
+    }
+}

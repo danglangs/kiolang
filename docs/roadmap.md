@@ -112,7 +112,7 @@ The two that blocked a real backend first, an HTTP client beyond GET (H16) and S
 Feature decisions follow evidence from applications, not other languages' feature lists.
 
 1. Make one substantial application survive maintenance (A1: kio-web's board through changing requirements, library upgrades, a schema migration, concurrent requests, failures and recovery; measured).
-2. Resolve recurring composition barriers: first capability-taking function values (PROP-FV proposal; LIB13 rows 15, 34, 46), then package structure and typed JSON decoding where apps justify them.
+2. Resolve recurring composition barriers: capability-taking function values landed (L53, from PROP-FV; libs/FRICTION.md 15, 34, 36, 46, 85); next package structure and typed JSON decoding where apps justify them.
 3. Demonstrate useful evidence-based approval: a revised gate policy frozen and tested on fresh changes, measuring correct accepts alongside incorrect accepts and escalations (after A1; G3's result: 0 incorrect accepted, 0 correct accepted autonomously).
 4. A bounded execution model for larger workloads: streaming, cancellation, concurrency (L18/L19), explicit authority and limits kept.
 5. A dependable release line: compatibility expectations, upgrade tests, reproducible deployment, realistic performance baselines.

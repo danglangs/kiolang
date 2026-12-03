@@ -397,6 +397,20 @@ fn get_retrying_does_not_retry_a_final_failure(api: Http, clock: Clock, rng: Rng
   Ok(())
 }
 
+// `retrying` over another verb: a named one and a closure around one; `get_retrying` is `retrying(get, ..)`.
+#[test]
+fn retrying_takes_any_verb(api: Http, clock: Clock, rng: Rng, sent: Dir) -> Result<(), IoErr> {
+  let t0 = clock.now_ms();
+  let raw = httpjson::retrying(httpjson::get_text, api, c(), "/flaky", pol(), clock, rng).unwrap();
+  assert_eq(raw.status, 200);
+  assert_eq(clock.now_ms() - t0, 100);
+  assert_eq(sent.list("")?.len(), 2);
+  let r = httpjson::retrying(|a, cl, p| httpjson::get(a, cl, p).map(|r| r.status), api, c(), "/broken", pol(), clock, rng);
+  assert_eq(r.map_err(httpjson::err_to_str), Err("status 500: upstream down"));
+  assert_eq(sent.list("")?.len(), 5);
+  Ok(())
+}
+
 #[test]
 fn follow_links_retrying_retries_each_page(api: Http, clock: Clock, rng: Rng, sent: Dir) -> Result<(), IoErr> {
   let t0 = clock.now_ms();

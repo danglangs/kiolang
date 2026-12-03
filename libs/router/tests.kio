@@ -270,6 +270,60 @@ fn tag(r: router::Request) -> Result<router::Request, router::Response> {
     Ok(router::Request { path: r.path + "+tag", ..r })
 }
 
+// ---- dispatch_as, around (L53): the guard and the handler take the Kv as parameters
+
+fn guarded() -> List<router::Route<Act>> {
+    [router::get("/jobs", Act::List), router::protected(router::post("/jobs", Act::Make)),
+     router::protected(router::get("/jobs/:id", Act::Show))]
+}
+
+// Authorized when the bearer token is a key of `tokens`; a store error is a 503.
+fn authorize(tokens: Kv, r: router::Request) -> Result<(), router::Response> {
+    let Some(t) = router::bearer(r) else { return Err(router::unauthorized("jobs")); };
+    match tokens.get("token:" + t) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(router::unauthorized("jobs")),
+        Err(e) => Err(router::error(503, e.to_str())),
+    }
+}
+
+#[test]
+fn dispatch_as_guards_protected_routes(tokens: Kv) {
+    tokens.set("token:good", "1".to_bytes()).unwrap();
+    let with = |target: Str, token: Str| router::parse("GET", target, ["Authorization"], ["Bearer " + token], "".to_bytes());
+    // An open route never asks; a protected one asks once and answers with the guard's error.
+    assert_eq(router::dispatch_as(guarded(), req("GET", "/jobs"), tokens, authorize).map(|m| m.action), Ok(Act::List));
+    assert_eq(router::dispatch_as(guarded(), req("GET", "/jobs/7"), tokens, authorize).map(|m| m.action).map_err(|e| e.status), Err(401));
+    assert_eq(router::dispatch_as(guarded(), with("/jobs/7", "bad"), tokens, authorize).map(|m| m.action).map_err(|e| e.status), Err(401));
+    let ok = router::dispatch_as(guarded(), with("/jobs/7", "good"), tokens, authorize).unwrap();
+    assert_eq(ok.action, Act::Show);
+    assert_eq(router::param(ok, "id"), "7");
+    assert(ok.protected, "marked");
+    // The 404 and 405 come before the guard.
+    assert_eq(router::dispatch_as(guarded(), req("GET", "/nope"), tokens, authorize).map(|m| m.action).map_err(|e| e.status), Err(404));
+    assert_eq(router::dispatch_as(guarded(), req("DELETE", "/jobs"), tokens, authorize).map(|m| m.action).map_err(|e| e.status), Err(405));
+    assert(!router::route(guarded(), req("GET", "/jobs")).unwrap().protected, "open");
+}
+
+fn count(tokens: Kv, r: router::Request) -> router::Response {
+    let n = tokens.add("hits", 1).unwrap_or(-1);
+    router::text(200, r.path + " " + n.to_str())
+}
+
+#[test]
+fn around_runs_the_stack_about_a_handler(tokens: Kv) {
+    let s = router::after(router::before(router::stack(), tag), router::nosniff);
+    let res = router::around(s, req("GET", "/a"), tokens, count);
+    assert_eq(body_str(res), "/a+tag 1");
+    assert_eq(router::res_header(res, "x-content-type-options"), Some("nosniff"));
+    // An early answer skips the handler and still passes `after`.
+    let early = router::around(router::after(router::before(router::stack(), router::max_body(1)), router::nosniff),
+        req_body("POST", "/a", "text/plain", "too long"), tokens, count);
+    assert_eq(early.status, 413);
+    assert_eq(router::res_header(early, "x-content-type-options"), Some("nosniff"));
+    assert_eq(tokens.get("hits").unwrap_or(None).map(|b| b.to_str()), Some("1"));
+}
+
 fn pairs(r: router::Request) -> Result<List<Str>, Int> {
     router::form(r).map(|ps| ps.map(|p| p.name + "=" + p.value)).map_err(|res| res.status)
 }

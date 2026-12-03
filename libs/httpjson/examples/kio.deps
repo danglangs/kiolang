@@ -1,4 +1,4 @@
-httpjson  ../httpjson.kio  sha256:7d5f746a8b1a53dcc38dcdee4229093235b0af6b71ecc0eb1716a508300d52db
-retry  ../../retry/retry.kio  sha256:9ac1168ba61aebfa311ef59d8b86bfc80a37a5298a2ed0e27c9c58f911d2e7ad
+httpjson  ../httpjson.kio  sha256:b5d3adb9d53bdb7ff9bead9f70ec7a3e3d741cc88a6f34c09ce428f1aa32dcd3
+retry  ../../retry/retry.kio  sha256:e0c90edd49e0dfe0eb5f106a023b953a5ab963500d0201e6681f7a4290eff5e8
 # url: declared by httpjson
 url  ../../url/url.kio  sha256:8a2c5e0ae520a365741e3fc8f15304f4a79abf5712b399ff20abcad80e6abaca

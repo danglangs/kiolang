@@ -759,6 +759,8 @@ pub(crate) struct Sig {
     /// The bound of each type parameter.
     bounds: Vec<Option<TBound>>,
     pub(crate) params: Vec<Ty>,
+    /// The parameter names, one per `params`; empty for a struct literal or variant.
+    names: Vec<String>,
     pub(crate) ret: Ty,
     /// For a generic struct literal or variant, typed like a call: how each value is named
     /// in messages (`field `b``), and the use and an example for "cannot infer".
@@ -804,6 +806,9 @@ struct ClosureFrame {
     captures: Vec<String>,
     /// Whether a loop encloses it, for the error on `break` inside it.
     in_loop: bool,
+    /// Written as the argument of a capability-taking `fn` parameter (L53): a capability it
+    /// would capture is one it should take as a parameter instead.
+    wants_cap: bool,
 }
 
 fn err(span: Span, msg: String, hint: Option<&str>) -> Diag {
@@ -1179,6 +1184,13 @@ fn cannot_infer(span: Span, (written, sig): Generic, binds: &[Option<Bound>], ca
 
 /// Rule 1 for type arguments: type parameter `t` cannot be `ty`, which holds a capability.
 fn cap_type_arg(span: Span, t: &str, ty: &Ty) -> Diag {
+    if fn_takes_cap(ty) {
+        return err(
+            span,
+            format!("`{t}` cannot be `{ty}`: it takes a capability"),
+            Some("take the function as a parameter of its own type"),
+        );
+    }
     let cap = cap_in(ty).unwrap_or("Dir");
     err(
         span,
@@ -1383,20 +1395,90 @@ fn fn_takes_cap(ty: &Ty) -> bool {
     }
 }
 
-/// The error for a `fn` type, or a function used as a value, that would carry a capability.
-fn fn_cap_err(span: Span) -> Diag {
+/// Whether `ty` is a capability-taking `fn` type (L53): a `fn` type with a capability or a
+/// capability struct among its parameters. Such a type is only a parameter's whole type.
+pub(crate) fn fn_cap(ty: &Ty) -> bool {
+    matches!(ty, Ty::Fn(ps, _) if ps.iter().any(|p| matches!(p, Ty::Cap(_) | Ty::Group(_))))
+}
+
+/// `fn(Http, ..)`: how a hint names a capability-taking `fn` type.
+fn fn_cap_text(ty: &Ty) -> String {
+    let cap = match ty {
+        Ty::Fn(ps, _) => ps.iter().find_map(cap_in).unwrap_or("Dir"),
+        _ => "Dir",
+    };
+    format!("fn({cap}, ..)")
+}
+
+/// The error for a capability-taking `fn` type written anywhere but as a parameter's type.
+fn fn_place_err(span: Span) -> Diag {
     err(
         span,
-        "function values cannot take or return capabilities".to_string(),
-        Some("pass the capability to a named function instead"),
+        "a `fn` type taking a capability may be only a parameter's type".to_string(),
+        Some("capabilities, and the functions that take them, are parameters only (rule 1)"),
     )
+}
+
+/// The error for a function taking a capability (`what`: its name, or `the closure`) used as a
+/// value anywhere but as an argument of a `fn` parameter of its type.
+fn fn_value_err(span: Span, what: &str, ty: &Ty) -> Diag {
+    let hint = match what {
+        "the closure" => format!("write the closure where a `{}` parameter is", fn_cap_text(ty)),
+        _ => format!("pass `{what}` where a `{}` parameter is, or call it", fn_cap_text(ty)),
+    };
+    err(
+        span,
+        "a function taking a capability is a value only as an argument".to_string(),
+        Some(&hint),
+    )
+}
+
+/// The first `fn` type inside `ty` that mentions a capability, judged where `ty` is written:
+/// `param` when `ty` is the whole type of a parameter of a named function or of a closure, the
+/// one place a capability-taking `fn` type may stand. Its parameters are capabilities or plain
+/// data; its return holds no capability.
+fn fn_cap_ok(ty: &Ty, span: Span, param: bool) -> Result<(), Diag> {
+    match ty {
+        Ty::Fn(ps, r) => {
+            if cap_in(r).is_some() {
+                if fn_takes_cap(r) {
+                    return Err(fn_place_err(span));
+                }
+                let hint = "return data; the caller keeps the capability";
+                let msg = "function values cannot return capabilities".to_string();
+                return Err(err(span, msg, Some(hint)));
+            }
+            for p in ps {
+                match p {
+                    Ty::Cap(_) | Ty::Group(_) if param => {}
+                    Ty::Cap(_) | Ty::Group(_) => return Err(fn_place_err(span)),
+                    _ if fn_takes_cap(p) => return Err(fn_place_err(span)),
+                    _ => {
+                        if let Some(cap) = cap_in(p) {
+                            let hint = format!("a function value takes a capability only whole: `fn({cap})`");
+                            return Err(err(span, format!("capability nested in `{ty}`"), Some(&hint)));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        Ty::Option(t) | Ty::List(t) => fn_cap_ok(t, span, false),
+        Ty::Result(t, e) | Ty::Map(t, e) | Ty::HashMap(t, e) => {
+            fn_cap_ok(t, span, false)?;
+            fn_cap_ok(e, span, false)
+        }
+        Ty::Struct(_, args) | Ty::Enum(_, args) => args.iter().try_for_each(|a| fn_cap_ok(a, span, false)),
+        _ => Ok(()),
+    }
 }
 
 /// Rule 1 for types: a capability type is allowed only as the whole type of a parameter.
 fn cap_type_ok(ty: &Ty, span: Span, place: Place) -> Result<(), Diag> {
     let Some(cap) = cap_in(ty) else { return Ok(()) };
     if fn_takes_cap(ty) {
-        return Err(fn_cap_err(span));
+        // L53: `fn(Http, ..)` is allowed as a parameter's whole type and nowhere else.
+        return fn_cap_ok(ty, span, matches!(place, Place::Param));
     }
     let hint = "capabilities are parameters only".to_string();
     let nested = (
@@ -1556,6 +1638,23 @@ fn signature(
         }
         let ty = resolve(&p.ty, caps, structs, enums, scope)?;
         cap_type_ok(&ty, p.ty.span, Place::Param)?;
+        if fn_cap(&ty) && (entry || f.test) {
+            // L53: an entry's parameters are its grants; a test's are grants or generated data.
+            let (who, what, hint) = match f.test {
+                true => (
+                    format!("test `{}`", f.name),
+                    "a test's parameters are capabilities or data".to_string(),
+                    "call the function in the test's body".to_string(),
+                ),
+                false => (
+                    format!("`{}`", f.name),
+                    format!("`{}`'s parameters are the grants", f.name),
+                    format!("call the function in `{}`'s body", f.name),
+                ),
+            };
+            let msg = format!("{who} takes `{}: {ty}`: {what}", p.name);
+            return Err(err(p.span, msg, Some(&hint)));
+        }
         if let (true, Ty::Cap(c)) = (entry && f.name == "init", &ty) {
             if ["Incoming", "Outgoing", "WsMessage", "WsSend"].contains(&c.as_str()) {
                 let msg = format!("`init` cannot take `{}: {c}`", p.name);
@@ -1663,6 +1762,7 @@ fn signature(
         tparams: f.tparams.iter().map(|t| t.name.clone()).collect(),
         bounds: f.tparams.iter().map(|t| t.bound).collect(),
         params,
+        names: f.params.iter().map(|p| p.name.clone()).collect(),
         ret,
         parts: None,
         infer: None,
@@ -2869,6 +2969,7 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
             try_shape: None,
             loops: Vec::new(),
             closures: Vec::new(),
+            allow_cap_fn: false,
             main_caps: &main_caps,
             match_budget: &match_budget,
             refused: &refused,
@@ -3181,6 +3282,10 @@ struct Checker<'a> {
     loops: Vec<bool>,
     /// Closures enclosing the expression being checked, innermost last.
     closures: Vec<ClosureFrame>,
+    /// Set by `cap_fn_arg` for the one expression it checks next, a function name or a closure
+    /// written as the argument of a capability-taking `fn` parameter (L53), where a function
+    /// taking a capability may stand as a value; consumed by `fn_value` and `closure_with`.
+    allow_cap_fn: bool,
     /// Name and type of each capability parameter of `main`.
     main_caps: &'a [(String, String)],
     /// What is left of `PROGRAM_MATCH_BUDGET` for this program.
@@ -3335,6 +3440,23 @@ impl<'a> Checker<'a> {
             }
         }
         if let (true, t @ (Ty::Cap(ty) | Ty::Group(ty))) = (captured, &self.scopes[i][name].ty) {
+            // L53: the closure is the argument of a `fn(Http, ..)` parameter, so the capability
+            // is its own parameter, passed beside it.
+            if let Some(c) = self.closures.iter().find(|c| i < c.base && c.wants_cap) {
+                // Its own capability parameter (there is one: `wants_cap`) is the one to use.
+                let mut own: Vec<&String> = (self.scopes[c.base].iter())
+                    .filter(|(_, l)| matches!(l.ty, Ty::Cap(_) | Ty::Group(_)))
+                    .map(|(n, _)| n)
+                    .collect();
+                own.sort();
+                let a = own
+                    .first()
+                    .expect("`wants_cap`: the closure has a capability parameter");
+                let hint = format!(
+                    "use the closure's own parameter `{a}` for it, and pass `{name}` where the capability `{a}` receives is passed"
+                );
+                return Err(err(span, format!("closure captures capability `{name}`"), Some(&hint)));
+            }
             let mut hint = format!(
                 "no function value can hold a capability: use `{name}` outside the closure, in a `for` loop or a direct call to a function that takes `{name}: {ty}`"
             );
@@ -3345,6 +3467,15 @@ impl<'a> Checker<'a> {
                 );
             }
             return Err(err(span, format!("closure captures capability `{name}`"), Some(&hint)));
+        }
+        if let (true, ty) = (captured, &self.scopes[i][name].ty) {
+            if fn_cap(ty) {
+                let hint = format!(
+                    "no function value can hold a capability or a function taking one: call `{name}` outside the closure, in a `for` loop or a named function that takes `{name}: {ty}`"
+                );
+                let msg = format!("closure captures `{name}`, which takes a capability");
+                return Err(err(span, msg, Some(&hint)));
+            }
         }
         Ok(self.scopes[i].get_mut(name))
     }
@@ -3592,6 +3723,7 @@ impl<'a> Checker<'a> {
                     ty: Ty::Cap(_) | Ty::Group(_),
                     ..
                 }) => Err(cap_as_value(e.span)),
+                Some(Local { ty, .. }) if fn_cap(ty) => Err(fn_value_err(e.span, name, &ty.clone())),
                 Some(local) => Ok(local.ty.clone()),
                 None => {
                     let k = key(self.home.module, name);
@@ -3633,6 +3765,9 @@ impl<'a> Checker<'a> {
                         if let Some((_, ty)) = self.cap_place(x)? {
                             let hint = Some("capabilities have no equality");
                             return Err(err(e.span, format!("cannot compare `{ty}` values"), hint));
+                        }
+                        if let Some(ty) = self.cap_fn_param(x)? {
+                            return Err(no_fn_equality(e.span, &ty));
                         }
                     }
                 }
@@ -4450,6 +4585,7 @@ impl<'a> Checker<'a> {
                 _ => Ty::Enum(k.to_string(), own),
             },
             params,
+            names: Vec::new(),
             parts: Some(parts),
             infer: Some((shown.to_string(), format!("let {local}: {name}<{ints}> = {shown};"))),
             tparams,
@@ -4932,10 +5068,75 @@ impl<'a> Checker<'a> {
             return self.generic_call(e, at, sig, explicit, args, expected);
         }
         for (i, (a, param)) in args.iter().zip(&sig.params).enumerate() {
-            let found = self.operand(a, Some(param))?;
+            let found = match fn_cap(param) {
+                true => self.cap_fn_arg(a, Some(param), &sig.names[i])?,
+                false => self.operand(a, Some(param))?,
+            };
             want_expr(a, &found, param).map_err(|d| in_arg(d, (&written, sig), i + 1))?;
         }
         Ok(sig.ret.clone())
+    }
+
+    /// The parameter of capability-taking `fn` type `e` names, if it is one (L53).
+    fn cap_fn_param(&mut self, e: &Expr) -> Result<Option<Ty>, Diag> {
+        let ExprKind::Name(name) = &e.kind else { return Ok(None) };
+        if builtin(name).is_some() {
+            return Ok(None);
+        }
+        Ok(self.lookup(name, e.span)?.map(|l| l.ty.clone()).filter(fn_cap))
+    }
+
+    /// Argument `a` of a parameter `op` of capability-taking `fn` type `want` (L53): the name
+    /// of a function, a closure literal, or the enclosing function's own parameter of that
+    /// type passed whole; nothing else has the type, so the report resolves each `via op` at
+    /// the caller. `want`'s return is `!` when only its parameter types are known yet.
+    fn cap_fn_arg(&mut self, a: &Expr, want: Option<&Ty>, op: &str) -> Result<Ty, Diag> {
+        match &a.kind {
+            ExprKind::Closure(ps, body) => {
+                // A closure waits for the parameter types (`infer` defers it), so they are known.
+                let Some(want @ Ty::Fn(wps, wr)) = want else {
+                    unreachable!("a closure argument is checked once its parameter types are known")
+                };
+                if ps.len() != wps.len() {
+                    let msg = format!("expected {want}, found a closure of {} parameters", ps.len());
+                    return Err(err(a.span, msg, Some(&format!("`{want}` takes {}", wps.len()))));
+                }
+                // A return type with `!` inside is open: only its shape is known (`try_shape`).
+                let (ret, shape) = match &**wr {
+                    Ty::Never => (None, None),
+                    Ty::Result(t, _) | Ty::Option(t) if **t == Ty::Never => (None, Some((**wr).clone())),
+                    r => (Some(r.clone()), None),
+                };
+                self.allow_cap_fn = true;
+                let ty = self.closure_with(a, ps, body, Some((wps, ret)), shape, Some(want));
+                self.allow_cap_fn = false;
+                let ty = ty?;
+                self.record(a, &ty);
+                Ok(ty)
+            }
+            ExprKind::Name(name) if builtin(name).is_none() && self.lookup(name, a.span)?.is_some() => {
+                let ty = self.lookup(name, a.span)?.expect("a local").ty.clone();
+                self.record(a, &ty);
+                Ok(ty)
+            }
+            ExprKind::Name(_) | ExprKind::Turbofish(..) => self.named_cap_fn(a, want),
+            ExprKind::Module(_, inner) if matches!(inner.kind, ExprKind::Name(_) | ExprKind::Turbofish(..)) => {
+                self.named_cap_fn(a, want)
+            }
+            _ => {
+                let msg = format!("this argument must be a named function, a closure or the parameter `{op}` itself");
+                let hint = format!("the report resolves `via {op}` at each call; write the choice as two calls");
+                Err(err(a.span, msg, Some(&hint)))
+            }
+        }
+    }
+
+    /// A function named as the argument of a capability-taking `fn` parameter.
+    fn named_cap_fn(&mut self, a: &Expr, want: Option<&Ty>) -> Result<Ty, Diag> {
+        self.allow_cap_fn = true;
+        let ty = self.expr(a, want);
+        self.allow_cap_fn = false;
+        ty
     }
 
     /// `assert(cond, msg)`, `assert_eq(a, b)` on two values `==` accepts, or `assume(cond)` in a test.
@@ -5009,7 +5210,27 @@ impl<'a> Checker<'a> {
 
     /// Argument `a` of a use of `sig`: a capability may be one in a call (rule 1 allows it as
     /// an argument), never in a literal or variant.
-    fn value(&mut self, a: &Expr, sig: &Sig, expected: Option<&Ty>) -> Result<Ty, Diag> {
+    fn value(&mut self, a: &Expr, sig: &Sig, i: usize, expected: Option<&Ty>) -> Result<Ty, Diag> {
+        if fn_cap(&sig.params[i]) {
+            return self.cap_fn_arg(a, expected, &sig.names[i]);
+        }
+        // A function taking a capability given for a type parameter: `unify` refuses the type
+        // argument ("`T` cannot be `fn(Http) -> Str`"), the more useful error.
+        if matches!(sig.params[i], Ty::Param(_)) {
+            if let Some(ty) = self.cap_fn_param(a)? {
+                self.record(a, &ty);
+                return Ok(ty);
+            }
+            let names_item = match &a.kind {
+                ExprKind::Name(n) => builtin(n).is_none() && !self.scopes.iter().any(|s| s.contains_key(n)),
+                ExprKind::Module(_, inner) => matches!(inner.kind, ExprKind::Name(_) | ExprKind::Turbofish(..)),
+                ExprKind::Turbofish(..) => true,
+                _ => false,
+            };
+            if names_item {
+                return self.named_cap_fn(a, expected);
+            }
+        }
         match sig.parts {
             Some(_) => self.expr(a, expected),
             None => self.operand(a, expected),
@@ -5035,7 +5256,7 @@ impl<'a> Checker<'a> {
             if let Some(k) = known(p, sig, &binds) {
                 // Matched too, so that `same(1, "a")` names where `T` became Int. A turbofish
                 // fixed every type parameter: the caller compares the whole types.
-                let t = self.value(a, sig, Some(&k))?;
+                let t = self.value(a, sig, i, Some(&k))?;
                 if explicit.is_none() {
                     unify(p, &t, g, &mut binds, (a.span, i + 1), true)?;
                 }
@@ -5043,7 +5264,7 @@ impl<'a> Checker<'a> {
             } else if self.needs_expected(a) {
                 later.push(i);
             } else {
-                let t = self.value(a, sig, None)?;
+                let t = self.value(a, sig, i, None)?;
                 unify(p, &t, g, &mut binds, (a.span, i + 1), true)?;
                 found[i] = Some(t);
             }
@@ -5057,17 +5278,36 @@ impl<'a> Checker<'a> {
         for i in later {
             let (a, p) = (args[i], &sig.params[i]);
             let t = if let Some(p) = known(p, sig, &binds) {
-                self.value(a, sig, Some(&p))?
+                self.value(a, sig, i, Some(&p))?
             } else if self.open_use(a) {
                 // Nothing more is known: checked as alone, where it says what it cannot infer.
-                self.value(a, sig, None)?
+                self.value(a, sig, i, None)?
             } else {
                 // Only the parameter types of a `fn` parameter may be known: enough for a
                 // closure, or for a generic function named as a value.
-                let Ty::Fn(fps, _) = p else {
+                let Ty::Fn(fps, fr) = p else {
                     return Err(open(&binds));
                 };
                 let pts: Option<Vec<Ty>> = fps.iter().map(|t| known(t, sig, &binds)).collect();
+                if fn_cap(p) {
+                    let Some(pts) = pts else { return Err(open(&binds)) };
+                    // With the return type open, its shape (`Result<!, E>` when `E` is known,
+                    // `Option<!>`) lets `?` in the closure be checked before `T` is.
+                    let ret = known(fr, sig, &binds).unwrap_or_else(|| match &**fr {
+                        Ty::Result(_, e) => {
+                            known(e, sig, &binds).map_or(Ty::Never, |e| Ty::Result(Box::new(Ty::Never), Box::new(e)))
+                        }
+                        Ty::Option(_) => Ty::Option(Box::new(Ty::Never)),
+                        _ => Ty::Never,
+                    });
+                    let want = Ty::Fn(pts, Box::new(ret));
+                    let t = self.cap_fn_arg(a, Some(&want), &sig.names[i])?;
+                    if explicit.is_none() {
+                        unify(p, &t, g, &mut binds, (a.span, i + 1), true)?;
+                    }
+                    found[i] = Some(t);
+                    continue;
+                }
                 match (&a.kind, pts) {
                     (ExprKind::Closure(ps, body), Some(pts)) if ps.len() == pts.len() => {
                         let ty = self.closure_with(a, ps, body, Some((&pts, None)), None, None)?;
@@ -5307,6 +5547,8 @@ impl<'a> Checker<'a> {
     /// the value never adds authority. A generic function's type arguments come from
     /// `explicit`, else from the `expected` `fn` type.
     fn fn_value(&mut self, span: Span, k: &str, explicit: Option<&[Type]>, expected: Option<&Ty>) -> Result<Ty, Diag> {
+        // Taken first, so no early error leaves it set for another expression.
+        let allowed = std::mem::take(&mut self.allow_cap_fn);
         if k == "main" {
             let hint = "move the code into another function and use that";
             return Err(err(span, "`main` cannot be used as a value".to_string(), Some(hint)));
@@ -5316,11 +5558,11 @@ impl<'a> Checker<'a> {
         if sig.test {
             return Err(test_called(span, k));
         }
-        if sig.params.iter().any(|p| cap_in(p).is_some()) {
-            return Err(fn_cap_err(span));
+        let ty = Ty::Fn(sig.params.clone(), Box::new(sig.ret.clone()));
+        if sig.params.iter().any(|p| cap_in(p).is_some()) && !allowed {
+            return Err(fn_value_err(span, bare(k), &ty));
         }
         self.item_uses.insert(span, k.to_string());
-        let ty = Ty::Fn(sig.params.clone(), Box::new(sig.ret.clone()));
         if sig.tparams.is_empty() && explicit.is_none() {
             return Ok(ty);
         }
@@ -5398,6 +5640,7 @@ impl<'a> Checker<'a> {
         shape: Option<Ty>,
         expected: Option<&Ty>,
     ) -> Result<Ty, Diag> {
+        let allowed = std::mem::take(&mut self.allow_cap_fn);
         let mut scope = HashMap::new();
         let mut tys = Vec::new();
         for (i, p) in params.iter().enumerate() {
@@ -5410,11 +5653,22 @@ impl<'a> Checker<'a> {
                 (Some(t), _) => {
                     let ty = resolve(t, self.caps, self.structs, self.enums, self.home)?;
                     if cap_in(&ty).is_some() {
-                        return Err(fn_cap_err(t.span));
+                        // L53: a capability parameter where the `fn` parameter's type has one.
+                        let whole = Ty::Fn(vec![ty.clone()], Box::new(Ty::Unit));
+                        fn_cap_ok(&whole, t.span, true)?;
+                        if !allowed {
+                            return Err(fn_value_err(e.span, "the closure", &whole));
+                        }
                     }
                     ty
                 }
-                (None, Some((ps, _))) => ps[i].clone(),
+                (None, Some((ps, _))) => {
+                    if matches!(ps[i], Ty::Cap(_) | Ty::Group(_)) && !allowed {
+                        let whole = Ty::Fn(ps.to_vec(), Box::new(Ty::Unit));
+                        return Err(fn_value_err(e.span, "the closure", &whole));
+                    }
+                    ps[i].clone()
+                }
                 (None, None) => {
                     let msg = match expected {
                         Some(t) if *t != Ty::Never => format!("expected {t}, found a closure"),
@@ -5436,6 +5690,7 @@ impl<'a> Checker<'a> {
             base: self.scopes.len(),
             captures: Vec::new(),
             in_loop: !outer_loops.is_empty() || self.closures.last().is_some_and(|c| c.in_loop),
+            wants_cap: allowed && tys.iter().any(|t| matches!(t, Ty::Cap(_) | Ty::Group(_))),
         });
         self.scopes.push(scope);
         let found = self.expr(body, ret.as_ref());
@@ -5446,8 +5701,15 @@ impl<'a> Checker<'a> {
         self.try_shape = outer_shape;
         let ret = std::mem::replace(&mut self.ret, outer_ret);
         let found = found?;
-        if params.len() + frame.captures.len() > MAX_PARAMS {
-            let (p, c) = (params.len(), frame.captures.len());
+        // A capability struct parameter is one parameter per field once lifted (L32, L53).
+        let flat: usize = (tys.iter())
+            .map(|t| match t {
+                Ty::Group(g) => self.fields[g].len(),
+                _ => 1,
+            })
+            .sum();
+        if flat + frame.captures.len() > MAX_PARAMS {
+            let (p, c) = (flat, frame.captures.len());
             return Err(too_many_params(
                 e.span,
                 format!("this closure takes {p} parameters and captures {c} locals"),
@@ -5467,10 +5729,8 @@ impl<'a> Checker<'a> {
             }
         };
         let ty = Ty::Fn(tys, Box::new(ret));
-        // Unreachable: parameters are checked above, and no expression has a capability type.
-        if cap_in(&ty).is_some() {
-            return Err(fn_cap_err(e.span));
-        }
+        // Unreachable: no expression has a capability type, so the body cannot return one.
+        fn_cap_ok(&ty, e.span, true)?;
         self.captures.insert(e.span, frame.captures);
         Ok(ty)
     }

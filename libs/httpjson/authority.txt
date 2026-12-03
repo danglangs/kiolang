@@ -21,6 +21,7 @@ post : api send POST
 post_bytes : api send POST
 put : api send PUT
 retryable : none
+retrying : api via op, clock now_ms sleep_ms, rng int
 segment : none
 to_path : none
 with_bearer : none

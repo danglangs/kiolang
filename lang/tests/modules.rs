@@ -573,8 +573,8 @@ fn module_functions_as_values() {
             ("app", "mod web; fn main() { let f = web::load; }"),
             ("web", "pub fn load(d: Dir) {}"),
         ],
-        "function values cannot take or return capabilities",
-        "pass the capability to a named function instead",
+        "a function taking a capability is a value only as an argument",
+        "pass `load` where a `fn(Dir, ..)` parameter is, or call it",
     );
 }
 

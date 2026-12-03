@@ -51,13 +51,14 @@ fn a_capability_never_reaches_a_type_parameter() {
         // A `T` value where a capability is expected.
         ("fn keep(d: Dir) {} fn g<T>(x: T) { keep(x); } fn main() { g(5) }", "expected Dir, found T in argument 1 of `keep`", "x"),
         ("fn g<T>(d: T) -> Int { d.read(\"a\"); 1 } fn main(input: Dir) -> Int { g(1) }", "no method `read` on T", "d.read(\"a\")"),
-        // Generic functions with capability parameters are not values.
+        // Generic functions with capability parameters are values only as the argument of a
+        // `fn(Dir, ..)` parameter (L53).
         (
-            "fn keep<T>(d: Dir, x: T) -> T { x } fn ap(f: fn(Dir, Int) -> Int) {} fn main() { ap(keep); }",
-            "function values cannot take or return capabilities",
+            "fn keep<T>(d: Dir, x: T) -> T { x } fn main() { let f: fn(Dir, Int) -> Int = keep; }",
+            "a `fn` type taking a capability may be only a parameter's type",
             "fn(Dir, Int) -> Int",
         ),
-        ("fn id<T>(x: T) -> T { x } fn main(d: Dir) { let f: fn(Dir) -> Dir = id; }", "function values cannot take or return capabilities", "fn(Dir) -> Dir"),
+        ("fn id<T>(x: T) -> T { x } fn main(d: Dir) { let f: fn(Dir) -> Dir = id; }", "function values cannot return capabilities", "fn(Dir) -> Dir"),
     ];
     for (src, msg, at) in cases {
         assert_eq!(rejected(&[("main", src)]), (msg.to_string(), at.to_string()), "{src}");
@@ -85,7 +86,7 @@ fn a_capability_never_reaches_a_type_parameter() {
         ),
         (
             "mod web; fn main(input: Dir) -> Int { let f = web::keep::<Int>; 1 }",
-            "function values cannot take or return capabilities",
+            "a function taking a capability is a value only as an argument",
             "web::keep::<Int>",
         ),
     ];

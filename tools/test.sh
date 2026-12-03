@@ -12,9 +12,14 @@ done
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # One line per test binary: its package directory, then the executable.
-eval "cargo test --no-run --message-format=json $cargo_args" |
-  grep '"reason":"compiler-artifact"' | grep -E '"profile":\{[^}]*"test":true' | grep -v '"executable":null' |
-  sed -E 's/.*"manifest_path":"([^"]*)\/Cargo.toml".*"executable":"([^"]*)".*/\1 \2/' > "$tmp/bins" || exit 1
+# A build that fails fails the loop (a pipeline's status is its last command's), with cargo's
+# own error text.
+if ! eval "cargo test --no-run --message-format=json $cargo_args" > "$tmp/build.json"; then
+  eval "cargo test --no-run $cargo_args"
+  echo "build failed"; exit 1
+fi
+grep '"reason":"compiler-artifact"' "$tmp/build.json" | grep -E '"profile":\{[^}]*"test":true' | grep -v '"executable":null' |
+  sed -E 's/.*"manifest_path":"([^"]*)\/Cargo.toml".*"executable":"([^"]*)".*/\1 \2/' > "$tmp/bins"
 [ -s "$tmp/bins" ] || { echo "no test binaries"; exit 1; }
 export bin_args
 start=$(date +%s)

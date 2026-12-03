@@ -46,7 +46,7 @@ fn main(input: Dir, out: Dir) -> Result<(), IoErr> {
 | User types | `struct`, and `enum` with payloads, generic or not (`struct Page<T>`); a type may contain itself only through `List`, `Map` or `HashMap`; struct update `P { x: 1, ..p }`; `priv` fields, built and changed only in their module |
 | Constants | `const MAX: Int = 64;` at the top level: an `Int`, `Float`, `Bool` or `Str` literal |
 | Control | `if`, `if let`, `let`-else, `while`, `loop`, `for x in list`, `for i in 0..n`, `for b in bytes` (each byte an `Int` 0..=255), `match`, `break`, `continue`, `return` |
-| Functions | free functions, recursion, generic functions `fn f<T>(..)`, function values of type `fn(T, ..) -> R`, closures |
+| Functions | free functions, recursion, generic functions `fn f<T>(..)`, function values of type `fn(T, ..) -> R`, closures; a `fn` parameter may take a capability (`op: fn(Http) -> R`, rule 1) |
 | Capabilities | `Dir`, `Http`, `Kv`, `Incoming`, `Outgoing`, `WsMessage`, `WsSend`, `Rng`, `Clock`, `Log`, `Db`, `Hmac`, `Secret`, `Value`, generated from `caps.wit` |
 
 Everything else is rejected with a message that names the kio alternative, for example `&str` (use `Str`), `Vec` (use `List`), `format!` (use `+` and `to_str()`), `if let .. && ..` (nest an `if`), `impl`, traits, bounds other than `Eq` and `Ord` (`T: Clone`), `use`, nested modules, tuples (`let (a, b) = ..`: a struct or one `let` per value; `for (k, v) in m`: loop over `m.keys()` and `get`), globals, `unsafe`, bitwise operators (`^`, `|`, `&`, `<<`, `>>`, `~`: arithmetic or `Bytes`).
@@ -84,6 +84,12 @@ Everything else is rejected with a message that names the kio alternative, for e
   ```
   fn adder(n: Int) -> fn(Int) -> Int { |x| x + n }
   let ops: List<fn(Int) -> Int> = [adder(1), |x| x * k];
+  ```
+- **Function values that take a capability.** A parameter may have type `fn(Http, Str) -> R` (any capability or capability struct among the parameters, no capability in the return): the callee hands the capability in at each call, `op(api, "GET")`, so a library can run the caller's code with the caller's authority. Only a parameter of a named function has such a type (not `main`, `init` or a test; not a local, field, return or type argument), and what is passed for it is exactly a function's name, a closure written as the argument (its capability parameters are its own, it still captures none), or the enclosing function's own such parameter passed on. Rule 1 has the refusals; the authority report resolves each use at the caller ([Authority report](#authority-report), `via`).
+
+  ```
+  fn attempt<T>(op: fn(Http) -> Result<T, HttpErr>, api: Http, clock: Clock) -> Result<T, Str> { .. op(api) .. }
+  fn fetch(api: Http, clock: Clock) -> Result<Bytes, Str> { attempt(|a| a.get("/x"), api, clock) }
   ```
 - **Generic functions.** Type parameters are uppercase names after the function's name. In the body a `T` is opaque: it can be passed, returned, held in `List<T>`, `Option<T>`, `Result` or as a `Map` value, and matched by a name or `_`; it has no methods, operators or literals, and `==` only with a bound (below), so take a function for what the code needs (`add: fn(T, T) -> T`). At a call each type parameter comes from the arguments, where it first appears (a later one must agree: "`T` is Int here but Str at argument 2"), then from the expected type; arguments that need a type (`None`, `[]`, `Map::new()`, a closure) are checked after the others, so `or(None, 5)` works. Otherwise write it: `empty::<Int>()`. A generic function used as a value needs its types fixed by `::<..>` or an expected `fn` type. A type parameter is never a capability (rule 1). Each distinct list of type arguments makes one copy of the function, named `first<Int>` (a value prints `<fn first<Int>>`); recursion that keeps changing them (`f<T>` calling `f<List<T>>`) is refused: "this generic function instantiates without end".
 
@@ -256,13 +262,13 @@ A WebSocket server is `fn main(msg: WsMessage, conn: WsSend, ..)` under `--liste
 
    A capability struct has no equality, no display, no methods and no pattern: it is never a value. Lowering flattens it to its fields, so the host, the runtime and the audit log see a program of plain capability parameters; the report names each field by its path (`handle : env.db exec query, env.admin matches`). Group what travels together; a specialized helper takes the leaves it uses, so its report line is its own authority ([guide.md](guide.md#capability-structs)).
 
-   A `fn` type may not mention a capability (`fn(Dir)`, `fn() -> Option<Dir>`), and a function with a capability parameter cannot be used as a value: "function values cannot take or return capabilities". Pass the capability to a named function instead.
+   A `fn` type may name a capability or a capability struct among its parameters, `op: fn(Http, Str) -> R`, only as the whole type of a parameter of a named function (not `main`, `init` or a test), and its return holds no capability: `fn() -> Dir` is "function values cannot return capabilities"; `List<fn(Dir)>`, a field, a local, a return type or `fn(fn(Dir))` is "a `fn` type taking a capability may be only a parameter's type"; `Route<fn(Db) -> R>` is "`A` cannot be `fn(Db) -> R`: it takes a capability". A value of such a type is exactly a function's name, a closure literal written as the argument, or the enclosing function's own parameter of that type passed on; anything else (`let f = get_x;`, `[op]`, `Some(op)`, a field) is "a function taking a capability is a value only as an argument", and an argument that is none of the three (`if c { f } else { g }`) is refused, so every call `op(..)` resolves to known code at each caller. `op` can be called (`op(api, "GET")`, its capability arguments the caller's own, as for any call) and passed on, and nothing else: no `==`, no capture by a closure ("closure captures `op`, which takes a capability").
 
-   A closure cannot capture a capability: "closure captures capability `out`". Code that needs a capability is a named function that takes it as a parameter; the hint names that, and, for code calling one helper many times with the same capabilities, a capability struct passed to a named function (`call(Env { db: db, log: log }, ..)`).
+   A closure cannot capture a capability: "closure captures capability `out`". Written as the argument of a `fn(Dir, ..)` parameter, the closure already has a capability parameter: the hint says to use it, and to pass `out` where that parameter's capability is passed. Elsewhere, code that needs a capability is a named function that takes it as a parameter; the hint names that, and, for code calling one helper many times with the same capabilities, a capability struct passed to a named function (`call(Env { db: db, log: log }, ..)`).
 
    A type parameter is never a capability, however it would be fixed (`id(d)`, `id::<Dir>`, `Box<Dir>`, an expected type): "`T` cannot be `Dir`: capabilities are parameters only". A generic function takes a capability as a parameter of its own type (`fn keep<T>(d: Dir, x: T)`), so every copy of it has the same authority and the report lists it once.
 
-   So a function's authority is exactly its capability parameters, and the report is read off the signatures. A function value or closure carries none. The report lists named functions only; a closure's body is part of the function it is written in.
+   So a function's authority is exactly its capability parameters, and the report is read off the signatures. A function value or closure carries none: one that takes a capability is handed it at each call, by a function whose own line says so (`attempt : api via op`). The report lists named functions only; a closure's body is part of the function it is written in, and a closure with a capability parameter is charged to the function that passes it.
 
 2. **Capabilities cannot be constructed.** There is no literal, constructor or cast that produces a `Dir`. Only the host provides them, as arguments to `main`.
 
@@ -282,6 +288,8 @@ A WebSocket server is `fn main(msg: WsMessage, conn: WsSend, ..)` under `--liste
 ## Authority report
 
 One line per function: each capability parameter with the methods it may call, including through helpers and recursion. A capability passed to a helper is charged with the helper's calls. The report describes possible authority, not an execution trace. An `Http` call names its method when it is a literal or a constant (`api send PUT`, `api send_all POST`) and `*` when the checker cannot see it (`api send *`); a helper's `Str` parameter used as the method shows each caller's literal on that caller's line; [guide.md](guide.md#http) has the rules.
+
+A leaf passed to a `fn` parameter is `via` that parameter, after the leaf's own methods: `attempt : api via op, clock now_ms sleep_ms` says `attempt` calls nothing on `api` itself and hands it to whatever it is given for `op` (`via first second` for two such parameters). Each caller's line resolves it to what the caller passed: the named function's methods on that parameter, a closure's own calls (`fetch : api get`), or `via op2` when the caller passes its own `fn` parameter on, resolved at its callers in turn. A verb through `op` follows the same rules (`op(api, "POST")` is `send POST` on the caller's line). `main`, `init` and a test take no such parameter, so their lines never say `via`: the host fences each call against a line that names every method. `--base`, `kio review` and `users` follow `via` to the named function.
 
 `kio check` shows `init` (if any) and `main`, then each function they reach that uses a capability; then, under `reached only from tests:`, each one only a `#[test]` reaches (a helper in `mod tests`); then a count of the rest: reached functions that use no capability, and unreached ones (with how many of those use a capability). A function is reached when a reached body names it at all, as the checker resolves the name (`web::f` is never the root's `f`): called, passed or stored as a value, in a closure, in dead code, in any generic instance. Test functions themselves are left out. `kio check --all` prints every function's line, as below; `--base` compares only what `main` and `init` reach, and each grant's methods across both.
 
@@ -310,14 +318,20 @@ error: capability `input` bound to local `d`
 error: cannot return `Dir` from `pick`
   capabilities are parameters only
 
-error: function values cannot take or return capabilities
-  pass the capability to a named function instead
+error: a function taking a capability is a value only as an argument
+  pass `get_x` where a `fn(Http, ..)` parameter is, or call it
+
+error: a `fn` type taking a capability may be only a parameter's type
+  capabilities, and the functions that take them, are parameters only (rule 1)
 
 error: cannot infer `T`
   write `empty::<Int>(..)`
 
 error: closure captures capability `out`
   no function value can hold a capability: use `out` outside the closure, in a `for` loop or a direct call to a function that takes `out: Dir`; or pass the capabilities in a struct, `struct Env { out: Dir, .. }`, to a named function
+
+error: closure captures capability `api`
+  use the closure's own parameter `a` for it, and pass `api` where the capability `a` receives is passed
 
 error: `?` on `Result<Bytes, IoErr>` in a function returning `Option<Int>`
   change the return type or `match` on the result

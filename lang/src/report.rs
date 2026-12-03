@@ -1,11 +1,27 @@
 use crate::ast::*;
-use crate::check::{key, module_of, Program, Ty};
+use crate::check::{fn_cap, key, module_of, Program, Ty};
 use crate::Span;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-/// Methods reachable on each capability leaf, keyed by (function, leaf path). A leaf is a
-/// capability parameter (`d`) or a field of a capability struct parameter (`env.db`).
-type Uses = BTreeMap<(String, String), BTreeSet<String>>;
+/// A use of a capability leaf: a method it may call, or the leaf passed to a capability-taking
+/// `fn` parameter `op` (L53) at `pos`, a parameter position of `op`'s type (`0`, or `0.db` for a
+/// field of a capability struct parameter), with the verb passed for each `Str` position of
+/// `op`. What `op` does with it is resolved at each caller, which names the function.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Use {
+    Method(String),
+    Via {
+        op: String,
+        pos: String,
+        verbs: Vec<(usize, String)>,
+    },
+}
+
+/// Uses reachable on each capability leaf, keyed by (function, leaf path). A leaf is a
+/// capability parameter (`d`) or a field of a capability struct parameter (`env.db`). A closure
+/// written as the argument of a capability-taking `fn` parameter is a function here too, keyed
+/// by `closure_key`, its capability parameters its leaves (L53).
+type Uses = BTreeMap<(String, String), BTreeSet<Use>>;
 
 /// The call graph read for authority, one set of maps every derivation shares (L32): each
 /// capability method a function calls on one of its own leaves, and each call edge from a
@@ -14,50 +30,170 @@ type Uses = BTreeMap<(String, String), BTreeSet<String>>;
 /// each field to the same field; a literal binds each field to the leaf written for it. An edge
 /// also carries the verb passed for each `Str` parameter of the callee (P7c): an HTTP method's
 /// verb `$m` is the callee's fixed parameter `m` (`fixed_strs`), read per call as that verb.
+/// And the function passed for each capability-taking `fn` parameter of the callee (L53).
+#[derive(Default)]
 struct Edges {
-    direct: Vec<(String, String, String)>,
-    calls: Vec<(String, String, Map, Map)>,
+    direct: Vec<(String, String, Use)>,
+    calls: Vec<Call>,
+    /// Each closure written as a `fn` argument: its key, its leaves and its parameter names.
+    closures: Vec<ClosureInfo>,
+}
+
+/// A capability-taking closure's key, its leaves (path and type) and its parameter names.
+type ClosureInfo = (String, Vec<(String, String)>, Vec<String>);
+
+struct Call {
+    from: String,
+    to: String,
+    map: Map,
+    verbs: Vec<(String, String)>,
+    /// Each capability-taking `fn` parameter of the callee and what the call passes for it.
+    fns: Vec<(String, FnArg)>,
+}
+
+/// What a call passes for a capability-taking `fn` parameter: a named function by key, a
+/// closure literal by `closure_key`, or the caller's own parameter of that type, resolved at
+/// the caller's callers in turn.
+enum FnArg {
+    Named(String),
+    Closure(String),
+    Param(String),
 }
 
 /// A call edge's binding map: each `(callee leaf, caller leaf)`.
 type Map = Vec<(String, String)>;
 
+/// A closure written in function `name` as the argument of a capability-taking `fn` parameter
+/// (L53): its body's uses are its own, resolved into each caller's line.
+struct CapClosure {
+    span: Span,
+    key: String,
+    /// Its parameter names, in order.
+    params: Vec<String>,
+    leaves: Vec<(String, String)>,
+    /// Its `Str` parameters no binding in its body shadows: a verb read from one is `$m`.
+    fixed: BTreeSet<String>,
+}
+
+/// The key of the closure at `span` in function `name`: no function is named like it.
+fn closure_key(name: &str, span: Span) -> String {
+    format!("{name}{{closure {}}}", span.start)
+}
+
+fn is_closure_key(k: &str) -> bool {
+    k.contains('{')
+}
+
+/// The closures of function `f` (named `name`) that take a capability, in source order.
+fn cap_closures(p: &Program, name: &str, f: &Fn) -> Vec<CapClosure> {
+    let mut out = Vec::new();
+    walk_block(&f.body, &mut |n| {
+        let Node::Expr(x) = n else { return };
+        let (ExprKind::Closure(ps, body), Some(ty @ Ty::Fn(tys, _))) = (&x.kind, p.types.get(&x.span)) else {
+            return;
+        };
+        if !fn_cap(ty) {
+            return;
+        }
+        let names: Vec<&str> = ps.iter().map(|q| q.name.as_str()).collect();
+        let mut bound = BTreeSet::new();
+        walk(body, &mut |n| match n {
+            Node::Let(x, _) | Node::Bind(x) => _ = bound.insert(x),
+            Node::Assign(t, _, _) => bound.extend(root(t)),
+            Node::Expr(_) => {}
+        });
+        let fixed = (names.iter().zip(tys))
+            .filter(|(q, t)| **t == Ty::Str && !bound.contains(**q))
+            .map(|(q, _)| q.to_string())
+            .collect();
+        out.push(CapClosure {
+            span: x.span,
+            key: closure_key(name, x.span),
+            params: names.iter().map(|q| q.to_string()).collect(),
+            leaves: crate::check::leaves(&p.fields, &names, tys),
+            fixed,
+        });
+    });
+    out
+}
+
+/// Whether `inner` lies inside closure span `outer`, the closure's own node excluded.
+fn inside(outer: Span, inner: Span) -> bool {
+    outer.file == inner.file && outer.start <= inner.start && inner.end <= outer.end && outer != inner
+}
+
 fn edges(p: &Program) -> Edges {
-    let mut e = Edges {
-        direct: Vec::new(),
-        calls: Vec::new(),
-    };
+    let mut e = Edges::default();
     for (name, f) in &p.funcs {
-        let fixed = fixed_strs(p, name);
+        let closures = cap_closures(p, name, f);
+        for c in &closures {
+            e.closures.push((c.key.clone(), c.leaves.clone(), c.params.clone()));
+        }
+        let f_fixed = fixed_strs(p, name);
         walk_block(&f.body, &mut |n| {
             let Node::Expr(x) = n else { return };
+            // A node inside a capability-taking closure is that closure's (the innermost);
+            // the fixed `Str` parameters in scope are the function's and each enclosing one's.
+            let enclosing: Vec<&CapClosure> = closures.iter().filter(|c| inside(c.span, x.span)).collect();
+            let owner = enclosing
+                .iter()
+                .max_by_key(|c| c.span.start)
+                .map_or(name.as_str(), |c| c.key.as_str());
+            let mut fixed = f_fixed.clone();
+            fixed.extend(enclosing.iter().flat_map(|c| c.fixed.iter().map(String::as_str)));
             match &x.kind {
                 ExprKind::Method(recv, m, args) => {
-                    if let Some(d) = leaf_of(p, recv) {
-                        let ty = match p.types.get(&recv.span) {
-                            Some(Ty::Cap(t)) => t.as_str(),
-                            _ => "",
-                        };
-                        let http = ty == "Http";
-                        match (http, m.as_str(), args.first()) {
-                            // L35: built in over these two.
-                            (false, "header", _) if ty == "Incoming" => {
-                                e.direct.push((name.clone(), d.clone(), "header_names".into()));
-                                e.direct.push((name.clone(), d, "header_values".into()));
-                            }
-                            (true, "send", Some(v)) => {
-                                e.direct.push((name.clone(), d, format!("send {}", verb(p, &fixed, v))))
-                            }
-                            (true, "send_all", Some(l)) => {
-                                for v in send_all_verbs(p, f, &fixed, l) {
-                                    e.direct.push((name.clone(), d.clone(), format!("send_all {v}")));
-                                }
-                            }
-                            _ => e.direct.push((name.clone(), d, m.clone())),
+                    let Some(d) = leaf_of(p, recv) else { return };
+                    let ty = match p.types.get(&recv.span) {
+                        Some(Ty::Cap(t)) => t.as_str(),
+                        _ => "",
+                    };
+                    let http = ty == "Http";
+                    let mut direct = |d: String, m: String| e.direct.push((owner.to_string(), d, Use::Method(m)));
+                    match (http, m.as_str(), args.first()) {
+                        // L35: built in over these two.
+                        (false, "header", _) if ty == "Incoming" => {
+                            direct(d.clone(), "header_names".into());
+                            direct(d, "header_values".into());
                         }
+                        (true, "send", Some(v)) => direct(d, format!("send {}", verb(p, &fixed, v))),
+                        (true, "send_all", Some(l)) => {
+                            for v in send_all_verbs(p, f, &fixed, l) {
+                                direct(d.clone(), format!("send_all {v}"));
+                            }
+                        }
+                        _ => direct(d, m.clone()),
                     }
                 }
                 ExprKind::Call(callee, args) => {
+                    // `op(api, "POST", ..)` through a capability-taking `fn` parameter (L53):
+                    // each leaf passed is used `via op` at that position, with the verbs.
+                    if let (ExprKind::Name(op), Some(Ty::Fn(tys, _)), None) =
+                        (&callee.kind, p.types.get(&callee.span), p.item_uses.get(&callee.span))
+                    {
+                        let mut verbs = Vec::new();
+                        for (j, (arg, ty)) in args.iter().zip(tys).enumerate() {
+                            if *ty == Ty::Str {
+                                verbs.push((j, verb(p, &fixed, arg)));
+                            }
+                        }
+                        for (j, (arg, ty)) in args.iter().zip(tys).enumerate() {
+                            let bound = match ty {
+                                Ty::Cap(_) => leaf_of(p, arg).map(|d| (j.to_string(), d)).into_iter().collect(),
+                                Ty::Group(k) => group_arg(p, k, &j.to_string(), arg),
+                                _ => Vec::new(),
+                            };
+                            for (pos, d) in bound {
+                                let via = Use::Via {
+                                    op: op.clone(),
+                                    pos,
+                                    verbs: verbs.clone(),
+                                };
+                                e.direct.push((owner.to_string(), d, via));
+                            }
+                        }
+                        return;
+                    }
                     // `Some(x)` and the like are calls on names that are not functions. A
                     // generic function's capability parameters are concrete, so every instance
                     // is charged the same.
@@ -65,17 +201,24 @@ fn edges(p: &Program) -> Edges {
                     let (Some(g_fn), Some(sig)) = (p.funcs.get(&g), p.sigs.get(&g)) else {
                         return;
                     };
-                    let (mut map, mut verbs) = (Vec::new(), Vec::new());
+                    let (mut map, mut verbs, mut fns) = (Vec::new(), Vec::new(), Vec::new());
                     for ((arg, param), ty) in args.iter().zip(&g_fn.params).zip(&sig.params) {
                         match ty {
                             Ty::Cap(_) => map.extend(leaf_of(p, arg).map(|d| (param.name.clone(), d))),
                             Ty::Group(k) => map.extend(group_arg(p, k, &param.name, arg)),
                             Ty::Str => verbs.push((param.name.clone(), verb(p, &fixed, arg))),
+                            _ if fn_cap(ty) => fns.extend(fn_arg(p, name, arg).map(|a| (param.name.clone(), a))),
                             _ => {}
                         }
                     }
                     if !map.is_empty() {
-                        e.calls.push((name.clone(), g, map, verbs));
+                        e.calls.push(Call {
+                            from: owner.to_string(),
+                            to: g,
+                            map,
+                            verbs,
+                            fns,
+                        });
                     }
                 }
                 _ => {}
@@ -83,6 +226,39 @@ fn edges(p: &Program) -> Edges {
         });
     }
     e
+}
+
+/// What `arg`, written in function `name` for a capability-taking `fn` parameter, is: the
+/// checker allows exactly a function name, a closure literal or the function's own parameter.
+fn fn_arg(p: &Program, name: &str, arg: &Expr) -> Option<FnArg> {
+    if let ExprKind::Closure(..) = &arg.kind {
+        return Some(FnArg::Closure(closure_key(name, arg.span)));
+    }
+    if let Some(k) = p.item_uses.get(&arg.span).filter(|k| p.funcs.contains_key(*k)) {
+        return Some(FnArg::Named(k.clone()));
+    }
+    match &arg.kind {
+        ExprKind::Name(op) => Some(FnArg::Param(op.clone())),
+        // Any other shape would leave a `via` unresolved: the checker admits none.
+        k => unreachable!("a capability-taking `fn` argument is a function name, a closure or a parameter, not {k:?}"),
+    }
+}
+
+/// The leaf of `h` (a function by key, or a closure of `closures`) at position `pos` of its
+/// parameters, and its parameter names: `0` is its first parameter, `0.db` that parameter's
+/// field `db`.
+fn leaf_at(p: &Program, closures: &[ClosureInfo], h: &str, pos: &str) -> Option<(String, Vec<String>)> {
+    let names: Vec<String> = match p.funcs.get(h) {
+        Some(f) => f.params.iter().map(|q| q.name.clone()).collect(),
+        None => closures.iter().find(|(k, _, _)| k == h)?.2.clone(),
+    };
+    let (j, field) = pos.split_once('.').map_or((pos, None), |(j, f)| (j, Some(f)));
+    let name = names.get(j.parse::<usize>().ok()?)?;
+    let leaf = match field {
+        Some(f) => format!("{name}.{f}"),
+        None => name.clone(),
+    };
+    Some((leaf, names))
 }
 
 /// The binding map of a capability struct `k` argument `arg` to parameter `param` of the callee:
@@ -347,14 +523,16 @@ pub fn operators(p: &Program, key: &str) -> Vec<(crate::Span, crate::Span, &'sta
     out
 }
 
-/// `hook send POST PUT, log write`: an `Http` method's verbs follow it once.
+/// `hook send POST PUT, log write`: an `Http` method's verbs follow it once; `via op` comes
+/// after the methods (L53).
 fn uses_str(params: &[(String, BTreeSet<String>)]) -> String {
     let parts: Vec<String> = params
         .iter()
         .map(|(d, ms)| {
             let mut words = vec![d.as_str()];
             let mut last = "";
-            for m in ms {
+            let (vias, methods): (Vec<&String>, Vec<&String>) = ms.iter().partition(|m| m.starts_with("via "));
+            for m in methods.into_iter().chain(vias) {
                 let (name, verb) = split_verb(m);
                 if name != last {
                     words.push(name);
@@ -799,10 +977,18 @@ pub fn report_diff(old_p: &Program, new_p: &Program) -> AuthorityDiff {
 /// The origins of each leaf of each function `main` reaches: the `main` grants bound to it on
 /// some path, read forward along the edge maps (`passed`); `main`'s own leaves are the grants.
 pub fn origins(p: &Program) -> BTreeMap<(String, String), BTreeSet<String>> {
+    let mut out = all_origins(p);
+    out.retain(|(f, _), _| !is_closure_key(f));
+    out
+}
+
+/// `origins`, with the leaves of closures written as `fn` arguments (keyed by `closure_key`).
+fn all_origins(p: &Program) -> BTreeMap<(String, String), BTreeSet<String>> {
     let e = edges(p);
+    let uses = uses(p, &e);
     let mut out: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for (d, _) in grants(p) {
-        for leaf in passed_in(&e, &d) {
+        for leaf in passed_in(p, &e, &uses, &d) {
             out.entry(leaf).or_default().insert(d.clone());
         }
     }
@@ -835,25 +1021,36 @@ pub fn users(p: &Program, grant: &str, methods: &[&str]) -> Vec<String> {
 /// Each `(function, leaf)` `main`'s parameter `grant` reaches, `("main", grant)` included: the
 /// closure of the edge maps from it, as `uses` charges methods.
 fn passed(p: &Program, grant: &str) -> BTreeSet<(String, String)> {
-    passed_in(&edges(p), grant)
+    let e = edges(p);
+    let uses = uses(p, &e);
+    passed_in(p, &e, &uses, grant)
 }
 
-fn passed_in(e: &Edges, grant: &str) -> BTreeSet<(String, String)> {
+/// `passed`, over edges `e` and their resolved `uses`: a leaf a callee passes to its `fn`
+/// parameter `op` reaches the function or closure the call binds `op` to, at that position
+/// (L53), and from a closure's leaf on through the calls in its body; a parameter passed on is
+/// resolved where the caller's own caller binds it. A closure's key is `closure_key`'s, which
+/// `origins` leaves out (its uses are the caller's line).
+fn passed_in(p: &Program, e: &Edges, uses: &Uses, grant: &str) -> BTreeSet<(String, String)> {
     let mut seen = BTreeSet::new();
     let mut todo: Vec<(String, String)> = ENTRIES.map(|f| (f.to_string(), grant.to_string())).to_vec();
     while let Some(fd) = todo.pop() {
         if !seen.insert(fd.clone()) {
             continue;
         }
-        for (caller, callee, map, _) in &e.calls {
-            if *caller != fd.0 {
-                continue;
+        for c in e.calls.iter().filter(|c| c.from == fd.0) {
+            for (to, _) in c.map.iter().filter(|(_, from)| *from == fd.1) {
+                todo.push((c.to.clone(), to.clone()));
+                for u in uses.get(&(c.to.clone(), to.clone())).into_iter().flatten() {
+                    let Use::Via { op, pos, .. } = u else { continue };
+                    let Some((_, FnArg::Named(h) | FnArg::Closure(h))) = c.fns.iter().find(|(n, _)| n == op) else {
+                        continue;
+                    };
+                    if let Some((leaf, _)) = leaf_at(p, &e.closures, h, pos) {
+                        todo.push((h.clone(), leaf));
+                    }
+                }
             }
-            todo.extend(
-                map.iter()
-                    .filter(|(_, from)| *from == fd.1)
-                    .map(|(to, _)| (callee.clone(), to.clone())),
-            );
         }
     }
     seen
@@ -937,8 +1134,13 @@ fn own_uses(uses: &mut Uses, p: &Program, name: &str) -> Vec<(String, BTreeSet<S
     let mut params = Vec::new();
     for (d, _) in p.leaves(name) {
         if let Some(ms) = uses.remove(&(name.to_string(), d.clone())).filter(|ms| !ms.is_empty()) {
-            // A verb from this function's own parameter could be any: `*` (P7c).
-            params.push((d, ms.iter().map(|m| passed_verb(m, &[])).collect()));
+            // A verb from this function's own parameter could be any: `*` (P7c). A leaf
+            // passed to a `fn` parameter `op` is `via op`, whatever the position (L53).
+            let words = ms.iter().map(|m| match m {
+                Use::Method(m) => passed_verb(m, &[]),
+                Use::Via { op, .. } => format!("via {op}"),
+            });
+            params.push((d, words.collect()));
         }
     }
     params
@@ -947,6 +1149,12 @@ fn own_uses(uses: &mut Uses, p: &Program, name: &str) -> Vec<(String, BTreeSet<S
 /// Method `m` (or a bare verb) with a verb `$x`, a fixed parameter of the callee, replaced by the
 /// verb a call passes for `x` in `verbs`, `*` if none is recorded.
 fn passed_verb(m: &str, verbs: &[(String, String)]) -> String {
+    subst_verb(m, verbs, false)
+}
+
+/// `passed_verb`; with `keep`, a `$x` not in `verbs` stays as it is (another function's
+/// parameter, filled in by its callers).
+fn subst_verb(m: &str, verbs: &[(String, String)], keep: bool) -> String {
     let (name, v) = match m.rsplit_once(' ') {
         Some((name, v)) => (Some(name), v),
         None => (None, m),
@@ -954,7 +1162,11 @@ fn passed_verb(m: &str, verbs: &[(String, String)]) -> String {
     let Some(x) = v.strip_prefix('$') else {
         return m.to_string();
     };
-    let v = verbs.iter().find(|(p, _)| p == x).map_or("*", |(_, v)| v.as_str());
+    let v = match verbs.iter().find(|(p, _)| p == x) {
+        Some((_, v)) => v.as_str(),
+        None if keep => return m.to_string(),
+        None => "*",
+    };
     name.map_or(v.to_string(), |name| format!("{name} {v}"))
 }
 
@@ -978,8 +1190,11 @@ fn fixed_strs<'a>(p: &'a Program, k: &str) -> BTreeSet<&'a str> {
         .collect()
 }
 
-/// The methods each capability leaf of each function may call, through helpers too: the
-/// fixpoint of `effects(f) ⊇ map_s(effects(g))` over the edge maps.
+/// The uses of each capability leaf of each function, through helpers too: the fixpoint of
+/// `effects(f) ⊇ map_s(effects(g))` over the edge maps. A leaf's `via op` use in a callee is
+/// what the call's argument for `op` does with that position (L53): a named function's or a
+/// closure's uses of its own leaf there, with the verbs passed, or `via op2` when the caller
+/// passes its own parameter `op2` on, resolved at its callers in turn.
 fn uses(p: &Program, e: &Edges) -> Uses {
     let mut uses = Uses::new();
     for name in p.funcs.keys() {
@@ -987,29 +1202,87 @@ fn uses(p: &Program, e: &Edges) -> Uses {
             uses.insert((name.clone(), d), BTreeSet::new());
         }
     }
+    for (k, leaves, _) in &e.closures {
+        for (d, _) in leaves {
+            uses.insert((k.clone(), d.clone()), BTreeSet::new());
+        }
+    }
     for (f, d, m) in &e.direct {
         if let Some(set) = uses.get_mut(&(f.clone(), d.clone())) {
             set.insert(m.clone());
         }
     }
-    // Sets only grow and are bounded by the method names, so this stops.
+    // Sets only grow and are bounded by the method names, parameter names and verbs, so this
+    // stops.
     let mut grown = true;
     while grown {
         grown = false;
-        for (f, g, map, verbs) in &e.calls {
-            for (to, from) in map {
-                let Some(ms) = uses.get(&(g.clone(), to.clone())).cloned() else {
+        for c in &e.calls {
+            for (to, from) in &c.map {
+                let Some(ms) = uses.get(&(c.to.clone(), to.clone())).cloned() else {
                     continue;
                 };
-                if let Some(set) = uses.get_mut(&(f.clone(), from.clone())) {
-                    for m in ms {
-                        grown |= set.insert(passed_verb(&m, verbs));
+                let mut found = Vec::new();
+                for m in ms {
+                    match m {
+                        Use::Method(m) => found.push(Use::Method(passed_verb(&m, &c.verbs))),
+                        Use::Via { op, pos, verbs } => {
+                            let verbs: Vec<(usize, String)> =
+                                verbs.iter().map(|(j, v)| (*j, passed_verb(v, &c.verbs))).collect();
+                            found.extend(resolve_via(p, e, &uses, c, &op, &pos, &verbs));
+                        }
+                    }
+                }
+                if let Some(set) = uses.get_mut(&(c.from.clone(), from.clone())) {
+                    for m in found {
+                        grown |= set.insert(m);
                     }
                 }
             }
         }
     }
     uses
+}
+
+/// The uses a caller's leaf gains from being passed, through call `c`, to the callee's
+/// capability-taking parameter `op` at `pos` with `verbs` (by position): what the argument
+/// bound to `op` does with that position. A closure's verb from a fixed parameter of the
+/// function it is written in stays `$m`, for that function's callers to fill in.
+fn resolve_via(
+    p: &Program,
+    e: &Edges,
+    uses: &Uses,
+    c: &Call,
+    op: &str,
+    pos: &str,
+    verbs: &[(usize, String)],
+) -> Vec<Use> {
+    let Some((_, arg)) = c.fns.iter().find(|(name, _)| name == op) else {
+        return Vec::new();
+    };
+    let (h, keep) = match arg {
+        FnArg::Param(op2) => {
+            return vec![Use::Via {
+                op: op2.clone(),
+                pos: pos.to_string(),
+                verbs: verbs.to_vec(),
+            }]
+        }
+        FnArg::Named(h) => (h, false),
+        FnArg::Closure(h) => (h, true),
+    };
+    let Some((leaf, names)) = leaf_at(p, &e.closures, h, pos) else {
+        return Vec::new();
+    };
+    let named: Vec<(String, String)> = (verbs.iter())
+        .filter_map(|(j, v)| names.get(*j).map(|n| (n.clone(), v.clone())))
+        .collect();
+    (uses.get(&(h.clone(), leaf)).into_iter().flatten())
+        .map(|u| match u {
+            Use::Method(m) => Use::Method(subst_verb(m, &named, keep)),
+            via => via.clone(),
+        })
+        .collect()
 }
 
 /// The verb `e` names when the checker can see it, a string literal or a constant, else `*`.
@@ -1354,12 +1627,17 @@ pub fn main_http_verbs(a: &Authority) -> Vec<(String, String)> {
 /// `(grant, path)`, sorted. The host checks each against the grant's origins (H57); any other
 /// path is checked per request.
 pub fn main_http_paths(p: &Program) -> Vec<(String, String)> {
-    let from = origins(p);
+    let from = all_origins(p);
     let mut out = BTreeSet::new();
     for name in reachable(p, ["main"]) {
         let Some(f) = p.funcs.get(&name) else { continue };
+        // A call inside a closure with a capability parameter is on that closure's leaf (L53).
+        let closures = cap_closures(p, &name, f);
         walk_block(&f.body, &mut |n| {
             let Node::Expr(x) = n else { return };
+            let owner = (closures.iter().filter(|c| inside(c.span, x.span)))
+                .max_by_key(|c| c.span.start)
+                .map_or(name.as_str(), |c| c.key.as_str());
             let ExprKind::Method(recv, m, args) = &x.kind else {
                 return;
             };
@@ -1381,7 +1659,7 @@ pub fn main_http_paths(p: &Program) -> Vec<(String, String)> {
                 k => Some(k),
             };
             let Some(ExprKind::Str(s)) = lit else { return };
-            for g in from.get(&(name.clone(), d)).into_iter().flatten() {
+            for g in from.get(&(owner.to_string(), d)).into_iter().flatten() {
                 out.insert((g.clone(), s.clone()));
             }
         });

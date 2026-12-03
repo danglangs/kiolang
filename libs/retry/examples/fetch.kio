@@ -2,11 +2,22 @@
 // with retry's default policy. kio.deps pins ../retry.kio.
 mod retry;
 
+// The try is a closure taking the Http: `attempt` runs it until it succeeds or the
+// policy stops; `fetch`'s line says `api send GET`, retry's `api via op`.
 pub fn fetch(api: Http, path: Str, clock: Clock, rng: Rng) -> Result<Str, Str> {
+  let r = retry::attempt(|a| {
+    let r = a.send("GET", path, [], "".to_bytes(), 2000)?;
+    if r.status >= 200 && r.status < 300 { Ok(r.body.try_to_str().unwrap_or("")) } else { Err(HttpErr::Status(r.status)) }
+  }, api, retry::policy(), clock, rng);
+  r.map_err(|e| path + ": " + e)
+}
+
+// The same with the state in hand (a per-try timeout cut to the deadline): the caller
+// drives `failed` itself.
+pub fn fetch_timed(api: Http, path: Str, clock: Clock, rng: Rng) -> Result<Str, Str> {
   let p = retry::policy();
   let mut st = retry::start(clock);
   loop {
-    // each try's timeout is cut to what is left before the deadline
     let err = match api.send("GET", path, [], "".to_bytes(), retry::timeout_ms(p, st, 2000, clock)) {
       Ok(r) => if r.status >= 200 && r.status < 300 {
         return Ok(r.body.try_to_str().unwrap_or(""));
@@ -47,4 +58,13 @@ fn stops_at_once_on_404(api: Http, clock: Clock, rng: Rng) {
 #[test]
 fn gives_up_after_five_tries(api: Http, clock: Clock, rng: Rng) {
   assert_eq(fetch(api, "/down", clock, rng), Err("/down: timed out after 5 tries, 1255 ms waiting (out of tries)"));
+}
+
+// `fetch_timed` drives `failed` itself and answers the same.
+#[test]
+fn the_two_forms_agree(api: Http, clock: Clock, rng: Rng) {
+  let t0 = clock.now_ms();
+  assert_eq(fetch_timed(api, "/status", clock, rng), Ok("up"));
+  assert_eq(clock.now_ms() - t0, 189);
+  assert_eq(fetch_timed(api, "/gone", clock, rng), Err("/gone: status 404 after 1 tries, 0 ms waiting (not retryable)"));
 }

@@ -94,18 +94,18 @@ fn rule3_a_group_is_a_capability_everywhere() {
             ("cannot return `Env` from `pick`", only, "Env"),
         ),
         (
-            "fn f(x: fn(Env)) {} fn main() {}",
+            "fn f(x: List<fn(Env)>) {} fn main() {}",
             (
-                "function values cannot take or return capabilities",
-                "pass the capability to a named function instead",
-                "fn(Env)",
+                "a `fn` type taking a capability may be only a parameter's type",
+                "capabilities, and the functions that take them, are parameters only (rule 1)",
+                "List<fn(Env)>",
             ),
         ),
         (
             "fn g(env: Env) {} fn f() { let h = g; } fn main() {}",
             (
-                "function values cannot take or return capabilities",
-                "pass the capability to a named function instead",
+                "a function taking a capability is a value only as an argument",
+                "pass `g` where a `fn(Env, ..)` parameter is, or call it",
                 "g",
             ),
         ),
@@ -281,9 +281,9 @@ fn rule5_a_literal_is_a_whole_argument() {
     );
     assert_rejected(
         &format!("{ENV}{f}fn g() {{ let h = |e: Env| 1; }} fn main() {{}}"),
-        "function values cannot take or return capabilities",
-        "pass the capability to a named function instead",
-        "Env",
+        "a function taking a capability is a value only as an argument",
+        "write the closure where a `fn(Env, ..)` parameter is",
+        "|e: Env| 1",
     );
 }
 

@@ -59,10 +59,10 @@ fn a_capability_never_reaches_a_type_argument() {
         ("fn mk(d: Dir) -> Box<Dir> { Box { v: d } } fn main(d: Dir) {}", CAP_ARG, "Dir"),
         ("fn f(g: fn(Box<Dir>)) {} fn main(d: Dir) {}", CAP_ARG, "Dir"),
         ("fn main(d: Dir) { let t: Tree<Box<List<Dir>>> = Tree::Leaf; }", "`T` cannot be `List<Dir>`: capabilities are parameters only", "List<Dir>"),
-        ("fn helper(d: Dir) {} fn main(d: Dir) { let b: Box<fn(Dir)> = Box { v: helper }; }", "`T` cannot be `fn(Dir)`: capabilities are parameters only", "fn(Dir)"),
+        ("fn helper(d: Dir) {} fn main(d: Dir) { let b: Box<fn(Dir)> = Box { v: helper }; }", "`T` cannot be `fn(Dir)`: it takes a capability", "fn(Dir)"),
         ("fn helper() -> Box<Option<Dir>> { Box { v: None } } fn main(d: Dir) {}", "`T` cannot be `Option<Dir>`: capabilities are parameters only", "Option<Dir>"),
         // A `fn` value or closure holding a capability cannot be a field value either.
-        ("struct H<T> { f: fn(T) -> Int } fn helper(d: Dir) -> Int { 1 } fn main(d: Dir) { let h = H { f: helper }; }", "function values cannot take or return capabilities", "helper"),
+        ("struct H<T> { f: fn(T) -> Int } fn helper(d: Dir) -> Int { 1 } fn main(d: Dir) { let h = H { f: helper }; }", "a function taking a capability is a value only as an argument", "helper"),
         ("struct H<T> { f: fn(T) -> Int } fn main(d: Dir) { let h: H<Int> = H { f: |x| { d.read(\"a\"); x } }; }", "closure captures capability `d`", "d"),
         // A type parameter inside a generic function has no capability methods.
         ("fn f<T>(b: Box<T>) -> Int { b.v.read(\"a\"); 1 } fn main(d: Dir) {}", "no method `read` on T", "b.v.read(\"a\")"),
@@ -189,7 +189,7 @@ fn a_capability_never_reaches_a_module_generic_type() {
         ),
         (
             "mod web; fn helper(d: Dir) {} fn main(d: Dir) { let b: web::Box<fn(Dir)> = web::Box { v: helper }; }",
-            "`T` cannot be `fn(Dir)`: capabilities are parameters only",
+            "`T` cannot be `fn(Dir)`: it takes a capability",
             "fn(Dir)",
         ),
     ];

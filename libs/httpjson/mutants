@@ -42,17 +42,21 @@ httpjson::decode_raw: a 2xx body is lost
 + body: "".to_bytes() })
 ---
 # LIB39: the retry path.
-httpjson::get_retrying: a retryable failure is returned, not retried
+httpjson::retrying: a retryable failure is returned, not retried
 - retry::Next::Retry(next) => st = next,
 + retry::Next::Retry(_) => return Err(err),
 ---
-httpjson::get_retrying: every failure is retried, a 404 too
+httpjson::retrying: every failure is retried, a 404 too
 - err, retryable, clock
 + err, |_e| true, clock
 ---
-httpjson::get_retrying: a success is returned as an error
+httpjson::retrying: a success is returned as an error
 - Ok(r) => return Ok(r),
 + Ok(r) => Error::Loop(path),
+---
+httpjson::get_retrying: the verb is not `get`
+- retrying(get, api, c, path, p, clock, rng)
++ retrying(get_text, api, c, path, p, clock, rng).map(|r| Reply { status: r.status, headers: r.headers, json: Json::Null })
 ---
 httpjson::follow_links_retrying: pages are not retried
 - get_retrying(api, c, p, policy, clock, rng)?

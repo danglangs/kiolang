@@ -1,6 +1,7 @@
 // retry: exponential backoff with jitter, a try limit and a deadline,
-// over the Clock and Rng the caller passes. The caller makes each try
-// (a closure cannot hold a capability), then asks `failed` what to do next.
+// over the Clock and Rng the caller passes. `attempt` runs the caller's
+// call (a function value that takes the Http) until it succeeds or the
+// policy stops; a caller that needs the state drives `failed` itself.
 
 pub const MAX_WAIT_MS: Int = 86400000;   // no wait is longer than a day
 
@@ -106,6 +107,25 @@ pub fn failed<E>(p: Policy, st: State, err: E, retryable: fn(E) -> Bool, clock: 
   }
   sleep(clock, d);
   Next::Retry(State { tries: st.tries + 1, waited_ms: st.waited_ms + d, last_wait_ms: d, ..st })
+}
+
+// Runs `op(api)` until it succeeds or `p` stops: a failure `retryable_http` accepts is
+// tried again after the backoff, slept on `clock` with jitter from `rng`. `op` is the
+// caller's own call (`|a| a.get("/x")`, or a named function taking the Http); retry
+// calls nothing on `api` itself, so its line says `api via op`. Once `p` stops, the last
+// error as text: "timed out after 5 tries, 1255 ms waiting (out of tries)".
+pub fn attempt<T>(op: fn(Http) -> Result<T, HttpErr>, api: Http, p: Policy, clock: Clock, rng: Rng) -> Result<T, Str> {
+  let mut st = start(clock);
+  loop {
+    let err = match op(api) { Ok(v) => return Ok(v), Err(e) => e };
+    match failed(p, st, err, retryable_http, clock, rng) {
+      Next::Retry(next) => st = next,
+      Next::Stop(why, last) => {
+        return Err(err.to_str() + " after " + last.tries.to_str() + " tries, "
+          + last.waited_ms.to_str() + " ms waiting (" + reason_str(why) + ")");
+      }
+    }
+  }
 }
 
 // Worth retrying: no answer (Unreachable, Timeout) or a status `retryable_status` accepts.

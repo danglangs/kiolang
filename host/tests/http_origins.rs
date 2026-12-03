@@ -235,6 +235,18 @@ fn main(target: Http) -> Bool { target.get("https://A.example/h").is_ok() && tar
 fn main(target: Http) -> Bool { post(target) }"#,
             "kio: `target` requests `http://a.example/x`, which `--http target` does not grant: it grants https://a.example:443, https://b.example:8443\n  hint: add the origin to `--http target=`, or fix the URL\n",
         ),
+        // Through a function called inside an argument closure, and inside the closure (L53).
+        (
+            r#"fn with<T>(op: fn(Http) -> T, api: Http) -> T { op(api) }
+fn helper(a: Http) -> Bool { a.get("https://c.example/x").is_ok() }
+fn main(target: Http) -> Bool { with(|a| helper(a), target) }"#,
+            "kio: `target` requests `https://c.example/x`, which `--http target` does not grant: it grants https://a.example:443, https://b.example:8443\n  hint: add the origin to `--http target=`, or fix the URL\n",
+        ),
+        (
+            r#"fn with<T>(op: fn(Http) -> T, api: Http) -> T { op(api) }
+fn main(target: Http) -> Bool { with(|a| a.get("https://c.example/y").is_ok(), target) }"#,
+            "kio: `target` requests `https://c.example/y`, which `--http target` does not grant: it grants https://a.example:443, https://b.example:8443\n  hint: add the origin to `--http target=`, or fix the URL\n",
+        ),
         (
             r#"const U: Str = "/health";
 fn main(target: Http) -> Bool { target.get(U).is_ok() }"#,

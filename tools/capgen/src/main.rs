@@ -85,6 +85,10 @@ fn main() -> Result<()> {
                         let ps = ps.collect::<Result<Vec<_>>>()?.join(", ");
                         let ret = kio(&r, &func.result)?;
                         let f = f.rsplit('.').next().unwrap().replace('-', "_");
+                        // `via` is the report's word for a leaf passed to a `fn` parameter (L53).
+                        if f == "via" {
+                            bail!("unsupported method name `via` on `{name}`: the authority report uses it")
+                        }
                         ms += &format!("method(\"{f}\", vec![{ps}], {ret}),");
                     }
                     caps += &format!("CapType {{ name: \"{name}\".into(), methods: vec![{ms}] }},");
