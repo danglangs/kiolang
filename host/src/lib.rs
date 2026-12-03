@@ -175,6 +175,14 @@ pub fn check_program(files: &[(String, String)]) -> std::result::Result<lang::Pr
     lang::check_files(&pairs, &lang::CapTable::v0()).map_err(|diags| diags.into_iter().map(Diag::from).collect())
 }
 
+/// `check_program` for a program its tests run: `main` may be missing (`kio test`, a review's
+/// test root, H67). The same program or diagnostics as `check_program` when `main` is there.
+pub fn check_for_tests(files: &[(String, String)]) -> std::result::Result<lang::Program, Vec<Diag>> {
+    let pairs: Vec<(&str, &str)> = files.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
+    lang::check_files_for_tests(&pairs, &lang::CapTable::v0())
+        .map_err(|diags| diags.into_iter().map(Diag::from).collect())
+}
+
 /// The authority report a run of `entry` (`main`, or a test's key) is held to: `main`'s report,
 /// or the test's line alone (`lang::entry_report`). `None` if `files` do not check or there is
 /// no such test.

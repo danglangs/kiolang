@@ -917,7 +917,14 @@ fn authority(inputs: &Inputs, page: &mut Page) -> (bool, bool) {
         shares_dir(&inputs.old.0, &inputs.new.0, "", page);
     }
     let grants = (inputs.grants.as_ref(), &inputs.extra[..], &inputs.old_grants);
-    let (mut value, checks, binds) = entry_authority(&inputs.old.1, &inputs.new, grants, "", "--grants", page);
+    let (mut value, checks, binds) = entry_authority(
+        (&inputs.old.1, inputs.old_absent),
+        &inputs.new,
+        grants,
+        "",
+        "--grants",
+        page,
+    );
     value["new_entry"] = json!(inputs.old_absent);
     let mut ok = binds;
     let mut entries = Vec::new();
@@ -929,7 +936,8 @@ fn authority(inputs: &Inputs, page: &mut Page) -> (bool, bool) {
         }
         let old = e.old.as_ref().map_or(&none, |o| &o.1);
         let grants = (e.grants.as_ref(), &e.extra[..], &e.old_grants);
-        let (mut v, checks, binds) = entry_authority(old, &e.new, grants, &prefix, "--entry-grants", page);
+        let (mut v, checks, binds) =
+            entry_authority((old, e.old_absent), &e.new, grants, &prefix, "--entry-grants", page);
         ok &= checks && binds;
         v["entry"] = json!(e.name);
         v["new_entry"] = json!(e.old_absent);
@@ -951,18 +959,113 @@ fn no_program() -> Program {
     }
 }
 
+/// The hint of a review's program that has neither `main` nor tests (H67).
+const NO_MAIN_HINT: &str =
+    "add `fn main() { .. }`; or tests: a root with tests and no `main` is a test root, whose tests and mutants run";
+
+/// Whether `prog` is a test root (H67): its root declares no `main` and some file of it has a
+/// test. A review runs its tests and mutants; it has no authority.
+fn test_root(prog: &Program) -> bool {
+    !has_main(prog) && (0..prog.files.len()).any(|i| file_fns(prog, i).any(|f| f.test))
+}
+
+/// Whether `prog`'s root declares `main`.
+fn has_main(prog: &Program) -> bool {
+    file_fns(prog, 0).any(|f| f.name == "main")
+}
+
+/// The functions file `i` of `prog` declares, as parsed.
+fn file_fns(prog: &Program, i: usize) -> impl Iterator<Item = lang::ast::Fn> {
+    let items = lang::parse::parse_all(&prog.files[i].1, i as u32).items;
+    items.into_iter().filter_map(|i| match i {
+        lang::ast::Item::Fn(f) => Some(f),
+        _ => None,
+    })
+}
+
+/// The error lines of `side`'s program `prog`, which does not check: its diagnostics `diags`.
+fn not_checking(side: &str, prog: &Program, diags: Vec<Diag>, prefix: &str, page: &mut Page) -> Vec<serde_json::Value> {
+    let shown = kio_host::escape_line(&prog.files[0].0);
+    let line = format!("{prefix}the {side} program {shown} does not check");
+    page.authority.push(("error", line));
+    let (_, out) = captured(true, || print_diags(prog, diags, "check"));
+    push_errors(&mut page.authority, &out.errors);
+    out.errors
+}
+
+/// A test root's Authority (H67): one line saying it has none, or the errors of a side that does
+/// not check as its tests are checked. A grants file `grants` (`flag`) is an error: no `main`
+/// binds it.
+fn test_root_authority(
+    old: &Program,
+    new: &Program,
+    grants: Option<&(String, Vec<u8>)>,
+    prefix: &str,
+    flag: &str,
+    page: &mut Page,
+) -> (serde_json::Value, bool, bool) {
+    let mut errors = Vec::new();
+    for (side, prog) in [("old", old), ("new", new)] {
+        if let Err(diags) = kio_host::check_for_tests(&prog.files) {
+            errors = not_checking(side, prog, diags, prefix, page);
+            break;
+        }
+    }
+    let checks = errors.is_empty();
+    if checks {
+        let line = format!("{prefix}test root: no `main`, so no authority; its tests and mutants run");
+        page.authority.push(("derived", line));
+    }
+    let mut grant_errors = Vec::new();
+    if let Some((g, _)) = grants {
+        let (g, shown) = (kio_host::escape_line(g), kio_host::escape_line(&new.files[0].0));
+        let message = format!("{flag} {g}: {shown} is a test root, with no `main` to bind");
+        let tests = if prefix.is_empty() {
+            "--test-grants"
+        } else {
+            "--entry-test-grants"
+        };
+        let hint = format!("drop {flag}; its tests take `{tests}`");
+        page.authority.push(("error", format!("{prefix}{message}")));
+        page.authority.push(("", format!("  hint: {hint}")));
+        grant_errors.push(json!({"message": message, "hint": hint}));
+    }
+    let binds = grant_errors.is_empty();
+    let value = json!({"grants": [], "funcs": [], "bindings": [], "added": false, "gained": [], "test_root": true, "errors": errors, "grant_errors": grant_errors});
+    (value, checks, binds)
+}
+
 /// One entry's Authority lines, each text after `prefix`: `kio check NEW --base OLD`'s lines,
 /// under each grant line where each gained method is used; with a grants file (`flag`) the
 /// errors of binding it to NEW's `main`, labelled `error`, and its change from OLD's (R1a4).
-/// Its `--json` value, whether both sides check, and whether the grants bind.
+/// Its `--json` value, whether both sides check, and whether the grants bind. `old_absent`: OLD
+/// has no file there.
 fn entry_authority(
-    old: &Program,
+    (old, old_absent): (&Program, bool),
     (new_path, new): &(String, Program),
     (grants, extra, old_grants): GrantsGiven,
     prefix: &str,
     flag: &str,
     page: &mut Page,
 ) -> (serde_json::Value, bool, bool) {
+    // NEW is a test root only when OLD has no `main` either: a change deleting `main` is an error.
+    if test_root(new) && (old_absent || !has_main(old)) {
+        return test_root_authority(old, new, grants, prefix, flag, page);
+    }
+    if test_root(new) {
+        let shown = kio_host::escape_line(&new.files[0].0);
+        let message = format!("the new program {shown} lost its `main`");
+        let hint =
+            "keep `fn main`; to review only a test suite, give it as `--entry suite.kio` beside a root with `main`";
+        page.authority.push(("error", format!("{prefix}{message}")));
+        page.authority.push(("", format!("  hint: {hint}")));
+        let errors = json!([{"message": message, "hint": hint}]);
+        let v = json!({"grants": [], "funcs": [], "added": false, "gained": [], "errors": errors, "grant_errors": []});
+        return (v, false, true);
+    }
+    // OLD a test root: NEW's `main` is new, all its authority `+`.
+    let none = no_program();
+    let old = if test_root(old) { &none } else { old };
     let rows = &mut page.authority;
     let mut push = |label, line: &str| rows.push((label, format!("{prefix}{line}")));
     let mut errors = Vec::new();
@@ -1016,13 +1119,12 @@ fn entry_authority(
             let v = json!({"grants": diff.grants, "funcs": diff.funcs, "bindings": bindings, "added": diff.added, "gained": gained});
             (v, true)
         }
-        Err((is_base, diags)) => {
+        Err((is_base, mut diags)) => {
             let (side, prog) = if is_base { ("old", old) } else { ("new", new) };
-            let shown = kio_host::escape_line(&prog.files[0].0);
-            push("error", &format!("the {side} program {shown} does not check"));
-            let (_, out) = captured(true, || print_diags(prog, diags, "check"));
-            push_errors(&mut page.authority, &out.errors);
-            errors = out.errors;
+            for d in diags.iter_mut().filter(|d| d.message == "no `main` function") {
+                d.hint = Some(NO_MAIN_HINT.into());
+            }
+            errors = not_checking(side, prog, diags, prefix, page);
             (json!({"grants": [], "funcs": [], "added": false, "gained": []}), false)
         }
     };
@@ -1335,7 +1437,7 @@ fn skips(progs: &[Option<&Program>], up: &[bool]) -> Vec<Vec<String>> {
 /// (none takes `G: Http` and `D: Dir`): a record serves only a test that reads the Dir, so
 /// OLD's tests run without one only NEW's tests take (F1, #372).
 fn unused_records(t: &TestGrants, prog: &Program) -> Vec<String> {
-    let (Ok(p), Some((file, _))) = (kio_host::check_program(&prog.files), &t.file) else {
+    let (Ok(p), Some((file, _))) = (kio_host::check_for_tests(&prog.files), &t.file) else {
         return Vec::new();
     };
     let (flags, _) = captured(true, || with_grants(&["--grants", file]));
@@ -1783,7 +1885,7 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
 /// Each function's, constant's and type's tokens by key (tests included), as text: whitespace
 /// and comments aside, string literals exact. None if `prog` does not check.
 fn fn_texts(prog: &Program) -> BTreeMap<String, String> {
-    let Ok(p) = kio_host::check_program(&prog.files) else {
+    let Ok(p) = kio_host::check_for_tests(&prog.files) else {
         return BTreeMap::new();
     };
     (p.fn_spans().into_iter().chain(p.item_spans()))
@@ -1825,7 +1927,7 @@ impl Changes {
             .map(|(k, _)| k.clone())
             .collect();
         Changes {
-            new: kio_host::check_program(&new.files).ok(),
+            new: kio_host::check_for_tests(&new.files).ok(),
             changed,
             texts,
         }

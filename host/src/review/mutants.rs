@@ -650,7 +650,7 @@ impl Runner<'_> {
         };
         let mut files = prog.files.clone();
         files[file].1.replace_range(start..end, &s.to);
-        let program = match kio_host::check_program(&files) {
+        let program = match kio_host::check_for_tests(&files) {
             Ok(p) => p,
             Err(diags) => {
                 let first = diags.first().map_or(String::new(), |d| d.message.clone());

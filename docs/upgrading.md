@@ -5,6 +5,7 @@ What a program, a grants file or a script must change for each release, newest f
 ## Unreleased
 
 - libs/session (LIB60): `sweep(kv, st, clock, after, limit)` deletes one page of expired or unparseable records and returns `Swept { deleted, looked, next }`; nothing existing changes. Call it a few records at a time from the login handler (README), so a store of abandoned sessions does not fill. A program pinning session re-pins: `kio deps repin .`.
+- `kio review` (H67): a root or `--entry` with tests and no `main` is a test root: its tests and mutants run, and its Authority is one `test root` line. An empty `fn main() {}` kept only so review would accept a test suite can go; with it, the page is unchanged. The review of the change removing it reports `lost its `main`` (exit 1), as it does for any file that loses `main`; review the next change against a base without it. To find them: `grep -rln '^fn main() {}' --include='*.kio' .`.
 
 ## 0.1.28
 

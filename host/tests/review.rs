@@ -3442,3 +3442,130 @@ fn check_grants_exit_codes() {
         assert_eq!(v["errors"][0]["message"], message, "{out}");
     }
 }
+
+/// H67: a root that calls `lib::count`; the tests are in a test root, suite.kio, as board's.
+const COUNTS_APP: &str = "mod lib;\n\nfn main() -> Int { lib::count(3) }\n";
+
+/// `COUNTS_APP` and a test root on both sides, NEW's `lib::count` changed; `main` (e.g. `fn
+/// main() {}`) appended to each suite.kio.
+fn test_root_sides(main: &str) -> Sides {
+    let s = Sides::new(COUNTS_APP, COUNTS_APP);
+    let root = s.dir.path();
+    let lib = |body: &str| {
+        format!("pub fn count(n: Int) -> Int {{ let mut i = 0; let mut s = 0; while i < n {{ {body} i += 1; }} s }}\n")
+    };
+    write(root, "old/lib.kio", &lib("s += i;"));
+    write(root, "new/lib.kio", &lib("s = s + i;"));
+    let tests = "mod lib;\n\n#[test]\nfn counts() { assert_eq(lib::count(100), 4950); }\n";
+    for side in ["old", "new"] {
+        write(root, &format!("{side}/suite.kio"), &format!("mod tests;\n{main}"));
+        write(root, &format!("{side}/tests.kio"), tests);
+    }
+    s
+}
+
+/// H67: a main-less test root as `--entry` gives the same tests, mutants and exit code as the
+/// same suite with `fn main() {}`, and one Authority line in place of its authority.
+#[test]
+fn a_test_root_as_an_entry() {
+    let with = test_root_sides("\nfn main() {}\n");
+    let without = test_root_sides("");
+    let (code, out, err) = with.review(&["--entry", "suite.kio"]);
+    let (code2, out2, err2) = without.review(&["--entry", "suite.kio"]);
+    assert_eq!((code, code2), (0, 0), "{out}{err}{out2}{err2}");
+    let shown = |s: &Sides, out: &str| -> Vec<String> {
+        let dir = s.dir.path().to_str().unwrap().to_string();
+        Sides::section(out, "Tests")
+            .iter()
+            .map(|l| l.replace(&dir, "DIR"))
+            .collect()
+    };
+    assert_eq!(shown(&with, &out), shown(&without, &out2));
+    let tests = Sides::section(&out2, "Tests");
+    assert!(tests.iter().any(|l| l.contains("tested       mutants: ")), "{out2}");
+    assert_eq!(
+        Sides::section(&out2, "Authority"),
+        [
+            "  enforced     no change in authority",
+            "  derived      suite.kio: test root: no `main`, so no authority; its tests and mutants run",
+        ]
+    );
+    let (_, out, _) = without.review(&["--entry", "suite.kio", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let e = &v["authority"]["entries"][0];
+    assert_eq!((&e["entry"], &e["test_root"]), (&"suite.kio".into(), &true.into()));
+    // No `main` binds a grants file.
+    let root = without.dir.path();
+    let g = write(root, "new/suite.grants", "");
+    let (code, out, _) = without.review(&["--entry", "suite.kio", "--entry-grants", &g]);
+    assert_eq!(code, 1, "{out}");
+    let authority = Sides::section(&out, "Authority");
+    let dir = root.display();
+    assert_eq!(
+        authority[2..],
+        [
+            format!("  error        suite.kio: --entry-grants {g}: {dir}/new/suite.kio is a test root, with no `main` to bind"),
+            "                 hint: drop --entry-grants; its tests take `--entry-test-grants`".into(),
+        ]
+    );
+}
+
+/// H67: NEW's root may be a test root: its tests run; a file with neither `main` nor tests is
+/// refused, the hint naming both.
+#[test]
+fn a_test_root_as_the_root() {
+    let s = test_root_sides("");
+    let root = s.dir.path();
+    let (old, new) = (root.join("old/suite.kio"), root.join("new/suite.kio"));
+    let (old, new) = (old.to_str().unwrap(), new.to_str().unwrap());
+    let (code, out, err) = kio(&root.join("tmp"), &["review", new, "--base", old]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        Sides::section(&out, "Authority"),
+        ["  derived      test root: no `main`, so no authority; its tests and mutants run"]
+    );
+    let tests = Sides::section(&out, "Tests");
+    assert!(
+        tests.contains(&"  tested       new: 1 passed, 0 failed".to_string()),
+        "{out}"
+    );
+    let unmutated = "  not checked  1 changed function not mutated: reached by no `main` (lib::count)";
+    assert!(tests.contains(&unmutated.to_string()), "{out}");
+    // OLD with `main`, NEW a test root: the change deleted the entry point (exit 1), as the root
+    // and as an entry.
+    write(root, "old/suite.kio", "mod tests;\n\nfn main() {}\n");
+    let lost = format!("  error        the new program {new} lost its `main`");
+    let hint = "                 hint: keep `fn main`; to review only a test suite, give it as `--entry suite.kio` beside a root with `main`";
+    let (code, out, _) = kio(&root.join("tmp"), &["review", new, "--base", old]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(Sides::section(&out, "Authority"), [lost.clone(), hint.into()]);
+    let (code, out, _) = s.review(&["--entry", "suite.kio"]);
+    assert_eq!(code, 1, "{out}");
+    let authority = Sides::section(&out, "Authority");
+    let lost = lost.replace("error        ", "error        suite.kio: ");
+    assert_eq!(authority[1..], [lost, hint.into()]);
+    // OLD a test root, NEW with `main`: NEW's authority is all `+`.
+    write(root, "old/suite.kio", "mod tests;\n");
+    let gains = "mod tests;\n\nfn main(d: Dir) -> Result<Bytes, IoErr> { d.read(\"x\") }\n";
+    write(root, "new/suite.kio", gains);
+    let (code, out, _) = s.review(&["--entry", "suite.kio"]);
+    assert_eq!(code, 3, "{out}");
+    let authority = Sides::section(&out, "Authority");
+    assert_eq!(authority[1], "  enforced     suite.kio: + d: Dir (read)", "{out}");
+    write(root, "new/suite.kio", "mod tests;\n");
+    for side in ["old", "new"] {
+        write(
+            root,
+            &format!("{side}/none.kio"),
+            "mod lib;\n\nfn helper() -> Int { lib::count(1) }\n",
+        );
+    }
+    let (code, out, _) = s.review(&["--entry", "none.kio"]);
+    assert_eq!(code, 1, "{out}");
+    let authority = Sides::section(&out, "Authority");
+    assert!(authority[2].contains("no `main` function"), "{out}");
+    assert_eq!(
+        authority[3],
+        "                 hint: add `fn main() { .. }`; or tests: a root with tests and no `main` is a test root, whose tests and mutants run"
+    );
+}
