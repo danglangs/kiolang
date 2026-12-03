@@ -282,7 +282,7 @@ Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", reset 20
 2. Capability-taking function values done (PROP-FV, L53); LIB13 option (c) (a guard whose capabilities the caller chooses, rows 221, 222) is open for the maintainer. Then package structure and typed JSON decoding where apps justify them.
 3. G5 done (g3-hybrid.md "G5 scored set"); G6 replayed on its 42 changes: the gate alone accepts 0 of 19 incorrect (was 2) and 7 of 23 correct. H72 (`tests.detail`, what each test asserts) done; next: T6 reads it, then a fresh set with the G6 policy frozen.
 4. A bounded execution model for larger workloads: streaming, cancellation, concurrency (L18/L19), explicit authority and limits kept.
-5. A dependable release line: compatibility expectations, upgrade tests, reproducible deployment, realistic performance baselines.
+5. A dependable release line: compatibility expectations, upgrade tests (REL1 done: CI runs the latest release's libraries and kio-web apps under each push, 0 failures on v0.1.28 and v0.1.29), reproducible deployment, realistic performance baselines.
 
 Libraries are added when an application is blocked; library count is not the progress measure. W1 with outside developers on the sealed change set stays the maintainer's to recruit (participant packet prepared outside the repo). Frictions still open and unpinned: libs/FRICTION.md "Open".
 

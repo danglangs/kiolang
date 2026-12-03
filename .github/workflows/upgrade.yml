@@ -1,0 +1,26 @@
+name: upgrade
+on:
+  push:
+    branches: [main]
+jobs:
+  upgrade:
+    # REL1: the latest release's libs/ and kio-web (its last commit at or before the tag) under this
+    # kio; a failure not in tools/upgrade-test.covered fails the job. ~2 min locally, one job.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the tags and the tag's libs/
+      - uses: actions/checkout@v4
+        with:
+          repository: danglangs/kio-web
+          path: kio-web
+          fetch-depth: 0 # the commit matching the tag
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0 # as rust-toolchain.toml
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --release -p kio
+      - run: KIO=$PWD/target/release/kio KIO_WEB=$PWD/kio-web tools/upgrade-test.sh "$(git describe --tags --abbrev=0 --match 'v*')"

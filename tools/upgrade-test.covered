@@ -1,0 +1,2 @@
+# Failures of tools/upgrade-test.sh PREV that a person matched to a "Breaking" line of
+# docs/upgrading.md newer than PREV, one per line: PREV path reason -> the upgrading.md line.
