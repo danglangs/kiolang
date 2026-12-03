@@ -321,7 +321,9 @@ pub(super) fn run(
             let description = format!("{edit}{around}`");
             // The edited token's offset in `description`, in characters.
             let caret = edit.chars().count() + at;
-            let source = json!({"source": "generated", "written": false, "caret": caret});
+            let old = changes[runs[s.run].suite].old.get(&s.key);
+            let in_old = in_old(old, &prog.files[s.file].1, s.start);
+            let source = json!({"source": "generated", "written": false, "caret": caret, "in_old": in_old});
             out.push(row(
                 source,
                 s,
@@ -456,7 +458,8 @@ pub(super) fn run(
     let value = json!({
         "seed": inputs.seed, "requested": inputs.mutants, "sites": sites.len(), "made": ran,
         "drawn": order.len(), "did_not_check": did_not_check, "error": unfinished.as_ref().map(|u| &u.0), "rows": out,
-        "skipped": skipped, "constants": consts.keys().collect::<Vec<_>>(), "unmutated": unmutated, "mutations": mutations,
+        "skipped": skipped, "constants": consts.iter().map(|(c, fs)| json!({"name": c, "used_by": fs})).collect::<Vec<_>>(),
+        "unmutated": unmutated, "mutations": mutations,
         "unmutated_changed": unmutated_changed,
     });
     (value, unfinished.is_some() || !errors.is_empty(), survived)
@@ -1193,6 +1196,15 @@ fn shown_site(text: &str, s: &Site) -> (String, (usize, usize, String, usize)) {
         around += "...";
     }
     (ascii_chars(&from), (n, col, around, at))
+}
+
+/// Whether the line of `text` holding byte `at` has the tokens of a line of `old` (OLD's text of
+/// the same function; `None`: the function is new).
+fn in_old(old: Option<&String>, text: &str, at: usize) -> bool {
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    let line = token_text(&text[start..end]);
+    old.is_some_and(|o| o.lines().any(|l| token_text(l) == line))
 }
 
 /// `t` on one line, runs of whitespace one space.

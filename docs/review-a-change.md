@@ -440,6 +440,7 @@ Resources
   measured     total over 1 tests on both sides: fuel 5985 -> 5985 (+0.00%), largest peak memory 1280 KB -> 1280 KB (+0.00%)
 Not checked
   not checked  db: Db query: the SQL text and what it changes
+  derived        listing: "SELECT id FROM items ORDER BY id LIMIT ?"
   not checked  listing: db (new entry)
   not checked  tests and properties were written by the same author as the code unless stated
 Identity

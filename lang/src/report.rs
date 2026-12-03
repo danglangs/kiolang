@@ -1395,7 +1395,7 @@ pub const HTTP_METHODS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DEL
 /// What `walk_block` visits: each expression; each assignment `target op value`, and each
 /// `let name = init`, before the expressions in it; and each other name bound (a pattern, a
 /// `for` variable, a closure parameter).
-enum Node<'a> {
+pub(crate) enum Node<'a> {
     Expr(&'a Expr),
     Assign(&'a Expr, &'a str, &'a Expr),
     Let(&'a str, &'a Expr),
@@ -1413,7 +1413,7 @@ fn bind_pat<'a>(pat: &'a Pat, visit: &mut dyn FnMut(Node<'a>)) {
 }
 
 /// Calls `visit` on every expression in the block, outer before inner.
-fn walk_block<'a>(b: &'a Block, visit: &mut dyn FnMut(Node<'a>)) {
+pub(crate) fn walk_block<'a>(b: &'a Block, visit: &mut dyn FnMut(Node<'a>)) {
     for s in &b.stmts {
         match &s.kind {
             StmtKind::Let { name, init, .. } => {
@@ -1523,7 +1523,7 @@ fn walk<'a>(e: &'a Expr, visit: &mut dyn FnMut(Node<'a>)) {
 /// only for a name bound to a parameter of the function it is in (rule 1), so a local, closure
 /// parameter, pattern binding or loop variable that shadows the parameter's name is not charged
 /// to it (P5).
-fn leaf_of(p: &Program, e: &Expr) -> Option<String> {
+pub(crate) fn leaf_of(p: &Program, e: &Expr) -> Option<String> {
     match (&e.kind, p.types.get(&e.span)?) {
         (ExprKind::Name(d), Ty::Cap(_)) => Some(d.clone()),
         (ExprKind::Field(base, f), Ty::Cap(_)) => match (&base.kind, p.types.get(&base.span)?) {

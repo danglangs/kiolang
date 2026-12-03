@@ -1626,7 +1626,7 @@ fn mutants_killed_and_survived() {
             "source": "generated", "written": false, "function": func, "file": s.new, "line": line, "col": col,
             "from": from, "to": to, "description": format!("{edit}{around}`"), "caret": edit.len() + around.rfind(from).unwrap(),
             "killed_by": killed, "stopped_by": null, "discarded_by": null, "how": killed.map(|_| "failed"),
-            "tests_run": 1, "did_not_check_in": [],
+            "tests_run": 1, "did_not_check_in": [], "in_old": false,
         })
     };
     assert_eq!(
@@ -2709,9 +2709,10 @@ fn a_new_entry_is_compared_with_its_directorys_modules() {
         "{out}"
     );
     assert_eq!(
-        Sides::section(&out, "Not checked")[..2],
+        Sides::section(&out, "Not checked")[..3],
         [
             "  not checked  db: Db query: the SQL text and what it changes",
+            "  derived        listing: \"SELECT id FROM items ORDER BY id LIMIT ?\"",
             "  not checked  listing: db (new entry)",
         ]
     );
@@ -3567,5 +3568,107 @@ fn a_test_root_as_the_root() {
     assert_eq!(
         authority[3],
         "                 hint: add `fn main() { .. }`; or tests: a root with tests and no `main` is a test root, whose tests and mutants run"
+    );
+}
+
+/// H68: OLD of the `Db` statements test, `list` with one statement through a constant.
+const STATEMENTS_OLD: &str = r#"const ALL: Str = "SELECT id FROM jobs";
+
+fn list(db: Db, n: Int) -> Result<Int, DbErr> {
+  let rows = db.query(ALL, [])?;
+  if n > 3 {
+    return Ok(0);
+  }
+  Ok(rows.len())
+}
+
+fn main(db: Db) -> Result<Int, DbErr> { list(db, 1) }
+
+#[test]
+fn lists(db: Db) -> Result<(), DbErr> {
+  db.exec("CREATE TABLE jobs (id INTEGER)", [])?;
+  assert_eq(list(db, 1)?, 0);
+  assert_eq(list(db, 9)?, 0);
+  Ok(())
+}
+"#;
+
+/// NEW: `list` keeps its old lines and gains a literal, a built statement and a transaction (a
+/// list of a literal and a built one); `clear` is new.
+const STATEMENTS_NEW: &str = r#"const ALL: Str = "SELECT id FROM jobs";
+
+fn list(db: Db, n: Int) -> Result<Int, DbErr> {
+  let rows = db.query(ALL, [])?;
+  if n > 3 {
+    return Ok(0);
+  }
+  db.exec("UPDATE jobs SET id = id", [])?;
+  let more = db.query("SELECT id FROM jobs WHERE id > " + n.to_str(), [])?;
+  db.transaction(["DELETE FROM jobs WHERE id < 0", "DELETE FROM jobs WHERE id = " + n.to_str()], [[], []])?;
+  Ok(rows.len() + more.len() + clear(db, 7)?)
+}
+
+fn clear(db: Db, k: Int) -> Result<Int, DbErr> {
+  db.exec("DELETE FROM jobs WHERE id > ?", [SqlValue::Int(k + 1)])
+}
+
+fn main(db: Db) -> Result<Int, DbErr> { list(db, 1) }
+
+#[test]
+fn lists(db: Db) -> Result<(), DbErr> {
+  db.exec("CREATE TABLE jobs (id INTEGER)", [])?;
+  assert_eq(list(db, 1)?, 0);
+  assert_eq(list(db, 9)?, 0);
+  Ok(())
+}
+"#;
+
+/// H68: `not_checked.methods[]` of a `Db` lists each changed function's statements: a literal, a
+/// constant (its text), a built one (`dynamic`) and a transaction's list element by element; the
+/// page shows them `derived`. Each generated mutant row says whether its line is OLD's
+/// (`in_old`), and each constant names its users.
+#[test]
+fn h68_statements_in_old_and_constants_users() {
+    let s = Sides::new(STATEMENTS_OLD, STATEMENTS_NEW);
+    // Exit 3: NEW gains `exec` and `transaction`.
+    let (code, out, err) = s.review(&["--json", "--mutants", "500"]);
+    assert_eq!(code, 3, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let db = &v["not_checked"]["methods"][0];
+    assert_eq!(db["changed"], serde_json::json!(["clear", "list"]), "{db}");
+    assert_eq!(
+        db["statements"],
+        serde_json::json!([
+            {"function": "clear", "literals": ["DELETE FROM jobs WHERE id > ?"], "dynamic": 0},
+            {"function": "list", "literals": ["SELECT id FROM jobs", "UPDATE jobs SET id = id", "DELETE FROM jobs WHERE id < 0"], "dynamic": 2},
+        ])
+    );
+    let mutants = &v["tests"]["mutants"];
+    assert_eq!(
+        mutants["constants"],
+        serde_json::json!([{"name": "ALL", "used_by": ["list"]}])
+    );
+    let rows = mutants["rows"].as_array().unwrap();
+    let in_old = |f: &str, line: u64| {
+        let row = rows.iter().find(|r| r["function"] == f && r["line"] == line);
+        row.unwrap_or_else(|| panic!("no mutant of {f} at line {line}: {mutants}"))["in_old"].clone()
+    };
+    // `n > 3` is OLD's line; the `exec` is not; `clear` is new to NEW.
+    assert_eq!(in_old("list", 5), true);
+    assert_eq!(in_old("list", 8), false);
+    assert_eq!(in_old("clear", 15), false);
+    assert!(rows.iter().all(|r| r["in_old"].is_boolean()), "{mutants}");
+
+    let (code, out, err) = s.review(&["--mutants", "0"]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert_eq!(
+        Sides::section(&out, "Not checked")[..4],
+        [
+            "  not checked  db: Db exec, query, transaction: the SQL text and what it changes",
+            "  derived        clear: \"DELETE FROM jobs WHERE id > ?\"",
+            "  derived        list: \"SELECT id FROM jobs\", \"UPDATE jobs SET id = id\", \"DELETE FROM jobs WHERE id < 0\" .. and 2 built at run time",
+            "  not checked  clear, list: db (changed)",
+        ],
+        "{out}"
     );
 }

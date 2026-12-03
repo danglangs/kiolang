@@ -17,6 +17,7 @@ pub mod profile;
 pub mod prop;
 pub mod report;
 pub mod sort;
+pub mod statements;
 
 pub use check::{check, check_files, check_files_for_tests, CapTable, Program, TestFn};
 pub use eval::{run, run_entry, Caps, Key, RunErr, Value};

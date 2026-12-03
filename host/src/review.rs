@@ -275,7 +275,7 @@ pub(crate) fn review(path: &str, flags: &[&str], json: bool) -> i32 {
     if checks {
         section("Resources", &labelled("measured", &page.resources));
     }
-    section("Not checked", &labelled("not checked", &page.not_checked));
+    section("Not checked", &page.not_checked);
     println!("Identity");
     page.identity.iter().for_each(|l| println!("  {l}"));
     for p in &page.changed {
@@ -307,11 +307,17 @@ struct Page {
     tests: Vec<Row>,
     resources: Vec<String>,
     resources_json: serde_json::Value,
-    not_checked: Vec<String>,
+    not_checked: Vec<Row>,
     not_checked_json: serde_json::Value,
     identity: Vec<String>,
     /// Each file shown in Identity whose contents on disk no longer match its hash.
     changed: Vec<String>,
+}
+
+impl Page {
+    fn unchecked(&mut self, line: String) {
+        self.not_checked.push(("not checked", line));
+    }
 }
 
 /// `title`, then each line after its label.
@@ -1885,19 +1891,35 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
 /// Each function's, constant's and type's tokens by key (tests included), as text: whitespace
 /// and comments aside, string literals exact. None if `prog` does not check.
 fn fn_texts(prog: &Program) -> BTreeMap<String, String> {
+    texts(prog).0
+}
+
+/// `fn_texts`, and each function's source text by key.
+fn texts(prog: &Program) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    let (mut tokens, mut sources) = (BTreeMap::new(), BTreeMap::new());
     let Ok(p) = kio_host::check_for_tests(&prog.files) else {
-        return BTreeMap::new();
+        return (tokens, sources);
     };
-    (p.fn_spans().into_iter().chain(p.item_spans()))
-        .filter_map(|(k, s)| {
-            let text = prog.files.get(s.file as usize)?.1.get(s.start..s.end)?;
-            let tokens = match lang::lex::lex(text) {
-                Ok(ts) => format!("{:?}", ts.into_iter().map(|t| t.kind).collect::<Vec<_>>()),
-                Err(_) => text.to_string(),
-            };
-            Some((k, tokens))
-        })
-        .collect()
+    let fns = p.fn_spans();
+    for (i, (k, s)) in fns.iter().chain(&p.item_spans()).enumerate() {
+        let Some(text) = prog.files.get(s.file as usize).and_then(|f| f.1.get(s.start..s.end)) else {
+            continue;
+        };
+        tokens.insert(k.clone(), token_text(text));
+        if i < fns.len() {
+            sources.insert(k.clone(), text.to_string());
+        }
+    }
+    (tokens, sources)
+}
+
+/// `text`'s tokens as text: whitespace and comments aside, string literals exact; `text` itself
+/// when it does not lex.
+fn token_text(text: &str) -> String {
+    match lang::lex::lex(text) {
+        Ok(ts) => format!("{:?}", ts.into_iter().map(|t| t.kind).collect::<Vec<_>>()),
+        Err(_) => text.to_string(),
+    }
 }
 
 /// NEW's functions against OLD's: NEW checked, and the functions whose tokens are not OLD's (a
@@ -1907,6 +1929,8 @@ struct Changes {
     changed: BTreeSet<String>,
     /// NEW's `fn_texts`.
     texts: BTreeMap<String, String>,
+    /// OLD's functions' source text by key.
+    old: BTreeMap<String, String>,
 }
 
 /// Whether function `k` of the program `c` holds runs as the root's (`root`) of its key: every
@@ -1920,7 +1944,7 @@ fn same_as_root(root: &Changes, c: &Changes, k: &str) -> bool {
 
 impl Changes {
     fn of(old: &Program, new: &Program) -> Changes {
-        let old_texts = fn_texts(old);
+        let (old_texts, old_sources) = texts(old);
         let texts = fn_texts(new);
         let changed = (texts.iter())
             .filter(|(k, t)| old_texts.get(*k) != Some(t))
@@ -1930,6 +1954,7 @@ impl Changes {
             new: kio_host::check_for_tests(&new.files).ok(),
             changed,
             texts,
+            old: old_sources,
         }
     }
 
@@ -2167,11 +2192,28 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
             for f in &users {
                 marked.entry(f.clone()).or_default().push(param);
             }
-            page.not_checked
-                .push(format!("{prefix}{param}: {ty} {}: {what}", reached.join(", ")));
-            rows.push(
-                json!({"entry": entry, "grant": param, "type": ty, "methods": reached, "what": what, "changed": users}),
-            );
+            page.unchecked(format!("{prefix}{param}: {ty} {}: {what}", reached.join(", ")));
+            let mut row =
+                json!({"entry": entry, "grant": param, "type": ty, "methods": reached, "what": what, "changed": users});
+            // The SQL each changed function passes, as far as its literals show it (H68).
+            if ty == "Db" {
+                let statements = lang::statements::statements(&p, param, &users);
+                for s in &statements {
+                    let mut shown = (s.literals.iter().map(|l| ascii(l))).collect::<Vec<_>>().join(", ");
+                    match (shown.is_empty(), s.dynamic) {
+                        (true, 0) => continue,
+                        (_, 0) => {}
+                        (true, n) => shown = format!("{n} built at run time"),
+                        (false, n) => shown += &format!(" .. and {n} built at run time"),
+                    }
+                    page.not_checked
+                        .push(("derived", format!("  {prefix}{}: {shown}", s.function)));
+                }
+                row["statements"] = (statements.iter())
+                    .map(|s| json!({"function": s.function, "literals": s.literals, "dynamic": s.dynamic}))
+                    .collect();
+            }
+            rows.push(row);
         }
         // Each changed function once, not once per grant (R1c): those marked under the same
         // grants share a line.
@@ -2184,8 +2226,7 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
         }
         let why = if added { "new entry" } else { "changed" };
         for (fs, grants) in groups {
-            page.not_checked
-                .push(format!("{prefix}{}: {} ({why})", fs.join(", "), grants.join(", ")));
+            page.unchecked(format!("{prefix}{}: {} ({why})", fs.join(", "), grants.join(", ")));
         }
         // A leaf bound to two or more grants of one type (L32): which call site binds which is
         // behaviour, which no line shows; a reordering of those calls moves nothing above.
@@ -2211,8 +2252,7 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
             };
             let from: Vec<String> = grants.iter().cloned().collect();
             let what = "which call uses which is behaviour";
-            page.not_checked
-                .push(format!("{prefix}{f}: {leaf} from {}; {what}{mark}", from.join(", ")));
+            page.unchecked(format!("{prefix}{f}: {leaf} from {}; {what}{mark}", from.join(", ")));
             rows.push(
                 json!({"entry": entry, "function": f, "leaf": leaf, "from": from, "what": what, "changed": users}),
             );
@@ -2245,7 +2285,7 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
                 (_, n) => format!("added ({})", deps::short(n.as_deref().unwrap_or_default())),
             };
             let prefix = entry.map_or(String::new(), |e| format!("{e}: "));
-            page.not_checked.push(format!(
+            page.unchecked(format!(
                 "{prefix}dependency {name}{} {what}: its code is not shown; its authority is above",
                 deps::via(via)
             ));
@@ -2260,7 +2300,7 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
     let mut fakes_changed = Vec::new();
     for (prefix, t) in test_grants(inputs) {
         for (i, (n, f)) in t.fakes.iter().enumerate() {
-            page.not_checked.push(format!(
+            page.unchecked(format!(
                 "{prefix}{}: Http: tests ran against {}, not a server; the real endpoint's answers are untested",
                 ascii(n),
                 ascii(f)
@@ -2269,13 +2309,12 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
             let first = t.fakes.iter().position(|(_, x)| x == f) == Some(i);
             if let Some((added, removed)) = fake_change(t, f).filter(|_| first) {
                 let what = format!("{added} -{removed} lines");
-                page.not_checked
-                    .push(format!("{prefix}fake {} changed (+{what})", ascii(f)));
+                page.unchecked(format!("{prefix}fake {} changed (+{what})", ascii(f)));
                 fakes_changed.push(json!({"path": f, "added": added, "removed": removed}));
             }
         }
     }
-    page.not_checked.push(SAME_AUTHOR.into());
+    page.unchecked(SAME_AUTHOR.into());
     page.not_checked_json = json!({"methods": rows, "deps": dep_rows, "fakes": fakes_json(&inputs.test), "fakes_changed": fakes_changed, "author": SAME_AUTHOR});
 }
 
