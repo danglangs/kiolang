@@ -1,3 +1,3 @@
 # cookie one directory up, and datetime, which cookie uses
-cookie    ../cookie.kio  sha256:905eb800b7cc2129921dee96e87a9f371a987e479b063d714d94d0b38d83d6f3
-datetime  ../../datetime/datetime.kio  sha256:ad2c132f1823d4186b298d3612b4140e7b12b3ba921b90d8310f30dee1b12a86
+cookie    ../cookie.kio  sha256:fc3b568a7154ffe2200135545f4dddf0d96d6ef4bb0fe614f823d380a9d547da
+datetime  ../../datetime/datetime.kio  sha256:41bdc3be0c7c8df8e9174fdcaf68732831258348d4edacda9f066f54d0c514e1

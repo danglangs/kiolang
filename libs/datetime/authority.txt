@@ -14,6 +14,7 @@ err_text : none
 format : none
 format_date : none
 format_duration : none
+format_imf : none
 format_offset : none
 format_secs : none
 format_zoned : none
@@ -28,6 +29,7 @@ parse_date : none
 parse_date_order : none
 parse_date_time : none
 parse_duration : none
+parse_imf : none
 parse_local : none
 parse_opts : none
 parse_with : none

@@ -178,7 +178,11 @@ fn dates_at_the_epoch_and_the_far_future() {
   assert_eq(rss(feed::Feed { updated_ms: last, ..feed() }, []).contains("Fri, 31 Dec 9999 23:59:59 GMT"), true);
   let first = datetime::utc(0, 1, 1, 0, 0, 0).unwrap();
   assert_eq(atom(feed::Feed { updated_ms: first, ..feed() }, []).contains("<updated>0000-01-01T00:00:00Z</updated>"), true);
-  assert_eq(rss(feed::Feed { updated_ms: first, ..feed() }, []).contains("Sat, 01 Jan 0000 00:00:00 GMT"), true);
+  // RFC 822 has no year 0: the RSS document is refused, Atom writes it.
+  assert_eq(feed::rss(feed::Feed { updated_ms: first, ..feed() }, []).map_err(feed::err_text), Err("feed: updated_ms is in year 0, outside 0001..9999"));
+  assert_eq(feed::rss(feed(), [feed::Entry { updated_ms: first, ..entry(0) }]).map_err(feed::err_text), Err("entry 0: updated_ms is in year 0, outside 0001..9999"));
+  let one = datetime::utc(1, 1, 1, 0, 0, 0).unwrap();
+  assert_eq(rss(feed::Feed { updated_ms: one, ..feed() }, []).contains("Mon, 01 Jan 0001 00:00:00 GMT"), true);
   // Each month's name.
   let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   let mut m = 1;
@@ -194,7 +198,7 @@ fn a_time_outside_years_0_to_9999_is_refused_at_the_entry() {
   let past = datetime::utc(9999, 12, 31, 23, 59, 59).unwrap() + 1000;
   let e = feed::Entry { updated_ms: past, ..entry(1) };
   assert_eq(feed::atom(feed(), [entry(0), e]).map_err(feed::err_text), Err("entry 1: updated_ms is in year 10000, outside 0000..9999"));
-  assert_eq(feed::rss(feed(), [e]).map_err(feed::err_text), Err("entry 0: updated_ms is in year 10000, outside 0000..9999"));
+  assert_eq(feed::rss(feed(), [e]).map_err(feed::err_text), Err("entry 0: updated_ms is in year 10000, outside 0001..9999"));
   let before = datetime::utc(0, 1, 1, 0, 0, 0).unwrap() - 1;
   assert_eq(feed::atom(feed::Feed { updated_ms: before, ..feed() }, []).map_err(feed::err_text), Err("feed: updated_ms is in year -1, outside 0000..9999"));
   assert_eq(feed::atom(feed::Feed { updated_ms: 9223372036854775807, ..feed() }, []).is_err(), true);
@@ -261,4 +265,56 @@ fn the_checker_itself_refuses_malformed_xml() {
   assert_eq(well_formed("<a><b></a></b>").is_err(), true);
   assert_eq(well_formed("<a>").is_err(), true);
   assert_eq(well_formed("<a href=\"x></a>").is_err(), true);
+}
+
+// Pinned before the RSS dates moved to datetime::format_imf: a spread of instants over the months.
+#[test]
+fn rss_dates_over_a_spread_are_pinned() {
+  let ms = [
+    1000000000000,
+    1100000000000,
+    1200000000000,
+    1300000000000,
+    1400000000000,
+    1500000000000,
+    1600000000000,
+    1700000000000,
+    1800000000000,
+    1900000000000,
+    2000000000000,
+    2100000000000,
+    -1000000000000,
+    1767225599999,
+    1709164800000,
+    1788000000000,
+    1792000000000,
+    1796000000000,
+  ];
+  let text = [
+    "Sun, 09 Sep 2001 01:46:40 GMT",
+    "Tue, 09 Nov 2004 11:33:20 GMT",
+    "Thu, 10 Jan 2008 21:20:00 GMT",
+    "Sun, 13 Mar 2011 07:06:40 GMT",
+    "Tue, 13 May 2014 16:53:20 GMT",
+    "Fri, 14 Jul 2017 02:40:00 GMT",
+    "Sun, 13 Sep 2020 12:26:40 GMT",
+    "Tue, 14 Nov 2023 22:13:20 GMT",
+    "Fri, 15 Jan 2027 08:00:00 GMT",
+    "Sun, 17 Mar 2030 17:46:40 GMT",
+    "Wed, 18 May 2033 03:33:20 GMT",
+    "Fri, 18 Jul 2036 13:20:00 GMT",
+    "Sun, 24 Apr 1938 22:13:20 GMT",
+    "Wed, 31 Dec 2025 23:59:59 GMT",
+    "Thu, 29 Feb 2024 00:00:00 GMT",
+    "Sat, 29 Aug 2026 10:40:00 GMT",
+    "Wed, 14 Oct 2026 17:46:40 GMT",
+    "Mon, 30 Nov 2026 00:53:20 GMT",
+  ];
+  let mut i = 0;
+  while i < ms.len() {
+    let out = rss(feed::Feed { updated_ms: ms[i], ..feed() }, [feed::Entry { updated_ms: ms[i], ..entry(0) }]);
+    assert_eq(out.contains("<lastBuildDate>" + text[i] + "</lastBuildDate>"), true);
+    assert_eq(out.contains("<pubDate>" + text[i] + "</pubDate>"), true);
+    i += 1;
+  }
 }

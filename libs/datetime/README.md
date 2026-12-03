@@ -67,6 +67,8 @@ Constants: `SECOND`, `MINUTE`, `HOUR`, `DAY`, `WEEK` (in ms), `MIN_YEAR`, `MAX_Y
 | `format_secs(ms)` | `2026-11-29T12:00:00Z` (ms dropped, toward the past) |
 | `format_offset(ms, offset_min) -> Option<Str>`, `format_zoned(Zoned)` | local time and `+01:00`; offset 0 is `Z`; `None` outside -1439..=1439 |
 | `format_date(Date)` | `2026-11-29` |
+| `format_imf(ms) -> Option<Str>` | IMF-fixdate (RFC 9110 5.6.7; also RSS 2.0's RFC 822 date with a four-digit year): `Sun, 06 Nov 1994 08:49:37 GMT`, in UTC, ms dropped toward the past; `None` outside the years 0001 to 9999 (both forms write four digits, and year 0 has no RFC 822 spelling). `cookie` writes `Expires` and `feed` its RSS dates with it |
+| `parse_imf(Str) -> Result<Int, ParseErr>` | that form only: exactly 29 bytes, case as written, `GMT` (no numeric zone, no RFC 850 or asctime form), a real date and time, and the weekday must be the date's; errors carry the byte |
 | `parse(Str) -> Result<Int, ParseErr>`, `parse_zoned(Str) -> Result<Zoned, ParseErr>` | below |
 | `parse_date(Str) -> Result<Date, ParseErr>` | `YYYY-MM-DD` only |
 | `parse_local(Str, offset_min) -> Result<Int, ParseErr>` | as `parse`, a date-time without an offset read at `offset_min` (-1439..=1439; a bare date is midnight there); text with its own offset keeps it |
@@ -101,7 +103,7 @@ $ kio test tests.kio
 22 passed, 0 failed
 ```
 
-Known vectors (epoch, leap days, 2038, `i64::MIN`/`MAX` as `-292275055-05-16T16:47:04.192Z`/`+292278994-08-17T07:12:55.807Z`, RFC 3339 section 5.8 examples, weekdays, clamping, every parse error's byte) and properties: `from_unix_ms`/`to_unix_ms`, `format`/`parse`, zoned text and durations round-trip over all of `Int`; `format` and `parse` agree with the built-ins `Int.iso_utc` and `Str.parse_iso_utc` on years 0000..9999; text order is time order; weekdays cycle; `add_months` clamps and inverts; a local time read at its offset (`parse_local`) is the instant `format_offset` wrote; `parse_date_order` reads each order and separator back. [mutants](mutants): 15, all killed.
+Known vectors (epoch, leap days, 2038, `i64::MIN`/`MAX` as `-292275055-05-16T16:47:04.192Z`/`+292278994-08-17T07:12:55.807Z`, RFC 3339 section 5.8 examples, weekdays, clamping, every parse error's byte) `format_imf`/`parse_imf` (the RFC 9110 example both ways, the epoch, a leap day, years 1 and 9999 and the refused 0 and 10000, each refusal's byte) and properties: `from_unix_ms`/`to_unix_ms`, `format`/`parse`, `format_imf`/`parse_imf` over a spread of years and every day of a leap year, zoned text and durations round-trip over all of `Int`; `format` and `parse` agree with the built-ins `Int.iso_utc` and `Str.parse_iso_utc` on years 0000..9999; text order is time order; weekdays cycle; `add_months` clamps and inverts; a local time read at its offset (`parse_local`) is the instant `format_offset` wrote; `parse_date_order` reads each order and separator back. [mutants](mutants): 31, all killed.
 
 ## Cost
 

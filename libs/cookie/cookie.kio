@@ -87,15 +87,12 @@ fn has_prefix(name: Str, p: Str) -> Bool {
   name.len() >= p.len() && name.slice(0, p.len()).to_lowercase() == p.to_lowercase()
 }
 
-fn two(n: Int) -> Str { n.to_str().pad_start(2, "0") }
-
-// IMF-fixdate (RFC 9110 section 5.6.7): `Sun, 06 Nov 1994 08:49:37 GMT`.
+// IMF-fixdate (RFC 9110 section 5.6.7): `Sun, 06 Nov 1994 08:49:37 GMT`, written by datetime.
 fn http_date(ms: Int) -> Result<Str, Error> {
-  let t = datetime::from_unix_ms(ms);
-  if t.year < 1601 || t.year > 9999 { return fail(-1, "expires_ms is outside the years 1601 to 9999"); }
-  let wd = datetime::weekday_name(datetime::weekday_of(ms)).slice(0, 3);
-  let mon = datetime::month_name(t.month).slice(0, 3);
-  Ok(wd + ", " + two(t.day) + " " + mon + " " + t.year.to_str() + " " + two(t.hour) + ":" + two(t.minute) + ":" + two(t.second) + " GMT")
+  let bad = "expires_ms is outside the years 1601 to 9999";
+  if datetime::from_unix_ms(ms).year < 1601 { return fail(-1, bad); }
+  let Some(s) = datetime::format_imf(ms) else { return fail(-1, bad); };
+  Ok(s)
 }
 
 // One `Set-Cookie` header value, or why a browser would refuse or misread it.

@@ -255,6 +255,16 @@ pub fn format_offset(ms: Int, offset_min: Int) -> Option<Str> {
 
 pub fn format_zoned(z: Zoned) -> Option<Str> { format_offset(z.ms, z.offset_min) }
 
+// IMF-fixdate (RFC 9110 section 5.6.7, and RSS 2.0's RFC 822 date with a four-digit year):
+// `Sun, 06 Nov 1994 08:49:37 GMT`, in UTC, the milliseconds dropped (toward the past). None outside
+// the years 0001 to 9999: both forms write the year in four digits and year 0 has no RFC 822 spelling.
+pub fn format_imf(ms: Int) -> Option<Str> {
+  let t = from_unix_ms(ms);
+  if t.year < 1 || t.year > 9999 { return None; }
+  Some(weekday_name(weekday_of(ms)).slice(0, 3) + ", " + pad(t.day, 2) + " " + month_name(t.month).slice(0, 3) + " "
+    + pad(t.year, 4) + " " + pad(t.hour, 2) + ":" + pad(t.minute, 2) + ":" + pad(t.second, 2) + " GMT")
+}
+
 // ---- parsing -----------------------------------------------------------
 
 fn fail<T>(at: Int, msg: Str) -> Result<T, ParseErr> { Err(ParseErr { at: at, msg: msg }) }
@@ -585,4 +595,56 @@ pub fn parse_duration(s: Str) -> Result<Int, ParseErr> {
   if parts == 0 { return fail(i, "a duration needs at least one part, as `PT0S`"); }
   if in_time && time_parts == 0 { return fail(i, "`T` needs H, M or S after it"); }
   Ok(total)
+}
+
+// ---- IMF-fixdate -------------------------------------------------------
+
+// The form `format_imf` writes and nothing else (no obsolete RFC 850 or asctime form, no numeric
+// zone, no other case): exactly 29 bytes, the weekday must be the date's.
+pub fn parse_imf(s: Str) -> Result<Int, ParseErr> {
+  let b = s.to_bytes();
+  if b.len() != 29 { return fail(b.len().min(29), "expected `Sun, 06 Nov 1994 08:49:37 GMT` (29 bytes)"); }
+  let Some(wd) = name_at(b, 0, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) else { return fail(0, "expected a weekday: Mon, Tue, Wed, Thu, Fri, Sat or Sun"); };
+  if !lit_at(b, 3, ", ") { return fail(3, "expected `, ` after the weekday"); }
+  let Some(day) = digits_at(b, 5, 2) else { return fail(5, "expected a 2-digit day"); };
+  if !byte_is(b, 7, b' ') { return fail(7, "expected a space after the day"); }
+  let Some(mon) = name_at(b, 8, ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]) else { return fail(8, "expected a month: Jan to Dec"); };
+  if !byte_is(b, 11, b' ') { return fail(11, "expected a space after the month"); }
+  let Some(year) = digits_at(b, 12, 4) else { return fail(12, "expected a 4-digit year"); };
+  if year < 1 { return fail(12, "year 0000 is not an IMF-fixdate year"); }
+  if !byte_is(b, 16, b' ') { return fail(16, "expected a space after the year"); }
+  let Some(hour) = digits_at(b, 17, 2) else { return fail(17, "expected a 2-digit hour"); };
+  if !byte_is(b, 19, b':') { return fail(19, "expected `:` after the hour"); }
+  let Some(minute) = digits_at(b, 20, 2) else { return fail(20, "expected a 2-digit minute"); };
+  if !byte_is(b, 22, b':') { return fail(22, "expected `:` after the minute"); }
+  let Some(second) = digits_at(b, 23, 2) else { return fail(23, "expected a 2-digit second"); };
+  if !lit_at(b, 25, " GMT") { return fail(25, "expected ` GMT`: only UTC is an IMF-fixdate"); }
+  if hour > 23 { return fail(17, "hour " + pad(hour, 2) + " is not 00 to 23"); }
+  if minute > 59 { return fail(20, "minute " + pad(minute, 2) + " is not 00 to 59"); }
+  if second > 59 { return fail(23, "second " + pad(second, 2) + " is not 00 to 59"); }
+  let Some(d) = date(year, mon, day) else { return fail(5, "the month has no day " + pad(day, 2)); };
+  if weekday(d) != wd { return fail(0, "the date is a " + weekday_name(weekday(d)) + ", not " + weekday_name(wd)); }
+  match utc(year, mon, day, hour, minute, second) {
+    Some(ms) => Ok(ms),
+    None => fail(0, "outside the range of an Int"),
+  }
+}
+
+// The 1-based index of the name written at `at`, or None.
+fn name_at(b: Bytes, at: Int, names: List<Str>) -> Option<Int> {
+  let mut i = 0;
+  while i < names.len() {
+    if lit_at(b, at, names[i]) { return Some(i + 1); }
+    i += 1;
+  }
+  None
+}
+
+fn lit_at(b: Bytes, at: Int, lit: Str) -> Bool {
+  let l = lit.to_bytes();
+  if at + l.len() > b.len() { return false; }
+  for i in 0..l.len() {
+    if b[at + i] != l[i] { return false; }
+  }
+  true
 }

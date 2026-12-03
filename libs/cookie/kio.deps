@@ -1,2 +1,2 @@
 # cookie.kio declares `mod datetime;` (Expires dates)
-datetime  ../datetime/datetime.kio  sha256:ad2c132f1823d4186b298d3612b4140e7b12b3ba921b90d8310f30dee1b12a86
+datetime  ../datetime/datetime.kio  sha256:41bdc3be0c7c8df8e9174fdcaf68732831258348d4edacda9f066f54d0c514e1

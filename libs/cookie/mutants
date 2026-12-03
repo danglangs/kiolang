@@ -85,16 +85,12 @@ cookie::check_attr: a `;` in the path passes, adding an attribute
 + b == 127
 ---
 cookie::http_date: a year before 1601 is sent, which RFC 6265 parsers refuse
-- t.year < 1601
-+ t.year < 1600
+- if datetime::from_unix_ms(ms).year < 1601
++ if datetime::from_unix_ms(ms).year < 1600
 ---
-cookie::http_date: the weekday is a day late
-- datetime::weekday_of(ms)
-+ datetime::weekday_of(ms + 86400000)
----
-cookie::two: single digits are not padded
-- n.to_str().pad_start(2, "0")
-+ n.to_str()
+cookie::http_date: any year is sent, which RFC 6265 parsers refuse before 1601
+- if datetime::from_unix_ms(ms).year < 1601 { return fail(-1, bad); }
++
 ---
 cookie::clear: an `expires_ms` from the original attributes is kept
 - expires_ms: None,

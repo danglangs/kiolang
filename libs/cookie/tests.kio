@@ -169,6 +169,56 @@ fn expires_is_an_imf_fixdate() {
   assert_eq(set("a", "1", cookie::Attrs { expires_ms: Some(0), ..p }), "a=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax");
 }
 
+// Pinned before `Expires` moved to datetime::format_imf: a spread of instants over the months.
+#[test]
+fn expires_over_a_spread_is_pinned() {
+  let ms = [
+    1000000000000,
+    1100000000000,
+    1200000000000,
+    1300000000000,
+    1400000000000,
+    1500000000000,
+    1600000000000,
+    1700000000000,
+    1800000000000,
+    1900000000000,
+    2000000000000,
+    2100000000000,
+    -1000000000000,
+    1767225599999,
+    1709164800000,
+    1788000000000,
+    1792000000000,
+    1796000000000,
+  ];
+  let text = [
+    "Sun, 09 Sep 2001 01:46:40 GMT",
+    "Tue, 09 Nov 2004 11:33:20 GMT",
+    "Thu, 10 Jan 2008 21:20:00 GMT",
+    "Sun, 13 Mar 2011 07:06:40 GMT",
+    "Tue, 13 May 2014 16:53:20 GMT",
+    "Fri, 14 Jul 2017 02:40:00 GMT",
+    "Sun, 13 Sep 2020 12:26:40 GMT",
+    "Tue, 14 Nov 2023 22:13:20 GMT",
+    "Fri, 15 Jan 2027 08:00:00 GMT",
+    "Sun, 17 Mar 2030 17:46:40 GMT",
+    "Wed, 18 May 2033 03:33:20 GMT",
+    "Fri, 18 Jul 2036 13:20:00 GMT",
+    "Sun, 24 Apr 1938 22:13:20 GMT",
+    "Wed, 31 Dec 2025 23:59:59 GMT",
+    "Thu, 29 Feb 2024 00:00:00 GMT",
+    "Sat, 29 Aug 2026 10:40:00 GMT",
+    "Wed, 14 Oct 2026 17:46:40 GMT",
+    "Mon, 30 Nov 2026 00:53:20 GMT",
+  ];
+  let mut i = 0;
+  while i < ms.len() {
+    assert_eq(e(ms[i]), "a=1; Expires=" + text[i] + "; SameSite=Lax");
+    i += 1;
+  }
+}
+
 #[test]
 fn clear_deletes_with_the_same_attributes() {
   let a = cookie::Attrs { path: Some("/app"), max_age: Some(3600), expires_ms: Some(1623233894000), ..cookie::attrs() };

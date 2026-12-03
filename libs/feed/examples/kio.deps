@@ -1,4 +1,4 @@
 # feed one directory up, and what it and the example use
-feed      ../feed.kio  sha256:f69b08aa365bfb876d840b0c7807f0965c51e814bee2fde3788ab17267b935d1
-datetime  ../../datetime/datetime.kio  sha256:ad2c132f1823d4186b298d3612b4140e7b12b3ba921b90d8310f30dee1b12a86
+feed      ../feed.kio  sha256:1f51ede0402a1f7eba55d8ac0d301bfabe2fff172d5cca18beaf1c50595d25cd
+datetime  ../../datetime/datetime.kio  sha256:41bdc3be0c7c8df8e9174fdcaf68732831258348d4edacda9f066f54d0c514e1
 url       ../../url/url.kio  sha256:8a2c5e0ae520a365741e3fc8f15304f4a79abf5712b399ff20abcad80e6abaca

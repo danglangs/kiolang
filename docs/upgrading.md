@@ -4,9 +4,12 @@ What a program, a grants file or a script must change for each release, newest f
 
 ## Unreleased
 
+- libs/datetime (LIB66): new `format_imf(ms)` (IMF-fixdate, `Sun, 06 Nov 1994 08:49:37 GMT`; `None` outside years 0001 to 9999) and `parse_imf(s)` (that form only, the weekday checked); libs/cookie's `Expires` and libs/feed's RSS dates are written by it, byte for byte as before. One change: `feed::rss` now refuses a time in year 0 (`outside 0001..9999`), which it wrote as `0000` before and RFC 822 has no spelling for; `atom` still writes it. Re-vendor datetime with cookie and feed, then `kio deps repin`.
 - `kio review` (H71): under each changed dependency's `not checked  dependency ..` line, `derived` lines for its `pub` API (fns added, removed or changed, struct fields and enum variants, and a function whose same-typed parameters moved, with NEW's calls of it); `--json` `not_checked.deps[]` gains `api`. Exit codes and every other line and field unchanged. A script that takes the line after a dependency's line as the next Not checked item skips lines labelled `derived` and the unlabelled ones under them; one reading `not_checked.deps[]` by key needs no change.
 - `--listen` with `--audit` (H70): each request's `end` line gains `"method"` and `"path"` (the target without its query or fragment, at most 256 bytes), and `"truncated":true` when the path was cut, after the existing keys. A script reading `end` lines by key needs no change; one matching the whole line or its last key does.
 - libs/form (LIB65): new `idem_key(rng)` (32 lowercase hex characters), `idem_of(sent)` (the key a post carries, or an `Err` saying to reload the form) and `IDEM_FIELD`; nothing existing changes. Render the key in a hidden `idem` field, store it in a nullable `UNIQUE` column in the post's transaction, and answer a `Constraint` error on it as for success (README "Resubmitting"), so a post whose answer was lost is saved once when sent again. A program pinning form re-pins: `kio deps repin .`.
+
+Breaking for a program calling `feed::rss` with a time in year 0: it is now refused (`updated_ms is in year 0, outside 0001..9999`); `feed::atom` still writes it (LIB66).
 
 ## 0.1.29
 

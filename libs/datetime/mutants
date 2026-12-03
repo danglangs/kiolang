@@ -60,3 +60,68 @@ datetime::parse_date_order: text after the date is ignored
 datetime::parse_date_order: the day is read as the month
 - day = v;
 + day = month;
+---
+datetime::format_imf: year 0 is written, which RFC 822 cannot spell
+- if t.year < 1 || t.year > 9999 { return None; }
++ if t.year < 0 || t.year > 9999 { return None; }
+---
+datetime::format_imf: year 10000 is written in five digits
+- if t.year < 1 || t.year > 9999 { return None; }
++ if t.year < 1 { return None; }
+---
+datetime::format_imf: year 9999 is refused
+- if t.year < 1 || t.year > 9999 { return None; }
++ if t.year < 1 || t.year > 9998 { return None; }
+---
+datetime::format_imf: year 1 is refused
+- if t.year < 1 || t.year > 9999 { return None; }
++ if t.year < 2 || t.year > 9999 { return None; }
+---
+datetime::format_imf: the weekday is a day late
+- weekday_name(weekday_of(ms)).slice(0, 3)
++ weekday_name(weekday_of(ms) % 7 + 1).slice(0, 3)
+---
+datetime::format_imf: the month is the next one
+- month_name(t.month).slice(0, 3)
++ month_name(t.month % 12 + 1).slice(0, 3)
+---
+datetime::format_imf: the day is not padded
+- pad(t.day, 2)
++ t.day.to_str()
+---
+datetime::format_imf: the year is not padded
+- pad(t.year, 4)
++ t.year.to_str()
+---
+datetime::format_imf: the zone is not GMT
+- " GMT")
++ " UTC")
+---
+datetime::parse_imf: the weekday is not checked
+- if weekday(d) != wd {
++ if false {
+---
+datetime::parse_imf: year 0000 is read
+- if year < 1 {
++ if year < 0 {
+---
+datetime::parse_imf: hour 24 is read
+- if hour > 23 {
++ if hour > 24 {
+---
+datetime::parse_imf: minute 60 is read
+- if minute > 59 {
++ if minute > 60 {
+---
+datetime::parse_imf: second 60 (a leap second) is read
+- if second > 59 {
++ if second > 60 {
+---
+datetime::parse_imf: a lower-case zone is read
+- if !lit_at(b, 25, " GMT") {
++ if !lit_at(b, 25, " GMT") && !lit_at(b, 25, " gmt") {
+---
+datetime::parse_imf: a day the month lacks is read as the next month
+- let Some(d) = date(year, mon, day) else {
++ let Some(d) = date(year, mon, 1) else {
+---

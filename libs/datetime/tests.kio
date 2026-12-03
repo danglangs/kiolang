@@ -359,3 +359,73 @@ fn date_orders_read_what_they_write(n: Int, sep: Int) {
   assert_eq(datetime::parse_date_order(y + s + m + s + dd, "ymd"), Ok(x));
   if s == "-" { assert_eq(datetime::parse_date_order(datetime::format_date(x), "ymd"), Ok(x)); }
 }
+
+#[test]
+fn imf_fixdate_formats() {
+  let imf = |ms: Int| datetime::format_imf(ms);
+  // RFC 9110 section 5.6.7's example, both ways.
+  assert_eq(imf(784111777000), Some("Sun, 06 Nov 1994 08:49:37 GMT"));
+  assert_eq(datetime::parse_imf("Sun, 06 Nov 1994 08:49:37 GMT"), Ok(784111777000));
+  assert_eq(imf(0), Some("Thu, 01 Jan 1970 00:00:00 GMT"));
+  assert_eq(imf(784111777999), Some("Sun, 06 Nov 1994 08:49:37 GMT"));   // ms dropped
+  assert_eq(imf(-1), Some("Wed, 31 Dec 1969 23:59:59 GMT"));             // toward the past
+  assert_eq(imf(951782400000), Some("Tue, 29 Feb 2000 00:00:00 GMT"));   // a leap day
+  assert_eq(imf(datetime::utc(1, 1, 1, 0, 0, 0).unwrap()), Some("Mon, 01 Jan 0001 00:00:00 GMT"));
+  let last = datetime::utc(9999, 12, 31, 23, 59, 59).unwrap();
+  assert_eq(imf(last + 999), Some("Fri, 31 Dec 9999 23:59:59 GMT"));
+  assert_eq(imf(last + 1000), None);                                     // year 10000
+  assert_eq(imf(datetime::utc(1, 1, 1, 0, 0, 0).unwrap() - 1), None);    // year 0
+  assert_eq(imf(datetime::utc(0, 6, 1, 0, 0, 0).unwrap()), None);
+  assert_eq(imf(int_min()), None);
+  assert_eq(imf(INT_MAX), None);
+}
+
+#[test]
+fn imf_fixdate_refuses_what_it_does_not_write() {
+  let at = |s: Str| datetime::parse_imf(s).err().unwrap().at;
+  assert_eq(datetime::err_text(datetime::parse_imf("Mon, 06 Nov 1994 08:49:37 GMT").err().unwrap()), "the date is a Sunday, not Monday (at byte 0)");
+  assert_eq(at("Sun, 06 Nov 1994 08:49:37 GMT "), 29);
+  assert_eq(at("Sun, 06 Nov 1994 08:49:37"), 25);
+  assert_eq(at(""), 0);
+  assert_eq(at("sun, 06 Nov 1994 08:49:37 GMT"), 0);           // case as written
+  assert_eq(at("Sun, 06 NOV 1994 08:49:37 GMT"), 8);
+  assert_eq(at("Sun, 06 Nov 1994 08:49:37 gmt"), 25);
+  assert_eq(at("Sun, 06 Nov 1994 08:49:37 UTC"), 25);
+  assert_eq(at("Sun,06 Nov 1994 08:49:37 GMT"), 28);       // the length is checked first
+  assert_eq(at("Sun, 6 Nov 1994 08:49:37 GMT "), 5);
+  assert_eq(at("Sun, 06 Nov 94 08:49:37 GMT"), 27);
+  assert_eq(at("Sun, 06 Nov 1994 08-49:37 GMT"), 19);
+  assert_eq(at("Sun, 06 Nov 0000 08:49:37 GMT"), 12);
+  assert_eq(at("Sun, 06 Nov 1994 24:49:37 GMT"), 17);
+  assert_eq(at("Sun, 06 Nov 1994 08:60:37 GMT"), 20);
+  assert_eq(at("Sun, 06 Nov 1994 08:49:60 GMT"), 23);         // no leap second
+  assert_eq(at("Sun, 31 Nov 1994 08:49:37 GMT"), 5);
+  assert_eq(at("Sun, 06 Nov 1994 08:49:37 +0000"), 29);
+  assert_eq(at("Sunday, 06-Nov-94 08:49:37 GMT"), 29);         // RFC 850
+  assert_eq(at("Sun Nov  6 08:49:37 1994"), 24);              // asctime
+  assert_eq(at("Sun, 06 Nov 1994 08:49:3x GMT"), 23);
+}
+
+#[test]
+fn imf_fixdate_round_trips() {
+  let mut ms = datetime::utc(1, 1, 1, 0, 0, 0).unwrap();
+  let end = datetime::utc(9999, 12, 31, 23, 59, 59).unwrap();
+  let mut n = 0;
+  while ms <= end {
+    let text = datetime::format_imf(ms).unwrap();
+    assert_eq(text.len(), 29);
+    assert_eq(datetime::parse_imf(text), Ok(ms - datetime::mod_floor(ms, 1000)));
+    ms += 6350000000017;   // about 201 years, off every boundary
+    n += 1;
+  }
+  assert(n > 40, "a spread");
+  // Every day of a leap year: every weekday and month.
+  let mut day = datetime::utc(2024, 1, 1, 13, 14, 15).unwrap();
+  let mut i = 0;
+  while i < 366 {
+    assert_eq(datetime::parse_imf(datetime::format_imf(day).unwrap()), Ok(day));
+    day += datetime::DAY;
+    i += 1;
+  }
+  assert_eq(datetime::format_imf(1795953600000), Some("Sun, 29 Nov 2026 12:00:00 GMT"));
+}

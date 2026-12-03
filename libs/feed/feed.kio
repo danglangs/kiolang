@@ -52,24 +52,24 @@ fn check_link(at: Option<Int>, link: Str) -> Result<(), Error> {
   }
 }
 
-// Years 0000..9999 only: text outside them is not RFC 3339 or RFC 822.
-fn check_time(at: Option<Int>, ms: Int) -> Result<(), Error> {
+// Years 0000..9999 only (RSS: 0001..9999, as RFC 822 has no year 0): text outside them is not RFC 3339 or RFC 822.
+fn check_time(at: Option<Int>, ms: Int, first: Int) -> Result<(), Error> {
   let y = datetime::from_unix_ms(ms).year;
-  if y < 0 || y > 9999 { return fail(at, "updated_ms is in year " + y.to_str() + ", outside 0000..9999"); }
+  if y < first || y > 9999 { return fail(at, "updated_ms is in year " + y.to_str() + ", outside " + first.to_str().pad_start(4, "0") + "..9999"); }
   Ok(())
 }
 
-fn check_common(at: Option<Int>, id: Str, link: Str, ms: Int) -> Result<(), Error> {
+fn check_common(at: Option<Int>, id: Str, link: Str, ms: Int, first: Int) -> Result<(), Error> {
   if id == "" { return fail(at, "id is empty"); }
   check_link(at, link)?;
-  check_time(at, ms)
+  check_time(at, ms, first)
 }
 
-fn check(f: Feed, es: List<Entry>) -> Result<(), Error> {
-  check_common(None, f.id, f.link, f.updated_ms)?;
+fn check(f: Feed, es: List<Entry>, first: Int) -> Result<(), Error> {
+  check_common(None, f.id, f.link, f.updated_ms, first)?;
   let mut i = 0;
   for e in es {
-    check_common(Some(i), e.id, e.link, e.updated_ms)?;
+    check_common(Some(i), e.id, e.link, e.updated_ms, first)?;
     i += 1;
   }
   Ok(())
@@ -91,17 +91,13 @@ fn el_opt(b: Bytes, tag: Str, text: Option<Str>) -> Bytes {
 // 2026-11-29T12:00:00Z
 fn rfc3339(ms: Int) -> Str { datetime::format_secs(ms) }
 
-// Sun, 29 Nov 2026 12:00:00 GMT
-fn rfc822(ms: Int) -> Str {
-  let t = datetime::format_secs(ms);
-  datetime::weekday_name(datetime::weekday_of(ms)).slice(0, 3) + ", " + t.slice(8, 10) + " "
-    + datetime::month_name(t.slice(5, 7).parse_int().unwrap_or(1)).slice(0, 3) + " " + t.slice(0, 4) + " " + t.slice(11, 19) + " GMT"
-}
+// Sun, 29 Nov 2026 12:00:00 GMT (the years were checked: 0001..9999)
+fn rfc822(ms: Int) -> Str { datetime::format_imf(ms).unwrap_or("") }
 
 // An Atom feed document. Errors: an empty `id`, a link that is not a plain http(s) URL, a time
-// outside the years 0000..9999, each naming the entry's index.
+// outside the years 0000..9999 (RSS: 0001..9999), each naming the entry's index.
 pub fn atom(f: Feed, entries: List<Entry>) -> Result<Str, Error> {
-  check(f, entries)?;
+  check(f, entries, 0)?;
   let mut b = put("".to_bytes(), "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n");
   b = el(b, "title", f.title);
   b = put(b, "<link href=\"" + xml_escape(f.link) + "\"/>\n");
@@ -126,7 +122,7 @@ pub fn atom(f: Feed, entries: List<Entry>) -> Result<Str, Error> {
 // `Feed` has none), each item's `guid` is its `id` (`isPermaLink="false"`), `pubDate` and
 // `lastBuildDate` are the `updated_ms` in RFC 822. Errors as `atom`.
 pub fn rss(f: Feed, entries: List<Entry>) -> Result<Str, Error> {
-  check(f, entries)?;
+  check(f, entries, 1)?;
   let mut b = put("".to_bytes(), "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n<channel>\n");
   b = el(b, "title", f.title);
   b = el(b, "link", f.link);
