@@ -1894,21 +1894,19 @@ fn fn_texts(prog: &Program) -> BTreeMap<String, String> {
     texts(prog).0
 }
 
-/// `fn_texts`, and each function's source text by key.
+/// `fn_texts`, and each function's, constant's and type's source text by key.
 fn texts(prog: &Program) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     let (mut tokens, mut sources) = (BTreeMap::new(), BTreeMap::new());
     let Ok(p) = kio_host::check_for_tests(&prog.files) else {
         return (tokens, sources);
     };
     let fns = p.fn_spans();
-    for (i, (k, s)) in fns.iter().chain(&p.item_spans()).enumerate() {
+    for (k, s) in fns.iter().chain(&p.item_spans()) {
         let Some(text) = prog.files.get(s.file as usize).and_then(|f| f.1.get(s.start..s.end)) else {
             continue;
         };
         tokens.insert(k.clone(), token_text(text));
-        if i < fns.len() {
-            sources.insert(k.clone(), text.to_string());
-        }
+        sources.insert(k.clone(), text.to_string());
     }
     (tokens, sources)
 }
@@ -1929,7 +1927,7 @@ struct Changes {
     changed: BTreeSet<String>,
     /// NEW's `fn_texts`.
     texts: BTreeMap<String, String>,
-    /// OLD's functions' source text by key.
+    /// OLD's functions', constants' and types' source text by key.
     old: BTreeMap<String, String>,
 }
 

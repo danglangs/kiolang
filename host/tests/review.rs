@@ -1626,7 +1626,7 @@ fn mutants_killed_and_survived() {
             "source": "generated", "written": false, "function": func, "file": s.new, "line": line, "col": col,
             "from": from, "to": to, "description": format!("{edit}{around}`"), "caret": edit.len() + around.rfind(from).unwrap(),
             "killed_by": killed, "stopped_by": null, "discarded_by": null, "how": killed.map(|_| "failed"),
-            "tests_run": 1, "did_not_check_in": [], "in_old": false,
+            "tests_run": 1, "did_not_check_in": [], "in_old": false, "constant": false,
         })
     };
     assert_eq!(
@@ -1921,7 +1921,7 @@ fn a_stop_at_ts_own_fuel_is_not_a_kill() {
 }
 
 /// `LIMIT > n` is a comparison (the parser says so, not the case of a name), and the constant's
-/// own literal is named as not mutated.
+/// own literal is a site (H69).
 #[test]
 fn a_comparison_after_a_constant_is_flipped() {
     let new = "const LIMIT: Int = 10;\n\nfn over(n: Int) -> Bool { LIMIT > n }\n\nfn main() -> Int { if over(3) { 1 } else { 0 } }\n\n#[test]\nfn three() { assert(over(3), \"3\"); }\n";
@@ -1929,15 +1929,17 @@ fn a_comparison_after_a_constant_is_flipped() {
     let (code, out, err) = s.review(&[]);
     assert_eq!(code, 0, "{out}{err}");
     let at = |l: &str| l.replace("{new}", &s.new);
+    let raised = at("  not checked  survived: generated: {new}:1:20: LIMIT: `10` -> `11` in `const LIMIT: Int = 10;`");
     let survived =
         at("  not checked  survived: generated: {new}:3:33: over: `>` -> `>=` in `...n: Int) -> Bool { LIMIT > n }`");
     assert_eq!(
         mutant_lines(&out),
         [
-            "  tested       mutants: 0 of 1 killed (generated at seed 1: 1 drawn of 1 sites, 0 did not check)",
+            "  tested       mutants: 0 of 2 killed (generated at seed 1: 2 drawn of 2 sites, 0 did not check)",
+            &raised,
+            &caret(&raised, "10;", "10"),
             &survived,
             &caret(&survived, "LIMIT > n }", ">"),
-            "  not checked  constants are not mutated: LIMIT used by over",
         ],
         "{out}"
     );
@@ -2044,7 +2046,8 @@ fn a_property_that_discards_every_case_kills_nothing() {
 }
 
 /// An entry's function with the root's tokens but another value of a constant it reads does not
-/// run as the root's: no test of the root's reaches it, and it gets no mutant.
+/// run as the root's: no test of the root's reaches it, and it gets no mutant; nor does the
+/// entry's constant, which is listed (H69).
 #[test]
 fn an_entry_constant_that_differs_from_the_roots() {
     let over = "fn over(n: Int) -> Bool { n > LIMIT }\n";
@@ -2058,12 +2061,18 @@ fn an_entry_constant_that_differs_from_the_roots() {
     let tests = Sides::section(&out, "Tests");
     assert_eq!(
         tests[4..],
-        ["  not checked  changed, reached by no test: worker.kio: main, over"],
+        [
+            "  not checked  changed, reached by no test: worker.kio: main, over",
+            "  not checked  constants not mutated, reached by no test: worker.kio: LIMIT",
+        ],
         "{out}"
     );
     let (_, out, _) = s.review(&["--entry", "worker.kio", "--json"]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["tests"]["mutants"]["sites"], 0);
+    let limit = serde_json::json!({"function": "worker.kio: LIMIT", "reason": "no_test", "constant": true});
+    let unmutated = v["tests"]["mutants"]["unmutated_changed"].as_array().unwrap();
+    assert!(unmutated.contains(&limit), "{out}");
 }
 
 // R1b2: a mutations file (`--mutations FILE`): written mutants, each a function, a description
@@ -3626,7 +3635,7 @@ fn lists(db: Db) -> Result<(), DbErr> {
 /// H68: `not_checked.methods[]` of a `Db` lists each changed function's statements: a literal, a
 /// constant (its text), a built one (`dynamic`) and a transaction's list element by element; the
 /// page shows them `derived`. Each generated mutant row says whether its line is OLD's
-/// (`in_old`), and each constant names its users.
+/// (`in_old`). H69: the constants list stays, empty; the constant is a mutant of its own.
 #[test]
 fn h68_statements_in_old_and_constants_users() {
     let s = Sides::new(STATEMENTS_OLD, STATEMENTS_NEW);
@@ -3644,11 +3653,12 @@ fn h68_statements_in_old_and_constants_users() {
         ])
     );
     let mutants = &v["tests"]["mutants"];
-    assert_eq!(
-        mutants["constants"],
-        serde_json::json!([{"name": "ALL", "used_by": ["list"]}])
-    );
+    assert_eq!(mutants["constants"], serde_json::json!([]));
     let rows = mutants["rows"].as_array().unwrap();
+    assert!(
+        rows.iter().any(|r| r["function"] == "ALL" && r["constant"] == true),
+        "{mutants}"
+    );
     let in_old = |f: &str, line: u64| {
         let row = rows.iter().find(|r| r["function"] == f && r["line"] == line);
         row.unwrap_or_else(|| panic!("no mutant of {f} at line {line}: {mutants}"))["in_old"].clone()
@@ -3729,4 +3739,123 @@ fn a_function_reached_through_a_closure_is_attributed() {
             "{arg}: {out}"
         );
     }
+}
+
+const H69_NEW: &str = r#"const LIMIT: Int = 10;
+
+fn over(n: Int) -> Bool { n > LIMIT }
+
+fn cap(n: Int) -> Int { if n > LIMIT { LIMIT } else { n } }
+
+fn main() -> Int { if over(3) { cap(3) } else { 0 } }
+
+#[test]
+fn small() { assert(!over(3), "3"); }
+"#;
+
+/// H69: a constant a changed function reads is one site (`10` -> `11`), drawn once though two
+/// functions read it, run on the tests reaching either; it survives with no boundary test and
+/// is killed by one.
+#[test]
+fn h69_constants_are_mutated() {
+    let s = Sides::new(BARE, H69_NEW);
+    let (code, out, err) = s.review(&["--json", "--mutants", "500"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let mutants = &v["tests"]["mutants"];
+    let rows = mutants["rows"].as_array().unwrap();
+    let limit: Vec<_> = rows.iter().filter(|r| r["constant"] == true).collect();
+    assert_eq!(limit.len(), 1, "{mutants}");
+    let (row, raised) = (limit[0], "`10` -> `11` in `const LIMIT: Int = 10;`");
+    assert_eq!(
+        (
+            &row["function"],
+            &row["from"],
+            &row["to"],
+            &row["description"],
+            &row["killed_by"]
+        ),
+        (
+            &"LIMIT".into(),
+            &"10".into(),
+            &"11".into(),
+            &raised.into(),
+            &serde_json::Value::Null
+        ),
+        "{mutants}"
+    );
+    assert!(
+        rows.iter().filter(|r| r != &row).all(|r| r["constant"] == false),
+        "{mutants}"
+    );
+    assert_eq!(mutants["constants"], serde_json::json!([]));
+    let unmutated = mutants["unmutated_changed"].as_array().unwrap();
+    assert!(unmutated.iter().all(|u| u["function"] != "LIMIT"), "{mutants}");
+    let (_, out, _) = s.review(&[]);
+    assert!(!out.contains("constants are not mutated"), "{out}");
+    assert!(
+        out.contains(&format!("survived: generated: {}:1:20: LIMIT: {raised}", s.new)),
+        "{out}"
+    );
+
+    // A boundary test through `cap`, the other user, kills it.
+    let pinned = format!("{H69_NEW}\n#[test]\nfn caps_at_ten() {{ assert_eq(cap(11), 10); }}\n");
+    let s = Sides::new(BARE, &pinned);
+    let (code, out, err) = s.review(&["--json", "--mutants", "500"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let rows = v["tests"]["mutants"]["rows"].as_array().unwrap();
+    let limit: Vec<_> = rows.iter().filter(|r| r["function"] == "LIMIT").collect();
+    assert_eq!(limit.len(), 1, "{rows:?}");
+    assert_eq!(limit[0]["killed_by"], "caps_at_ten", "{rows:?}");
+}
+
+const H69_BARE_OLD: &str = r#"const LIMIT: Int = 9;
+
+const RATE: Float = 0.25;
+
+fn over(n: Int) -> Bool { n > 5 }
+
+fn loud() -> Int { LIMIT }
+
+fn rate() -> Float { RATE }
+
+fn main() -> Int { if over(3) && rate() > 0.0 { loud() } else { 0 } }
+
+#[test]
+fn small() { assert(!over(3), "3"); }
+
+#[test]
+fn positive() { assert(rate() > 0.0, "rate"); }
+"#;
+
+/// H69: a changed constant that gets no mutant is listed with its reason, as a function is:
+/// `LIMIT` is read only on `main`'s untested path (`no_test`), `RATE` is a float (`no_sites`).
+#[test]
+fn h69_constants_without_a_mutant_are_listed() {
+    let new = H69_BARE_OLD.replace("= 9;", "= 10;").replace("= 0.25;", "= 0.5;");
+    let s = Sides::new(H69_BARE_OLD, &new);
+    let (code, out, err) = s.review(&["--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let mutants = &v["tests"]["mutants"];
+    assert_eq!(
+        mutants["unmutated_changed"],
+        serde_json::json!([
+            {"function": "LIMIT", "reason": "no_test", "constant": true},
+            {"function": "RATE", "reason": "no_sites", "constant": true},
+        ]),
+        "{mutants}"
+    );
+    assert_eq!(mutants["sites"], 0, "{mutants}");
+    let (code, out, err) = s.review(&[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        mutant_lines(&out),
+        [
+            "  not checked  constants not mutated, reached by no test: LIMIT",
+            "  not checked  constants not mutated, no edit applies (a float or \"\"): RATE",
+        ],
+        "{out}"
+    );
 }

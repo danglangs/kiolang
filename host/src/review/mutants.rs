@@ -2,6 +2,7 @@
 //! that a `main` (the root's or an entry's) and a test reach, checked, then run on the tests that
 //! reach it through `kio test`'s path (fresh sandboxes, the test grants only), stopping at the
 //! first failure. R1b2: the mutants of a mutations file (`--mutations`), run the same way.
+//! H69: each constant such a function reads is one site more, its users' tests run on it.
 use super::*;
 use lang::lex::{Kind, Token};
 
@@ -19,6 +20,7 @@ const BUDGET_SECS: u64 = 300;
 /// `start..end` become `to`, inside function `key`, shown as `func` (`FILE: key` for an entry's).
 /// `places`: per run, where the same edit falls in its program (`file`, `start`, `end`), when the
 /// function is there with the same text and runs as here; that run's tests run it there.
+/// `constant`: `key` is a constant, whose literal the edit changes.
 struct Site {
     run: usize,
     file: usize,
@@ -27,8 +29,12 @@ struct Site {
     to: String,
     func: String,
     key: String,
-    places: Vec<Option<(usize, usize, usize)>>,
+    places: Places,
+    constant: bool,
 }
+
+/// Per run, where an edit or a constant falls in its program (`file`, `start`, `end`).
+type Places = Vec<Option<(usize, usize, usize)>>;
 
 /// How a mutant's runs ended: the test that failed and how, the first test a limit of T's own
 /// stopped (not a kill: the unmutated run sat at that limit), the first property whose every
@@ -88,10 +94,16 @@ pub(super) fn run(
     // run in it. A mutant of a function runs every run's tests that reach it where it is the
     // same (`places`), each in its own program, so which program is the root does not matter.
     let progs: Vec<(&Program, &str)> = runs.iter().map(|r| (&r.tests.prog, r.tests.path.as_str())).collect();
+    // Its functions' and constants' spans.
     let spans: Vec<BTreeMap<String, lang::Span>> = (runs.iter())
-        .map(|r| (changes[r.suite].new.as_ref()).map_or_else(BTreeMap::new, |p| p.fn_spans().into_iter().collect()))
+        .map(|r| {
+            (changes[r.suite].new.as_ref()).map_or_else(BTreeMap::new, |p| {
+                let consts = p.item_spans().into_iter().filter(|(k, _)| p.is_const(k));
+                p.fn_spans().into_iter().chain(consts).collect()
+            })
+        })
         .collect();
-    let reach: Vec<Vec<(&TestResult, BTreeSet<String>)>> = (runs.iter().enumerate())
+    let mut reach: Vec<Vec<(&TestResult, BTreeSet<String>)>> = (runs.iter().enumerate())
         .map(|(j, r)| match &changes[r.suite].new {
             Some(p) => (passed[j].iter())
                 .map(|t| (*t, lang::reachable(p, [t.name.as_str()])))
@@ -99,7 +111,7 @@ pub(super) fn run(
             None => Vec::new(),
         })
         .collect();
-    let places = |k: usize, (file, start, end): (usize, usize, usize), f: &str| -> Vec<Option<(usize, usize, usize)>> {
+    let places = |k: usize, (file, start, end): (usize, usize, usize), f: &str| -> Places {
         let Some(sk) = spans[k].get(f) else {
             return vec![None; runs.len()];
         };
@@ -116,12 +128,6 @@ pub(super) fn run(
             })
             .collect()
     };
-    let reaching = |s: &Site| -> Vec<Reach> {
-        (0..reach.len())
-            .filter(|&j| s.places.get(j).is_some_and(Option::is_some))
-            .flat_map(|j| (reach[j].iter().filter(|(_, r)| r.contains(&s.key))).map(move |(t, _)| (*t, j)))
-            .collect()
-    };
     let mut sites = Vec::new();
     // Each function with sites: its name as shown and how many.
     let mut groups: Vec<(String, usize)> = Vec::new();
@@ -132,6 +138,10 @@ pub(super) fn run(
     // each `(run, key)` once, as `taken`.
     let mut no_mutant: Vec<(String, &str)> = Vec::new();
     let mut classified: Vec<(usize, String)> = Vec::new();
+    // Each constant with a site, as shown: not a changed function.
+    let mut constants: BTreeSet<String> = BTreeSet::new();
+    // Each constant no edit applies to: as shown, its key and where it is per run.
+    let mut bare: Vec<(String, String, Places)> = Vec::new();
     for (k, run) in runs.iter().enumerate() {
         let c = &changes[run.suite];
         let (Some(p), (prog, _)) = (&c.new, progs[k]) else {
@@ -147,6 +157,14 @@ pub(super) fn run(
         let tests: Vec<String> = p.tests().into_iter().map(|t| t.name).collect();
         let deps: Vec<String> = prog.deps.iter().map(|d| format!("{}.kio", d.name)).collect();
         let prefix = suites[run.suite].prefix();
+        // The constants the functions mutated here read, and each changed constant a function
+        // `main` reaches reads.
+        let mut used: BTreeSet<String> = BTreeSet::new();
+        let changed: Vec<&String> = c.changed.iter().filter(|k| p.is_const(k)).collect();
+        if !changed.is_empty() && inputs.mutants > 0 {
+            let read = lang::items_used(p, &lang::reachable(p, ["main"]));
+            used.extend(changed.into_iter().filter(|k| read.contains(*k)).cloned());
+        }
         for f in funcs {
             let Some(span) = spans[k].get(&f) else { continue };
             let file = span.file as usize;
@@ -166,6 +184,7 @@ pub(super) fn run(
                 continue;
             }
             taken.push((k, f.clone()));
+            used.extend(lang::items_used(p, [&f]).into_iter().filter(|c| p.is_const(c)));
             let Some(text) = prog.files[file].1.get(span.start..span.end) else {
                 continue;
             };
@@ -191,10 +210,89 @@ pub(super) fn run(
                     func: shown.clone(),
                     key: f.clone(),
                     places: places(k, (file, start, end), &f),
+                    constant: false,
                 });
             }
         }
+        // H69: one site per constant, never one of `mod tests` or a dependency, nor one an
+        // earlier run mutates as it is here.
+        for c in used.into_iter().filter(|_| inputs.mutants > 0) {
+            let Some(span) = spans[k].get(&c) else { continue };
+            let file = span.file as usize;
+            let at = places(k, (file, span.start, span.end), &c);
+            let before = (taken.iter()).any(|(j, g)| *g == c && at[*j].is_some());
+            let in_tests = c.rsplit_once("::").is_some_and(|(m, _)| m == "tests");
+            if before || in_tests || deps.contains(&prog.files[file].0) {
+                continue;
+            }
+            taken.push((k, c.clone()));
+            let shown = format!("{prefix}{c}");
+            let Some((start, end, to)) = prog.files[file].1.get(span.start..span.end).and_then(constant_edit) else {
+                bare.push((shown, c, at));
+                continue;
+            };
+            let (start, end) = (span.start + start, span.start + end);
+            groups.push((shown.clone(), 1));
+            constants.insert(shown.clone());
+            sites.push(Site {
+                run: k,
+                file,
+                start,
+                end,
+                to,
+                func: shown,
+                places: places(k, (file, start, end), &c),
+                key: c,
+                constant: true,
+            });
+        }
     }
+    // A test reaches a constant when it reaches a function (or is one) that reads it.
+    let edited: BTreeSet<&str> = (sites.iter().filter(|s| s.constant).map(|s| s.key.as_str()))
+        .chain(bare.iter().map(|(_, c, _)| c.as_str()))
+        .collect();
+    for (j, r) in runs.iter().enumerate() {
+        let Some(p) = changes[r.suite].new.as_ref().filter(|_| !edited.is_empty()) else {
+            continue;
+        };
+        let mut users: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (f, _) in p.fn_spans() {
+            for c in lang::items_used(p, [&f])
+                .into_iter()
+                .filter(|c| edited.contains(c.as_str()))
+            {
+                users.entry(c).or_default().insert(f.clone());
+            }
+        }
+        for (_, reached) in reach[j].iter_mut() {
+            let read: Vec<String> = (users.iter())
+                .filter(|(_, fs)| !fs.is_disjoint(reached))
+                .map(|(c, _)| c.clone())
+                .collect();
+            reached.extend(read);
+        }
+    }
+    // A constant no test reaches through a function reading it gets no mutant; each that gets
+    // none, and why (`unmutated_changed`).
+    let tested = |at: &[Option<(usize, usize, usize)>], key: &String| {
+        (0..reach.len()).any(|j| at[j].is_some() && reach[j].iter().any(|(_, r)| r.contains(key)))
+    };
+    let mut no_constant: Vec<(String, &str)> = (sites.iter())
+        .filter(|s| s.constant && !tested(&s.places, &s.key))
+        .map(|s| (s.func.clone(), "no_test"))
+        .collect();
+    sites.retain(|s| !no_constant.iter().any(|(f, _)| *f == s.func));
+    groups.retain(|(f, _)| !no_constant.iter().any(|(g, _)| g == f));
+    for (shown, c, at) in &bare {
+        no_constant.push((shown.clone(), if tested(at, c) { "no_sites" } else { "no_test" }));
+    }
+    no_constant.sort();
+    let reaching = |s: &Site| -> Vec<Reach> {
+        (0..reach.len())
+            .filter(|&j| s.places.get(j).is_some_and(Option::is_some))
+            .flat_map(|j| (reach[j].iter().filter(|(_, r)| r.contains(&s.key))).map(move |(t, _)| (*t, j)))
+            .collect()
+    };
     sites.sort_by_key(|s| (s.run, s.file, s.start, s.end));
     let order = draw(&sites, &groups, inputs.seed, inputs.mutants);
     let runner = Runner {
@@ -395,7 +493,7 @@ pub(super) fn run(
         .filter_map(|m| m["function"].as_str())
         .chain(written_in.iter().map(String::as_str))
         .collect();
-    for (f, _) in &groups {
+    for (f, _) in groups.iter().filter(|(f, _)| !constants.contains(f)) {
         let reason = if drawn.contains(f.as_str()) {
             "not_run"
         } else {
@@ -406,9 +504,30 @@ pub(super) fn run(
     no_mutant.extend(all_no_main.iter().map(|f| (f.clone(), "no_main")));
     no_mutant.retain(|(f, _)| !ran_in.contains(f.as_str()));
     no_mutant.sort();
-    let unmutated_changed: Vec<_> = (no_mutant.iter())
-        .map(|(f, why)| json!({"function": f, "reason": why}))
+    let mut unmutated_changed: Vec<(&str, serde_json::Value)> = (no_mutant.iter())
+        .map(|(f, why)| (f.as_str(), json!({"function": f, "reason": why})))
+        .chain(
+            (no_constant.iter()).map(|(c, why)| (c.as_str(), json!({"function": c, "reason": why, "constant": true}))),
+        )
         .collect();
+    unmutated_changed.sort_by(|a, b| a.0.cmp(b.0));
+    let unmutated_changed: Vec<_> = unmutated_changed.into_iter().map(|(_, v)| v).collect();
+    // The constants without a mutant, by why.
+    for (why, says) in [
+        ("no_test", "reached by no test"),
+        ("no_sites", "no edit applies (a float or \"\")"),
+    ] {
+        let cs: Vec<&str> = (no_constant.iter())
+            .filter(|(_, w)| *w == why)
+            .map(|(c, _)| c.as_str())
+            .collect();
+        if !cs.is_empty() {
+            rows.push((
+                "not checked",
+                format!("constants not mutated, {says}: {}", cs.join(", ")),
+            ));
+        }
+    }
     if !unmutated.is_empty() {
         let n = unmutated.len();
         let fs = if n == 1 { "function" } else { "functions" };
@@ -417,26 +536,6 @@ pub(super) fn run(
             unmutated.join(", ")
         );
         rows.push(("not checked", line));
-    }
-    // Constants are not mutated: name those the functions with sites use.
-    let mut consts: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    for (f, _) in &groups {
-        let Some(s) = sites.iter().find(|s| s.func == *f) else {
-            continue;
-        };
-        let Some(p) = &changes[runs[s.run].suite].new else {
-            continue;
-        };
-        for c in lang::items_used(p, [&s.key]).into_iter().filter(|k| p.is_const(k)) {
-            consts.entry(c).or_default().push(f);
-        }
-    }
-    if !consts.is_empty() {
-        let each: Vec<String> = consts
-            .iter()
-            .map(|(c, fs)| format!("{c} used by {}", fs.join(", ")))
-            .collect();
-        rows.push(("not checked", format!("constants are not mutated: {}", each.join("; "))));
     }
     rows.extend(not_run.iter().map(|l| ("not checked", l.clone())));
     let hinted = unfinished.iter().map(|(m, h)| (m, h.as_ref()));
@@ -458,7 +557,7 @@ pub(super) fn run(
     let value = json!({
         "seed": inputs.seed, "requested": inputs.mutants, "sites": sites.len(), "made": ran,
         "drawn": order.len(), "did_not_check": did_not_check, "error": unfinished.as_ref().map(|u| &u.0), "rows": out,
-        "skipped": skipped, "constants": consts.iter().map(|(c, fs)| json!({"name": c, "used_by": fs})).collect::<Vec<_>>(),
+        "skipped": skipped, "constants": [],
         "unmutated": unmutated, "mutations": mutations,
         "unmutated_changed": unmutated_changed,
     });
@@ -519,7 +618,7 @@ fn row(
         "killed_by": end.killed.as_ref().map(|k| &k.0),
         "stopped_by": end.stopped.as_ref().filter(|_| end.killed.is_none()).map(|s| &s.0),
         "discarded_by": end.discarded.as_ref().filter(|_| end.killed.is_none() && end.stopped.is_none()),
-        "how": how, "tests_run": tests_run, "fuel": fuel,
+        "how": how, "tests_run": tests_run, "fuel": fuel, "constant": s.constant,
         "did_not_check_in": end.unchecked.iter().map(|(p, n, why)| json!({"program": p, "tests": n, "error": why})).collect::<Vec<_>>(),
     });
     if let (Some(r), Some(src)) = (row.as_object_mut(), source.as_object()) {
@@ -573,6 +672,7 @@ fn place(
             func: w.func.clone(),
             key: w.func.clone(),
             places: Vec::new(),
+            constant: false,
         }),
         [] => Err((
             format!("the `-` text is not in {f}"),
@@ -1274,6 +1374,24 @@ fn edits(text: &str, ops: &[(usize, usize, &str)]) -> Vec<(usize, usize, String)
     }
     out.extend(dropped(&toks, body));
     out
+}
+
+/// The edit of constant text `text` (`const NAME: T = lit;`): an integer plus 1, a string
+/// emptied, `true` and `false` swapped; `None` for a float or an empty string.
+fn constant_edit(text: &str) -> Option<(usize, usize, String)> {
+    let toks = lang::lex::lex(text).ok()?;
+    let eq = toks.iter().position(|t| t.kind == Kind::Sym("="))?;
+    let value = toks.get(eq + 1..)?.iter().take_while(|t| t.kind != Kind::Sym(";"));
+    let value: Vec<&Token> = value.collect();
+    let to = match value.iter().map(|t| &t.kind).collect::<Vec<_>>()[..] {
+        [Kind::Int(n)] => n.checked_add(1)?.to_string(),
+        [Kind::Sym("-"), Kind::Int(n)] => (1 - n).to_string(),
+        [Kind::Keyword(k)] if k == "true" => "false".into(),
+        [Kind::Keyword(k)] if k == "false" => "true".into(),
+        [Kind::Str(s)] if !s.is_empty() => "\"\"".into(),
+        _ => return None,
+    };
+    Some((value.first()?.span.start, value.last()?.span.end, to))
 }
 
 /// The index of the token closing the bracket opened at `open`.
