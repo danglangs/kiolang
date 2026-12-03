@@ -1,8 +1,12 @@
 //! Generated programs (tools/kiogen) give the same result compiled as interpreted: kiogen's
 //! general programs, its programs over one-slot enums with pointer payloads (`enums`) and its
 //! programs over small structs (`structs`).
-//! `KIO_GEN_N` programs (default 250) from seed `KIO_GEN_SEED` (default fixed) on; a mismatch
-//! prints the seed and the source, so `KIO_GEN_SEED=<seed> KIO_GEN_N=1` reruns it alone.
+//! `KIO_GEN_N` programs (250 under `KIO_FULL=1`, else 50) from seed `KIO_GEN_SEED` (default
+//! fixed) on; a mismatch prints the seed and the source, so `KIO_GEN_SEED=<seed> KIO_GEN_N=1`
+//! reruns it alone.
+
+#[path = "common/tier.rs"]
+mod tier;
 
 use kio_host::{Interp, Kio, Limits, MAX_STACK};
 use kiogen::Features;
@@ -52,7 +56,7 @@ fn env(name: &str, default: u64) -> u64 {
 }
 
 fn generated(program: fn(u64) -> String) {
-    let n = env("KIO_GEN_N", 250);
+    let n = env("KIO_GEN_N", tier::tier(50, 250));
     let first = env("KIO_GEN_SEED", 0x6b69_6f00);
     let caps = lang::CapTable::v0();
     let (mut values, mut errors, mut limited) = (0, 0, 0);

@@ -73,9 +73,12 @@ and in the program `mod csv;`, then `csv::parse_table(text)`. `kio check`, `test
 4. When there is a `mutants` file and step 1 passed: each mutant, applied to a copy of `libs/`, still checks (`kio check <name>.kio`) and fails `kio test tests.kio` (Mutants, below).
 
 ```
-KIO=target/release/kio libs/check.sh          # every library
-KIO=target/release/kio libs/check.sh csv      # one
+KIO=target/release/kio libs/check.sh            # every library, half the cores' worth at a time (-j N)
+KIO=target/release/kio libs/check.sh csv        # one
+KIO=target/release/kio libs/check.sh --changed  # those changed since their last green run
 ```
+
+Locally every mutant is applied but only every third is checked and tested; `KIO_FULL=1` (CI) runs them all. `--changed` keys a library's last green run on its files, the kio binary, the tier and check.sh itself (stamps under `target/libs-check/`, or `$CARGO_TARGET_DIR`'s).
 
 After editing `<name>.kio`, every pin of it is stale: in each example, and in each library that declares it and the ones above. check.sh first runs `kio deps repin . --check` and names the stale files in one line; `kio check` refuses each example ("does not match kio.deps"). Review the change, then re-pin the tree in one go, libraries before their users:
 

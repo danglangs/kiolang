@@ -4,8 +4,12 @@
 //! cache or a plain engine, each compiling on one thread or in parallel. Value, failed flag,
 //! error message and span, host error text and fuel must be identical.
 //!
-//! `KIO_CACHE_DIFF_GEN` generated programs (default 25) from `KIO_GEN_SEED` (as differential_gen);
-//! `KIO_CACHE_DIFF_EVERY` takes every nth corpus program (default 5; 1 is all, about 6 minutes).
+//! `KIO_CACHE_DIFF_GEN` generated programs (25 under `KIO_FULL=1`, else 5) from `KIO_GEN_SEED`
+//! (as differential_gen); `KIO_CACHE_DIFF_EVERY` takes every nth corpus program (5 under
+//! `KIO_FULL=1`, else 50; 1 is all, about 6 minutes).
+
+#[path = "common/tier.rs"]
+mod tier;
 
 use kio_host::{Kio, Limits};
 use kiogen::Features;
@@ -77,7 +81,7 @@ fn agree(programs: impl Iterator<Item = String>) -> usize {
 #[test]
 fn corpus_programs_agree_cached_and_uncached() {
     let caps = lang::CapTable::v0();
-    let every = env("KIO_CACHE_DIFF_EVERY", 5) as usize;
+    let every = env("KIO_CACHE_DIFF_EVERY", tier::tier(50, 5)) as usize;
     let mut seen = std::collections::HashSet::new();
     let mut programs = Vec::new();
     for files in corpus::sources(Path::new("../")) {
@@ -102,7 +106,7 @@ fn corpus_programs_agree_cached_and_uncached() {
 
 #[test]
 fn generated_programs_agree_cached_and_uncached() {
-    let n = env("KIO_CACHE_DIFF_GEN", 25);
+    let n = env("KIO_CACHE_DIFF_GEN", tier::tier(5, 25));
     let first = env("KIO_GEN_SEED", 0x6b69_6f00);
     let features = Features::default();
     let agreed = agree((first..first + n).map(|seed| kiogen::program(seed, &features)));

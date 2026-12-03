@@ -5,7 +5,7 @@
 
 use kio_host::kv::Store;
 use kio_host::ws::WsEvent;
-use kio_host::{ClockSpec, Interp, Kio, Limits, LogSink, Origin, Request, RngSpec, Sources};
+use kio_host::{ClockSpec, Interp, Kio, Limits, LogSink, Origin, Request, RngSpec, Shared, Sources};
 use lang::CapTable;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -380,6 +380,9 @@ fn main() {}";
         f64::MIN_POSITIVE / 8.0,
         0.1,
     ];
+    // One engine for the 200 cases, as `kio test` runs a property: the program is compiled once
+    // and each case gets its own store and instance (B1).
+    let shared = Shared::new(limits().stack).unwrap();
     for i in 0..200 {
         let mut rng = lang::prop::Rng::for_case(11, i as u64);
         let size = lang::prop::size_of_case(i);
@@ -396,7 +399,7 @@ fn main() {}";
             }
         }
         let case = lang::prop::Case::new(&values);
-        let mut c = Kio::new(limits()).unwrap();
+        let mut c = Kio::sharing(&shared, limits()).unwrap();
         let compiled = c.run_case(&files, "t", &case, vec![], vec![]).unwrap().unwrap();
         let mut k = Kio::new(limits()).unwrap();
         let interpreted = k.interpret_case(&files, "t", &case, vec![], vec![]).unwrap().unwrap();

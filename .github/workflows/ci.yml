@@ -3,6 +3,10 @@ on:
   push:
     branches: [main]
   pull_request:
+# The heavy suites at full counts (B1: differential_gen, cache_differential, json_fuzz, fuzz_front);
+# a local `cargo test` runs the quick tier.
+env:
+  KIO_FULL: 1
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -13,6 +17,8 @@ jobs:
           toolchain: 1.100.0 # as rust-toolchain.toml
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
+      # The target dir between runs, keyed by Cargo.lock and the toolchain (B1).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -38,6 +44,7 @@ jobs:
         with:
           toolchain: 1.100.0 # as rust-toolchain.toml
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test -p codegen
       - run: >
           cargo test -p kio --test compiled --test unboxed_structs --test inlining
@@ -66,6 +73,7 @@ jobs:
         with:
           toolchain: 1.100.0 # as rust-toolchain.toml
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The Python the self-test passes on locally; the image's default python3 is a newer one.
       - uses: actions/setup-python@v5
         with:
@@ -98,6 +106,7 @@ jobs:
         with:
           toolchain: 1.100.0 # as rust-toolchain.toml
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --release -p kio
       - run: python3 bench/gen_data.py
       # A push's head commit message, or a pull request's title and body: `perf-ok: <row>` waives a row.

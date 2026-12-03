@@ -59,7 +59,9 @@ tools/capgen  generates lang/src/caps_gen.rs from caps.wit
 
 ```
 rustup target add wasm32-unknown-unknown
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && tools/test.sh   # quick loop (~2 min)
+KIO_FULL=1 cargo test                   # full loop: the heavy suites at CI's counts
+KIO=target/release/kio libs/check.sh --changed   # changed libraries, a third of the mutants; KIO_FULL=1: all
 cargo clippy -p runtime --target wasm32-unknown-unknown --features test-heap -- -D warnings
 cargo build --release -p kio            # target/release/kio
 KIO_TEST_HEAP=1 cargo test ...          # compiled code on the test-heap runtime (poisoned frees, checked counts)

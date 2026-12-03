@@ -1,9 +1,12 @@
 //! Front-end fuzzing: the host checks adversarial source outside the sandbox, so
 //! `lang::check_files` must return `Ok` or `Err` on any input, never panic or overflow its stack.
-//! `KIO_FUZZ_N` inputs (default 2,000, at least one per corpus program), each a corpus program
-//! with one to three mutations, from seed `KIO_FUZZ_SEED`. A panic prints the input; a stack
+//! `KIO_FUZZ_N` inputs (default 2,000, at least one per corpus program; without `KIO_FUZZ_N` or
+//! `KIO_FULL=1`, 500 spread over the corpus), each a corpus program with one to three mutations, from seed `KIO_FUZZ_SEED`. A panic prints the input; a stack
 //! overflow aborts the process, so each input is first written to `fuzz_front_last.kio` under
 //! Cargo's test tmpdir.
+
+#[path = "common/tier.rs"]
+mod tier;
 
 use kio_host::MAX_STACK;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -172,14 +175,19 @@ fn fuzz() {
     let mut corpus = corpus::sources(Path::new("../"));
     corpus.sort();
     corpus.dedup();
-    let n = env("KIO_FUZZ_N", 2_000).max(corpus.len());
+    // At least one input per corpus program; the quick tier's default (B1) is 500 spread over it.
+    let n = match std::env::var_os("KIO_FUZZ_N") {
+        None if tier::tier(0, 1) == 0 => 500,
+        _ => env("KIO_FUZZ_N", 2_000).max(corpus.len()),
+    };
+    let stride = (corpus.len() / n).max(1);
     let seed = env("KIO_FUZZ_SEED", 0x006b_696f) as u64;
     let mut rng = Rng(seed | 1);
     let last = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fuzz_front_last.kio");
     let caps = lang::CapTable::v0();
     let mut panics = Vec::new();
     for i in 0..n {
-        let mut files = corpus[i % corpus.len()].clone();
+        let mut files = corpus[i * stride % corpus.len()].clone();
         let f = rng.below(files.len());
         for _ in 0..1 + rng.below(3) {
             files[f].1 = mutate(&mut rng, &files[f].1);

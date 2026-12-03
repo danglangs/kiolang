@@ -1251,4 +1251,4 @@ Every `kio run` compiles the program to native code in memory (about 20-25 ms of
 
 ## From source
 
-`cargo test` runs every suite; `cargo run -p kio -- run file.kio` runs without installing. `examples/tour/demo.sh` walks through the report, a rejected helper, a refused escape and a fuel stop.
+`cargo test` runs every suite (the fuzzers and generated-program suites at quick counts; `KIO_FULL=1` for CI's, `tools/test.sh` to run the test binaries three at a time); `cargo run -p kio -- run file.kio` runs without installing. `examples/tour/demo.sh` walks through the report, a rejected helper, a refused escape and a fuel stop.

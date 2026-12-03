@@ -3,7 +3,11 @@
 //! 5e-324) are encoded by the interpreter's `lang::json::encode`; one program per batch parses
 //! and re-encodes each text, compiled and interpreted, and both must give the text back. Then
 //! random byte mutations of those texts: both paths give the same value or the same error
-//! message and offset. `KIO_JSON_SEED` and `KIO_JSON_N` (batches, default 10) vary the run.
+//! message and offset. `KIO_JSON_SEED` and `KIO_JSON_N` (batches: 10 under `KIO_FULL=1`, else 3)
+//! vary the run.
+
+#[path = "common/tier.rs"]
+mod tier;
 
 use kio_host::{Interp, Kio, Limits, MAX_STACK};
 use lang::ir::{EnumId, EnumRef};
@@ -196,7 +200,7 @@ fn env(name: &str, default: u64) -> u64 {
 
 fn fuzz() {
     let seed = env("KIO_JSON_SEED", 0x6a73_6f6e);
-    let batches = env("KIO_JSON_N", 10);
+    let batches = env("KIO_JSON_N", tier::tier(3, 10));
     let mut r = Rng(seed | 1);
     let (mut docs, mut oks, mut errs) = (0, 0, 0);
     for _ in 0..batches {
