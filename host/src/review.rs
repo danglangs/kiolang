@@ -1825,6 +1825,23 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
             properties.push(json!({"name": r.name, "cases": p.compiled, "seed": p.seed, "discarded": p.discarded}));
         }
     }
+    // What each NEW test's body states (H72), read from its source: `asserts` are its call
+    // sites, not the asserts run (`detail_asserts`).
+    let lit = |l: &lang::test_detail::Lit| match l {
+        lang::test_detail::Lit::Int(n) => json!(n),
+        lang::test_detail::Lit::Str(s) => json!(s),
+    };
+    let detail: Vec<_> = (new_r.iter())
+        .filter_map(|r| {
+            let Ok((_, t)) = &new[r.suite] else { return None };
+            let d = lang::test_detail::detail(&t.program, &r.bare)?;
+            let asserts: Vec<_> = (d.asserts.iter())
+                .map(|a| json!({"call": a.call, "expected": a.expected.as_ref().map(lit)}))
+                .collect();
+            let literals: Vec<_> = d.literals.iter().map(lit).collect();
+            Some(json!({"name": r.name, "literals": literals, "asserts": asserts}))
+        })
+        .collect();
     let mut failures = Vec::new();
     for (i, run) in new.iter().enumerate() {
         let Ok((results, t)) = run else { continue };
@@ -1884,7 +1901,7 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
         "grants": inputs.test.file.as_ref().map(|(t, _)| t), "fakes": fakes_json(&inputs.test),
         "old": sides["old"], "new": sides["new"], "added": added, "removed": removed, "changed": changed,
         "changed_detail": changed_detail, "unreached_changed": unreached, "fewer_cases": fewer, "properties": properties, "failures": failures, "old_failed": old_failed,
-        "setup_error": null, "mutants": mutants,
+        "detail": detail, "detail_asserts": "call_sites", "setup_error": null, "mutants": mutants,
     });
     (value, !removed.is_empty() || !fewer.is_empty() || survived, failed)
 }

@@ -3983,3 +3983,60 @@ fn h69_constants_without_a_mutant_are_listed() {
         "{out}"
     );
 }
+
+const DETAIL_NEW: &str = r#"fn status(auth: Str, body: Str) -> Int {
+    if body.len() > 8192 { 413 } else if auth == "token" { 200 } else { 401 }
+}
+fn reason(body: Str) -> Str { if body.len() > 8192 { "body over 8192 bytes" } else { "ok" } }
+fn main() {}
+
+#[test]
+fn unauthorized() {
+    // "not a literal" 999
+    assert_eq(status("nope", ""), 401);
+    assert(reason("a\"b\n") == "ok", "short body");
+    assert_eq(-1, -1);
+    assert(status("token", "") > 0, "a status");
+}
+
+#[test]
+fn too_large() {
+    let mut body = "";
+    let mut i = 0;
+    while i < 8193 {
+        body = body + "x";
+        i += 1;
+    }
+    assert_eq(reason(body), "body over 8192 bytes");
+}
+"#;
+
+#[test]
+fn h72_tests_detail_lists_literals_and_asserts() {
+    let s = Sides::new("fn main() {}\n", DETAIL_NEW);
+    let (_, out, err) = s.review(&["--json", "--mutants", "0"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+    let tests = &v["tests"];
+    assert_eq!(tests["detail_asserts"], "call_sites", "{tests}");
+    assert_eq!(
+        tests["detail"],
+        serde_json::json!([
+            {
+                "name": "too_large",
+                "literals": ["", 0, 8193, "x", 1, "body over 8192 bytes"],
+                "asserts": [{"call": "assert_eq", "expected": "body over 8192 bytes"}],
+            },
+            {
+                "name": "unauthorized",
+                "literals": ["nope", "", 401, "a\"b\n", "ok", "short body", -1, "token", 0, "a status"],
+                "asserts": [
+                    {"call": "assert_eq", "expected": 401},
+                    {"call": "assert", "expected": "ok"},
+                    {"call": "assert_eq", "expected": -1},
+                    {"call": "assert", "expected": null},
+                ],
+            },
+        ]),
+        "{tests}"
+    );
+}
