@@ -43,7 +43,7 @@ fn main(input: Dir, out: Dir) -> Result<(), IoErr> {
 | Containers | `List<T>`, `Map<K, V>` (key `Int` or `Str`, in key order; `Map<Str, Json>`, a JSON object, in insertion order), `HashMap<K, V>` (the same keys, in insertion order) |
 | Errors | `Option<T>`, `Result<T, E>`, `?` |
 | JSON | `Json`, built in: `enum Json { Null, Bool(Bool), Num(Int), Float(Float), Str(Str), Arr(List<Json>), Obj(Map<Str, Json>) }` |
-| Hashing | `Bytes.sha256()`; `Sha256`, a built-in struct with no fields, for input that comes in pieces |
+| Hashing | `Bytes.sha256()`; `Sha256`, a built-in struct with no fields, for input that comes in pieces (interpreter only until C31: `kio run` and `kio test` refuse it, "not compiled yet") |
 | User types | `struct`, and `enum` with payloads, generic or not (`struct Page<T>`); a type may contain itself only through `List`, `Map` or `HashMap`; struct update `P { x: 1, ..p }`; `priv` fields, built and changed only in their module |
 | Constants | `const MAX: Int = 64;` at the top level: an `Int`, `Float`, `Bool` or `Str` literal |
 | Control | `if`, `if let`, `let`-else, `while`, `loop`, `for x in list`, `for i in 0..n`, `for b in bytes` (each byte an `Int` 0..=255), `match`, `break`, `continue`, `return` |
