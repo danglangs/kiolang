@@ -83,7 +83,7 @@ fn deep_nesting_is_bounded() {
   q.extend(" deep".to_bytes());
   let out = html(q.to_str());
   assert(out.starts_with("<blockquote>\n<blockquote>\n"), "quotes nest");
-  assert(out.contains("<p>&gt;&gt;"), "past 32 levels the markers are text");
+  assert(out.contains("<p>&gt;&gt;"), "past 8 levels the markers are text");
   let mut l = "".to_bytes();
   for k in 0..100 { for _ in 0..k { l.extend("  ".to_bytes()); } l.extend("- x\n".to_bytes()); }
   assert(html(l.to_str()).contains("<li>x"), "deep lists render");
@@ -97,6 +97,35 @@ fn deep_nesting_is_bounded() {
   let mut b = "".to_bytes();
   for _ in 0..3000 { b.extend("[ *".to_bytes()); }
   assert(html(b.to_str()).starts_with("<p>[ *[ *[ *"), "unclosed brackets and openers are text");
+}
+
+// Containers nest 8 deep (LIB55): a quote or list marker that would open a ninth level is text
+// of the eighth, and does not end its paragraph.
+fn quotes(n: Int, inner: Str) -> Str { "<blockquote>\n".repeat(n) + inner + "</blockquote>\n".repeat(n) }
+fn bullets(n: Int, inner: Str) -> Str { "<ul>\n<li>\n".repeat(n - 1) + "<ul>\n<li>" + inner + "</li>\n</ul>\n" + "</li>\n</ul>\n".repeat(n - 1) }
+
+#[test]
+fn containers_nest_8_deep() {
+  // Quotes.
+  assert_eq(html(">".repeat(8) + " a"), quotes(8, "<p>a</p>\n"));
+  assert_eq(html(">".repeat(9) + " a"), quotes(8, "<p>&gt; a</p>\n"));
+  assert_eq(html(">".repeat(8) + " a\n" + ">".repeat(9) + " b\nc"), quotes(8, "<p>a\n&gt; b\nc</p>\n"));
+  assert_eq(html(">".repeat(9) + " a\n" + ">".repeat(9) + " b"), quotes(8, "<p>&gt; a\n&gt; b</p>\n"));
+  // Lists, by markers on one line and by indentation.
+  assert_eq(html("- ".repeat(8) + "a"), bullets(8, "a"));
+  assert_eq(html("- ".repeat(9) + "a"), bullets(8, "- a"));
+  assert_eq(html("- ".repeat(9) + "a\n" + "  ".repeat(9) + "b"), bullets(8, "- a\nb"));
+  assert_eq(html("1. ".repeat(9) + "a"), "<ol>\n<li>\n".repeat(7) + "<ol>\n<li>1. a</li>\n</ol>\n" + "</li>\n</ol>\n".repeat(7));
+  let mut l = "";
+  for k in 0..9 { l = l + "  ".repeat(k) + "- " + "abcdefghi".slice(k, k + 1) + "\n"; }
+  let mut want = "<ul>\n<li>h\n- i</li>\n</ul>\n";
+  for k in 0..7 { want = "<ul>\n<li>" + "gfedcba".slice(k, k + 1) + "\n" + want + "</li>\n</ul>\n"; }
+  assert_eq(html(l), want);
+  // Mixes.
+  assert_eq(html("> - ".repeat(4) + "a"), "<blockquote>\n<ul>\n<li>\n".repeat(3) + "<blockquote>\n<ul>\n<li>a</li>\n</ul>\n</blockquote>\n" + "</li>\n</ul>\n</blockquote>\n".repeat(3));
+  assert_eq(html("> - ".repeat(4) + "> a"), "<blockquote>\n<ul>\n<li>\n".repeat(3) + "<blockquote>\n<ul>\n<li>&gt; a</li>\n</ul>\n</blockquote>\n" + "</li>\n</ul>\n</blockquote>\n".repeat(3));
+  assert_eq(html("- > ".repeat(4) + "a"), "<ul>\n<li>\n<blockquote>\n".repeat(4) + "<p>a</p>\n" + "</blockquote>\n</li>\n</ul>\n".repeat(4));
+  assert_eq(html("- > ".repeat(4) + "- a\nb"), "<ul>\n<li>\n<blockquote>\n".repeat(4) + "<p>- a\nb</p>\n" + "</blockquote>\n</li>\n</ul>\n".repeat(4));
 }
 
 // The tags the renderer writes; any other `<` in the output would come from input.
@@ -248,6 +277,9 @@ fn lazy_lines_in_nested_containers() {
   assert_eq(html("> > # h\nb"), "<blockquote>\n<blockquote>\n<h1>h</h1>\n</blockquote>\n</blockquote>\n<p>b</p>\n");
   // Lazy lines, then a line of the quote again.
   assert_eq(html("> > a\nb\nc\n> > d"), "<blockquote>\n<blockquote>\n<p>a\nb\nc\nd</p>\n</blockquote>\n</blockquote>\n");
+  // The last block of a re-read is a list's last item of two lines.
+  assert_eq(html("> x\n> - a\n>   b\nc"), "<blockquote>\n<p>x</p>\n<ul>\n<li>a\nb\nc</li>\n</ul>\n</blockquote>\n");
+  assert_eq(html("> x\n> - a\n> - b\n>   c\nd"), "<blockquote>\n<p>x</p>\n<ul>\n<li>a</li>\n<li>b\nc\nd</li>\n</ul>\n</blockquote>\n");
   // A line lazy in the quote is the item's content by its indent.
   assert_eq(html("> - a\nb\n    - c"), "<blockquote>\n<ul>\n<li>a\nb\n<ul>\n<li>c</li>\n</ul>\n</li>\n</ul>\n</blockquote>\n");
 }
@@ -287,7 +319,7 @@ fn a_32_kb_paragraph_of_hard_breaks() {
 // The cost bound (README, Cost): rendering costs at most N fuel a byte of any input. A document
 // `sized` is at most 38M / N bytes, so it renders within tests.grants' 40M fuel a test (a
 // property's case) with 2M to build it and check the output, or the test fails.
-const N: Int = 40000;
+const N: Int = 16000;
 
 // `unit` repeated to at most 38M / N bytes (cut when one is longer).
 fn sized(unit: Str) -> Str {
@@ -303,7 +335,7 @@ fn sized(unit: Str) -> Str {
 // tabs, lazy lines, blank lines and inline markup.
 fn nested_of(tokens: List<Int>) -> Str {
   let pieces = [">", ">>>>>>>>", "> ", "- ", "- - - - ", "1. ", "+ ", "  ", "    ", "\t", "a", "b\n", "\n",
-    "\n\n", "*", "_", "**", "[", "](/u)", "`", "# ", "---", "```", "\\", "  \n", "<", ">>>>>>>>>>>>>>>>"];
+    "\n\n", "*", "_", "**", "[", "](/u)", "`", "# ", "---", "```", "\\", "  \n", "<", ">>>>>>>>>>>>>>>>", "- > ", "* >"];
   let mut out = "".to_bytes();
   for t in tokens {
     let k = t % pieces.len();
@@ -320,25 +352,25 @@ fn cost_of_generated_documents_is_within_n(tokens: List<Int>) {
   assert(out == "" || out.ends_with("\n"), "every block ends a line");
 }
 
-// The costliest shapes found (README, Cost): quotes 30 deep, a line or two, then a lazy line,
-// whose re-reads go as deep again at every level; at about 30,000 fuel a byte, 1.1 KB of them
-// fit in tests.grants' 40M, and fail when a level's re-read costs a fifth more.
+// The costliest shapes found (README, Cost): lines quoted 6-8 deep with an item or a quote
+// inside, then a lazy line, whose re-reads go as deep again at every level; sized near 34M of
+// tests.grants' 40M (the lazy brackets 36.5M), so they fail when a level's re-read costs a
+// fifth more (a tenth for the brackets: a re-read of lines all in one quote level by level).
 #[test]
-fn a_1_kb_of_deep_quotes_with_lazy_lines() {
-  let s = ">".repeat(24) + "\t>>>>>>+ + <\n>> " + ">".repeat(17) + "\t>>>>>>\t>>>>>\t *)\nb&\n\n";
-  let one = "<blockquote>\n".repeat(30) + "<ul>\n<li>\n<ul>\n<li>&lt;\n*)\nb&amp;</li>\n</ul>\n</li>\n</ul>\n";
-  assert(html(s.repeat(14)).starts_with(one + "</blockquote>\n".repeat(30) + one), "quotes");
+fn deep_quotes_and_items_with_lazy_lines() {
+  let s = ">>>>>>* >\n>>>>>>>- >\n_\n>";
+  let one = "<blockquote>\n".repeat(6) + "<ul>\n<li>\n<blockquote>\n</blockquote>\n</li>\n</ul>\n<blockquote>\n<ul>\n<li>&gt;\n_</li>\n</ul>\n<ul>\n<li>&gt;</li>\n</ul>\n";
+  assert(html(s.repeat(117)).starts_with(one), "quotes");
 }
 
 #[test]
-fn a_1_kb_of_deep_quotes_with_lazy_brackets() {
-  let s = ">".repeat(24) + "\t" + ">".repeat(7) + "a\n" + ">".repeat(32) + "a\n]]\n";
-  assert(html(s.repeat(15)).starts_with("<blockquote>\n".repeat(31)), "quotes");
+fn deep_quotes_with_lazy_brackets() {
+  let body = "a\na\n]]\n".repeat(5);
+  assert(html(">>>>>>>>a\n>>>>>>>>a\n]]\n".repeat(183)).starts_with(quotes(8, "<p>" + body.slice(0, body.len() - 4) + "</p>\n") + "<p>]]</p>\n"), "quotes");
 }
 
-// Lazy lines in lists 32 deep (P25: 24,000 fuel a byte before, now under 6,000).
+// Lazy lines in lists 8 deep (P25: 24,000 fuel a byte at 32 deep before, under 6,000 after).
 #[test]
-fn a_4_kb_deep_list_with_lazy_lines() {
-  let out = html("- ".repeat(32) + "a\n" + "b\n".repeat(1968));
-  assert(out.starts_with("<ul>\n<li>\n".repeat(31) + "<ul>\n<li>a\nb\nb") && out.ends_with("b</li>\n" + "</ul>\n</li>\n".repeat(31) + "</ul>\n"), "lists");
+fn a_deep_list_with_lazy_lines() {
+  assert_eq(html("- ".repeat(8) + "a\n" + "b\n".repeat(6600)), bullets(8, "a\n" + "b\n".repeat(6599) + "b"));
 }

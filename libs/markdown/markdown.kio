@@ -339,12 +339,13 @@ fn may_marker(c: Int) -> Bool { c == 45 || c == 43 || c == 42 || (c >= 48 && c <
 // A line that is paragraph text wherever it is: no block can start with it.
 fn plain(l: L) -> Bool { !is_blank(l) && !indented(l, 4) && !may_start(lead(l)) }
 
-// A line that ends a paragraph in the same container.
-fn interrupts(l: L) -> Bool {
+// A line that ends a paragraph in the same container, `depth` containers deep (at MAX_DEPTH a
+// quote or list marker is the paragraph's text).
+fn interrupts(l: L, depth: Int) -> Bool {
   if l.lazy == 2 { return false; }
   let c = lead(l);
   (c == 35 && atx(l).is_some()) || (may_hr(c) && is_hr(l)) || (may_fence(c) && fence_open(l).is_some())
-    || (c == 62 && quote_start(l)) || (may_marker(c) && interrupting_marker(l))
+    || (depth < MAX_DEPTH && ((c == 62 && quote_start(l)) || (may_marker(c) && interrupting_marker(l))))
 }
 
 // A line that starts a block outside a container's paragraph, so it cannot be lazy.
@@ -370,7 +371,9 @@ enum Block {
 // `tail`: the last block starts at the last line (so `open` is `open_after` of that line).
 struct Parsed { blocks: List<Block>, gap: Bool, open: Bool, tail: Bool }
 
-const MAX_DEPTH: Int = 32;
+// Containers (quotes and list items) nest at most this deep; a marker that would open a deeper
+// one is text. Lazy lines cost up to MAX_DEPTH² re-reads a line (README, Cost).
+const MAX_DEPTH: Int = 8;
 
 // Deciding whether a line may be lazy re-reads the container's lines when the last one
 // read might have closed its paragraph. After this many re-reads a container takes no more
@@ -667,7 +670,7 @@ fn parse(lines: List<L>, depth: Int, reread: Bool) -> Parsed {
         let s = setext(m);
         if s > 0 { level = s; j += 1; break; }
       }
-      if interrupts(m) { break; }
+      if interrupts(m, depth) { break; }
       if reread { ps.push(strip_all(m).s); }
       j += 1;
     }

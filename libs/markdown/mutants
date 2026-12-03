@@ -131,3 +131,23 @@ markdown::parse: a re-read of lines all in one quote goes level by level again (
 markdown::parse: lazy lines in an item are read one by one again (cost)
 - if known && para && taken_in(m, mk.w) && !is_blank(g[g.len() - 1]) {
 + if false {
+---
+markdown::interrupts: a marker that would open a ninth level ends the eighth's paragraph
+- (depth < MAX_DEPTH && (
++ (true && (
+---
+markdown::parse: a ninth level of quotes opens
+- if c == 62 && depth < MAX_DEPTH && quote_start(l) {
++ if c == 62 && depth <= MAX_DEPTH && quote_start(l) {
+---
+markdown::parse: a ninth level of list items opens
+- if may_marker(c) && depth < MAX_DEPTH {
++ if may_marker(c) && depth <= MAX_DEPTH {
+---
+markdown::one_line: a ninth level of quotes opens on a line alone
+- if c == 62 && depth < MAX_DEPTH && quote_start(l) {
++ if c == 62 && depth <= MAX_DEPTH && quote_start(l) {
+---
+markdown::one_line: a ninth level of list items opens on a line alone
+- if may_marker(c) && depth < MAX_DEPTH {
++ if may_marker(c) && depth <= MAX_DEPTH {
