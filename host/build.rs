@@ -1,4 +1,6 @@
-//! KIO_COMMIT: the short commit `kio --version` names, or "unknown" outside a git checkout.
+//! KIO_COMMIT: the commit `kio --version` names: the build's `KIO_COMMIT` (tools/release-build.sh
+//! sets it), else `git rev-parse --short=12 HEAD` (a fixed length, whatever the clone's object
+//! count), or "unknown" outside a git checkout.
 //! KIO_WASMTIME: the Wasmtime version in the workspace's Cargo.lock, or "unknown" (H40).
 //! runtime.cache: the runtime's functions compiled to native code with the engine settings of
 //! src/config.rs, as Cranelift's incremental cache (C18). The binary embeds it
@@ -13,16 +15,21 @@ use std::{env, fs, path::PathBuf};
 mod config;
 
 fn main() {
-    let commit = std::process::Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .output()
+    let commit = env::var("KIO_COMMIT")
         .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .or_else(|| {
+            let o = std::process::Command::new("git")
+                .args(["rev-parse", "--short=12", "HEAD"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())?;
+            String::from_utf8(o.stdout).ok()
+        })
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=KIO_COMMIT={commit}");
+    println!("cargo:rerun-if-env-changed=KIO_COMMIT");
     // A new commit moves HEAD or the branch it names.
     for p in ["../.git/HEAD", "../.git/refs/heads", "../.git/packed-refs"] {
         println!("cargo:rerun-if-changed={p}");

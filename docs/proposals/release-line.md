@@ -42,19 +42,21 @@ Written as a short section at the top of upgrading.md, enforced by REL3 and REL4
 
 ## 2. Reproducible builds and deployments
 
-### Can a third party rebuild a release byte for byte? Not yet.
+### Can a third party rebuild a release byte for byte? Linux from REL5, macOS reported
 
 | Input | Pinned today | Gap | Fix (REL5) |
 |---|---|---|---|
 | Rust | 1.100.0 (rust-toolchain.toml, release.yml) | none | |
 | Crates | `cargo build --locked` | the runtime's inner `cargo build` (codegen/build.rs) has no `--locked` | add it |
 | Target | named per job | none | |
-| C compiler (libsqlite3-sys bundled, ring) | apt's on `ubuntu-latest`, Xcode on `macos-latest` | moves with the runner image | Linux: build in a container pinned by digest |
+| C compiler (libsqlite3-sys bundled, ring) | apt's on `ubuntu-latest`, Xcode on `macos-latest` | moves with the runner image | Linux: build in a container pinned by digest (`rust:1.100.0-alpine3.22`, its gcc and musl) |
 | Paths | none | panic strings carry `$CARGO_HOME/registry/src/..` and the checkout path, outer build and runtime.wasm | `--remap-path-prefix` for both builds (the inner one sets its own `CARGO_ENCODED_RUSTFLAGS`) |
 | `KIO_COMMIT` | `git rev-parse --short` | length depends on the clone's object count (a shallow clone can print fewer digits) | `--short=12` |
 | runtime.cache | deterministic by design (one thread, sorted; host/build.rs) | unmeasured | measured in REL5 |
 | Archive | `tar -czf` | mtimes, owner, order, gzip header time | `SOURCE_DATE_EPOCH` = the tag commit's time, `--sort=name --owner=0 --group=0 --mtime`, `gzip -n` |
 | macOS binary | | not notarized or signed (#232); signing would make bytes differ by design | best effort: compare, list differing sections |
+
+Done in REL5 (2026-12-04) as the last column says, plus: `KIO_COMMIT` passed in by the build (the container has no git); the archive written in a second pinned image (GNU tar, `gzip -n`); C paths by `-ffile-prefix-map`; on macOS `-Wl,-oso_prefix` (Apple's ld hashes object paths into `LC_UUID`). runtime.cache measured: two macOS builds in different paths and `CARGO_HOME`s give the same binary. Decisions: open_questions 959-965.
 
 **Recommended (door 949):** the Linux musl binary and archive are the reproducible reference: `tools/release-build.sh` in a digest-pinned container, a CI job building every tag twice in different paths and `CARGO_HOME`s, and a release publishing only when both sha256s match. macOS is compared and reported, not required.
 

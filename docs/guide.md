@@ -668,9 +668,20 @@ $ tail -1 app.grants
 
 The hash is of the executable the process runs: on Linux `/proc/self/exe`; on macOS the path `std::env::current_exe` names, opened first thing at startup. Either is then checked to be the file whose code is mapped (Linux: the inode or path of `/proc/self/maps`'s line holding kio's code, so a loader such as `ld.so kio ..` does not pass; macOS: `proc_pidinfo`'s device and inode of that mapping); a file that is not (one renamed over the path before the open) cannot be hashed, so a hash pin refuses and `kio_sha256` is `null`. Bytes written over the running file in place keep its identity and are what is hashed; with a pin, `--audit` or `--json` the hash is taken when the command starts, never after the program ran (`kio mcp` at startup when it has `--audit`). It costs ~13 ms on the 26 MB binary, once a process. A build from source has another hash than the release's, so pin the version alone (`--kio 0.1.32`) for one.
 
-The pin and `kio_sha256` are the binary's own word: a modified kio could skip the check and write any hash. They catch the wrong honest build; that the binary is the release is checked outside it, against the release's `.sha256`: `shasum -a 256 $(command -v kio)`.
+The pin and `kio_sha256` are the binary's own word: a modified kio could skip the check and write any hash. They catch the wrong honest build; that the binary is the release is checked outside it, against the release's `kio-TARGET.sha256`, whose second line is the binary's: `shasum -a 256 $(command -v kio)`.
 
 The one verification of a deployment is `kio check app.kio --grants app.grants`: kio, every library and the grants are checked. A running deployment is checked from its audit log: the `start` line names `kio`, `kio_sha256`, `grants_sha256` (the grants file's bytes alone) and `cli_grants`, each flag given on the command line beside the file (`["--audit audit.jsonl"]`; a value over 256 bytes by its sha256). Compare all four: the hashes to the release's and the reviewed file's, and `cli_grants` to the list the deployment expects (`[]` when everything is in the file), since a flag beside the file can widen a grant or a limit while `grants_sha256` stays the same.
+
+## Rebuilding a release
+
+A Linux release (`kio-x86_64-unknown-linux-musl`) is rebuilt byte for byte from its tag with Docker and one command:
+
+```console
+$ tools/release-build.sh --check v0.1.32
+v0.1.32: the rebuilt archive and binary are the release's
+```
+
+It builds the tag with the tag's own `tools/release-build.sh`, in the container image that script pins by digest (Rust 1.100.0, gcc and musl), and compares the archive's and the binary's sha256 with the release's `kio-x86_64-unknown-linux-musl.sha256`; a difference prints both lists and exits 1. Nothing else of the machine reaches the bytes: build paths are remapped, `kio --version` names the commit in 12 digits, the archive's times are the commit's. CI's `reproduce` job builds every tag twice in different paths and `CARGO_HOME`s and fails on any difference. Releases before v0.1.32 predate this and do not match. The macOS archive is built on the runner's Xcode and only compared (its sections listed when they differ).
 
 ## The outbox pattern
 

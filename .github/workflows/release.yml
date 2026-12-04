@@ -1,7 +1,8 @@
 name: release
 # Builds the release archives (tools/release-build.sh), follows docs/first-job.md
-# with each, and on a v* tag uploads them to a DRAFT release. Publishing the
-# draft is a manual step.
+# with each, rebuilds each in another path and CARGO_HOME (`reproduce`: the Linux
+# archive and binary must match byte for byte, macOS is reported), and on a v* tag
+# uploads them to a DRAFT release. Publishing the draft is a manual step.
 on:
   push:
     tags: ["v*"]
@@ -18,12 +19,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Linux builds in release-build.sh's pinned container.
+      - if: runner.os == 'macOS'
+        uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.0 # as rust-toolchain.toml
           targets: wasm32-unknown-unknown, ${{ matrix.target }}
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: tools/release-build.sh ${{ matrix.target }}
       - if: runner.os == 'Linux'
         run: >
@@ -34,7 +35,58 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: kio-${{ matrix.target }}
-          path: dist/kio-${{ matrix.target }}.tar.gz*
+          path: |
+            dist/kio-${{ matrix.target }}.tar.gz*
+            dist/kio-${{ matrix.target }}.sha256
+  reproduce:
+    # REL5: the same commit built again in another checkout path and CARGO_HOME (inside the
+    # container too, for Linux). Linux must give the same archive and binary sha256; macOS is
+    # compared and reported in the job summary only (open_questions 949).
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: second
+      - uses: actions/download-artifact@v4
+        with:
+          name: kio-${{ matrix.target }}
+          path: first
+      - if: runner.os == 'macOS'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0 # as rust-toolchain.toml
+          targets: wasm32-unknown-unknown, ${{ matrix.target }}
+      - run: second/tools/release-build.sh ${{ matrix.target }}
+        env:
+          KIO_BUILD_DIR: /build/second
+          KIO_CARGO_HOME: /build/cargo
+          CARGO_HOME: ${{ runner.temp }}/cargo-second
+      - name: compare
+        env:
+          T: kio-${{ matrix.target }}
+        run: |
+          tar -xzf first/$T.tar.gz -C first
+          {
+            echo "### $T"
+            echo '```'
+            diff first/$T.sha256 second/dist/$T.sha256 && echo "identical" || true
+            python3 second/tools/release-compare.py first/$T/kio second/dist/$T/kio || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$RUNNER_OS" = Linux ] && ! cmp -s first/$T.sha256 second/dist/$T.sha256; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends diffoscope-minimal
+            diffoscope --text - first/$T.tar.gz second/dist/$T.tar.gz | head -300 || true
+            exit 1
+          fi
   draft:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
@@ -45,7 +97,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" kio-*.tar.gz kio-*.tar.gz.sha256
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" kio-*.tar.gz kio-*.sha256
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
