@@ -6,6 +6,7 @@ use std::path::Path;
 
 mod api;
 mod contracts;
+mod mutant_proofs;
 mod mutants;
 mod proved;
 
@@ -2033,6 +2034,21 @@ fn tests(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     page.reasons.extend(c.reasons);
     let down: Vec<String> = (old_down.iter()).map(|&i| suites[i].prefix()).collect();
     resources(&old_r, &new_r, &changed, &down, page);
+    // H90: what proving the survivors cost.
+    if let Some(p) = mutants.get("proofs") {
+        let n = |k: &str| p[k].as_u64().unwrap_or_default();
+        let s = if n("proved") == 1 { "" } else { "s" };
+        page.resources.push(format!(
+            "mutant proofs: {} survivor{s} of contracted functions ({} killed, {} hold, {} unknown): rlimit {} in all, largest {}; {:.1} s",
+            n("proved"),
+            n("killed"),
+            n("holds"),
+            n("unknown"),
+            n("rlimit"),
+            n("largest_rlimit"),
+            n("ms") as f64 / 1000.0
+        ));
+    }
     let added: Vec<&str> = added.iter().map(|a| a.name.as_str()).collect();
     json!({
         "grants": inputs.test.file.as_ref().map(|(t, _)| t), "fakes": fakes_json(&inputs.test),

@@ -89,6 +89,8 @@ pub struct Line {
     pub vacuity: Option<Vacuity>,
     /// For an invariant's line (H102): its loop `L` and its index `K`, both 1-based.
     pub invariant: Option<(u32, u32)>,
+    /// A refuted line's run (H90): its arguments, and whether it checked clause calls.
+    pub replay: Option<(Vec<Value>, bool)>,
 }
 
 /// What showed a function's assumptions satisfiable: its vacuity query's `sat`, or a run.
@@ -158,6 +160,7 @@ impl Line {
             wall: false,
             vacuity: None,
             invariant: None,
+            replay: None,
         }
     }
 }
@@ -253,6 +256,52 @@ impl<'a> Prover<'a> {
     /// The loops of function `name`, once proved (`function`).
     pub fn loops(&self, name: &str) -> Vec<LoopRow> {
         self.loops.get(name).cloned().unwrap_or_default()
+    }
+
+    /// H90: every function proved so far but `name`, for `assume` in a prover of this program
+    /// with only `name`'s body edited, whose other proofs are these.
+    pub fn proved_except(&self, name: &str) -> HashMap<String, Vec<Line>> {
+        (self.done.iter())
+            .filter(|(f, _)| *f != name)
+            .map(|(f, l)| (f.clone(), l.clone()))
+            .collect()
+    }
+
+    /// H90: take `done`'s lines as these functions' proofs.
+    pub fn assume(&mut self, done: HashMap<String, Vec<Line>>) {
+        self.done.extend(done);
+    }
+
+    /// H90: whether `name` of this program returns, called with contracts on with the arguments
+    /// of `l`, a line `from` refuted (`from` proves this program with one body edited); `Err`
+    /// says why not, or why the run cannot be made.
+    pub fn returns_on(&self, from: &Prover, name: &str, l: &Line) -> Result<(), String> {
+        let (Some((args, deep)), Some(m), Some(n)) = (&l.replay, &self.lowered, &from.lowered) else {
+            return Err("the refutation has no run to repeat".into());
+        };
+        // Values name structs, enums and functions by index: the same only in the same tables.
+        let names = |m: &Module| m.funcs.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        if m.structs != n.structs || m.enums != n.enums || names(m) != names(n) {
+            return Err("the edit changed what the program declares, so its values cannot run on the original".into());
+        }
+        let Some(i) = m.funcs.iter().position(|f| f.name == name) else {
+            return Err(format!("the original has no `{name}`"));
+        };
+        let mut entry = m.clone();
+        entry.main = FuncId(i as u32);
+        case_entry(&mut entry, args);
+        let main = entry.main.0 as usize;
+        entry.funcs[main].name = format!("{name}#replay");
+        match run_module(&entry, &mut NoCaps(0, *deep)) {
+            Ok(_) => Ok(()),
+            Err(e) if e.limit => Err(format!("on its values the original stopped at a limit ({})", e.msg)),
+            Err(e) => {
+                let at = loc(self.src, e.stopped_at.map_or(e.span, |s| *s));
+                let msg = e.msg.strip_prefix(CLAUSE_STOPPED).unwrap_or(&e.msg);
+                let msg = msg.lines().next().unwrap_or("");
+                Err(format!("the original stops on its values too ({msg} at {at})"))
+            }
+        }
     }
 
     fn m(&self) -> &Module {
@@ -987,6 +1036,7 @@ impl<'a> Prover<'a> {
         let deep = matches!(o.kind, Kind::ClauseCallRequires { .. });
         l.status = Status::Refuted;
         l.values = values;
+        l.replay = Some((args.to_vec(), deep));
         // H102: where the invariant broke, as the run's violation says.
         let vs: Vec<String> = l.values.iter().map(|(p, v)| format!("{p} = {v}")).collect();
         let at = match vs.is_empty() {

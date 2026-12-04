@@ -829,3 +829,193 @@ fn an_invariant_weakened_or_edited_shows_in_review() {
         "{out}"
     );
 }
+
+/// H90: a survivor of each kind, in contracted functions no test pins down. `after_failure`'s
+/// `>=` to `>` is killed by proof (the suite lacks the boundary case); `cap`'s are equivalent
+/// under its `requires` (`holds`); `count`'s loop has no invariant, `f`'s model needs a `g` the
+/// real one is not, and `h`'s refutations fail the original too (`unknown`).
+const SURVIVORS: &str = "struct Queue { max_attempts: Int, backoff_ms: Int }
+enum State { Dead, Retry }
+struct Outcome { state: State, next_ms: Int }
+
+#[requires(q.max_attempts >= 1 && q.max_attempts <= 100 && attempts >= 1 && attempts <= 1000)]
+#[requires(now >= 0 && now <= 1000000 && q.backoff_ms >= 0 && q.backoff_ms <= 1000)]
+#[ensures((result.state == State::Dead) == (attempts >= q.max_attempts))]
+#[ensures(result.next_ms >= now)]
+fn after_failure(q: Queue, attempts: Int, now: Int) -> Outcome {
+    let state = if attempts >= q.max_attempts { State::Dead } else { State::Retry };
+    Outcome { state: state, next_ms: now + q.backoff_ms }
+}
+
+#[requires(n >= 0 && n <= 100)]
+#[ensures(result <= 100)]
+fn cap(n: Int) -> Int { if n > 1000 { 0 } else { n } }
+
+#[requires(n >= 0 && n <= 10)]
+#[ensures(result >= 0)]
+fn count(n: Int) -> Int {
+    let mut c = 0;
+    let mut i = 0;
+    while i < n {
+        c = c + 1;
+        i = i + 1;
+    }
+    c
+}
+
+#[ensures(result >= 0)]
+fn g(x: Int) -> Int { 5 }
+
+#[requires(x >= 0 && x <= 10)]
+#[ensures(result <= 100)]
+fn f(x: Int) -> Int { if x > 50 { 0 } else { g(x) } }
+
+#[requires(x >= 0)]
+#[ensures(result >= 0)]
+fn h(x: Int) -> Int { if x > 5 { x + 1 } else { x } }
+
+fn main() -> Int { after_failure(Queue { max_attempts: 3, backoff_ms: 10 }, 1, 0).next_ms + cap(3) + count(2) + f(1) + h(1) }
+
+#[test]
+fn t() {
+    let q = Queue { max_attempts: 3, backoff_ms: 10 };
+    assert(after_failure(q, 5, 0).state == State::Dead, \"dead\");
+    assert(after_failure(q, 1, 0).state == State::Retry, \"retry\");
+    assert(cap(5) == 5, \"cap\");
+    assert(count(3) >= 0, \"count\");
+    assert(f(3) == 5, \"f\");
+    assert(h(1) == 1, \"h\");
+}
+";
+
+/// The mutant rows of `--json` output `v` with the proof's fields taken out, and how many were
+/// killed.
+fn without_proofs(v: &Value) -> (Vec<Value>, usize) {
+    let mut rows = v["tests"]["mutants"]["rows"].as_array().unwrap().clone();
+    let mut killed = 0;
+    for r in &mut rows {
+        if r["proof"] == "refuted" {
+            for k in ["killed_by", "how", "values"] {
+                r.as_object_mut().unwrap().remove(k);
+            }
+            r["killed_by"] = Value::Null;
+            r["how"] = Value::Null;
+        }
+        for k in ["proof", "proof_reason", "proof_rlimit", "proof_ms"] {
+            r.as_object_mut().unwrap().remove(k);
+        }
+        killed += usize::from(!r["killed_by"].is_null());
+    }
+    (rows, killed)
+}
+
+#[test]
+fn h90_surviving_mutants_of_contracted_functions_are_proved() {
+    let Some(z3) = z3() else { return };
+    let s = Sides::new("fn main() -> Int { 0 }\n", SURVIVORS);
+    let mutants = ["--mutants", "60"];
+    let run = |args: &[&str]| {
+        let mut all = vec!["review", "new/app.kio", "--base", "old/app.kio"];
+        all.extend(mutants.iter().chain(args));
+        let tmp = s.dir.path().join("tmp");
+        let out = Command::new(env!("CARGO_BIN_EXE_kio"))
+            .args(&all)
+            .current_dir(s.dir.path())
+            .env("TMPDIR", &tmp)
+            .env("PATH", &tmp)
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let (_, out) = run(&["--solver", &z3]);
+    let tests = section(&out, "Tests");
+    has(
+        &tests,
+        "  tested       mutants: 6 of 32 killed, 2 by proof (generated at seed 1: 32 drawn of 32 sites, 0 did not check)",
+        &out,
+    );
+    // Killed by a refutation whose values replay on the mutant and return on the original.
+    has(
+        &tests,
+        "  tested       killed by proof: generated: new/app.kio:10:29: after_failure: `>=` -> `>` in `...let state = if attempts >= q.max_attempts { State:...`: ensures 1 refuted at attempts = 1, now = 0, q.backoff_ms = 0, q.max_attempts = 1",
+        &out,
+    );
+    // A refutation of the mutant whose values the original also stops on kills nothing.
+    let after = |row: &str| {
+        let at = (tests.iter().position(|l| l.contains(row))).unwrap_or_else(|| panic!("no {row} in\n{out}"));
+        tests[at + 2].clone()
+    };
+    assert_eq!(
+        after("h: `5` -> `6`"),
+        "                 proof: unknown: no overflow refuted, but the original stops on its values too (Int overflow at new/app.kio:39:34)"
+    );
+    // Equivalent under the contract: shown, not killed.
+    assert_eq!(
+        after("cap: `1000` -> `1001`"),
+        "                 proof: holds: every obligation proved for the mutant, so the contract does not tell it apart"
+    );
+    // A loop with no invariant, and a model needing a callee result the callee never returns.
+    assert!(
+        after("count: `<` -> `<=`")
+            .starts_with("                 proof: unknown: no overflow: counterexample did not replay: it needs `c = "),
+        "{out}"
+    );
+    assert_eq!(
+        after("f: `50` -> `51`"),
+        "                 proof: unknown: ensures 1 `result <= 100`: counterexample did not replay: it needs `g` to return 101, which its contract allows"
+    );
+    assert!(
+        section(&out, "Resources").iter().any(|l| {
+            l.starts_with(
+            "  measured     mutant proofs: 16 survivors of contracted functions (2 killed, 4 hold, 10 unknown): rlimit "
+        )
+        }),
+        "{out}"
+    );
+    // `--json`: the same rows as without a solver, killed counts apart by the proof kills only.
+    let (code, out) = run(&["--solver", &z3, "--json"]);
+    let with: Value = serde_json::from_str(&out).unwrap();
+    let (code_without, out) = run(&["--json"]);
+    let without: Value = serde_json::from_str(&out).unwrap();
+    let m = &with["tests"]["mutants"];
+    let row = (m["rows"].as_array().unwrap().iter())
+        .find(|r| r["function"] == "after_failure" && r["clause"].is_null())
+        .unwrap();
+    assert_eq!(row["killed_by"], "proof: after_failure ensures 1");
+    assert_eq!(row["how"], "refuted");
+    assert_eq!(row["proof"], "refuted");
+    assert_eq!(row["values"]["q.max_attempts"], "1");
+    assert_eq!(row["values"]["attempts"], "1");
+    assert!(row["proof_rlimit"].as_u64().unwrap() > 0);
+    let proofs = &m["proofs"];
+    assert_eq!(
+        (
+            &proofs["proved"],
+            &proofs["killed"],
+            &proofs["holds"],
+            &proofs["unknown"]
+        ),
+        (&16.into(), &2.into(), &4.into(), &10.into())
+    );
+    assert!(without["tests"]["mutants"].get("proofs").is_none());
+    let rows = without["tests"]["mutants"]["rows"].as_array().unwrap();
+    assert!(rows
+        .iter()
+        .all(|r| r.get("proof").is_none() && r.get("values").is_none()));
+    let ((a, ka), (b, kb)) = (without_proofs(&with), without_proofs(&without));
+    assert_eq!(a, b);
+    assert_eq!((ka, kb), (4, 4));
+    // The exit's reasons from the Tests section are the same: a generated survivor or a proof
+    // kill is none (the contracts' own refutation is the solver's 1).
+    let tests_reasons = |v: &Value| -> Vec<Value> {
+        (v["exit"]["reasons"].as_array().unwrap().iter())
+            .filter(|r| r["section"] == "tests")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(tests_reasons(&with), tests_reasons(&without));
+    assert_eq!((code, code_without), (1, 3));
+}

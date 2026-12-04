@@ -458,13 +458,17 @@ pub(super) fn run(
     // The written mutants ran to the end; then each generated one's outcome, false once the
     // runs stop.
     let go = unfinished.is_none();
-    let mut record = |s: &Site, r: Result<Ran, Stop>| match r {
+    // Each generated mutant's row in `out` and its site's index.
+    let mut generated: Vec<(usize, usize)> = Vec::new();
+    let mut record = |i: usize, r: Result<Ran, Stop>| match r {
         Ok(Ran::DidNotCheck(_)) => {
             did_not_check += 1;
             true
         }
         Ok(Ran::Ran(end, tests_run, fuel)) => {
             ran += 1;
+            let s = &sites[i];
+            generated.push((out.len(), i));
             let prog = progs[s.run].0;
             let (from, (n, col, around, at)) = shown_site(&prog.files[s.file].1, s);
             let to = shown_text(&s.to);
@@ -518,17 +522,49 @@ pub(super) fn run(
                 Err(why) => Ok(Ran::DidNotCheck(why)),
                 Ok(runs) => runner.properties(s, &reaching(s), runs),
             });
-            if !record(s, r) {
+            if !record(order[k], r) {
                 break;
             }
         }
     } else if go {
         for &i in &order {
-            if !record(&sites[i], runner.run(&sites[i], &reaching(&sites[i]))) {
+            if !record(i, runner.run(&sites[i], &reaching(&sites[i]))) {
                 break;
             }
         }
     }
+    // H90: each generated survivor in a contracted function, its body edited, proved.
+    let survivors: Vec<super::mutant_proofs::Survivor> = (generated.iter())
+        .filter(|(o, _)| out[*o]["killed_by"].is_null())
+        .map(|&(row, i)| (row, &sites[i]))
+        .filter(|(_, s)| !s.constant && s.clause.is_none())
+        .filter(|(_, s)| {
+            (changes[runs[s.run].suite].new.as_ref())
+                .is_some_and(|p| crate::proofs::contracted(p).iter().any(|(f, _)| *f == s.key))
+        })
+        .map(|(row, s)| super::mutant_proofs::Survivor {
+            row,
+            run: s.run,
+            key: &s.key,
+            func: &s.func,
+            edit: (s.file, s.start, s.end, &s.to),
+        })
+        .collect();
+    let solver = match survivors.is_empty() {
+        true => None,
+        false => inputs.solver.clone().or_else(|| prove::find(None).ok()),
+    };
+    let proofs = solver.map(|solver| {
+        let programs: Vec<(Option<&lang::Program>, &Program)> = (runs.iter().enumerate())
+            .map(|(k, r)| (changes[r.suite].new.as_ref(), progs[k].0))
+            .collect();
+        let over = || {
+            runner
+                .over()
+                .then(|| format!("not proved: the mutant runs' budget ({} s) was spent", budget_secs()))
+        };
+        super::mutant_proofs::run(&solver, &survivors, &programs, &mut out, &over)
+    });
     let drawn: BTreeSet<&str> = order.iter().map(|&i| sites[i].func.as_str()).collect();
     if !out.is_empty() || !sites.is_empty() {
         let generated = (!sites.is_empty()).then_some((order.len(), sites.len(), did_not_check));
@@ -607,13 +643,17 @@ pub(super) fn run(
         let errors: Vec<_> = errors.iter().map(|(m, h)| json!({"message": m, "hint": h})).collect();
         json!({"path": m.path, "inside_new": m.inside, "entries": m.entries.len(), "errors": errors})
     });
-    let value = json!({
+    let mut value = json!({
         "seed": inputs.seed, "requested": inputs.mutants, "sites": sites.len(), "made": ran,
         "drawn": order.len(), "did_not_check": did_not_check, "error": unfinished.as_ref().map(|u| &u.0), "rows": out,
         "skipped": skipped, "constants": [],
         "unmutated": unmutated, "mutations": mutations,
         "unmutated_changed": unmutated_changed,
     });
+    // H90: only when survivors were proved, so a review without a solver reads as before.
+    if let Some(p) = proofs {
+        value["proofs"] = p;
+    }
     value
 }
 
@@ -762,7 +802,7 @@ enum Ran {
 
 /// `BUDGET_SECS`; in a debug build, `KIO_TEST_MUTANT_BUDGET` when set, so a test reaches the
 /// budget's `error` in seconds (H88).
-fn budget_secs() -> u64 {
+pub(super) fn budget_secs() -> u64 {
     #[cfg(debug_assertions)]
     if let Some(n) = std::env::var("KIO_TEST_MUTANT_BUDGET")
         .ok()
@@ -1062,6 +1102,12 @@ fn lines(
         0 => String::new(),
         n => format!(", {n} stopped by T's limits"),
     };
+    // H90: a mutant the prover killed, by a replayed counterexample.
+    let by_proof = |m: &&&serde_json::Value| m["proof"] == "refuted";
+    let stopped = match killed.iter().filter(by_proof).count() {
+        0 => stopped,
+        n => format!(", {n} by proof{stopped}"),
+    };
     let is_generated = |m: &&serde_json::Value| m["written"] != true;
     // Of the mutants from one source: `K of N`.
     let of = |generated: bool| {
@@ -1097,7 +1143,7 @@ fn lines(
     ));
     // Per killing test: its kills, and those that were not a failed assertion or `Err`.
     let mut by: BTreeMap<&str, (usize, BTreeMap<&str, usize>)> = BTreeMap::new();
-    for m in &killed {
+    for m in killed.iter().filter(|m| !by_proof(m)) {
         let e = by.entry(m["killed_by"].as_str().unwrap_or_default()).or_default();
         e.0 += 1;
         let how = m["how"].as_str().unwrap_or_default();
@@ -1135,6 +1181,22 @@ fn lines(
         };
         (source, f)
     };
+    for m in killed.iter().filter(by_proof) {
+        let ((source, f), d) = (source(m), text(m, "description"));
+        let vs: Vec<String> = (m["values"].as_object().into_iter().flatten())
+            .map(|(p, v)| format!("{p} = {}", v.as_str().unwrap_or_default()))
+            .collect();
+        let at = match vs.is_empty() {
+            true => String::new(),
+            false => format!(" at {}", vs.join(", ")),
+        };
+        let what = text(m, "killed_by");
+        let what = what.strip_prefix(&format!("proof: {f} ")).unwrap_or(&what);
+        rows.push((
+            "tested",
+            format!("killed by proof: {source}: {f}: {d}: {what} refuted{at}"),
+        ));
+    }
     // A written mutant stopped by T's limit is an `error` line of its own.
     let shown = |m: &&serde_json::Value| m["killed_by"].is_null() && (is_generated(m) || m["stopped_by"].is_null());
     for m in out.iter().filter(shown) {
@@ -1167,6 +1229,15 @@ fn lines(
         if let Some(c) = m["caret"].as_u64() {
             let pad = " ".repeat(lead.chars().count() + c as usize);
             rows.push(("", format!("{pad}{}", "^".repeat(text(m, "from").chars().count()))));
+        }
+        // H90: what the prover found of it.
+        match m["proof"].as_str() {
+            Some("holds") => rows.push((
+                "",
+                "  proof: holds: every obligation proved for the mutant, so the contract does not tell it apart".into(),
+            )),
+            Some(p) => rows.push(("", format!("  proof: {p}: {}", text(m, "proof_reason")))),
+            None => {}
         }
     }
     // Tests of another program with the mutant's function that did not run: it does not check there.

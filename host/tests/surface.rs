@@ -22,11 +22,12 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/surface.golden"
 const UPGRADING: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/upgrading.md");
 
 /// Objects whose keys are data (a counterexample's variable names), recorded as `PATH{}`.
-const MAPS: [&str; 4] = [
+const MAPS: [&str; 5] = [
     "tests[].input",
     "contracts.functions[].clauses[].proof.values",
     "contracts.functions[].obligations[].values",
     "proofs.functions[].obligations[].values",
+    "tests.mutants.rows[].values",
 ];
 
 /// The subjects that need z3.
@@ -303,10 +304,20 @@ fn total(n: Int) -> Int {
     s
 }
 
-fn main(d: Dir, out: Dir) -> Result<Int, IoErr> { let _ = lib::touch(d)?; out.write("x", "y".to_bytes())?; Ok(grow(3) + same(1) + total(3)) }
+// H90: a survivor the prover kills (`>=` to `>`) and ones the contract cannot tell apart.
+#[requires(n >= 0 && n <= 10)]
+#[ensures(result == (n >= 3))]
+fn big(n: Int) -> Bool { if n > 100 { false } else { n >= 3 } }
+
+// H90: a loop with no invariant, so its survivors' proofs are `unknown`.
+#[requires(n >= 0 && n <= 10)]
+#[ensures(result <= n)]
+fn steps(n: Int) -> Int { let mut c = 0; while c < n { c = c + 1; } c }
+
+fn main(d: Dir, out: Dir) -> Result<Int, IoErr> { let _ = lib::touch(d)?; out.write("x", "y".to_bytes())?; Ok(grow(3) + same(1) + total(3) + steps(2) + if big(5) { 1 } else { 0 }) }
 
 #[test]
-fn t() { assert_eq(grow(3), 5); }
+fn t() { assert_eq(grow(3), 5); assert(big(5), "big"); assert(steps(2) >= 0, "steps"); }
 
 #[test]
 fn p(n: Int) { assume(n >= 0 && n <= 1000); assert(grow(n) > n, "grows"); }
@@ -618,7 +629,7 @@ fn generate(z3: Option<&str>) -> Surface {
         "--entry",
         "worker.kio",
         "--mutants",
-        "4",
+        "12",
         "--json",
     ];
     json(&rv, "review", &[&review[..], &["--solver", z3]].concat(), &mut s);
