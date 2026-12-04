@@ -1,7 +1,7 @@
 ; Vacuity 42:1 `#[requires(double(n) > 0)]
 #[ensures(result > 1)]
 fn twice(n: Int) -> Int { n * 2 }` [Unfold { function: "double" }]
-(set-logic QF_UFDTLIA)
+(set-logic ALL)
 (set-option :produce-unsat-cores true)
 (declare-const v0 Int)
 (define-fun v1 () Int (* v0 2))
@@ -11,7 +11,7 @@ fn twice(n: Int) -> Int { n * 2 }` [Unfold { function: "double" }]
 (check-sat)
 
 ; ClauseStop { requires: true, index: 0 } 7:30 `*` [Unfold { function: "double" }]
-(set-logic QF_UFDTLIA)
+(set-logic ALL)
 (declare-const v0 Int)
 (define-fun v1 () Int (* v0 2))
 (assert (<= (- 9223372036854775808) v0 9223372036854775807))
@@ -19,7 +19,7 @@ fn twice(n: Int) -> Int { n * 2 }` [Unfold { function: "double" }]
 (check-sat)
 
 ; NoStop 44:29 `*` [Unfold { function: "double" }]
-(set-logic QF_UFDTLIA)
+(set-logic ALL)
 (declare-const v0 Int)
 (define-fun v1 () Int (* v0 2))
 (define-fun v2 () Bool (> v1 0))
@@ -29,7 +29,7 @@ fn twice(n: Int) -> Int { n * 2 }` [Unfold { function: "double" }]
 (check-sat)
 
 ; Ensures(0) 43:1 `#[ensures(result > 1)]` [Unfold { function: "double" }]
-(set-logic QF_UFDTLIA)
+(set-logic ALL)
 (declare-const v0 Int)
 (define-fun v1 () Int (* v0 2))
 (define-fun v2 () Bool (> v1 0))

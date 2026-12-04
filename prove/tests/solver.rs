@@ -144,6 +144,32 @@ fn a_model_maps_back_to_parameter_paths() {
     };
     got.sort();
     assert_eq!(got, want);
+
+    // H94: strings in SMT-LIB 2.6's spelling (`""` a quote, `\u{..}` an escape) become `\u{..}`
+    // codes past printable ASCII; sequences become lists.
+    let src = "#[ensures(s.len() + xs.len() >= 0)]\nfn f(s: Str, xs: List<Int>) -> Int { 0 }\n";
+    let os = obs(src, "f");
+    let o = os.iter().find(|o| o.kind == Kind::Ensures(0)).unwrap();
+    let gen = |p: &str| {
+        (o.names.iter())
+            .find(|(_, n)| *n == Name::Param(p.into()))
+            .map(|(g, _)| g.clone())
+            .unwrap()
+    };
+    let (sv, xv) = (gen("s"), gen("xs"));
+    let model = format!(
+        "(\n  (define-fun {sv} () String\n    \"\\u{{5c}}u{{41}}\"\"\\u{{c3}}\\u{{a9}}\")\n  (define-fun {xv} () (Seq Int)\n    (seq.++ (seq.unit 1) (seq.++ (seq.unit (- 2)) (as seq.empty (Seq Int)))))\n)\n"
+    );
+    std::fs::write(fakes().join("model.txt"), &model).unwrap();
+    let Answer::Sat(mut got) = solve(&s, o, 1) else {
+        panic!()
+    };
+    got.sort();
+    let want = vec![
+        ("s".to_string(), "\"\\u{5c}u{41}\\u{22}\\u{c3}\\u{a9}\"".to_string()),
+        ("xs".into(), "[1, -2]".into()),
+    ];
+    assert_eq!(got, want);
 }
 
 #[test]

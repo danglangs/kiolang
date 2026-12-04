@@ -384,6 +384,63 @@ impl Sx {
     }
 }
 
+/// A sequence value's elements: `(as seq.empty ..)`, `(seq.unit x)`, `(seq.++ ..)` of those.
+fn elements(v: &Sx) -> Option<Vec<Sx>> {
+    let Sx::List(xs) = v else { return None };
+    match xs.as_slice() {
+        [Sx::Atom(a), Sx::Atom(e), _] if a == "as" && e == "seq.empty" => Some(Vec::new()),
+        [Sx::Atom(u), x] if u == "seq.unit" => Some(vec![x.clone()]),
+        [Sx::Atom(c), parts @ ..] if c == "seq.++" => {
+            let mut out = Vec::new();
+            for p in parts {
+                out.extend(elements(p)?);
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// The characters of z3's string literal `a` (quoted), as codes: SMT-LIB 2.6's `""` for a quote
+/// and `\u{h..}` or `\uhhhh` escapes; any other character, a backslash included, as itself.
+fn codes(a: &str) -> Vec<u32> {
+    let inner: Vec<char> = a[1..a.len().saturating_sub(1).max(1)].chars().collect();
+    let hex = |cs: &[char]| -> Option<u32> {
+        let t: String = cs.iter().collect();
+        (!t.is_empty() && cs.iter().all(|c| c.is_ascii_hexdigit())).then(|| u32::from_str_radix(&t, 16).ok())?
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < inner.len() {
+        let c = inner[i];
+        if c == '"' && inner.get(i + 1) == Some(&'"') {
+            out.push('"' as u32);
+            i += 2;
+            continue;
+        }
+        if c == '\\' && inner.get(i + 1) == Some(&'u') {
+            if inner.get(i + 2) == Some(&'{') {
+                if let Some(end) = (i + 3..inner.len().min(i + 9)).find(|&j| inner[j] == '}') {
+                    if let Some(n) = hex(&inner[i + 3..end]).filter(|_| end - i - 3 <= 5) {
+                        out.push(n);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            } else if i + 6 <= inner.len() {
+                if let Some(n) = hex(&inner[i + 2..i + 6]) {
+                    out.push(n);
+                    i += 6;
+                    continue;
+                }
+            }
+        }
+        out.push(c as u32);
+        i += 1;
+    }
+    out
+}
+
 /// The top-level S-expressions of `text`; an unbalanced tail is dropped.
 fn parse(text: &str) -> Vec<Sx> {
     let mut stack: Vec<Vec<Sx>> = vec![Vec::new()];
@@ -475,11 +532,26 @@ fn spread(o: &Obligation, path: String, v: &Sx, out: &mut Vec<(String, String)>)
     out.push((path, value(o, v)));
 }
 
-/// A model value in kio's terms: `-5`, `Some(3)`, `Job { id: 1, .. }`; an opaque value as z3
-/// printed it.
+/// A model value in kio's terms: `-5`, `Some(3)`, `Job { id: 1, .. }`, `[1, 2]`, a string as
+/// `"..."` with each character outside printable ASCII (and `"`, `\`) as `\u{..}` of its code
+/// (which the host reads as a byte, and refuses past 255); an opaque value as z3 printed it.
 fn value(o: &Obligation, v: &Sx) -> String {
     let show = |xs: &[Sx]| xs.iter().map(|x| value(o, x)).collect::<Vec<_>>();
+    if let Some(xs) = elements(v) {
+        return format!("[{}]", show(&xs).join(", "));
+    }
     match v {
+        Sx::Atom(a) if a.starts_with('"') => {
+            let mut out = String::from("\"");
+            for c in codes(a) {
+                match char::from_u32(c) {
+                    Some(ch @ ' '..='~') if ch != '"' && ch != '\\' => out.push(ch),
+                    _ => out.push_str(&format!("\\u{{{c:x}}}")),
+                }
+            }
+            out.push('"');
+            out
+        }
         Sx::Atom(_) => match ctor(o, v) {
             Some(Name::Variant(n)) => n.clone(),
             Some(Name::Struct { name, .. }) => format!("{name} {{}}"),

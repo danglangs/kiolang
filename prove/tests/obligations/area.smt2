@@ -7,7 +7,7 @@ fn area(s: Shape) -> Int {
         Shape::Rect(w, h) => { if w < 0 || h < 0 { return 0; } w.min(h) }
     }
 }` []
-(set-logic QF_UFDTLIA)
+(set-logic ALL)
 (set-option :produce-unsat-cores true)
 (declare-datatypes ((T0 0)) (((c0) (c1 (s0 Int)) (c2 (s1 Int) (s2 Int)))))
 (declare-const v0 T0)
@@ -17,7 +17,7 @@ fn area(s: Shape) -> Int {
 (check-sat)
 
 ; Ensures(0) 14:1 `#[ensures(result >= 0)]` []
-(set-logic QF_UFDTLIA)
+(set-logic ALL)
 (declare-datatypes ((T0 0)) (((c0) (c1 (s0 Int)) (c2 (s1 Int) (s2 Int)))))
 (declare-const v0 T0)
 (define-fun v1 () Bool (= v0 c0))

@@ -6,7 +6,7 @@
 //! (H93) is unfolded when its body is in the fragment and it does not recurse, else opaque.
 
 use lang::ir::BinOp::*;
-use lang::ir::{Block, Builtin, Expr, ExprKind, FuncId, Module, PlaceStep, Stmt, StmtKind, Ty, UnOp};
+use lang::ir::{Block, Builtin, Expr, ExprKind, FuncId, Module, Mut, PlaceStep, Stmt, StmtKind, Ty, UnOp};
 use lang::Span;
 
 mod solver;
@@ -14,7 +14,7 @@ mod vc;
 pub use solver::{
     find, pinned_sha256, rlimit, run, run_capped, solve, unpinned, version, Answer, Run, Solver, FIND_HINT, WALL,
 };
-pub use vc::{identity, obligations, Assumption, Kind, Name, Obligation, Source};
+pub use vc::{identity, obligations, Assumption, Kind, Name, Obligation, Source, Stop};
 
 /// A form outside the fragment: where, why (the form, then the reason), the fix, and the part of
 /// the function it is in, which decides what it blocks (open_questions 972).
@@ -399,10 +399,10 @@ impl<'a> Walk<'a> {
                         self.expr(i);
                     }
                 }
-                // Only `+=` and `-=` on `Int` are encoded; every other operator is refused here.
+                // `+=` and `-=` on `Int` and `+=` on `Str` are encoded; every other operator is
+                // refused here.
                 match op {
-                    None | Some(Add | Sub) => {}
-                    Some(Concat) => self.refuse(s.span, "`+=` on `Str`", CONTENTS),
+                    None | Some(Add | Sub | Concat) => {}
                     Some(FAdd | FSub | FMul | FDiv | FRem) => self.refuse(s.span, "a `Float` operation", FLOAT_EQ),
                     Some(o) => {
                         let op = op_text(*o);
@@ -455,9 +455,6 @@ impl<'a> Walk<'a> {
                     Add | Sub | Mul | And | Or => {}
                     Div => self.refuse(at, "`/`", ARITH),
                     Rem => self.refuse(at, "`%`", ARITH),
-                    Lt | Le | Gt | Ge if a.ty == Ty::Str => {
-                        self.refuse(at, "an order on `Str`", CONTENTS);
-                    }
                     Lt | Le | Gt | Ge => {}
                     Eq | Ne => {
                         if let Some(held) = unequal(self.m, &a.ty, &mut Vec::new()) {
@@ -473,7 +470,7 @@ impl<'a> Walk<'a> {
                             self.refuse(at, form, FLOAT_EQ);
                         }
                     }
-                    Concat => self.refuse(at, "`+` on `Str`", CONTENTS),
+                    Concat => {}
                     FAdd | FSub | FMul | FDiv | FRem | FLt | FLe | FGt | FGe => {
                         self.refuse(at, "a `Float` operation", FLOAT_EQ);
                     }
@@ -510,7 +507,10 @@ impl<'a> Walk<'a> {
                 self.exprs(args);
             }
             ExprKind::Mutate(place, mu, args) => {
-                self.refuse(e.span, format!("`.{}()`", method(&format!("{mu:?}"))), CONTENTS);
+                // H94: `push` on a local, as a concatenation.
+                if !(*mu == Mut::ListPush && place.steps.is_empty()) {
+                    self.refuse(e.span, format!("`.{}()`", method(&format!("{mu:?}"))), CONTENTS);
+                }
                 for step in &place.steps {
                     if let PlaceStep::Index(i, _) = step {
                         self.expr(i);
@@ -519,7 +519,7 @@ impl<'a> Walk<'a> {
                 self.exprs(args);
             }
             ExprKind::List(items) => {
-                self.refuse(e.span, "a `List` literal", CONTENTS);
+                self.empty(&e.ty, e.span);
                 self.exprs(items);
             }
             ExprKind::MapNew => self.refuse(e.span, "a new `Map`", CONTENTS),
@@ -531,10 +531,9 @@ impl<'a> Walk<'a> {
             }
             ExprKind::Field(x, _) | ExprKind::Try(x) => self.expr(x),
             ExprKind::Index(x, i) => {
-                let form = format!("indexing a `{}`", show(self.m, &x.ty));
-                match x.ty {
-                    Ty::Str | Ty::Bytes | Ty::List(_) => self.refuse(e.span, form, CONTENTS),
-                    _ => self.refuse(e.span, form, FIRST),
+                if !matches!(x.ty, Ty::Bytes | Ty::List(_)) {
+                    let form = format!("indexing a `{}`", show(self.m, &x.ty));
+                    self.refuse(e.span, form, FIRST);
                 }
                 self.expr(x);
                 self.expr(i);
@@ -608,6 +607,19 @@ impl<'a> Walk<'a> {
         let row = match b {
             IntAbs | IntMin | IntMax | OptionIsSome | OptionIsNone | ResultIsOk | ResultIsErr | StrLen | BytesLen
             | ListLen => return,
+            // H94: contents as byte strings and sequences.
+            StrContains | StrStartsWith | StrEndsWith | StrFind | BytesFind | StrStripPrefix | StrStripSuffix
+            | StrToBytes | StrSlice | BytesSlice => return,
+            ListContains => match recv {
+                Ty::List(x) => match unequal(self.m, x, &mut Vec::new()) {
+                    None => return,
+                    Some(held) => {
+                        let ty = show(self.m, recv);
+                        return self.refuse(span, format!("{form} on `{ty}`, which holds a `{held}`"), FLOAT_EQ);
+                    }
+                },
+                _ => unreachable!("checked receiver"),
+            },
             IntPow | IntCheckedPow | IntShl | IntShr | IntBitAnd | IntBitOr | IntBitXor | IntWithin | IntCheckedAdd
             | IntCheckedSub | IntCheckedMul => ARITH,
             IntToFloat | StrParseFloat | FloatToStr | FloatToInt | FloatAbs | FloatFloor | FloatCeil | FloatRound
@@ -769,11 +781,12 @@ fn unequal(m: &Module, t: &Ty, seen: &mut Vec<Ty>) -> Option<String> {
 }
 
 /// The type in `t` (itself or a part a solver sort is built from) with no values: `!`, or an
-/// enum with no variants. `List`, `Map` and the other opaque sorts are not looked into.
+/// enum with no variants. `Map` and the other opaque sorts are not looked into; a `List`'s
+/// element is (its sort is a sequence of the element's).
 fn void(m: &Module, t: &Ty, seen: &mut Vec<Ty>) -> Option<String> {
     match t {
         Ty::Never => Some("!".into()),
-        Ty::Option(x) => void(m, x, seen),
+        Ty::Option(x) | Ty::List(x) => void(m, x, seen),
         Ty::Result(a, b) => void(m, a, seen).or_else(|| void(m, b, seen)),
         Ty::Struct(_) | Ty::Enum(_) if seen.contains(t) => None,
         Ty::Struct(s) => {

@@ -1,5 +1,5 @@
 ; NoStop 27:12 `+` []
-(set-logic QF_UFDTLIA)
+(set-logic ALL)
 (declare-datatypes ((T0 0)) (((c0) (c1 (s0 Int)))))
 (declare-const v0 T0)
 (define-fun v1 () Bool ((_ is c1) v0))
@@ -14,7 +14,7 @@
 (check-sat)
 
 ; Ensures(0) 23:1 `#[ensures(result.is_none() || x.is_some())]` []
-(set-logic QF_UFDTLIA)
+(set-logic ALL)
 (declare-datatypes ((T0 0)) (((c0) (c1 (s0 Int)))))
 (declare-const v0 T0)
 (define-fun v1 () Bool ((_ is c1) v0))

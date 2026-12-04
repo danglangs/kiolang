@@ -1020,3 +1020,129 @@ fn a_body_calls_assumption_shows_though_its_result_is_unused() {
         .expect(&out);
     assert_eq!(b[e + 1], "                assumes `c`'s contract (refuted)", "{out}");
 }
+
+/// H94: `Str` and `Bytes` as byte strings, `List` as sequences; every stop an obligation.
+const SEQS: &str = "#[ensures(result == 2)]
+fn e2() -> Int { \"é\".len() }
+
+#[ensures(result == 1)]
+fn e1() -> Int { \"é\".len() }
+
+#[ensures(result.len() == 1)]
+fn first(s: Str) -> Str { s.slice(0, 1) }
+
+#[requires(s.len() >= 1)]
+fn first2(s: Str) -> Str { s.slice(0, 1) }
+
+#[requires(s.starts_with(\"a\"))]
+#[ensures(result == \"a\")]
+fn first3(s: Str) -> Str { s.slice(0, 1) }
+
+#[requires(i >= 0 && i <= xs.len())]
+fn at(xs: List<Int>, i: Int) -> Int { xs[i] }
+
+#[ensures(result)]
+fn lt() -> Bool { \"B\" < \"a\" }
+
+#[ensures(!result)]
+fn lt2() -> Bool { \"B\" < \"a\" }
+
+#[ensures(s.find(\"\") == Some(0) && s.contains(\"\"))]
+fn empty(s: Str) -> Int { 0 }
+
+#[ensures(s.len() == 0 || s.to_bytes()[0] < 128 || s.to_bytes()[0] >= 192)]
+fn lead(s: Str) -> Int { 0 }
+
+#[ensures(true)]
+fn two(a: Int, b: Int) -> Int { [a, b][2] }
+
+struct P { x: Int, n: Str }
+
+#[ensures(result)]
+fn eqs(a: P) -> Bool { [a, P { x: 1, n: \"é\" }] == [a, P { x: 1, n: \"é\" }] }
+
+#[ensures(result == [1, 2] && result[1] == 2)]
+fn pushes() -> List<Int> {
+    let mut xs = [1];
+    xs.push(2);
+    xs
+}
+
+fn main() {}
+";
+
+#[test]
+fn byte_strings_and_sequences_prove_and_refute_by_kios_semantics() {
+    let Some(z3) = z3() else { return };
+    let (code, out, t) = prove(SEQS, &z3);
+    assert_eq!(code, 1, "{out}");
+    let status = |f: &str| -> Vec<String> {
+        (block(&out, f).iter().skip(1))
+            .filter(|l| !l.starts_with("    "))
+            .map(|l| l.split(" at ").next().unwrap().trim().to_string())
+            .collect()
+    };
+    // `len` counts bytes: a false property of a multi-byte literal is refuted, never proved.
+    assert_eq!(status("e2"), ["proved        ensures 1 `result == 2`"], "{out}");
+    assert_eq!(status("e1"), ["refuted       ensures 1 `result == 1`"], "{out}");
+    let b = block(&out, "first");
+    assert_eq!(b[1], "  refuted       slice in bounds at prog.kio:8:27", "{out}");
+    assert_eq!(b[5], "                values: s = \"\"", "{out}");
+    assert_eq!(
+        b[6],
+        "                hint: add a `requires` that `0 <= a <= b <= len()` for `slice(a, b)`, or check it before slicing"
+    );
+    // In bounds, then off a character boundary: a first character of two bytes.
+    let b = block(&out, "first2");
+    assert!(
+        b[1].starts_with("  proved        slice in bounds at prog.kio:11:28"),
+        "{out}"
+    );
+    assert_eq!(
+        b[2], "  refuted       slice on character boundaries at prog.kio:11:28",
+        "{out}"
+    );
+    let s = b[6].strip_prefix("                values: s = \"").expect(&out);
+    let c = s.chars().next().expect(&out);
+    assert_eq!(c.len_utf8(), 2, "{out}");
+    assert_eq!(
+        b[10], "                  fn first2_refuted_boundary_line_11_col_28() {",
+        "{out}"
+    );
+    // UTF-8's shape: the byte after `a` starts a character.
+    assert!(status("first3").iter().all(|l| l.starts_with("proved")), "{out}");
+    let b = block(&out, "at");
+    assert_eq!(b[1], "  refuted       index in bounds at prog.kio:18:39", "{out}");
+    assert_eq!(b[5], "                values: xs = [], i = 0", "{out}");
+    // Byte order, a prefix first.
+    assert_eq!(status("lt"), ["proved        ensures 1 `result`"], "{out}");
+    assert_eq!(status("lt2"), ["refuted       ensures 1 `!result`"], "{out}");
+    assert!(status("empty")[0].starts_with("proved"), "{out}");
+    // True of every UTF-8 string, false of `\x80`: proved, never refuted.
+    assert!(status("lead").iter().all(|l| l.starts_with("proved")), "{out}");
+    assert_eq!(status("two")[0], "refuted       index in bounds", "{out}");
+    assert_eq!(status("eqs"), ["proved        ensures 1 `result`"], "{out}");
+    assert!(status("pushes").iter().all(|l| l.starts_with("proved")), "{out}");
+    // Each pasted test fails under `kio test` on its stop.
+    let tests: Vec<String> = ["first", "first2", "at", "two"]
+        .iter()
+        .map(|f| {
+            let b = block(&out, f);
+            let i = b.iter().position(|l| l.contains("test (paste it")).expect(&out);
+            let end = b[i + 1..].iter().position(|l| l.trim() == "}").expect(&out) + i + 2;
+            (b[i + 1..end].iter().map(|l| &l[18..])).collect::<Vec<_>>().join("\n")
+        })
+        .collect();
+    let with = format!("{SEQS}\n{}\n", tests.join("\n\n"));
+    std::fs::write(t.path().join("prog.kio"), with).unwrap();
+    let (code, out, err) = kio(t.path(), &["test", "prog.kio"], None);
+    assert_eq!(code, 1, "{out}{err}");
+    for want in [
+        "slice 0..1 out of bounds for length 0",
+        "slice 0..1 is not on a character boundary",
+        "index 0 out of bounds for length 0",
+        "index 2 out of bounds for length 2",
+    ] {
+        assert!(out.contains(want) || err.contains(want), "{want}\n{out}{err}");
+    }
+}

@@ -156,7 +156,7 @@ fn kinds_and_assumptions() {
 /// The words a query may hold beside generated names and numerals.
 const WORDS: &[&str] = &[
     "set-logic",
-    "QF_UFDTLIA",
+    "ALL",
     "declare-sort",
     "declare-datatypes",
     "declare-fun",
@@ -188,6 +188,34 @@ const WORDS: &[&str] = &[
     "*",
     "_",
     "is",
+    // H94: strings of bytes and sequences; `""` the one string literal.
+    "String",
+    "Seq",
+    "\"\"",
+    "as",
+    "str.from_code",
+    "str.to_code",
+    "str.++",
+    "str.len",
+    "str.at",
+    "str.substr",
+    "str.contains",
+    "str.prefixof",
+    "str.suffixof",
+    "str.indexof",
+    "str.<",
+    "str.<=",
+    "seq.empty",
+    "seq.unit",
+    "seq.++",
+    "seq.len",
+    "seq.nth",
+    "seq.contains",
+    "str.in_re",
+    "re.*",
+    "re.union",
+    "re.++",
+    "re.range",
 ];
 
 /// Whether every token of `q` is a command, a generated name or a numeral.
@@ -226,7 +254,7 @@ fn is_a(j: Job) -> Bool {
     assert_eq!(os[2].assumes, [Assumption::Opaque { call: "named".into() }]);
     for o in &os {
         assert!(
-            !o.query.contains('"') && !o.query.contains("assert false"),
+            !o.query.replace("\"\"", "").contains('"') && !o.query.contains("assert false"),
             "{}",
             o.query
         );
@@ -269,7 +297,7 @@ fn renaming_keeps_every_query_and_hash_and_two_runs_agree() {
         }
     }
     // No assumption: the version line, an empty line, the query.
-    let mut bytes = b"kio-vc 3\n\n".to_vec();
+    let mut bytes = b"kio-vc 4\n\n".to_vec();
     let o = &obs(SRC, "add")[0];
     bytes.extend_from_slice(o.query.as_bytes());
     assert_eq!(o.hash, lang::digest::sha256(&bytes));

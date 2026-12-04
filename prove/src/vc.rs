@@ -16,6 +16,12 @@
 //! read, so its body never reaches a query. A body call to an uncontracted function (H93) runs its
 //! body at the call, in body mode (its operators O2s of the caller, then facts), or is an opaque
 //! function assumed to return; unfolded bodies are named in the obligation's identity.
+//!
+//! `List<T>` is `(Seq T)`; `Str` and `Bytes` are SMT strings whose characters are bytes (H94), a
+//! literal its UTF-8 bytes as `str.from_code` codes, so no program text reaches a query. A query
+//! ranges over every SMT string, a superset of kio's values, and each operation encoded means on
+//! byte strings exactly what kio's does; every way one stops (an index or slice out of bounds, a
+//! `Str` slice off a character boundary) is an O2 or O4 at its span, a fact only after it.
 
 use crate::{show, walk, Helpers, Refusal, Scope, BUDGET, SPENT};
 use lang::digest::sha256;
@@ -24,25 +30,60 @@ use lang::ir::{
 };
 use lang::Span;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 /// What an obligation shows. Clause indexes are 0-based, into `Contract::requires` or `ensures`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     /// O1 (stage 4, H82): `callee`'s `requires` number `index` at a call.
     CallRequires { callee: String, index: u32 },
-    /// O2: an operator in the body stays in range.
+    /// O2: an operator in the body does not stop (`Obligation::stop` says how it would).
     NoStop,
     /// O3: `ensures` number `index` holds whenever the function returns.
     Ensures(u32),
     /// O4: an operator in a clause, or in a helper the clause unfolds (the span is then in the
-    /// helper), stays in range.
+    /// helper), does not stop.
     ClauseStop { requires: bool, index: u32 },
     /// The function's assumptions (`requires`, callees' contracts, opaque results, background
     /// facts) are satisfiable: here `sat` is the good answer. On `unsat` every other obligation of
     /// the function is `vacuous`, never `proved`; the query names each clause's assertion, so an
     /// unsat core (`Obligation::blame`) says which ones contradict.
     Vacuity,
+}
+
+/// How the operator of an O2 or O4 would stop a run: the interpreter's error there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// `Int overflow`.
+    Overflow,
+    /// `index I out of bounds for length N` (`List` or `Bytes` indexing).
+    Index,
+    /// `slice A..B out of bounds for length N`.
+    Slice,
+    /// `slice A..B is not on a character boundary` (`Str`).
+    Boundary,
+}
+
+impl Stop {
+    /// Whether a run's error message `msg` is this stop.
+    pub fn shows(self, msg: &str) -> bool {
+        let bounds = msg.contains(" out of bounds for length ");
+        match self {
+            Stop::Overflow => msg == "Int overflow",
+            Stop::Index => msg.starts_with("index ") && bounds,
+            Stop::Slice => msg.starts_with("slice ") && bounds,
+            Stop::Boundary => msg.starts_with("slice ") && msg.ends_with(" is not on a character boundary"),
+        }
+    }
+
+    /// What the obligation shows, as a report line names it.
+    pub fn what(self) -> &'static str {
+        match self {
+            Stop::Overflow => "no overflow",
+            Stop::Index => "index in bounds",
+            Stop::Slice => "slice in bounds",
+            Stop::Boundary => "slice on character boundaries",
+        }
+    }
 }
 
 /// What a proof of an obligation takes on trust, beside `requires` and `Int`'s stops.
@@ -84,6 +125,8 @@ pub enum Name {
 pub struct Obligation {
     pub function: String,
     pub kind: Kind,
+    /// For `NoStop` and `ClauseStop`, how the run would stop; `Overflow` for the other kinds.
+    pub stop: Stop,
     pub span: Span,
     /// Where a run reports this obligation's stop or violation: an operator's whole expression
     /// (the interpreter points there, L56), else `span`.
@@ -99,13 +142,13 @@ pub struct Obligation {
     pub facts: String,
     /// The parameters, constructors and call results among the query's names, in first-use order.
     pub names: Vec<(String, Name)>,
-    /// sha256 of `"kio-vc 3\n"`, one line per assumption naming the function it trusts and its
+    /// sha256 of `"kio-vc 4\n"`, one line per assumption naming the function it trusts and its
     /// signature, or the function unfolded and its body's hash (`identity`), an empty line, and
     /// `query`: the obligation's identity.
     pub hash: [u8; 32],
 }
 
-const HEADER: &str = "(set-logic QF_UFDTLIA)\n";
+const HEADER: &str = "(set-logic ALL)\n";
 const MIN: &str = "(- 9223372036854775808)";
 const MAX: &str = "9223372036854775807";
 
@@ -155,6 +198,7 @@ pub fn obligations(m: &Module, f: FuncId) -> Result<(Vec<Obligation>, Vec<Refusa
             let goal = e.expr(&mut fr, &cl.cond).expect("a clause has a value");
             e.pending.push(Pending {
                 kind: Kind::Ensures(i as u32),
+                stop: Stop::Overflow,
                 span: cl.span,
                 at: cl.span,
                 group,
@@ -207,6 +251,7 @@ struct Fact {
 
 struct Pending {
     kind: Kind,
+    stop: Stop,
     span: Span,
     at: Span,
     group: Group,
@@ -275,7 +320,6 @@ type Ctor = (String, Vec<String>);
 #[derive(PartialEq)]
 enum FunKey {
     Call(FuncId),
-    Len(Ty),
 }
 
 struct Enc<'a> {
@@ -297,7 +341,6 @@ struct Enc<'a> {
     /// Each datatype's constructors and their selectors.
     ctors: Vec<(Ty, Vec<Ctor>)>,
     funs: Vec<(FunKey, String)>,
-    lits: Vec<(Rc<str>, String)>,
     /// Terms of values that exist wherever their names do (parameters, call results, `result`
     /// once returned, their parts): an `Int` part of one is in range, in a clause too.
     real: HashSet<String>,
@@ -323,7 +366,6 @@ impl<'a> Enc<'a> {
             sorts: Vec::new(),
             ctors: Vec::new(),
             funs: Vec::new(),
-            lits: Vec::new(),
             real: HashSet::new(),
             n: 0,
             seq: 0,
@@ -367,13 +409,14 @@ impl<'a> Enc<'a> {
 
     /// An obligation `goal` on path `path`, unless the same one is already pending (a helper
     /// unfolded twice with the same arguments in one clause).
-    fn obligation(&mut self, kind: Kind, (span, at): (Span, Span), path: String, goal: String) {
-        let same = |p: &Pending| p.kind == kind && p.span == span && p.path == path && p.goal == goal;
+    fn obligation(&mut self, (kind, stop): (Kind, Stop), (span, at): (Span, Span), path: String, goal: String) {
+        let same = |p: &Pending| p.kind == kind && p.stop == stop && p.span == span && p.path == path && p.goal == goal;
         if self.pending.iter().any(same) {
             return;
         }
         self.pending.push(Pending {
             kind,
+            stop,
             span,
             at,
             group: self.group,
@@ -389,6 +432,8 @@ impl<'a> Enc<'a> {
         match t {
             Ty::Int => return "Int".into(),
             Ty::Bool => return "Bool".into(),
+            Ty::Str | Ty::Bytes => return "String".into(),
+            Ty::List(x) => return format!("(Seq {})", self.sort(x)),
             Ty::Never => unreachable!("refused by the fragment: no value has type `!`"),
             _ => {}
         }
@@ -515,7 +560,7 @@ impl<'a> Enc<'a> {
         v
     }
 
-    /// A new unconstrained value of type `t` (a parameter); an `Int` is in range.
+    /// A new unconstrained value of type `t` (a parameter), a kio value (`kind_of`).
     fn declare(&mut self, t: &Ty) -> String {
         let sort = self.sort(t);
         let v = self.fresh('v');
@@ -524,11 +569,39 @@ impl<'a> Enc<'a> {
             decl: Decl::Value(format!("(declare-const {v} {sort})")),
             tag: None,
         });
-        if *t == Ty::Int {
-            self.fact_in(Group::Always, range(&v), None);
+        if let Some(fact) = self.kind_of(&v, t) {
+            self.fact_in(Group::Always, fact, None);
         }
         self.real.insert(v.clone());
         v
+    }
+
+    /// What every kio value `v` of type `t` is, beyond its sort: an `Int` is in i64's range, a
+    /// `Bytes` a string of bytes, a `Str` the bytes of UTF-8 (so a model's strings are values a
+    /// replay can pass, and a proof may rest on UTF-8's shape).
+    fn kind_of(&self, v: &str, t: &Ty) -> Option<String> {
+        let re = match t {
+            Ty::Int => return Some(range(v)),
+            Ty::Bytes => "(re.* (re.range (str.from_code 0) (str.from_code 255)))".to_string(),
+            Ty::Str => {
+                let r = |a: u32, b: u32| format!("(re.range (str.from_code {a}) (str.from_code {b}))");
+                let c = r(0x80, 0xbf);
+                let seqs = [
+                    r(0, 0x7f),
+                    format!("(re.++ {} {c})", r(0xc2, 0xdf)),
+                    format!("(re.++ {} {} {c})", r(0xe0, 0xe0), r(0xa0, 0xbf)),
+                    format!("(re.++ {} {c} {c})", r(0xe1, 0xec)),
+                    format!("(re.++ {} {} {c})", r(0xed, 0xed), r(0x80, 0x9f)),
+                    format!("(re.++ {} {c} {c})", r(0xee, 0xef)),
+                    format!("(re.++ {} {} {c} {c})", r(0xf0, 0xf0), r(0x90, 0xbf)),
+                    format!("(re.++ {} {c} {c} {c})", r(0xf1, 0xf3)),
+                    format!("(re.++ {} {} {c} {c})", r(0xf4, 0xf4), r(0x80, 0x8f)),
+                ];
+                format!("(re.* (re.union {}))", seqs.join(" "))
+            }
+            _ => return None,
+        };
+        Some(format!("(str.in_re {v} {re})"))
     }
 
     fn and(&mut self, a: &str, b: &str) -> String {
@@ -593,23 +666,29 @@ impl<'a> Enc<'a> {
     /// whose O4s are the callee's), and in the body only, the fact that it is. A clause's
     /// operator is not evaluated without `--contracts`, so its range is never a fact.
     /// `span` is the operator's, `at` where a run reports its stop.
-    fn op(&mut self, fr: &Frame, term: String, (span, at): (Span, Span)) -> String {
+    fn op(&mut self, fr: &Frame, term: String, spans: (Span, Span)) -> String {
         let v = self.def("Int", term);
-        let goal = range(&v);
-        let kind = match fr.mode {
-            Mode::Body => Kind::NoStop,
-            Mode::Clause(requires, index) => Kind::ClauseStop { requires, index },
-            Mode::Callee => return v,
-        };
-        self.obligation(kind, (span, at), fr.pc.clone(), goal.clone());
-        if fr.mode == Mode::Body {
-            self.fact(implies(&fr.pc, &goal), None);
-        }
+        self.guard(fr, &fr.pc, range(&v), spans, Stop::Overflow);
         v
     }
 
+    /// `goal`, which the run checks on path `path` (within `fr`'s) and stops with `stop` where it
+    /// fails: an O2 in the body, then a fact on `fr`'s path; an O4 in a clause, never a fact; nothing
+    /// in a callee's clause (its O4s are the callee's).
+    fn guard(&mut self, fr: &Frame, path: &str, goal: String, spans: (Span, Span), stop: Stop) {
+        let kind = match fr.mode {
+            Mode::Body => Kind::NoStop,
+            Mode::Clause(requires, index) => Kind::ClauseStop { requires, index },
+            Mode::Callee => return,
+        };
+        self.obligation((kind, stop), spans, path.to_string(), goal.clone());
+        if fr.mode == Mode::Body {
+            self.fact(implies(&fr.pc, &goal), None);
+        }
+    }
+
     /// Part `v` of value `of`, on `fr`'s path: when `of` exists (any value in the body, a `real`
-    /// term in a clause), so does `v`, and an `Int` part is in range there. Skipped when an
+    /// term in a clause), so does `v`, and it is a kio value there (`kind_of`). Skipped when an
     /// earlier fact every later obligation assumes already says so on every path.
     fn part(&mut self, fr: &Frame, of: &str, v: &str, ty: &Ty) {
         if self.real.contains(of) {
@@ -617,11 +696,10 @@ impl<'a> Enc<'a> {
         } else if fr.mode != Mode::Body {
             return;
         }
-        if *ty != Ty::Int {
+        let Some(r) = self.kind_of(v, ty) else {
             return;
-        }
+        };
         let pc = fr.pc.as_str();
-        let r = range(v);
         let known = self
             .facts
             .iter()
@@ -631,23 +709,26 @@ impl<'a> Enc<'a> {
         }
     }
 
-    fn lit(&mut self, s: &Rc<str>) -> String {
-        if let Some((_, v)) = self.lits.iter().find(|(x, _)| x == s) {
-            return v.clone();
+    /// A `Str` literal: its UTF-8 bytes, each a `str.from_code`, so the text never reaches a query.
+    fn lit(&mut self, s: &str) -> String {
+        let codes: Vec<String> = s.bytes().map(|b| format!("(str.from_code {b})")).collect();
+        match codes.as_slice() {
+            [] => "\"\"".into(),
+            [one] => self.def("String", one.clone()),
+            _ => self.def("String", format!("(str.++ {})", codes.join(" "))),
         }
-        let sort = self.sort(&Ty::Str);
-        let v = self.fresh('v');
-        self.items.push(Item {
-            names: vec![v.clone()],
-            decl: Decl::Value(format!("(declare-const {v} {sort})")),
-            tag: None,
-        });
-        let others: Vec<String> = self.lits.iter().map(|(_, o)| o.clone()).collect();
-        for o in others {
-            self.fact_in(Group::Always, format!("(distinct {o} {v})"), None);
-        }
-        self.lits.push((s.clone(), v.clone()));
-        v
+    }
+
+    /// A sequence of `items` of element type `t`: `(as seq.empty ..)` or units concatenated.
+    fn seq(&mut self, t: &Ty, items: &[String]) -> String {
+        let sort = self.sort(&Ty::List(Box::new(t.clone())));
+        let units: Vec<String> = items.iter().map(|x| format!("(seq.unit {x})")).collect();
+        let term = match units.as_slice() {
+            [] => format!("(as seq.empty {sort})"),
+            [one] => one.clone(),
+            _ => format!("(seq.++ {})", units.join(" ")),
+        };
+        self.def(&sort, term)
     }
 
     fn fun(&mut self, key: FunKey, args: &[Ty], ret: &Ty, tag: Option<Assumption>) -> String {
@@ -713,15 +794,16 @@ impl<'a> Enc<'a> {
                         let sym = match o {
                             BinOp::Add => "+",
                             BinOp::Sub => "-",
+                            BinOp::Concat => {
+                                let new = self.def("String", format!("(str.++ {old} {v})"));
+                                return self.assign(fr, place, new);
+                            }
                             _ => unreachable!("refused by the fragment: only `+=` and `-=`"),
                         };
                         self.op(fr, format!("({sym} {old} {v})"), (s.span, s.span))
                     }
                 };
-                let root = place.root.0 as usize;
-                let ty = self.m.funcs[fr.f.0 as usize].locals[root].ty.clone();
-                let old = fr.env[root].clone().expect("assigned before use");
-                fr.env[root] = Some(self.update(&old, &ty, &place.steps, new));
+                self.assign(fr, place, new);
             }
             StmtKind::While(..)
             | StmtKind::Loop(_)
@@ -730,6 +812,25 @@ impl<'a> Enc<'a> {
             | StmtKind::Break
             | StmtKind::Continue => unreachable!("refused by the fragment"),
         }
+    }
+
+    /// `place = new`: the root local holds its old value with that part replaced.
+    fn assign(&mut self, fr: &mut Frame, place: &Place, new: String) {
+        let root = place.root.0 as usize;
+        let ty = self.m.funcs[fr.f.0 as usize].locals[root].ty.clone();
+        let old = fr.env[root].clone().expect("assigned before use");
+        fr.env[root] = Some(self.update(&old, &ty, &place.steps, new));
+    }
+
+    /// The length of `v`, a `Str`, `Bytes` or `List` (`t`): at most `MAX` wherever it exists.
+    fn len(&mut self, t: &Ty, v: &str) -> String {
+        let f = if matches!(t, Ty::List(_)) { "seq.len" } else { "str.len" };
+        let n = self.def("Int", format!("({f} {v})"));
+        let fact = format!("(<= 0 {n} {MAX})");
+        if !self.facts.iter().any(|x| x.group == Group::Always && x.text == fact) {
+            self.fact_in(Group::Always, fact, None);
+        }
+        n
     }
 
     fn read(&mut self, fr: &Frame, place: &Place) -> String {
@@ -798,6 +899,29 @@ impl<'a> Enc<'a> {
             ExprKind::Binary(op, a, b, at) => {
                 let x = self.expr(fr, a)?;
                 let y = self.expr(fr, b)?;
+                // `Str` order is byte order, a prefix first: `str.<` on byte strings.
+                let order = match op {
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge if a.ty == Ty::Str => {
+                        let f = if matches!(op, BinOp::Lt | BinOp::Gt) {
+                            "str.<"
+                        } else {
+                            "str.<="
+                        };
+                        let (l, r) = if matches!(op, BinOp::Lt | BinOp::Le) {
+                            (&x, &y)
+                        } else {
+                            (&y, &x)
+                        };
+                        Some(format!("({f} {l} {r})"))
+                    }
+                    _ => None,
+                };
+                if let Some(t) = order {
+                    return Some(self.def("Bool", t));
+                }
+                if *op == BinOp::Concat {
+                    return Some(self.def("String", format!("(str.++ {x} {y})")));
+                }
                 let sym = match op {
                     BinOp::Add => "+",
                     BinOp::Sub => "-",
@@ -883,16 +1007,44 @@ impl<'a> Enc<'a> {
                     Builtin::IntMax => self.def("Int", format!("(ite (>= {r} {0}) {r} {0})", args[0])),
                     Builtin::OptionIsNone | Builtin::ResultIsOk => test(self, 0),
                     Builtin::OptionIsSome | Builtin::ResultIsErr => test(self, 1),
-                    Builtin::StrLen | Builtin::BytesLen | Builtin::ListLen => {
-                        let f = self.fun(
-                            FunKey::Len(recv.ty.clone()),
-                            std::slice::from_ref(&recv.ty),
-                            &Ty::Int,
-                            None,
-                        );
-                        let v = self.def("Int", format!("({f} {r})"));
-                        self.fact_in(Group::Always, format!("(<= 0 {v} {MAX})"), None);
-                        v
+                    Builtin::StrLen | Builtin::BytesLen | Builtin::ListLen => self.len(&recv.ty, &r),
+                    Builtin::StrToBytes => r,
+                    Builtin::StrContains => self.def("Bool", format!("(str.contains {r} {})", args[0])),
+                    Builtin::StrStartsWith => self.def("Bool", format!("(str.prefixof {} {r})", args[0])),
+                    Builtin::StrEndsWith => self.def("Bool", format!("(str.suffixof {} {r})", args[0])),
+                    Builtin::ListContains => self.def("Bool", format!("(seq.contains {r} (seq.unit {}))", args[0])),
+                    // A byte offset; `""` is found at 0.
+                    Builtin::StrFind | Builtin::BytesFind => {
+                        let k = self.def("Int", format!("(str.indexof {r} {} 0)", args[0]));
+                        let found = self.def("Bool", format!("(>= {k} 0)"));
+                        self.option(&e.ty, &found, k)
+                    }
+                    Builtin::StrStripPrefix | Builtin::StrStripSuffix => {
+                        let p = &args[0];
+                        let (n, m) = (self.len(&recv.ty, &r), self.len(&recv.ty, p));
+                        let (test, rest) = match b {
+                            Builtin::StrStripPrefix => ("prefixof", format!("(str.substr {r} {m} (- {n} {m}))")),
+                            _ => ("suffixof", format!("(str.substr {r} 0 (- {n} {m}))")),
+                        };
+                        let found = self.def("Bool", format!("(str.{test} {p} {r})"));
+                        let rest = self.def("String", rest);
+                        self.option(&e.ty, &found, rest)
+                    }
+                    // In bounds first, then (`Str`) both ends where a character starts: a byte
+                    // that is not `0x80-0xBF`, or the end.
+                    Builtin::StrSlice | Builtin::BytesSlice => {
+                        let (a, z) = (&args[0], &args[1]);
+                        let n = self.len(&recv.ty, &r);
+                        let inside = self.def("Bool", format!("(and (<= 0 {a}) (<= {a} {z}) (<= {z} {n}))"));
+                        let pc = fr.pc.clone();
+                        self.guard(fr, &pc, inside.clone(), (e.span, e.span), Stop::Slice);
+                        if recv.ty == Ty::Str {
+                            let starts = |x: &str| format!("(not (<= 128 (str.to_code (str.at {r} {x})) 191))");
+                            let goal = self.def("Bool", format!("(and {} {})", starts(a), starts(z)));
+                            let path = self.and(&pc, &inside);
+                            self.guard(fr, &path, goal, (e.span, e.span), Stop::Boundary);
+                        }
+                        self.def("String", format!("(str.substr {r} {a} (- {z} {a}))"))
                     }
                     _ => unreachable!("refused by the fragment"),
                 }
@@ -908,6 +1060,40 @@ impl<'a> Enc<'a> {
             ExprKind::Variant(_, i, xs) => {
                 let vals = self.exprs(fr, xs)?;
                 self.construct(&e.ty, *i, vals)
+            }
+            ExprKind::List(items) => {
+                let vals = self.exprs(fr, items)?;
+                let Ty::List(t) = &e.ty else {
+                    unreachable!("a list literal is a `List`")
+                };
+                self.seq(t, &vals)
+            }
+            ExprKind::Index(x, i) => {
+                let v = self.expr(fr, x)?;
+                let k = self.expr(fr, i)?;
+                let n = self.len(&x.ty, &v);
+                let inside = self.def("Bool", format!("(and (<= 0 {k}) (< {k} {n}))"));
+                let pc = fr.pc.clone();
+                self.guard(fr, &pc, inside, (e.span, e.span), Stop::Index);
+                match &x.ty {
+                    Ty::List(t) => {
+                        let sort = self.sort(t);
+                        let el = self.def(&sort, format!("(seq.nth {v} {k})"));
+                        self.part(fr, &v, &el, t);
+                        el
+                    }
+                    _ => self.def("Int", format!("(str.to_code (str.at {v} {k}))")),
+                }
+            }
+            // `push` on a local (the fragment admits no other place).
+            ExprKind::Mutate(place, _, args) => {
+                let vals = self.exprs(fr, args)?;
+                let root = place.root.0 as usize;
+                let ty = self.m.funcs[fr.f.0 as usize].locals[root].ty.clone();
+                let old = fr.env[root].clone().expect("assigned before use");
+                let sort = self.sort(&ty);
+                fr.env[root] = Some(self.def(&sort, format!("(seq.++ {old} (seq.unit {}))", vals[0])));
+                self.unit()
             }
             ExprKind::Field(x, i) => {
                 let v = self.expr(fr, x)?;
@@ -999,7 +1185,7 @@ impl<'a> Enc<'a> {
         }
     }
 
-    /// The term `g(vals)`: an uninterpreted function of the arguments, an `Int` in range. A
+    /// The term `g(vals)`: an uninterpreted function of the arguments, a kio value. A
     /// callee the body calls is assumed to meet its contract, any other to return.
     fn apply(&mut self, g: FuncId, args: &[Expr], vals: Vec<String>, ty: &Ty) -> String {
         let tys: Vec<Ty> = args.iter().map(|a| a.ty.clone()).collect();
@@ -1017,8 +1203,8 @@ impl<'a> Enc<'a> {
         } else {
             self.def(&sort, format!("({f} {})", vals.join(" ")))
         };
-        if *ty == Ty::Int {
-            self.fact_in(Group::Always, range(&v), None);
+        if let Some(fact) = self.kind_of(&v, ty) {
+            self.fact_in(Group::Always, fact, None);
         }
         let name = self.m.funcs[g.0 as usize].name.clone();
         self.meaning.insert(v.clone(), Name::Call(name));
@@ -1053,7 +1239,7 @@ impl<'a> Enc<'a> {
                 callee: callee.name.clone(),
                 index: i as u32,
             };
-            self.obligation(kind, (span, span), fr.pc.clone(), goal.clone());
+            self.obligation((kind, Stop::Overflow), (span, span), fr.pc.clone(), goal.clone());
             given = self.and(&given, &goal);
         }
         // After the O1s, which do not rest on it: every later obligation does, its result used or
@@ -1074,6 +1260,14 @@ impl<'a> Enc<'a> {
             self.fact_from(implies(&given, &holds), Some(tag), Some(source));
         }
         result
+    }
+
+    /// `Some(v)` of option type `ty` where `found`, else `None`.
+    fn option(&mut self, ty: &Ty, found: &str, v: String) -> String {
+        let none = self.construct(ty, 0, vec![]);
+        let some = self.construct(ty, 1, vec![v]);
+        let sort = self.sort(ty);
+        self.def(&sort, format!("(ite {found} {some} {none})"))
     }
 
     fn construct(&mut self, ty: &Ty, i: u32, vals: Vec<String>) -> String {
@@ -1152,7 +1346,7 @@ impl<'a> Enc<'a> {
             Pat::Bool(true) => (t.to_string(), vec![]),
             Pat::Bool(false) => (self.not(t), vec![]),
             Pat::Str(s) => {
-                let v = self.lit(&Rc::from(s.as_str()));
+                let v = self.lit(s);
                 (self.def("Bool", format!("(= {t} {v})")), vec![])
             }
             Pat::Variant(i, ps) => {
@@ -1217,6 +1411,7 @@ impl<'a> Enc<'a> {
             .map(|u| u.2.clone())
             .collect();
         let mut o = self.assemble(function, p.kind.clone(), p.span, facts, tail, false, &events);
+        o.stop = p.stop;
         let facts = (self.facts.iter())
             .filter(|f| f.group != Group::Always && before((f.group, f.seq), (p.group, p.point)))
             .collect();
@@ -1374,7 +1569,7 @@ impl<'a> Enc<'a> {
                 _ => None,
             })
             .collect();
-        let mut bytes = b"kio-vc 3\n".to_vec();
+        let mut bytes = b"kio-vc 4\n".to_vec();
         for a in &assumes {
             bytes.extend_from_slice(identity(self.m, a).as_bytes());
         }
@@ -1383,6 +1578,7 @@ impl<'a> Enc<'a> {
         Obligation {
             function: function.to_string(),
             kind,
+            stop: Stop::Overflow,
             span,
             at: span,
             facts: String::new(),

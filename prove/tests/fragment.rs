@@ -139,20 +139,47 @@ fn h(x: Float) -> Float { x + 1.0 }
 }
 
 #[test]
-fn str_and_list_contents_are_refused() {
-    let src = "#[requires(xs.len() > 0)]
-fn f(s: Str, t: Str, xs: List<Int>) -> Int {
+fn str_and_list_contents_outside_h94_are_refused() {
+    // `+`, `len`, indexing, `find` and `slice` are encoded (H94); `trim`, `rfind`, `to_str`,
+    // `List.slice`, `push` on a field and `contains` on floats are not.
+    let src = "struct R { xs: List<Int> }
+
+#[requires(xs.len() > 0)]
+fn f(s: Str, t: Str, xs: List<Int>, b: Bytes, fs: List<Float>) -> Int {
     let u = s + t;
     let v = u.trim();
-    xs[0] + v.len()
+    let w = s.rfind(t);
+    let z = b.to_str();
+    let ys = xs.slice(0, 1);
+    let mut r = R { xs: xs };
+    r.xs.push(1);
+    let c = fs.contains(1.0);
+    xs[0] + v.len() + b[0]
 }
 ";
     assert_eq!(
         refused(src, "f"),
         [
-            row(3, 15, "+", "`+` on `Str`", CONTENTS, CONTENTS_HINT),
-            row(4, 13, "u.trim()", "`.trim()` on `Str`", CONTENTS, CONTENTS_HINT),
-            row(5, 5, "xs[0]", "indexing a `List<Int>`", CONTENTS, CONTENTS_HINT),
+            row(6, 13, "u.trim()", "`.trim()` on `Str`", CONTENTS, CONTENTS_HINT),
+            row(7, 13, "s.rfind(t)", "`.rfind()` on `Str`", CONTENTS, CONTENTS_HINT),
+            row(8, 13, "b.to_str()", "`.to_str()` on `Bytes`", CONTENTS, CONTENTS_HINT),
+            row(
+                9,
+                14,
+                "xs.slice(0, 1)",
+                "`.slice()` on `List<Int>`",
+                CONTENTS,
+                CONTENTS_HINT
+            ),
+            row(11, 5, "r.xs.push(1)", "`.push()`", CONTENTS, CONTENTS_HINT),
+            row(
+                12,
+                13,
+                "fs.contains(1.0)",
+                "`.contains()` on `List<Float>`, which holds a `Float`",
+                EQ,
+                EQ_HINT
+            ),
         ]
     );
 }

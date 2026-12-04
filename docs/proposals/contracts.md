@@ -399,7 +399,8 @@ The unit is one contracted function of the lowered IR (`lang::lower`'s `Module`,
 | `Bool`, `&& \|\| !` (short-circuit), `== != < <= > >=` on `Int` and `Bool` | exact |
 | enums: user enums, `Option`, `Result`, with fragment or opaque payloads; construction, `match`, `if let`, `is_some`/`is_none`/`is_ok`/`is_err`, `==` | algebraic datatypes; a variant's tag is its constructor |
 | structs: literal, field read, `==` | record datatypes |
-| opaque values: `Str`, `Bytes`, `List<T>` (parameters, fields, payloads): carried, passed whole, compared with `==`, `len()` | one uninterpreted sort per type; `len()` an uninterpreted function `>= 0`. kio's `==` on these is a congruence (equal values give equal results), so SMT `=` is sound for it |
+| `List<T>`: literal, `len`, `xs[i]`, `contains`, `==`, `push` on a local (H94) | `(Seq T)`; `xs[i]` an O2/O4 `0 <= i < len` |
+| `Str`, `Bytes`: literal, `+`, `+=`, `len`, `==`, `< <= > >=` on `Str`, `starts_with`, `ends_with`, `contains`, `find`, `strip_prefix`, `strip_suffix`, `to_bytes`, `b[i]`, `slice` (H94) | SMT strings whose characters are bytes (a literal its UTF-8 bytes as codes, so `"é".len() == 2`); `str.<` is byte order; a `Str` value is asserted UTF-8 (a regular-expression membership), a `Bytes` value bytes; `b[i]` an O2/O4 in bounds, `slice(a, b)` one that `0 <= a <= b <= len` and, on `Str`, one that neither end is a byte `0x80-0xBF` (open_questions 989-995) |
 | body: `let`, `let mut` with assignment to a local (no loop, so each assignment is a new name), `if`, `match`, `return`, `?` | one path condition per return |
 | a call inside a clause | the callee's definition when its body is in the fragment (unfolded); otherwise an uninterpreted function of its arguments (pure, no capability, deterministic) |
 | a call inside a body | stage 3: refused ("stage 4"); stage 4: the callee's contract (3.4) |
@@ -412,7 +413,7 @@ Not in the fragment, each a `not in fragment` diagnostic at the form's span; the
 | recursion, a call cycle | the proof would assume what it proves | the same |
 | `/`, `%`, `pow`, `shl`, `shr`, bit operations, `within` | not encoded yet (truncating division and its zero divisor; shifts) | rewrite with `+ - *` and comparisons, or keep the function tested |
 | `==` on `Float`, `Map`, `HashMap`, `Json` (or a type holding one); any `Float` operation | `NaN != NaN`; `Map`'s `==` ignores order while its iteration does not, so `==` is not equality to a solver | keep it tested; compare the fields that matter |
-| `Str`/`Bytes`/`List` contents: indexing, `+`, methods other than `len` | contents are not in the fragment | move the text work into a contracted helper and use its `ensures` |
+| `Str`/`Bytes`/`List` contents H94 does not encode: `rfind`, `split`, `trim`, `chars`, `replace`, case mapping, `to_str`, `List.slice`, `map`/`filter`/`all`/`any`, other mutation | contents are not in the fragment | move the text work into a contracted helper and use its `ensures` |
 | closures, `fn` values, `unwrap`, `expect`, indexing | not in the first fragment | `match` instead of `unwrap`; keep closures in tested helpers |
 | a clause of `f` calling `f`, directly or through a helper | the clause restates the function it specifies | state the math in the clause, or in a helper that does not call `f` |
 
@@ -793,7 +794,7 @@ R1 predicted, cumulative; libs stays 3 of 4 `ensures` (1 of 2 contracts) through
 | W5 | 19 | 35 | 11 | 1 |
 | W6 | 21 | 35 | 11 | 1 |
 
-Measured after H93 (z3 4.15.3): 5 in the fragment, 8 `ensures` proved, 4 contracts wholly proved, 0 refuted, as predicted; largest `rlimit` 2,283.
+Measured after H93 (z3 4.15.3): 5 in the fragment, 8 `ensures` proved, 4 contracts wholly proved, 0 refuted, as predicted; largest `rlimit` 2,283. After H94: 7 in the fragment, 16 `ensures` proved, 6 contracts wholly proved, 0 refuted, as predicted; largest `rlimit` 221,641 (`site::secure` ensures 3, `unknown`: its model's `Bytes` held a character past 255), none at the limit. W2 differs from its text above in one rule: a `Str` value is asserted UTF-8, so a proof may rest on UTF-8's shape (`s.starts_with("a")` makes `s.slice(0, 1)` end on a boundary) and a model's strings replay (open_questions 989).
 
 W1 first: it is the reason in the most contracts and alone unblocks five, needs no new theory, and every later step leans on unfolding. W2 before W3, as greedy says (LIST is the next step), and because W3's gain shows only once `Str` content exists (`settings`' prefix, `served_type`'s `contains`). W4-W6 wait for the measured result of H95.
 

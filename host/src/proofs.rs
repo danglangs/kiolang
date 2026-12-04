@@ -11,7 +11,7 @@ use lang::eval::{run_module, Caps, RunErr, Value, CLAUSE_STOPPED, CONTRACT_VIOLA
 use lang::ir::{EnumRef, FuncId, Module, Ty};
 use lang::prop::{case_entry, debug_literal, generate, size_of_case, Rng};
 use lang::Span;
-use prove::{Answer, Assumption, Kind, Obligation, Solver, Source};
+use prove::{Answer, Assumption, Kind, Obligation, Solver, Source, Stop};
 use std::collections::{HashMap, HashSet};
 
 /// The seed and the number of draws for the parts of a model a replay cannot take from it.
@@ -383,12 +383,12 @@ impl<'a> Prover<'a> {
                     Some(callee.clone()),
                 )
             }
-            Kind::NoStop => ("no_overflow", "no overflow".to_string(), None, None),
+            Kind::NoStop => ("no_overflow", o.stop.what().to_string(), None, None),
             Kind::ClauseStop { requires, index } => {
                 let k = if *requires { "requires" } else { "ensures" };
                 (
                     "clause_overflow",
-                    format!("no overflow in {k} {}", index + 1),
+                    format!("{} in {k} {}", o.stop.what(), index + 1),
                     Some(index + 1),
                     None,
                 )
@@ -475,10 +475,21 @@ impl<'a> Prover<'a> {
                 size: size_of_case(i as usize),
                 opaque: HashMap::new(),
                 drew: false,
+                alien: None,
             };
             let args: Vec<Value> = (params.iter())
                 .map(|(n, t)| build(self.m(), t, n, model, &mut d))
                 .collect();
+            if let Some(ty) = d.alien {
+                // A string of characters past 255, or (for `Str`) of bytes that are not UTF-8:
+                // the proof ranges over such strings too, but no run can pass one.
+                l.status = Status::Unknown;
+                l.reason = Some(format!(
+                    "counterexample did not replay: the solver chose a value that is not a `{ty}`"
+                ));
+                l.hint = Some("keep the function `tested`; its tests show what the proof could not".into());
+                return;
+            }
             case_entry(&mut entry, &args);
             // Not `<f>::case`: the entry is no property, so a `requires` false in `f`'s body is a
             // violation, never a discarded case.
@@ -579,10 +590,11 @@ impl<'a> Prover<'a> {
                 let Some(k) = &g.contract else { return false };
                 violated(&g.name, "requires", &k.requires[*index as usize]) && e.call_site == Some(o.span)
             }
-            Kind::NoStop => e.msg == "Int overflow" && e.span == o.at,
+            Kind::NoStop => o.stop.shows(&e.msg) && e.span == o.at,
             Kind::ClauseStop { requires, index } => {
                 let cl = if *requires { &c.requires } else { &c.ensures };
-                e.span == cl[*index as usize].span && e.msg == format!("{CLAUSE_STOPPED}Int overflow")
+                e.span == cl[*index as usize].span
+                    && (e.msg.strip_prefix(CLAUSE_STOPPED)).is_some_and(|m| o.stop.shows(m))
             }
             Kind::Vacuity => false,
         }
@@ -672,6 +684,15 @@ fn limit_hint(why: &str) -> String {
 fn refuted_hint(m: &Module, f: FuncId, o: &Obligation, src: &[(String, String)]) -> String {
     let name = &m.funcs[f.0 as usize].name;
     match &o.kind {
+        Kind::NoStop | Kind::ClauseStop { .. } if o.stop == Stop::Index => {
+            "add a `requires` that the index is at least 0 and below `len()`, or check it before indexing".into()
+        }
+        Kind::NoStop | Kind::ClauseStop { .. } if o.stop == Stop::Slice => {
+            "add a `requires` that `0 <= a <= b <= len()` for `slice(a, b)`, or check it before slicing".into()
+        }
+        Kind::NoStop | Kind::ClauseStop { .. } if o.stop == Stop::Boundary => {
+            "slice a `Str` only where a character starts (an offset from `find`, or the length of a prefix `starts_with` matched), or slice its `to_bytes()`".into()
+        }
         Kind::NoStop | Kind::ClauseStop { .. } => {
             let (_, text) = &src[(o.span.file as usize).min(src.len() - 1)];
             let op = text.get(o.span.start..o.span.end).unwrap_or("");
@@ -707,7 +728,15 @@ fn test_text(m: &Module, f: FuncId, o: &Obligation, args: &[Value], src: &[(Stri
                 place(src, o.span)
             )
         }
-        Kind::NoStop | Kind::ClauseStop { .. } => format!("overflow_{}", place(src, o.span)),
+        Kind::NoStop | Kind::ClauseStop { .. } => {
+            let stop = match o.stop {
+                Stop::Overflow => "overflow",
+                Stop::Index => "index",
+                Stop::Slice => "slice",
+                Stop::Boundary => "boundary",
+            };
+            format!("{stop}_{}", place(src, o.span))
+        }
         Kind::Vacuity => String::new(),
     };
     let args: Vec<String> = args.iter().map(|v| debug_literal(m, v)).collect();
@@ -746,6 +775,8 @@ struct Draw {
     /// Each opaque value the model names (`T0!val!0`), drawn once per replay.
     opaque: HashMap<String, Value>,
     drew: bool,
+    /// The type of a model value no kio value can be (a `Str` that is not UTF-8), when one was met.
+    alien: Option<&'static str>,
 }
 
 impl Draw {
@@ -865,6 +896,42 @@ fn parse(m: &Module, t: &Ty, s: &mut &str, d: &mut Draw) -> Option<Value> {
             }
             eat(s, "}").then_some(Value::Struct(*st, vs))
         }
+        // prove's `"..."`: each character a byte (H94); past 255, or not UTF-8 for a `Str`, no
+        // kio value.
+        Ty::Str | Ty::Bytes if s.starts_with('"') => {
+            let (codes, n) = quoted(s)?;
+            *s = &s[n..];
+            let bytes: Option<Vec<u8>> = codes.iter().map(|&c| u8::try_from(c).ok()).collect();
+            let ty = if *t == Ty::Str { "Str" } else { "Bytes" };
+            let Some(bytes) = bytes else {
+                d.alien = Some(ty);
+                return None;
+            };
+            if *t == Ty::Bytes {
+                return Some(Value::Bytes(std::rc::Rc::new(bytes)));
+            }
+            match String::from_utf8(bytes) {
+                Ok(text) => Some(Value::Str(text.into())),
+                Err(_) => {
+                    d.alien = Some(ty);
+                    None
+                }
+            }
+        }
+        Ty::List(x) if s.starts_with('[') => {
+            *s = &s[1..];
+            let mut vs = Vec::new();
+            if eat(s, "]") {
+                return Some(Value::List(vs.into()));
+            }
+            loop {
+                vs.push(parse(m, x, s, d)?);
+                if eat(s, "]") {
+                    return Some(Value::List(vs.into()));
+                }
+                eat(s, ",").then_some(())?;
+            }
+        }
         // An opaque sort's value (`T0!val!0`): one draw per distinct value.
         _ => {
             let mut depth = 0i32;
@@ -890,6 +957,29 @@ fn parse(m: &Module, t: &Ty, s: &mut &str, d: &mut Draw) -> Option<Value> {
             Some(v)
         }
     }
+}
+
+/// The codes of prove's quoted string at the front of `s` (`\u{..}` escapes, other characters as
+/// themselves), and its length in `s`.
+fn quoted(s: &str) -> Option<(Vec<u32>, usize)> {
+    let mut out = Vec::new();
+    let mut it = s.char_indices().skip(1);
+    while let Some((i, c)) = it.next() {
+        match c {
+            '"' => return Some((out, i + 1)),
+            '\\' => {
+                let rest = s[i + 1..].strip_prefix("u{")?;
+                let end = rest.find('}')?;
+                out.push(u32::from_str_radix(&rest[..end], 16).ok()?);
+                // `u{`, the digits and `}`.
+                for _ in 0..end + 3 {
+                    it.next();
+                }
+            }
+            c => out.push(c as u32),
+        }
+    }
+    None
 }
 
 /// A replay grants nothing (a contracted function is pure) and stops after `STEPS`.
@@ -1045,4 +1135,42 @@ pub fn json(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<se
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(t: &Ty, text: &str) -> (Option<Value>, Option<&'static str>) {
+        let p = lang::check_files_for_tests(&[("main", "fn main() {}")], &lang::CapTable::v0()).unwrap();
+        let m = lang::lower::lower_entry(&p, &lang::CapTable::v0(), "main");
+        let mut d = Draw {
+            rng: Rng::for_case(SEED, 0),
+            size: 1,
+            opaque: HashMap::new(),
+            drew: false,
+            alien: None,
+        };
+        let mut s = text;
+        (parse(&m, t, &mut s, &mut d), d.alien)
+    }
+
+    #[test]
+    fn a_model_string_is_a_value_only_when_kio_can_hold_it() {
+        let str = |s: &str| Some(Value::Str(s.into()));
+        assert_eq!(read(&Ty::Str, "\"\\u{c3}\\u{a9}a\""), (str("éa"), None));
+        assert_eq!(read(&Ty::Str, "\"\""), (str(""), None));
+        // A lone continuation byte is no UTF-8; a character past 255 is no byte.
+        assert_eq!(read(&Ty::Str, "\"\\u{80}\""), (None, Some("Str")));
+        assert_eq!(read(&Ty::Str, "\"\\u{e9}\""), (None, Some("Str")));
+        assert_eq!(
+            read(&Ty::Bytes, "\"\\u{80}\""),
+            (Some(Value::Bytes(vec![0x80].into())), None)
+        );
+        assert_eq!(read(&Ty::Bytes, "\"\\u{100}\""), (None, Some("Bytes")));
+        let list = Ty::List(Box::new(Ty::Str));
+        let want = Value::List(vec![Value::Str("a".into()), Value::Str("\"".into())].into());
+        assert_eq!(read(&list, "[\"a\", \"\\u{22}\"]"), (Some(want), None));
+        assert_eq!(read(&list, "[\"\\u{ff}\"]"), (None, Some("Str")));
+    }
 }
