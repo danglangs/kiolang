@@ -98,7 +98,10 @@ impl Encoders {
     }
 
     fn concat(&self, a: Expr, b: Expr) -> Expr {
-        self.e(ExprKind::Binary(BinOp::Concat, Box::new(a), Box::new(b)), Ty::Str)
+        self.e(
+            ExprKind::Binary(BinOp::Concat, Box::new(a), Box::new(b), self.span),
+            Ty::Str,
+        )
     }
 
     fn builtin(&self, b: Builtin, recv: Expr, args: Vec<Expr>, ty: Ty) -> Expr {

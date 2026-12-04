@@ -1017,6 +1017,7 @@ impl Parser {
             }
             // Each left-nested operator deepens the tree.
             self.enter()?;
+            let op_span = self.span();
             self.pos += 1;
             let rhs = self.binary(p + 1)?;
             lhs = Expr {
@@ -1025,7 +1026,7 @@ impl Parser {
                     end: rhs.span.end,
                     file: self.file,
                 },
-                kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
+                kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs), op_span),
             };
             if p == COMPARE && matches!(self.peek(), Some(&Kind::Sym(next)) if prec(next) == COMPARE) {
                 return Err(err(

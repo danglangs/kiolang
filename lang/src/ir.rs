@@ -206,7 +206,8 @@ pub enum ExprKind {
     Unit,
     Local(LocalId),
     Unary(UnOp, Box<Expr>),
-    Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// The span is the operator token's (L56); the expression's span covers both operands.
+    Binary(BinOp, Box<Expr>, Box<Expr>, Span),
     If(Box<Expr>, Block, Option<Box<Expr>>),
     Block(Block),
     Call(FuncId, Vec<Expr>),

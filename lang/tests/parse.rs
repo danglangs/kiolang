@@ -12,7 +12,7 @@ fn show(e: &Expr) -> String {
         ExprKind::Unit => "()".into(),
         ExprKind::Name(n) => n.clone(),
         ExprKind::Unary(op, x) => format!("({op} {})", show(x)),
-        ExprKind::Binary(op, a, b) => format!("({op} {} {})", show(a), show(b)),
+        ExprKind::Binary(op, a, b, _) => format!("({op} {} {})", show(a), show(b)),
         ExprKind::If(c, t, None) => format!("(if {} {})", show(c), block(t)),
         ExprKind::If(c, t, Some(e)) => format!("(if {} {} {})", show(c), block(t), show(e)),
         ExprKind::IfLet(p, x, t, None) => format!("(if-let {} {} {})", pat(p), show(x), block(t)),

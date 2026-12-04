@@ -201,13 +201,8 @@ impl<'a> Walk<'a> {
                 }
                 self.expr(x);
             }
-            ExprKind::Binary(op, a, b) => {
-                // The IR keeps no operator span: the gap between the operands holds the operator.
-                let at = Span {
-                    start: a.span.end,
-                    end: b.span.start.max(a.span.end),
-                    file: a.span.file,
-                };
+            ExprKind::Binary(op, a, b, at) => {
+                let at = *at;
                 match op {
                     Add | Sub | Mul | And | Or => {}
                     Div => self.refuse(at, "`/`", ARITH),
@@ -454,7 +449,7 @@ fn callees(e: &Expr, out: &mut Vec<FuncId>) {
         }
         ExprKind::FnRef(g) | ExprKind::Closure(g, _) => out.push(*g),
         ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Assume(x) => callees(x, out),
-        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
+        ExprKind::Binary(_, a, b, _) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
             callees(a, out);
             callees(b, out);
         }

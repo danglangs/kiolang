@@ -103,8 +103,8 @@ fn f(a: Int, b: Int) -> Int { a / b + a % b + a.pow(2) }
     assert_eq!(
         refused(src, "f"),
         [
-            row(2, 32, "/", "`/`", ARITH, ARITH_HINT),
-            row(2, 40, "%", "`%`", ARITH, ARITH_HINT),
+            row(2, 33, "/", "`/`", ARITH, ARITH_HINT),
+            row(2, 41, "%", "`%`", ARITH, ARITH_HINT),
             row(2, 47, "a.pow(2)", "`.pow()`", ARITH, ARITH_HINT),
         ]
     );
@@ -125,17 +125,17 @@ fn h(x: Float) -> Float { x + 1.0 }
 ";
     assert_eq!(
         refused(src, "f"),
-        [row(4, 53, "==", "`==` on `Map<Str, Int>`", EQ, EQ_HINT)]
+        [row(4, 54, "==", "`==` on `Map<Str, Int>`", EQ, EQ_HINT)]
     );
     assert_eq!(
         refused(src, "g"),
-        [row(7, 29, "!=", "`!=` on `P`, which holds a `Float`", EQ, EQ_HINT)]
+        [row(7, 30, "!=", "`!=` on `P`, which holds a `Float`", EQ, EQ_HINT)]
     );
     // The clause's `>` and the body's `+`.
     let rs = refused(src, "h");
     assert_eq!(rs.len(), 2, "{rs:?}");
-    assert_eq!(rs[0], row(9, 17, ">", "a `Float` operation", EQ, EQ_HINT));
-    assert_eq!(rs[1], row(10, 28, "+", "a `Float` operation", EQ, EQ_HINT));
+    assert_eq!(rs[0], row(9, 18, ">", "a `Float` operation", EQ, EQ_HINT));
+    assert_eq!(rs[1], row(10, 29, "+", "a `Float` operation", EQ, EQ_HINT));
 }
 
 #[test]
@@ -150,7 +150,7 @@ fn f(s: Str, t: Str, xs: List<Int>) -> Int {
     assert_eq!(
         refused(src, "f"),
         [
-            row(3, 14, "+", "`+` on `Str`", CONTENTS, CONTENTS_HINT),
+            row(3, 15, "+", "`+` on `Str`", CONTENTS, CONTENTS_HINT),
             row(4, 13, "u.trim()", "`.trim()` on `Str`", CONTENTS, CONTENTS_HINT),
             row(5, 5, "xs[0]", "indexing a `List<Int>`", CONTENTS, CONTENTS_HINT),
         ]
@@ -260,7 +260,7 @@ fn f(a: Int, b: Int) -> Int {
 }
 ";
     let rs = refused(src, "f");
-    assert_eq!(rs.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(3, 5), (4, 6)]);
+    assert_eq!(rs.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(3, 5), (4, 7)]);
     assert_eq!(rs[0].3, format!("a `for` loop: {LOOP}"));
     assert_eq!(rs[1].3, format!("`/`: {ARITH}"));
 }

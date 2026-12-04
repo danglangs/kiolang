@@ -3894,7 +3894,7 @@ impl<'a> Checker<'a> {
                 want_expr(x, &found, &want_ty)?;
                 Ok(want_ty)
             }
-            ExprKind::Binary(op, a, b) => {
+            ExprKind::Binary(op, a, b, _) => {
                 if matches!(*op, "==" | "!=") {
                     // A capability name is not a value, so catch it before `expr` says so.
                     for x in [a, b] {

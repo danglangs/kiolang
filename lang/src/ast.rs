@@ -219,8 +219,8 @@ pub enum ExprKind {
     Name(String),
     /// `op` is the operator text: `-` or `!`.
     Unary(&'static str, Box<Expr>),
-    /// `op` is the operator text, such as `+` or `&&`.
-    Binary(&'static str, Box<Expr>, Box<Expr>),
+    /// `op` is the operator text, such as `+` or `&&`; the span is the operator token's.
+    Binary(&'static str, Box<Expr>, Box<Expr>, Span),
     /// The else branch is a `Block`, another `If` or an `IfLet`.
     If(Box<Expr>, Block, Option<Box<Expr>>),
     /// `if let pat = e { .. } else ..`, with an else branch as for `If`.

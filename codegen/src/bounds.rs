@@ -44,7 +44,7 @@ pub(crate) fn nonneg_expr(e: &Expr, ok: &[bool]) -> bool {
     match &e.kind {
         ExprKind::Int(n) => *n >= 0,
         ExprKind::Local(id) => ok[id.0 as usize],
-        ExprKind::Binary(BinOp::Add, a, b) => e.ty == Ty::Int && nonneg_expr(a, ok) && nonneg_expr(b, ok),
+        ExprKind::Binary(BinOp::Add, a, b, _) => e.ty == Ty::Int && nonneg_expr(a, ok) && nonneg_expr(b, ok),
         ExprKind::Builtin(Builtin::BytesLen | Builtin::StrLen | Builtin::ListLen, _, _) => true,
         _ => false,
     }
@@ -63,11 +63,11 @@ pub(crate) fn facts(cond: &Expr, rest: &[&Expr], ok: &[bool], out: &mut Vec<(Loc
 
 fn conjuncts(cond: &Expr, ok: &[bool], out: &mut Vec<(LocalId, LocalId)>) {
     match &cond.kind {
-        ExprKind::Binary(BinOp::And, a, b) => {
+        ExprKind::Binary(BinOp::And, a, b, _) => {
             conjuncts(a, ok, out);
             conjuncts(b, ok, out);
         }
-        ExprKind::Binary(BinOp::Lt, i, len) | ExprKind::Binary(BinOp::Gt, len, i) => {
+        ExprKind::Binary(BinOp::Lt, i, len, _) | ExprKind::Binary(BinOp::Gt, len, i, _) => {
             if let (ExprKind::Local(i), Some(b)) = (&i.kind, len_of(len)) {
                 if ok[i.0 as usize] {
                     out.push((*i, b));
@@ -175,7 +175,7 @@ fn expr_writes_each<'e>(e: &'e Expr, f: &mut impl FnMut(LocalId, Option<&'e Expr
         // A closure copies its captures: its body writes its own locals.
         | ExprKind::Closure(..) => {}
         ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Assume(x) => expr_writes_each(x, f),
-        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
+        ExprKind::Binary(_, a, b, _) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
             expr_writes_each(a, f);
             expr_writes_each(b, f);
         }

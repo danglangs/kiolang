@@ -201,7 +201,7 @@ impl Printer<'_> {
                 *out += &format!("{op:?} ");
                 self.expr(out, x, depth);
             }
-            ExprKind::Binary(op, a, b) => {
+            ExprKind::Binary(op, a, b, _) => {
                 *out += "(";
                 self.expr(out, a, depth);
                 *out += &format!(" {op:?} ");
@@ -885,7 +885,7 @@ impl Types<'_> {
                 Some(Ty::Unit)
             }
             ExprKind::Contract(_) => unreachable!("lowering builds no compiled clause"),
-            ExprKind::Binary(op, a, b) => {
+            ExprKind::Binary(op, a, b, _) => {
                 self.expr(a);
                 self.expr(b);
                 match op {

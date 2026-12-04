@@ -738,7 +738,7 @@ fn folded(e: &ir::Expr) -> Option<i64> {
     match &e.kind {
         ExprKind::Int(n) => Some(*n),
         ExprKind::Unary(UnOp::Neg, x) => folded(x)?.checked_neg(),
-        ExprKind::Binary(op, a, b) if e.ty == Ty::Int => {
+        ExprKind::Binary(op, a, b, _) if e.ty == Ty::Int => {
             let (a, b) = (folded(a)?, folded(b)?);
             match op {
                 BinOp::Add => a.checked_add(b),
@@ -757,7 +757,7 @@ fn folded(e: &ir::Expr) -> Option<i64> {
 fn plain_test(e: &ir::Expr) -> bool {
     let leaf = |x: &ir::Expr| matches!(x.kind, ExprKind::Local(_) | ExprKind::Int(_)) && x.ty == Ty::Int;
     match &e.kind {
-        ExprKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, a, b) => {
+        ExprKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, a, b, _) => {
             leaf(a) && leaf(b)
         }
         _ => false,
@@ -908,7 +908,7 @@ fn unbox(s: &mut InstructionSink, rt: &Runtime, m: Masks, p: u32, own: bool, [ta
 fn appended(x: ir::LocalId, value: &ir::Expr) -> Option<Vec<&ir::Expr>> {
     let mut parts = Vec::new();
     let mut e = value;
-    while let ExprKind::Binary(BinOp::Concat, a, b) = &e.kind {
+    while let ExprKind::Binary(BinOp::Concat, a, b, _) = &e.kind {
         parts.push(&**b);
         e = a;
     }
@@ -2414,7 +2414,7 @@ impl<'m> FuncGen<'_, 'm> {
                 // `while i < b.len()` with a body that does not write `b`: `b.len()` once, before
                 // the first pass (C25).
                 let hoisted = match &cond.kind {
-                    ExprKind::Binary(BinOp::Lt, i, len) => match (&i.kind, bounds::len_of(len)) {
+                    ExprKind::Binary(BinOp::Lt, i, len, _) => match (&i.kind, bounds::len_of(len)) {
                         (ExprKind::Local(i), Some(b)) if !bounds::body_writes(body, b, b) => Some((*i, b)),
                         _ => None,
                     },
@@ -3126,7 +3126,7 @@ impl<'m> FuncGen<'_, 'm> {
             }
             // A right side that cannot trap or write runs always: no branch, and no constant
             // for Cranelift to keep in a register across a loop (C25).
-            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) if plain_test(b) => {
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b, _) if plain_test(b) => {
                 self.expr(a);
                 self.expr(b);
                 if *op == BinOp::And {
@@ -3135,7 +3135,7 @@ impl<'m> FuncGen<'_, 'm> {
                     self.sink().i32_or();
                 }
             }
-            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b, _) => {
                 // The right side runs only when the left does not decide.
                 self.expr(a);
                 self.open(Open::If, BlockType::Result(ValType::I32));
@@ -3151,10 +3151,10 @@ impl<'m> FuncGen<'_, 'm> {
                 }
                 self.close();
             }
-            ExprKind::Binary(BinOp::Concat, a, b) => self.rt_op("rt_concat", &[&**a, &**b], None),
+            ExprKind::Binary(BinOp::Concat, a, b, _) => self.rt_op("rt_concat", &[&**a, &**b], None),
             // `==` on `Str` or `Bytes`: the bytes, with no descriptor; against a one-byte
             // literal (`c == "x"` in a `chars()` loop), inline (P9).
-            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b) if matches!(a.ty, Ty::Str | Ty::Bytes) => {
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b, _) if matches!(a.ty, Ty::Str | Ty::Bytes) => {
                 // The one-byte literal's byte and the other operand (`"b" == "bc"` has only
                 // its left side as the literal: C16).
                 let one = |e: &ir::Expr| match &e.kind {
@@ -3188,7 +3188,7 @@ impl<'m> FuncGen<'_, 'm> {
             }
             // `==` on an enum, inline (C32): against a payload-free variant written out, the other
             // side's tag; two unboxed enums by tag, then payload.
-            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b)
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b, _)
                 if is_enum(&a.ty) && (self.sh.unboxed(&a.ty) || bare(a).or(bare(b)).is_some()) =>
             {
                 match (bare(a), bare(b)) {
@@ -3201,7 +3201,7 @@ impl<'m> FuncGen<'_, 'm> {
                 }
             }
             // `==` on other objects is the runtime's; unboxed structs are boxed for it (C8c2).
-            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b) if slot_ptr(&a.ty) => {
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b, _) if slot_ptr(&a.ty) => {
                 let desc = self.statics.desc(&a.ty);
                 self.borrowing(&[&**a, &**b], |g, temps, borrowed| {
                     g.sink().i32_const(desc as i32);
@@ -3224,7 +3224,7 @@ impl<'m> FuncGen<'_, 'm> {
                 });
             }
             // `<` on `Str`: the runtime's byte order as -1, 0 or 1, compared with 0.
-            ExprKind::Binary(op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a, b) if a.ty == Ty::Str => {
+            ExprKind::Binary(op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a, b, _) if a.ty == Ty::Str => {
                 self.rt_op("rt_str_cmp", &[&**a, &**b], None);
                 let mut s = self.sink();
                 s.i32_const(0);
@@ -3235,7 +3235,7 @@ impl<'m> FuncGen<'_, 'm> {
                     _ => s.i32_ge_s(),
                 };
             }
-            ExprKind::Binary(op, a, b) => {
+            ExprKind::Binary(op, a, b, _) => {
                 self.expr(a);
                 self.expr(b);
                 let i = match (op, &a.ty) {

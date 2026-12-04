@@ -317,7 +317,7 @@ fn named_paths<'a>(e: &'a ast::Expr, out: &mut Vec<(&'a str, Vec<&'a str>)>) {
     }
     match &e.kind {
         ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Field(x, _) => named_paths(x, out),
-        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
+        ExprKind::Binary(_, a, b, _) | ExprKind::Index(a, b) => {
             named_paths(a, out);
             named_paths(b, out);
         }
@@ -819,7 +819,7 @@ impl<'a> Lowerer<'a> {
                 };
                 ir::ExprKind::Unary(op, Box::new(self.expr(x)))
             }
-            ExprKind::Binary(op, a, b) => {
+            ExprKind::Binary(op, a, b, op_span) => {
                 let float = self.checked(a.span) == check::Ty::Float;
                 let op = match *op {
                     "+" if float => BinOp::FAdd,
@@ -847,7 +847,7 @@ impl<'a> Lowerer<'a> {
                     "||" => BinOp::Or,
                     _ => unreachable!("checked operator"),
                 };
-                ir::ExprKind::Binary(op, Box::new(self.expr(a)), Box::new(self.expr(b)))
+                ir::ExprKind::Binary(op, Box::new(self.expr(a)), Box::new(self.expr(b)), *op_span)
             }
             ExprKind::If(cond, then, els) => ir::ExprKind::If(
                 Box::new(self.expr(cond)),
@@ -1247,7 +1247,7 @@ impl<'a> Lowerer<'a> {
                     ty: int,
                     span: recv.span,
                 };
-                return ir::ExprKind::Binary(BinOp::Eq, Box::new(len), Box::new(zero));
+                return ir::ExprKind::Binary(BinOp::Eq, Box::new(len), Box::new(zero), recv.span);
             }
             (T::Bool, "to_str") => {
                 let lit = |s: &str| Expr {

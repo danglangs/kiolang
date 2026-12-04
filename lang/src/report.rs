@@ -529,7 +529,7 @@ pub fn operators(p: &Program, key: &str) -> Vec<(crate::Span, crate::Span, &'sta
     let Some(f) = p.funcs.get(key) else { return out };
     walk_block(&f.body, &mut |n| {
         if let Node::Expr(Expr {
-            kind: ExprKind::Binary(op @ ("<" | "<=" | ">" | ">=" | "==" | "!=" | "&&" | "||"), l, r),
+            kind: ExprKind::Binary(op @ ("<" | "<=" | ">" | ">=" | "==" | "!=" | "&&" | "||"), l, r, _),
             ..
         }) = n
         {
@@ -587,7 +587,7 @@ pub fn contract_clauses(p: &Program) -> Vec<ContractClause> {
             walk(&c.expr, &mut |n| {
                 let Node::Expr(e) = n else { return };
                 match &e.kind {
-                    ExprKind::Binary(op @ ("<" | "<=" | ">" | ">=" | "==" | "!=" | "&&" | "||"), l, r) => {
+                    ExprKind::Binary(op @ ("<" | "<=" | ">" | ">=" | "==" | "!=" | "&&" | "||"), l, r, _) => {
                         ops.push((l.span, r.span, *op))
                     }
                     ExprKind::Name(x) => names |= x == "result" || f.params.iter().any(|q| q.name == *x),
@@ -1835,7 +1835,7 @@ fn walk<'a>(e: &'a Expr, visit: &mut dyn FnMut(Node<'a>)) {
             ps.iter().for_each(|q| visit(Node::Bind(&q.name)));
             walk(a, visit);
         }
-        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
+        ExprKind::Binary(_, a, b, _) | ExprKind::Index(a, b) => {
             walk(a, visit);
             walk(b, visit);
         }

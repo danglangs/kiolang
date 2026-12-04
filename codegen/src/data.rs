@@ -404,7 +404,10 @@ impl<'m> Statics<'m> {
             | ExprKind::MapNew => {}
             ExprKind::FnRef(f) | ExprKind::Closure(f, _) => self.reach(*f),
             ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Assume(x) => self.expr(x),
-            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
+            ExprKind::Binary(_, a, b, _)
+            | ExprKind::Index(a, b)
+            | ExprKind::Assert(a, b)
+            | ExprKind::AssertEq(a, b) => {
                 self.expr(a);
                 self.expr(b);
             }

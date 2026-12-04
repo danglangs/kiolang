@@ -61,7 +61,7 @@ pub fn detail(p: &Program, test: &str) -> Option<Detail> {
         let expected = match (call, args.as_slice()) {
             ("assert_eq", [a, b]) => lit(b).or_else(|| lit(a)),
             ("assert", [c, _]) => match &c.kind {
-                ExprKind::Binary("==", a, b) => lit(b).or_else(|| lit(a)),
+                ExprKind::Binary("==", a, b, _) => lit(b).or_else(|| lit(a)),
                 _ => None,
             },
             _ => None,

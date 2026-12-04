@@ -802,7 +802,7 @@ impl<'a> Interp<'a> {
             ExprKind::Unit => Ok(Value::Unit),
             ExprKind::Local(id) => Ok(self.local(*id).clone()),
             ExprKind::Unary(op, x) => self.unary(*op, x, e.span),
-            ExprKind::Binary(op, a, b) => self.binary(*op, a, b, e.span),
+            ExprKind::Binary(op, a, b, _) => self.binary(*op, a, b, e.span),
             ExprKind::If(cond, then, els) => self.if_expr(cond, then, els.as_deref()),
             ExprKind::Block(b) => self.block(b),
             ExprKind::Call(f, args) => self.call(*f, &[], args, e.span),
@@ -1540,7 +1540,7 @@ fn pure(e: &Expr) -> bool {
         ExprKind::Block(_) | ExprKind::If(..) | ExprKind::Match(..) | ExprKind::Mutate(..) => false,
         ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Assume(x) => pure(x),
         ExprKind::Contract(_) => false,
-        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
+        ExprKind::Binary(_, a, b, _) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
             pure(a) && pure(b)
         }
         ExprKind::Builtin(_, x, xs) => pure(x) && xs.iter().all(pure),

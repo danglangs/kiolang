@@ -281,13 +281,16 @@ impl Analysis<'_> {
                 self.expr(x, live)
             }
             // The right side runs only on some paths.
-            ExprKind::Binary(ir::BinOp::And | ir::BinOp::Or, a, b) => {
+            ExprKind::Binary(ir::BinOp::And | ir::BinOp::Or, a, b, _) => {
                 let mut r = live.clone();
                 self.expr(b, &mut r);
                 live.union(&r);
                 self.expr(a, live);
             }
-            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
+            ExprKind::Binary(_, a, b, _)
+            | ExprKind::Index(a, b)
+            | ExprKind::Assert(a, b)
+            | ExprKind::AssertEq(a, b) => {
                 self.expr(b, live);
                 self.expr(a, live);
             }
@@ -388,7 +391,7 @@ fn each_local(e: &Expr, f: &mut impl FnMut(LocalId, bool)) {
             each_local(&c.cond, f);
             c.shown.iter().for_each(|(_, x)| each_local(x, f));
         }
-        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
+        ExprKind::Binary(_, a, b, _) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
             each_local(a, f);
             each_local(b, f);
         }
@@ -637,7 +640,7 @@ fn each_expr(e: &Expr, f: &mut impl FnMut(&Expr)) {
             each_expr(&c.cond, f);
             c.shown.iter().for_each(|(_, x)| each_expr(x, f));
         }
-        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
+        ExprKind::Binary(_, a, b, _) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
             each_expr(a, f);
             each_expr(b, f);
         }
@@ -734,7 +737,10 @@ impl Uses<'_> {
             }
             ExprKind::Field(x, _) | ExprKind::Try(x) => self.borrowed(x),
             // On pointers only `==`, `!=` and `+`, which borrow; the rest are on scalars.
-            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
+            ExprKind::Binary(_, a, b, _)
+            | ExprKind::Index(a, b)
+            | ExprKind::Assert(a, b)
+            | ExprKind::AssertEq(a, b) => {
                 self.borrowed(a);
                 self.borrowed(b);
             }
