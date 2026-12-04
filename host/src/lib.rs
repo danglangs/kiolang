@@ -56,6 +56,9 @@ pub struct Diag {
     /// A failed `assert_eq`'s two values, set only where the error is made (the interpreter's
     /// `RunErr`, a compiled trap at an `ASSERT_EQ` site), never read from a message (L47).
     pub sides: Option<[String; 2]>,
+    /// A violated `requires` clause's call site (L54, C30): the interpreter's `RunErr::call_site`,
+    /// or the site a compiled `CONTRACT` trap names.
+    pub call_site: Option<lang::Span>,
 }
 
 impl From<lang::Diag> for Diag {
@@ -67,6 +70,7 @@ impl From<lang::Diag> for Diag {
             hint: d.hint,
             file: d.span.file,
             sides: None,
+            call_site: None,
         }
     }
 }
@@ -1479,6 +1483,9 @@ pub struct State {
     trap_c: i64,
     /// Compiled code: the texts of the next runtime error's message (compiled.rs), each capped.
     trap_texts: [Vec<u8>; 2],
+    /// Compiled code: the contract clause (a site) the next runtime error happened inside, so
+    /// it is reported at the clause as `contract clause stopped` (compiled.rs, C30).
+    trap_clause: Option<u32>,
     /// `--fuel-profile` (P10): the run's calls, each entered and left at the fuel used so far
     /// (`u64::MAX` less the fuel left). Only a profiled program's hooks write it.
     pub(crate) profile: Option<lang::profile::Profile>,
@@ -1526,6 +1533,7 @@ impl State {
             workers: Arc::default(),
             trap_c: 0,
             trap_texts: Default::default(),
+            trap_clause: None,
             profile: None,
             sent_at: None,
             tool: None,

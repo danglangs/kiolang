@@ -69,6 +69,20 @@ pub struct Site {
 /// texts, which the host prints on lines of their own (L47).
 pub const ASSERT_EQ: &str = "assert_eq failed\n  left: {s0}\n right: {s1}";
 
+/// The template of a violated contract clause's site (C30): the runtime sends the whole
+/// message (`lang::eval::violation_header` and the shown values) as the text; for a `requires`,
+/// `a` is the call's site + 1, whose span the host reports as `called from`.
+pub const CONTRACT: &str = "{s0}";
+
+/// The template of a call site recorded for a contracted call (`FuncGen::call_site`): never
+/// trapped at, only named by a `CONTRACT` trap's `a`.
+pub const CALL_SITE: &str = "called from";
+
+/// The returning `trap` site that names the contract clause (a site) the error that follows
+/// happened inside (runtime/src/entry.rs `CLAUSE`): the host reports that error at the clause as
+/// `contract clause stopped: ..`.
+pub const CLAUSE: u32 = u32::MAX - 5;
+
 impl Site {
     /// The message for a `trap(site, a, b)` here, after `trap(EXTRA, c, _)` and the texts `s`.
     /// One pass over the template: a text's own `{a}` stays as it is.
@@ -127,6 +141,8 @@ fn compile_counting(m: &Module, mut prof: Option<Vec<String>>, checked: Option<b
     let mut funcs = Vec::new();
     let lent = moves::borrowed(m, &sh);
     let inlined = inline::inlined(m);
+    let property = lang::eval::property(m, m.main);
+    let contracts = m.funcs.iter().any(|f| f.contract.is_some());
     for (i, f) in m.funcs.iter().enumerate() {
         // A function `main` does not reach is never called: it keeps its index, as a stub (P11).
         if !statics.reached(i) {
@@ -142,7 +158,7 @@ fn compile_counting(m: &Module, mut prof: Option<Vec<String>>, checked: Option<b
             &mut types,
             f,
             &mut sites,
-            (&lent, &inlined, i, prof.as_mut()),
+            (&lent, &inlined, i, prof.as_mut(), (property, contracts)),
         );
         funcs.push((rt.types + type_index(&mut types, sig), body));
     }
@@ -204,6 +220,9 @@ struct Runtime {
     live: u32,
     /// The address of the word the `_u` operations leave an `Option`'s payload in (`rt_scratch`).
     scratch: u32,
+    /// The address of the contract state's two words (`rt_contract_state`, C30): the call site
+    /// entering a contracted function, then the clause being evaluated as its site + 1, or 0.
+    contract: u32,
     /// A test-heap runtime (it exports `rt_test_heap`): `inc` and `dec` call the runtime, which
     /// checks every pointer (C8c2c).
     checked: bool,
@@ -225,6 +244,7 @@ impl Runtime {
             lists: 0,
             live: 0,
             scratch: 0,
+            contract: 0,
             checked: false,
             plant: false,
         };
@@ -269,6 +289,7 @@ impl Runtime {
                         ("rt_heap_lists", &mut rt.lists),
                         ("rt_live_count", &mut rt.live),
                         ("rt_scratch", &mut rt.scratch),
+                        ("rt_contract_state", &mut rt.contract),
                     ] {
                         if rt.exports.get(name) == Some(&index) {
                             *at = constant(&body).with_context(|| format!("{name} is not one i32.const"))?;
@@ -999,12 +1020,14 @@ fn dec(s: &mut InstructionSink, rt: &Runtime, p: u32, r: u32) {
 }
 
 /// What `func` needs besides its outputs: every function's borrowed locals, which calls
-/// inline, the function's index, and the profile's row names when profiling (P10).
+/// inline, the function's index, the profile's row names when profiling (P10), and for
+/// contracts (C30) the property being run and whether any function has a contract.
 type FuncCx<'x> = (
     &'x [Vec<bool>],
     &'x [inline::Inline],
     usize,
     Option<&'x mut Vec<String>>,
+    (Option<ir::FuncId>, bool),
 );
 
 fn func<'m>(
@@ -1014,7 +1037,7 @@ fn func<'m>(
     types: &mut Vec<FuncSig>,
     f: &'m ir::Func,
     sites: &mut Vec<Site>,
-    (lent, inlined, index, prof): FuncCx,
+    (lent, inlined, index, prof, (property, contracts)): FuncCx,
 ) -> (FuncSig, Function) {
     // Each IR local with a value gets a Wasm local (two for an unboxed enum): parameters
     // first, as Wasm numbers them, then the others; `()` locals get none. Hidden locals follow.
@@ -1068,6 +1091,9 @@ fn func<'m>(
         code: Vec::new(),
         prof,
         prof_op: None,
+        property,
+        contracts,
+        fn_site: None,
     };
     // The owned parameters are the call's, as if bound by `let` around the body; the borrowed
     // ones the caller's (C8b4).
@@ -1151,6 +1177,13 @@ struct FuncGen<'a, 'm> {
     prof: Option<&'a mut Vec<String>>,
     /// The row of the built-in whose runtime call `rt_op_slots` is about to make, if profiled.
     prof_op: Option<u32>,
+    /// Contracts (C30): the property being run, whose own calls' false `requires` discard the
+    /// case (`lang::eval::property`); whether any function has a contract, so that a call
+    /// through a value records its site; and the span of the built-in whose calls through `f`
+    /// are being generated (`with_fn`), their call site.
+    property: Option<ir::FuncId>,
+    contracts: bool,
+    fn_site: Option<Span>,
 }
 
 /// What a runtime operation takes before its operands: nothing, or its result's descriptor (a
@@ -3209,7 +3242,7 @@ impl<'m> FuncGen<'_, 'm> {
                 let want = self.sh.rep(&e.ty) != Rep::None;
                 self.block(b, want)
             }
-            ExprKind::Call(f, args) => self.call(*f, args),
+            ExprKind::Call(f, args) => self.call(*f, args, e.span),
             ExprKind::FnRef(f) => {
                 let a = self.statics.pinned_fn(*f, None);
                 self.sink().i32_const(a as i32);
@@ -3219,7 +3252,7 @@ impl<'m> FuncGen<'_, 'm> {
                 self.sink().i32_const(a as i32);
             }
             ExprKind::Closure(f, captured) => self.closure(*f, captured),
-            ExprKind::CallValue(callee, args) => self.call_value(callee, args),
+            ExprKind::CallValue(callee, args) => self.call_value(callee, args, e.span),
             ExprKind::Builtin(b, recv, args) if takes_fn(*b) => self.with_fn(*b, recv, &args[0], &e.ty, e.span),
             ExprKind::Builtin(
                 b @ (Builtin::IntMin | Builtin::IntMax | Builtin::FloatMin | Builtin::FloatMax),
@@ -3660,6 +3693,7 @@ impl<'m> FuncGen<'_, 'm> {
                 self.sink().i32_eqz();
                 self.trap_if(e.span, lang::eval::DISCARDED, a, a);
             }
+            ExprKind::Contract(c) => self.contract_check(c, e.span),
             // Every type as a slot, an unboxed enum or struct boxed, as `==` passes objects.
             ExprKind::AssertEq(a, b) => {
                 let desc = self.statics.desc(&a.ty);
@@ -3696,7 +3730,7 @@ impl<'m> FuncGen<'_, 'm> {
     /// caller's locals), and if it was the local's last use, the local is dropped and emptied
     /// after the call rather than moved; any other argument is evaluated, held like an operand,
     /// and dropped after the call.
-    fn call(&mut self, f: ir::FuncId, args: &[ir::Expr]) {
+    fn call(&mut self, f: ir::FuncId, args: &[ir::Expr], span: Span) {
         let all = self.lent;
         let lent = all[f.0 as usize].as_slice();
         let mark = self.owned.len();
@@ -3723,6 +3757,9 @@ impl<'m> FuncGen<'_, 'm> {
         }
         self.owned.truncate(mark);
         let nonneg: Vec<bool> = args.iter().map(|x| bounds::nonneg_expr(x, &self.nonneg)).collect();
+        if self.m.funcs[f.0 as usize].contract.is_some() {
+            self.call_site(span);
+        }
         self.call_direct(f, &nonneg);
         // Only the call ran since the arguments: it returned (or trapped).
         for (((x, t), &here), &lent) in args.iter().zip(&temps).zip(&in_place).zip(lent) {
@@ -3749,7 +3786,12 @@ impl<'m> FuncGen<'_, 'm> {
         };
         let size = size.filter(|&n| !outer || n <= self.budget);
         let m = self.m;
-        let row = self.row(&m.funcs[f.0 as usize].name);
+        // A contracted function's body (`lang::contract::BODY`) is its wrapper's row.
+        let name = &m.funcs[f.0 as usize].name;
+        let row = match name.ends_with(lang::contract::BODY) {
+            true => None,
+            false => self.row(name),
+        };
         self.hook(row, false);
         if let Some(n) = size {
             if outer {
@@ -4020,7 +4062,7 @@ impl<'m> FuncGen<'_, 'm> {
     /// `callee(args)`: the callee, then the arguments, each held as an operand; then a
     /// `call_indirect` through the callee's table entry, passing the callee (borrowed, for its
     /// captures) and the arguments (consumed); then the callee is dropped.
-    fn call_value(&mut self, callee: &ir::Expr, args: &[ir::Expr]) {
+    fn call_value(&mut self, callee: &ir::Expr, args: &[ir::Expr], span: Span) {
         let Ty::Fn(params, ret) = &callee.ty else {
             return self.expr(callee); // `!`: nothing after it runs
         };
@@ -4035,6 +4077,9 @@ impl<'m> FuncGen<'_, 'm> {
             self.get(x, *t);
         }
         self.owned.truncate(mark);
+        if self.contracts {
+            self.call_site(span);
+        }
         self.call_through(c, params, ret);
         if !borrowed[0] {
             self.dec(c);
@@ -4059,6 +4104,7 @@ impl<'m> FuncGen<'_, 'm> {
     /// `owned` past its evaluation. A closure literal or named function `f` is not evaluated:
     /// each call is direct (`Callee`, C19).
     fn with_fn(&mut self, b: Builtin, recv: &ir::Expr, f: &ir::Expr, ty: &Ty, span: Span) {
+        let outer = self.fn_site.replace(span);
         let direct = direct(f);
         let xs = if direct.is_some() { vec![recv] } else { vec![recv, f] };
         let (mark, temps, borrowed) = self.operands_borrowing(&xs, |_| true);
@@ -4092,6 +4138,7 @@ impl<'m> FuncGen<'_, 'm> {
             (b, r) => unreachable!("{b:?} on {r:?}"),
         }
         self.drop_operands(&xs, &temps, &borrowed);
+        self.fn_site = outer;
     }
 
     /// Pushes what comes before `c`'s arguments: the function object, or each capture, +1 or,
@@ -4123,8 +4170,17 @@ impl<'m> FuncGen<'_, 'm> {
         }
     }
 
-    /// Calls `c` on what `callee_start` and the arguments pushed.
+    /// Calls `c` on what `callee_start` and the arguments pushed; the built-in's span is the
+    /// call site a contracted callee sees, as the interpreter's `apply` has it.
     fn callee_call(&mut self, c: Callee, params: &[Ty], ret: &Ty) {
+        let contracted = match c {
+            Callee::Value(_) => self.contracts,
+            Callee::Direct(f, _) => self.m.funcs[f.0 as usize].contract.is_some(),
+        };
+        if contracted {
+            let span = self.fn_site.expect("a call through `with_fn`");
+            self.call_site(span);
+        }
         match c {
             Callee::Value(c) => self.call_through(c, params, ret),
             Callee::Direct(f, _) => {
@@ -5213,6 +5269,66 @@ impl<'m> FuncGen<'_, 'm> {
             op => unreachable!("checked: {op:?} on Int"),
         }
         self.sink().local_get(r);
+    }
+
+    /// Records the call about to be made at `span` as the contract state's call site, with the
+    /// discard bit when it is written in the property's own body (runtime/src/abi.rs
+    /// `CONTRACT_DISCARD`): a contracted callee's `requires` reads it.
+    fn call_site(&mut self, span: Span) {
+        let mut site = self.site(span, CALL_SITE);
+        if lang::eval::in_property(self.m, self.property, &self.f.name) {
+            site |= 1 << 31;
+        }
+        let state = self.rt.contract;
+        self.sink()
+            .i32_const(0)
+            .i32_const(site as i32)
+            .i32_store(mem32(state.into()));
+    }
+
+    /// A contract clause (C30): skipped while another clause is being evaluated (the state's
+    /// clause word is set), as the interpreter checks no contract inside a clause; else the word
+    /// names this clause's site while `cond` runs, so `rt_trap` reports a stop inside it at the
+    /// clause as `contract clause stopped`. False, each shown value goes to the runtime, then
+    /// `rt_contract_fail` stops the run at the clause (or discards the case, for a `requires` at
+    /// a call in the property's own body).
+    fn contract_check(&mut self, c: &ir::Check, span: Span) {
+        let site = self.site(span, CONTRACT);
+        let discard = c.requires.then(|| self.site(span, lang::eval::DISCARDED) + 1);
+        let clause = mem32(u64::from(self.rt.contract) + 4);
+        self.sink().i32_const(0).i32_load(clause).i32_eqz();
+        self.open(Open::If, BlockType::Empty);
+        self.sink().i32_const(0).i32_const(site as i32 + 1).i32_store(clause);
+        self.expr(&c.cond);
+        self.sink().i32_const(0).i32_const(0).i32_store(clause).i32_eqz();
+        self.open(Open::If, BlockType::Empty);
+        for (name, x) in &c.shown {
+            let name = self.statics.str(name);
+            let desc = self.statics.desc(&x.ty);
+            self.borrowing(&[x], |g, temps, borrowed| {
+                g.sink().i32_const(name as i32).i32_const(desc as i32);
+                if g.boxes(&x.ty) {
+                    let bx = g.box_operand(x, temps[0], borrowed[0]);
+                    g.sink().i64_extend_i32_u();
+                    g.call_rt("rt_contract_shown");
+                    g.dec(bx);
+                } else {
+                    g.get(x, temps[0]);
+                    g.slot_in(&x.ty);
+                    g.call_rt("rt_contract_shown");
+                }
+            });
+        }
+        let header = self.statics.str(&c.header);
+        let fail = self.rt.export("rt_contract_fail");
+        self.sink()
+            .i32_const(header as i32)
+            .i32_const(site as i32)
+            .i32_const(discard.unwrap_or(0) as i32)
+            .call(fail)
+            .unreachable();
+        self.close();
+        self.close();
     }
 
     /// Traps at a new site when the `i32` on the stack is true, passing locals `a` and `b`.

@@ -408,6 +408,10 @@ impl<'m> Statics<'m> {
                 self.expr(a);
                 self.expr(b);
             }
+            ExprKind::Contract(c) => {
+                self.expr(&c.cond);
+                c.shown.iter().for_each(|(_, x)| self.expr(x));
+            }
             ExprKind::If(c, then, els) => {
                 self.expr(c);
                 self.block(then);

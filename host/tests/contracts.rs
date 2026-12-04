@@ -1,5 +1,7 @@
-//! L54: until C30 compiles clauses, the compiled paths refuse a contracted program instead of
-//! erasing its contract; `kio check` notes the contract after the function's line.
+//! C30: compiled code checks a function's contract as the interpreter does (both ways on every
+//! row of language.md's semantics table), `kio test` runs it, `kio run` erases it; a clause's
+//! fuel is measured (compiler-todo C30's numbers); `kio check` notes the contract.
+use kio_host::{Interp, Kio, Limits};
 use std::path::Path;
 use std::process::Command;
 
@@ -13,52 +15,391 @@ fn kio(cwd: &Path, args: &[&str]) -> (i32, String, String) {
     (out.status.code().unwrap(), text(&out.stdout), text(&out.stderr))
 }
 
-const PROG: &str = "fn main() -> Int { half(4) }
-
-#[requires(n >= 0)]
-#[ensures(result * 2 <= n)]
-fn half(n: Int) -> Int { n / 2 }
-
-#[test]
-fn halves() { assert_eq(half(4), 2); }
+/// lang/tests/contracts.rs's fixture: `attempts > q.max_attempts` is the planted off-by-one.
+const DEAD: &str = "struct Queue { max_attempts: Int, backoff_ms: Int }
+enum State { Dead, Retry }
+struct Outcome { state: State, next_ms: Int }
+#[requires(attempts >= 1 && q.max_attempts >= 1)]
+#[ensures((result.state == State::Dead) == (attempts >= q.max_attempts))]
+#[ensures(result.next_ms >= now)]
+fn after_failure(q: Queue, attempts: Int, now: Int) -> Outcome {
+    let state = if attempts > q.max_attempts { State::Dead } else { State::Retry };
+    Outcome { state: state, next_ms: now + q.backoff_ms }
+}
+fn q() -> Queue { Queue { max_attempts: 3, backoff_ms: 1000 } }
 ";
 
+/// A run's outcome: the value, or the error's message, span and `called from` span.
+type Run = Result<String, (String, usize, usize, Option<(usize, usize)>)>;
+
+fn limits() -> Limits {
+    Limits {
+        fuel: 200_000_000,
+        ..Limits::default()
+    }
+}
+
+fn outcome(r: wasmtime::Result<kio_host::RunResult>) -> Run {
+    match r.unwrap() {
+        Ok(o) => Ok(o.value),
+        Err(d) => {
+            let d = &d[0];
+            let site = d.call_site.map(|s| (s.start, s.end));
+            Err((d.message.clone(), d.start as usize, d.end as usize, site))
+        }
+    }
+}
+
+fn compiled(src: &str) -> Run {
+    let mut k = Kio::new(limits()).unwrap();
+    outcome(k.run(src, vec![]))
+}
+
+fn interpreted(src: &str) -> Run {
+    let mut i = Interp::new(limits()).unwrap();
+    outcome(i.run(src, vec![]))
+}
+
+/// Both ways agree; the run's outcome.
+fn both(src: &str) -> Run {
+    let (c, i) = (compiled(src), interpreted(src));
+    assert_eq!(c, i, "{src}");
+    c
+}
+
+/// The error of `src`, run both ways: its message, the source at its span and at its call site.
+fn fails(src: &str) -> (String, String, Option<String>) {
+    let (msg, s, e, site) = both(src).expect_err("a runtime error");
+    (msg, src[s..e].to_string(), site.map(|(s, e)| src[s..e].to_string()))
+}
+
 #[test]
-fn compiled_test_and_run_refuse_a_contracted_program() {
+fn a_violation_names_the_clause_the_values_and_for_requires_the_call_site() {
+    let src = format!("{DEAD}fn main() {{ after_failure(q(), 3, 100); }}");
+    let (msg, at, site) = fails(&src);
+    assert_eq!(
+        msg,
+        "contract violated: `ensures (result.state == State::Dead) == (attempts >= q.max_attempts)` of after_failure\n  result.state = State::Retry\n  attempts = 3\n  q.max_attempts = 3"
+    );
+    assert_eq!(
+        at,
+        "#[ensures((result.state == State::Dead) == (attempts >= q.max_attempts))]"
+    );
+    assert_eq!(site, None);
+    let src = format!("{DEAD}fn main() {{ after_failure(q(), 0, 100); }}");
+    let (msg, at, site) = fails(&src);
+    assert_eq!(
+        msg,
+        "contract violated: `requires attempts >= 1 && q.max_attempts >= 1` of after_failure\n  attempts = 0\n  q.max_attempts = 3"
+    );
+    assert_eq!(at, "#[requires(attempts >= 1 && q.max_attempts >= 1)]");
+    assert_eq!(site.as_deref(), Some("after_failure(q(), 0, 100)"));
+    // A passing call: the value, with the clauses evaluated and their temporaries freed.
+    let src = format!("{DEAD}fn main() -> Int {{ after_failure(q(), 2, 100).next_ms }}");
+    assert_eq!(both(&src), Ok("1100".to_string()));
+}
+
+#[test]
+fn every_exit_passes_ensures_and_a_stop_is_never_a_violation() {
+    let early = "#[ensures(result >= 0)]
+fn f(n: Int) -> Int { if n < 0 { return n; } n }
+fn main() -> Int { f(-2) }";
+    assert_eq!(
+        fails(early).0,
+        "contract violated: `ensures result >= 0` of f\n  result = -2"
+    );
+    let try_exit = "#[ensures(result.is_ok())]
+fn f(x: Result<Int, Str>) -> Result<Int, Str> { let v = x?; Ok(v) }
+fn main() -> Result<Int, Str> { f(Err(\"no\")) }";
+    assert_eq!(
+        fails(try_exit).0,
+        "contract violated: `ensures result.is_ok()` of f\n  result = Err(\"no\")"
+    );
+    let stops = "#[ensures(result > 0)]
+fn f(n: Int) -> Int { 1 / n }
+fn main() -> Int { f(0) }";
+    let (msg, at, _) = fails(stops);
+    assert_eq!((msg.as_str(), at.as_str()), ("division by zero", "1 / n"));
+}
+
+#[test]
+fn a_stop_inside_a_clause_is_the_third_kind_at_the_clause() {
+    let src = "#[requires(xs[0] >= 0)]
+fn f(xs: List<Int>) -> Int { xs.len() }
+fn main() -> Int { f([]) }";
+    let (msg, at, _) = fails(src);
+    assert_eq!(msg, "contract clause stopped: index 0 out of bounds for length 0");
+    assert_eq!(at, "#[requires(xs[0] >= 0)]");
+    // Deeper: a stop in a function the clause calls, an `assert_eq` included (no `sides`).
+    let deep = "fn pick(xs: List<Int>) -> Int { assert_eq(xs.len(), 1); xs[0] }
+#[ensures(pick(xs) == result)]
+fn f(xs: List<Int>) -> Int { 1 }
+fn main() -> Int { f([1, 2]) }";
+    let (msg, at, _) = fails(deep);
+    assert_eq!(msg, "contract clause stopped: assert_eq failed\n  left: 2\n right: 1");
+    assert_eq!(at, "#[ensures(pick(xs) == result)]");
+}
+
+#[test]
+fn no_contract_is_checked_while_a_clause_runs() {
+    // `bound`'s own ensures is false on every call; evaluated inside `f`'s clause it is not
+    // checked, so the run reports `f`'s violation, not `bound`'s.
+    let src = "#[ensures(result > 100)]
+fn bound(n: Int) -> Int { n }
+#[ensures(result <= bound(n))]
+fn f(n: Int) -> Int { n + 1 }
+fn main() -> Int { f(1) }";
+    let (msg, at, _) = fails(src);
+    assert_eq!(
+        msg,
+        "contract violated: `ensures result <= bound(n)` of f\n  result = 2\n  n = 1"
+    );
+    assert_eq!(at, "#[ensures(result <= bound(n))]");
+    // Called from a body, `bound` is checked.
+    let src = "#[ensures(result > 100)]
+fn bound(n: Int) -> Int { n }
+fn main() -> Int { bound(1) }";
+    assert_eq!(
+        fails(src).0,
+        "contract violated: `ensures result > 100` of bound\n  result = 1"
+    );
+}
+
+#[test]
+fn a_call_through_a_value_or_a_built_in_names_its_site() {
+    // The second element breaks `requires`: the call site is the `map` call, as `apply`'s.
+    let src = "#[requires(n > 0)]
+fn half(n: Int) -> Int { n / 2 }
+fn main() -> List<Int> { [2, 0].map(half) }";
+    let (msg, _, site) = fails(src);
+    assert_eq!(msg, "contract violated: `requires n > 0` of half\n  n = 0");
+    assert_eq!(site.as_deref(), Some("[2, 0].map(half)"));
+    // Through a closure in the built-in, the site is the call written in the closure.
+    let src = "#[requires(n > 0)]
+fn half(n: Int) -> Int { n / 2 }
+fn main() -> List<Int> { [2, 0].map(|x| half(x)) }";
+    assert_eq!(fails(src).2.as_deref(), Some("half(x)"));
+    // A function value called directly.
+    let src = "#[requires(n > 0)]
+fn half(n: Int) -> Int { n / 2 }
+fn main() -> Int { let g = half; g(2) + g(0) }";
+    assert_eq!(fails(src).2.as_deref(), Some("g(0)"));
+    // A contracted function passed to `all`: every call checked, the run completes.
+    let src = "#[requires(n >= 0)]
+#[ensures(result == (n % 2 == 0))]
+fn even(n: Int) -> Bool { n % 2 == 0 }
+fn main() -> Bool { [2, 4, 6].all(even) }";
+    assert_eq!(both(src), Ok("true".to_string()));
+}
+
+#[test]
+fn heap_values_in_clauses_are_shown_and_freed() {
+    // Clauses over lists, strings and structs on every call: the run ends with nothing alive
+    // (the runtime traps on a leak), on the test heap too (`KIO_TEST_HEAP=1`).
+    let src = "struct P { name: Str, tags: List<Str> }
+#[requires(p.name.len() > 0 && p.tags.all(|t| t.len() > 0))]
+#[ensures(result.tags.len() == p.tags.len() + 1)]
+#[ensures(result.name == p.name + \"!\")]
+fn tag(p: P, t: Str) -> P { let mut ts = p.tags; ts.push(t); P { name: p.name + \"!\", tags: ts } }
+fn main() -> Int {
+  let mut p = P { name: \"a\", tags: [] };
+  for i in 0..50 { p = tag(p, \"t\" + i.to_str()); }
+  p.tags.len()
+}";
+    assert_eq!(both(src), Ok("50".to_string()));
+    // A violation shows the heap values it names, each clipped as `assert_eq` clips.
+    let src = "struct P { name: Str, tags: List<Str> }
+#[ensures(result.tags.len() == p.tags.len() + 1)]
+fn tag(p: P, t: Str) -> P { P { name: p.name, tags: p.tags } }
+fn main() -> Int { tag(P { name: \"a\", tags: [\"x\", \"y\"] }, \"z\").tags.len() }";
+    assert_eq!(
+        fails(src).0,
+        "contract violated: `ensures result.tags.len() == p.tags.len() + 1` of tag\n  result.tags = [\"x\", \"y\"]\n  p.tags = [\"x\", \"y\"]"
+    );
+    let long = "#[ensures(result.len() == xs.len())]
+fn same(xs: List<Int>) -> List<Int> { let mut ys = xs; ys.push(0); ys }
+fn main() -> Int { let mut xs: List<Int> = []; for i in 0..3000 { xs.push(i); } same(xs).len() }";
+    let (msg, _, _) = fails(long);
+    let lines: Vec<&str> = msg.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert!(
+        lines[1].starts_with("  result = [0, 1, 2,") && lines[1].ends_with("..."),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[2].starts_with("  xs = [0, 1, 2,") && lines[2].ends_with("..."),
+        "{}",
+        lines[2]
+    );
+}
+
+#[test]
+fn kio_test_checks_and_kio_run_erases() {
     let t = tempfile::tempdir().unwrap();
-    std::fs::write(t.path().join("prog.kio"), PROG).unwrap();
-    let hint = "hint: `kio test` and `kio run` compile the program, and compiled code does not check \
-                `#[requires]`/`#[ensures]` yet (C30); remove the contract to run it now";
-    // `kio test`: every test fails with it (the program is lowered per test), on stdout.
+    let prog = format!(
+        "{DEAD}fn main() -> Int {{ after_failure(q(), 3, 100).next_ms }}
+#[test]
+fn retries_below_the_limit() {{ assert_eq(after_failure(q(), 2, 0).state, State::Retry); }}
+#[test]
+fn dead_at_the_limit() {{ after_failure(q(), 3, 0); }}
+"
+    );
+    std::fs::write(t.path().join("prog.kio"), prog).unwrap();
+    // `kio test`: the clause is evaluated on every call; the planted bug fails the test that
+    // reaches it with the clause and the values, as a runtime error at the clause.
     let (code, out, err) = kio(t.path(), &["test", "prog.kio"]);
     assert_eq!(code, 1, "{out}{err}");
     assert_eq!(
         out,
-        format!("FAIL halves\n  prog.kio:3:1: contracts are not compiled yet\n  {hint}\n0 passed, 1 failed\n")
+        "FAIL dead_at_the_limit\n  prog.kio:5:1: contract violated: `ensures (result.state == State::Dead) == (attempts >= q.max_attempts)` of after_failure\\n  result.state = State::Retry\\n  attempts = 3\\n  q.max_attempts = 3\nok   retries_below_the_limit\n1 passed, 1 failed\n"
     );
-    // `kio run`: the error, on stderr, before anything runs.
+    // `kio run`: every clause erased, the same call runs and the wrong value flows on.
     let (code, out, err) = kio(t.path(), &["run", "prog.kio"]);
-    assert_eq!(code, 1, "{out}{err}");
-    assert_eq!(out, "");
-    assert_eq!(
-        err,
-        format!("prog.kio:3:1: error: contracts are not compiled yet\n  {hint}\n")
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(out.lines().last(), Some("1100"));
+}
+
+#[test]
+fn a_requires_false_in_a_propertys_own_body_discards_the_case() {
+    let t = tempfile::tempdir().unwrap();
+    let prog = format!(
+        "{DEAD}fn step(a: Int) -> Outcome {{ after_failure(q(), a, 100) }}
+#[test]
+fn direct(attempts: Int) {{ after_failure(q(), attempts.within(-5, 2), 100); }}
+#[test]
+fn in_a_closure(attempts: Int) {{ [attempts.within(-5, 2)].map(|a| after_failure(q(), a, 100)); }}
+#[test]
+fn deeper(attempts: Int) {{ step(attempts.within(-5, 2)); }}
+"
     );
-    // Without the contract both run.
-    let plain: String = PROG
-        .lines()
-        .filter(|l| !l.starts_with("#[requires") && !l.starts_with("#[ensures"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    std::fs::write(t.path().join("plain.kio"), plain).unwrap();
-    assert_eq!(kio(t.path(), &["test", "plain.kio"]).0, 0);
-    assert_eq!(kio(t.path(), &["run", "plain.kio"]).1.trim_end(), "2");
+    std::fs::write(t.path().join("prog.kio"), prog).unwrap();
+    let (code, out, err) = kio(t.path(), &["test", "prog.kio", "--json", "--cases", "40"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}{err}"));
+    let test = |name: &str| {
+        v["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    // Written in the property's body (or a closure of it), a false `requires` discards the case,
+    // as `assume(false)` does: below 90% of them, the property passes.
+    for name in ["direct", "in_a_closure"] {
+        let t = test(name);
+        assert_eq!(t["ok"], true, "{t}");
+        assert!(t["discarded"].as_u64().unwrap() > 0, "{t}");
+    }
+    // Deeper, the body under test made an invalid call: a violation fails the property.
+    let deeper = test("deeper");
+    assert_eq!(deeper["ok"], false, "{deeper}");
+    assert!(
+        deeper["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("contract violated: `requires attempts >= 1"),
+        "{deeper}"
+    );
+    assert_eq!(code, 1, "{out}");
+}
+
+/// Fuel of a run of `src`.
+fn fuel(src: &str) -> u64 {
+    let mut kio = Kio::new(limits()).unwrap();
+    match kio.run(src, vec![]).unwrap() {
+        Ok(_) => kio.used().unwrap().fuel,
+        Err(d) => panic!("{}", d[0].message),
+    }
+}
+
+/// The fuel a clause adds to a call (compiler-todo C30's measurement): PROP-CT-P1's
+/// `after_failure` called 1,000 times with each clause alone and with all four, against the
+/// body alone. The wrapper around a contracted body (`#[ensures(true)]`) is a fixed cost; an
+/// `Int` comparison clause adds a few fuel to it; `==` on an enum is codegen's `rt_eq` (C32);
+/// a call in a clause (`check(q)`) costs that call.
+#[test]
+fn a_clause_costs_tens_of_fuel_per_call() {
+    let program = |contract: &str| {
+        format!(
+            "struct Queue {{ max_attempts: Int, backoff_ms: Int, max_backoff_ms: Int, table: Str }}
+enum State {{ Dead, Retry }}
+struct Outcome {{ state: State, next_ms: Int }}
+fn check(q: Queue) -> Option<Str> {{ if q.table.len() == 0 {{ Some(\"no table\") }} else {{ None }} }}
+fn backoff(q: Queue, attempts: Int) -> Int {{
+  let mut d = q.backoff_ms;
+  for i in 1..attempts {{ if d > q.max_backoff_ms / 2 {{ return q.max_backoff_ms; }} d = d * 2; }}
+  d
+}}
+{contract}
+fn after_failure(q: Queue, attempts: Int, now: Int) -> Outcome {{
+  let state = if attempts >= q.max_attempts {{ State::Dead }} else {{ State::Retry }};
+  Outcome {{ state: state, next_ms: now + backoff(q, attempts) }}
+}}
+fn main() -> Int {{
+  let q = Queue {{ max_attempts: 5, backoff_ms: 1000, max_backoff_ms: 3600000, table: \"jobs\" }};
+  let mut sum = 0;
+  for i in 0..1000 {{ sum = sum + after_failure(q, i % 7 + 1, i).next_ms; }}
+  sum
+}}"
+        )
+    };
+    let body = fuel(&program(""));
+    let clauses = [
+        ("requires attempts >= 1", "#[requires(attempts >= 1)]"),
+        (
+            "requires check(q).is_none() && attempts >= 1",
+            "#[requires(check(q).is_none() && attempts >= 1)]",
+        ),
+        (
+            "ensures result.state == State::Dead || result.state == State::Retry",
+            "#[ensures(result.state == State::Dead || result.state == State::Retry)]",
+        ),
+        (
+            "ensures (result.state == State::Dead) == (attempts >= q.max_attempts)",
+            "#[ensures((result.state == State::Dead) == (attempts >= q.max_attempts))]",
+        ),
+        (
+            "ensures result.next_ms >= now && result.next_ms <= now + q.max_backoff_ms",
+            "#[ensures(result.next_ms >= now && result.next_ms <= now + q.max_backoff_ms)]",
+        ),
+    ];
+    let wrapper = (fuel(&program("#[ensures(true)]")) - body) / 1000;
+    println!(
+        "after_failure body: {} fuel per call; the wrapper: +{wrapper}",
+        body / 1000
+    );
+    assert!(wrapper < 60, "{wrapper}");
+    let mut all = String::new();
+    for (name, attr) in clauses {
+        let per_call = (fuel(&program(attr)) - body) / 1000;
+        println!(
+            "{name}: +{per_call} fuel per call ({} over the wrapper)",
+            per_call - wrapper
+        );
+        if !name.contains("check(q)") && !name.contains("State::") {
+            assert!(per_call - wrapper < 40, "{name}: {per_call}");
+        }
+        if !name.contains("check(q)") {
+            all += attr;
+            all += "\n";
+        }
+    }
+    let per_call = (fuel(&program(&all)) - body) / 1000;
+    println!("the four comparison clauses: +{per_call} fuel per call");
 }
 
 #[test]
 fn check_notes_the_contract_and_its_mode() {
     let t = tempfile::tempdir().unwrap();
-    std::fs::write(t.path().join("prog.kio"), PROG).unwrap();
+    let prog = "fn main() -> Int { half(4) }
+
+#[requires(n >= 0)]
+#[ensures(result * 2 <= n)]
+fn half(n: Int) -> Int { n / 2 }
+";
+    std::fs::write(t.path().join("prog.kio"), prog).unwrap();
     let (code, out, err) = kio(t.path(), &["check", "prog.kio"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(

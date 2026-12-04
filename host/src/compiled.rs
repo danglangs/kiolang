@@ -40,9 +40,14 @@ const EXTRA: u32 = u32::MAX - 2;
 /// message (runtime/src/entry.rs `TEXT`).
 const TEXT: u32 = u32::MAX - 3;
 
-/// The most bytes the host keeps of each text: the runtime clips a text to
-/// `ASSERT_TEXT_MAX` bytes and `...` (lang `eval::clip`); a guest sending more is cut off.
-const TEXT_MAX: usize = lang::eval::ASSERT_TEXT_MAX + 3;
+/// The runtime's site whose `trap` returns, naming the contract clause (a site, `a`) the next
+/// error happened inside (runtime/src/entry.rs `CLAUSE`, C30).
+const CLAUSE: u32 = codegen::CLAUSE;
+
+/// The most bytes the host keeps of each text; a guest sending more is cut off. The runtime
+/// clips a value to `ASSERT_TEXT_MAX` bytes and `...` (lang `eval::clip`); a contract violation's
+/// text is its header and every value the clause names, each clipped (open question 810).
+const TEXT_MAX: usize = 1 << 20;
 
 /// `trap` for a program compiled with profiling hooks (P10): a hook at `codegen::PROFILE`
 /// records the fuel used in the run's profile and gives back the hook's own fuel, so the run
@@ -72,6 +77,8 @@ struct Trapped {
     c: i64,
     /// The texts sent before it, as UTF-8 (lossily: the guest is not trusted).
     texts: [String; 2],
+    /// The contract clause (a site) it happened inside, if any (C30).
+    clause: Option<u32>,
 }
 
 impl std::fmt::Display for Trapped {
@@ -88,6 +95,10 @@ impl CompiledImports for State {
             self.trap_c = a;
             return Ok(());
         }
+        if site == CLAUSE {
+            self.trap_clause = u32::try_from(a).ok();
+            return Ok(());
+        }
         if site == TEXT {
             let text = &mut self.trap_texts[usize::from(b >> 8 & 1 == 1)];
             let n = (b & 0xff).min(8) as usize;
@@ -100,7 +111,15 @@ impl CompiledImports for State {
             .trap_texts
             .each_ref()
             .map(|t| String::from_utf8_lossy(t).into_owned());
-        Err(wasmtime::Error::new(Trapped { site, a, b, c, texts }))
+        let clause = self.trap_clause;
+        Err(wasmtime::Error::new(Trapped {
+            site,
+            a,
+            b,
+            c,
+            texts,
+            clause,
+        }))
     }
 }
 
@@ -151,9 +170,10 @@ fn compile(
     entry: &str,
     limits: &Limits,
     profile: bool,
+    contracts: bool,
     edit: impl FnOnce(&mut lang::ir::Module),
 ) -> Result<std::result::Result<Program, Vec<Diag>>> {
-    match lower(files, entry, limits, profile, edit)? {
+    match lower(files, entry, limits, profile, contracts, edit)? {
         Ok(lowered) => Ok(Ok(link(engine, files, lowered)?)),
         Err(diags) => Ok(Err(diags)),
     }
@@ -162,12 +182,15 @@ fn compile(
 /// Check and lower `files` to a component with `entry` as its `main`, or the checker's
 /// diagnostics. A test entry's authority report is its line alone, as `main`'s
 /// (`lang::entry_report`), so the report check holds it to its own calls. With `profile`, the
-/// code has `--fuel-profile`'s hooks (`codegen::compile_profiled`).
+/// code has `--fuel-profile`'s hooks (`codegen::compile_profiled`). With `contracts`, every
+/// `#[requires]`/`#[ensures]` is checked around its function (C30); without, every clause is
+/// erased (`kio run`, `--listen`).
 fn lower(
     files: &[(String, String)],
     entry: &str,
     limits: &Limits,
     profile: bool,
+    contracts: bool,
     edit: impl FnOnce(&mut lang::ir::Module),
 ) -> Result<std::result::Result<Lowered, Vec<Diag>>> {
     let pairs: Vec<(&str, &str)> = files.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
@@ -209,18 +232,10 @@ fn lower(
         }
     };
     edit(&mut module);
-    // L54: compiled code evaluates no clause until C30, and erasing them silently would make a
-    // passing `kio test` say nothing about the contract; the interpreter checks them (lang tests).
-    let contracts = module.funcs.iter().filter_map(|f| f.contract.as_deref());
-    let clauses = contracts.flat_map(|c| c.requires.iter().chain(&c.ensures));
-    if let Some(first) = clauses.min_by_key(|c| (c.span.file, c.span.start)) {
-        let hint = "`kio test` and `kio run` compile the program, and compiled code does not check \
-                    `#[requires]`/`#[ensures]` yet (C30); remove the contract to run it now";
-        return Ok(Err(vec![Diag::from(lang::Diag {
-            span: first.span,
-            msg: "contracts are not compiled yet".to_string(),
-            hint: Some(hint.to_string()),
-        })]));
+    // C30: each clause compiled around its function's body, or every clause erased (`kio run`).
+    match contracts {
+        true => lang::contract::compile(&mut module),
+        false => lang::contract::erase(&mut module),
     }
     let wasm = generate(&module, profile)?;
     // Wasmtime's own refusal names pages ("memory minimum size of 18 pages exceeds memory
@@ -434,14 +449,27 @@ fn call(
                 Err(e.context(msg))
             }
             Some(t) => match program.sites.get(t.site as usize) {
-                Some(site) => Ok(Err(vec![Diag {
-                    start: site.span.start as u32,
-                    end: site.span.end as u32,
-                    message: site.message(t.a, t.b, t.c, &t.texts),
-                    hint: None,
-                    file: site.span.file,
-                    sides: (site.template == codegen::ASSERT_EQ).then(|| t.texts.clone()),
-                }])),
+                Some(site) => {
+                    let message = site.message(t.a, t.b, t.c, &t.texts);
+                    // Inside a contract clause, the error is the clause's stop (C30), as the
+                    // interpreter's `clause` reports it: at the clause, without `sides`.
+                    let clause = t.clause.and_then(|c| program.sites.get(c as usize));
+                    let (span, message) = match clause {
+                        Some(c) => (c.span, format!("{}{message}", lang::eval::CLAUSE_STOPPED)),
+                        None => (site.span, message),
+                    };
+                    let contract = site.template == codegen::CONTRACT && t.a > 0;
+                    let call_site = contract.then(|| program.sites.get(t.a as usize - 1)).flatten();
+                    Ok(Err(vec![Diag {
+                        start: span.start as u32,
+                        end: span.end as u32,
+                        message,
+                        hint: None,
+                        file: span.file,
+                        sides: (site.template == codegen::ASSERT_EQ && clause.is_none()).then(|| t.texts.clone()),
+                        call_site: call_site.map(|s| s.span),
+                    }]))
+                }
                 // The runtime's internal-error site: out of memory, when a grow was refused.
                 None => match limit_message(store.data(), limits, &e) {
                     Some(msg) => Err(e.context(Stopped(msg))),
@@ -515,9 +543,9 @@ pub struct Shared {
 type CaseCache = Arc<Mutex<Vec<(CaseKey, Arc<Mutex<Option<Arc<Program>>>>)>>>;
 
 /// What a property's program is compiled from: the files, the test, `--fuel-profile`'s hooks,
-/// the memory limit `lower` checks, and whether it is a property's (`data_entry`) or a `kio mcp`
-/// tool's `main` (`Kio::keep_compiled`).
-type CaseKey = (Vec<(String, String)>, String, bool, usize, bool);
+/// the memory limit `lower` checks, whether it is a property's (`data_entry`) or a `kio mcp`
+/// tool's `main` (`Kio::keep_compiled`), and whether its contracts are checked (C30).
+type CaseKey = (Vec<(String, String)>, String, bool, usize, bool, bool);
 
 /// The most properties `CaseCache` keeps compiled: `kio review` runs a property of each side
 /// and of each mutant.
@@ -598,6 +626,9 @@ pub struct Kio {
     cases: CaseCache,
     /// Whether `main`'s compiled program is kept in `cases` for the next run (`keep_compiled`).
     keep: bool,
+    /// Whether the next runs check `#[requires]`/`#[ensures]` (C30; default), or erase them as
+    /// `kio run` does (`contracts(false)`).
+    contracts: bool,
     /// The `kio mcp` tool the runs are calls of, for the audit start line (H59).
     tool: Option<String>,
     /// Test only: a `(parameter, method)` pair to leave out of the authority report.
@@ -668,6 +699,7 @@ impl Kio {
             case: None,
             cases: CaseCache::default(),
             keep: false,
+            contracts: true,
             tool: None,
             #[cfg(feature = "test-hooks")]
             hidden: None,
@@ -683,6 +715,13 @@ impl Kio {
     /// store and instance, and compiling is never charged to a run.
     pub fn keep_compiled(&mut self) {
         self.keep = true;
+    }
+
+    /// Whether the next runs check every contract clause (the default: `kio test`, `kio review`,
+    /// the differential harness) or erase them all (`kio run`, `kio mcp`; C30, language.md
+    /// "Contracts"). A violation stops a checked run as a runtime error at the clause.
+    pub fn contracts(&mut self, on: bool) {
+        self.contracts = on;
     }
 
     /// Name the runs' `kio mcp` tool on the audit start line (`"tool":NAME`, H59).
@@ -747,7 +786,7 @@ impl Kio {
     /// with symbols) as this runner compiles it. Never loaded back.
     #[cfg(feature = "test-hooks")]
     pub fn wasm_and_native(&self, files: &[(String, String)]) -> Result<(Vec<u8>, Vec<u8>)> {
-        let Ok(lowered) = lower(files, "main", &self.limits, false, |_| {})? else {
+        let Ok(lowered) = lower(files, "main", &self.limits, false, self.contracts, |_| {})? else {
             wasmtime::bail!("the program does not check");
         };
         let native = self.engine.precompile_component(&lowered.wasm.component)?;
@@ -993,7 +1032,16 @@ impl Kio {
         // Compiled before the store exists, so compiling is not charged to the run.
         let checked = match case {
             None if self.keep => self.kept_program(files, false, edit)?,
-            None => compile(&self.engine, files, &self.entry, &self.limits, self.profiling, edit)?.map(Arc::new),
+            None => compile(
+                &self.engine,
+                files,
+                &self.entry,
+                &self.limits,
+                self.profiling,
+                self.contracts,
+                edit,
+            )?
+            .map(Arc::new),
             // A property's case reads its values from a `Value` only the host grants.
             Some(case) => {
                 let text = ValueText::case_input(lang::prop::encode(&case.values()));
@@ -1120,7 +1168,7 @@ impl Kio {
             stack: self.limits.stack,
             ..Limits::default()
         };
-        let program = match compile(&self.engine, files, "init", &limits, false, |_| {})? {
+        let program = match compile(&self.engine, files, "init", &limits, false, self.contracts, |_| {})? {
             Ok(p) => p,
             Err(d) => wasmtime::bail!("init does not check: {}", d[0].message),
         };
@@ -1174,6 +1222,7 @@ impl Kio {
             self.profiling,
             self.limits.memory,
             case,
+            self.contracts,
         );
         let slot = {
             let mut cases = self.cases.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1200,7 +1249,16 @@ impl Kio {
             }
             edit(m)
         };
-        let checked = compile(&self.engine, files, &self.entry, &self.limits, self.profiling, edit)?.map(Arc::new);
+        let checked = compile(
+            &self.engine,
+            files,
+            &self.entry,
+            &self.limits,
+            self.profiling,
+            self.contracts,
+            edit,
+        )?
+        .map(Arc::new);
         if let Ok(program) = &checked {
             *slot = Some(program.clone());
         }
@@ -1409,7 +1467,8 @@ impl Server {
     /// runs under `limits`; the pool reserves address space for `limits.memory` per memory,
     /// but touches only what the program uses.
     pub fn new(files: Vec<(String, String)>, limits: Limits) -> Result<std::result::Result<Self, Vec<Diag>>> {
-        let lowered = match lower(&files, "main", &limits, false, |_| {})? {
+        // A server serves production: contracts are erased, as under `kio run` (H73 may switch).
+        let lowered = match lower(&files, "main", &limits, false, false, |_| {})? {
             Ok(l) => l,
             Err(diags) => return Ok(Err(diags)),
         };

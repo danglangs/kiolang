@@ -86,8 +86,5 @@ pub fn programs(src: &str) -> Vec<String> {
         }
         out.extend([l.clone(), s]);
     }
-    // L54: a contracted program checks its clauses only interpreted; compiled code
-    // erases them until C30, so the two sides are not expected to agree.
-    out.retain(|p| !p.contains("#[requires(") && !p.contains("#[ensures("));
     out
 }

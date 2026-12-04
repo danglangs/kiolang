@@ -193,6 +193,16 @@ fn paths(w: &World) -> Vec<(String, String)> {
     w.dirs.iter().map(|(n, _)| (n.clone(), format!("/{n}"))).collect()
 }
 
+/// The first diagnostic as compared: its message (with a violated `requires` clause's call site,
+/// C30), and its span.
+fn first(d: &[kio_host::Diag]) -> (String, usize, usize) {
+    let mut message = d[0].message.clone();
+    if let Some(s) = d[0].call_site {
+        message += &format!("\n  called from {}..{}", s.start, s.end);
+    }
+    (message, d[0].start as usize, d[0].end as usize)
+}
+
 fn compiled(src: &str, params: &[(String, String)]) -> Seen {
     let w = world(params);
     let log = Log::default();
@@ -209,7 +219,7 @@ fn compiled(src: &str, params: &[(String, String)]) -> Seen {
     };
     let r = match r {
         Ok(Ok(o)) => Ok(Ok(o)),
-        Ok(Err(d)) => Ok(Err((d[0].message.clone(), d[0].start as usize, d[0].end as usize))),
+        Ok(Err(d)) => Ok(Err(first(&d))),
         Err(e) => Err(format!("{e:#}")),
     };
     let sent = format!("{sent}{}", w.log.lines().join("\n"));
@@ -232,7 +242,7 @@ fn interpreted(src: &str, params: &[(String, String)]) -> Seen {
     };
     let r = match r {
         Ok(Ok(o)) => Ok(Ok(o)),
-        Ok(Err(d)) => Ok(Err((d[0].message.clone(), d[0].start as usize, d[0].end as usize))),
+        Ok(Err(d)) => Ok(Err(first(&d))),
         Err(e) => Err(k.explain(&e).unwrap_or_else(|| format!("{e:#}"))),
     };
     let sent = format!("{sent}{}", w.log.lines().join("\n"));

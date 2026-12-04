@@ -179,6 +179,10 @@ fn expr_writes_each<'e>(e: &'e Expr, f: &mut impl FnMut(LocalId, Option<&'e Expr
             expr_writes_each(a, f);
             expr_writes_each(b, f);
         }
+        ExprKind::Contract(c) => {
+            expr_writes_each(&c.cond, f);
+            c.shown.iter().for_each(|(_, x)| expr_writes_each(x, f));
+        }
         ExprKind::If(cond, then, els) => {
             expr_writes_each(cond, f);
             block_writes(then, f);

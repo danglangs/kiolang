@@ -311,6 +311,7 @@ impl Printer<'_> {
                 self.expr(out, x, depth);
                 *out += ")";
             }
+            ExprKind::Contract(_) => unreachable!("lowering builds no compiled clause"),
             ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
                 *out += if matches!(e.kind, ExprKind::Assert(..)) {
                     "assert("
@@ -883,6 +884,7 @@ impl Types<'_> {
                 self.expr(x);
                 Some(Ty::Unit)
             }
+            ExprKind::Contract(_) => unreachable!("lowering builds no compiled clause"),
             ExprKind::Binary(op, a, b) => {
                 self.expr(a);
                 self.expr(b);

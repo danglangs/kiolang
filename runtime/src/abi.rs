@@ -10,10 +10,11 @@
 //! error and codegen emits no check. Each such function has one kind of error.
 
 use crate::desc::{RawTable, Table};
-use crate::entry::{rt_trap, trap3, trap_texts};
+use crate::entry::{rt_trap, trap3, trap_texts, trap_texts_with};
 use crate::obj::{self, Header};
 use crate::{coll, conv, data, desc, display, float, json, text};
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
 /// The table, with its plans (C8b7), as the first `rt_init` read it; `descs` is empty before.
@@ -58,6 +59,81 @@ static SCRATCH: Scratch = Scratch(UnsafeCell::new(0));
 #[no_mangle]
 pub extern "C" fn rt_scratch() -> u32 {
     SCRATCH.0.get().expose_provenance() as u32
+}
+
+/// The contract state generated code keeps in two words (C30, docs/codegen.md "Contracts"):
+/// the site of the call entering a contracted function, with `CONTRACT_DISCARD` set when the
+/// call is written in the property's own body; and the site + 1 of the clause being evaluated,
+/// or 0. `rt_trap` reads the second: a stop inside a clause is reported at the clause.
+struct ContractState(UnsafeCell<[u32; 2]>);
+
+// SAFETY: one thread, as `Registered`.
+unsafe impl Sync for ContractState {}
+
+static CONTRACT: ContractState = ContractState(UnsafeCell::new([0, 0]));
+
+/// Set in the call-site word by a call written in the property's own body: a false `requires`
+/// there discards the case.
+pub const CONTRACT_DISCARD: u32 = 1 << 31;
+
+/// The address of the contract state. Codegen reads it from this body, which must stay a single
+/// `i32.const`.
+#[no_mangle]
+pub extern "C" fn rt_contract_state() -> u32 {
+    CONTRACT.0.get().expose_provenance() as u32
+}
+
+/// The clause being evaluated, as its site + 1; 0 outside a clause.
+pub(crate) fn clause() -> u32 {
+    // SAFETY: one thread; generated code writes the word between runtime calls.
+    unsafe { (*CONTRACT.0.get())[1] }
+}
+
+/// The values a violation shows, `\n  <name> = <value>` each, until `rt_contract_fail` sends them.
+struct Shown(UnsafeCell<Vec<u8>>);
+
+// SAFETY: one thread, as `Registered`.
+unsafe impl Sync for Shown {}
+
+static SHOWN: Shown = Shown(UnsafeCell::new(Vec::new()));
+
+/// A value a contract violation shows (C30): the path `name` (a `Str`) and its value `slot` of
+/// descriptor `desc`, as `assert_eq` shows one, clipped; kept for the `rt_contract_fail` that
+/// follows.
+#[no_mangle]
+pub unsafe extern "C" fn rt_contract_shown(name: u32, desc: u32, slot: i64) {
+    // SAFETY: the group's contract.
+    let mut v = unsafe { display::debug(table(), desc, slot as u64) };
+    display::clip(&mut v);
+    // SAFETY: one thread; nothing else holds the buffer.
+    let out = unsafe { &mut *SHOWN.0.get() };
+    out.extend_from_slice(b"\n  ");
+    // SAFETY: the group's contract.
+    out.extend_from_slice(unsafe { obj::bytes(ptr(name)) });
+    out.extend_from_slice(b" = ");
+    out.extend_from_slice(&v);
+}
+
+/// A contract clause found false: the run stops at `site` with `header` (a `Str`) and the shown
+/// values. For a `requires`, `discard` is its discard site + 1: the stop is there, as
+/// `assume(false)`, when the call was written in the property's own body (`CONTRACT_DISCARD`),
+/// else the message carries the call site + 1 as `a`, which the host prints as `called from`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_contract_fail(header: u32, site: u32, discard: u32) -> ! {
+    // SAFETY: one thread; generated code wrote the word before the call that entered the function.
+    let call = unsafe { (*CONTRACT.0.get())[0] };
+    if discard != 0 && call & CONTRACT_DISCARD != 0 {
+        rt_trap(discard - 1, 0, 0)
+    }
+    // SAFETY: the group's contract.
+    let mut m = unsafe { obj::bytes(ptr(header)) }.to_vec();
+    // SAFETY: one thread; `rt_contract_shown` is done with the buffer.
+    m.extend_from_slice(unsafe { &*SHOWN.0.get() });
+    let a = match discard {
+        0 => 0,
+        _ => i64::from(call & !CONTRACT_DISCARD) + 1,
+    };
+    trap_texts_with(site, &[&m], a)
 }
 
 /// An `Option` result unboxed (C8c1): 1 for `Some`, with the payload (owned, as the boxed

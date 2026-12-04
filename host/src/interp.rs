@@ -254,6 +254,7 @@ impl Interp {
                             (Err(_), Some(msg)) => Err(wasmtime::Error::msg(Stopped(msg))),
                             (Err(e), None) => Ok(Err(vec![Diag {
                                 sides: e.sides.map(|s| *s),
+                                call_site: e.call_site,
                                 ..Diag::from(lang::Diag {
                                     span: e.span,
                                     msg: e.msg,

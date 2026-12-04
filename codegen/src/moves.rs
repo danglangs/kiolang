@@ -291,6 +291,13 @@ impl Analysis<'_> {
                 self.expr(b, live);
                 self.expr(a, live);
             }
+            // The shown values are read only when the clause is false, before the run stops.
+            ExprKind::Contract(c) => {
+                for (_, x) in c.shown.iter().rev() {
+                    self.expr(x, live);
+                }
+                self.expr(&c.cond, live);
+            }
             ExprKind::If(cond, then, els) => {
                 let mut t = live.clone();
                 self.block(then, &mut t);
@@ -377,6 +384,10 @@ fn each_local(e: &Expr, f: &mut impl FnMut(LocalId, bool)) {
         | ExprKind::FnRef(_)
         | ExprKind::MapNew => {}
         ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Assume(x) => each_local(x, f),
+        ExprKind::Contract(c) => {
+            each_local(&c.cond, f);
+            c.shown.iter().for_each(|(_, x)| each_local(x, f));
+        }
         ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
             each_local(a, f);
             each_local(b, f);
@@ -622,6 +633,10 @@ fn each_expr(e: &Expr, f: &mut impl FnMut(&Expr)) {
         | ExprKind::MapNew
         | ExprKind::Closure(..) => {}
         ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Assume(x) => each_expr(x, f),
+        ExprKind::Contract(c) => {
+            each_expr(&c.cond, f);
+            c.shown.iter().for_each(|(_, x)| each_expr(x, f));
+        }
         ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
             each_expr(a, f);
             each_expr(b, f);
@@ -712,6 +727,11 @@ impl Uses<'_> {
             | ExprKind::FnRef(_)
             | ExprKind::MapNew => {}
             ExprKind::Unary(_, x) | ExprKind::Assume(x) => self.owned(x),
+            // The shown values are passed to the runtime as `assert_eq`'s are.
+            ExprKind::Contract(c) => {
+                self.owned(&c.cond);
+                c.shown.iter().for_each(|(_, x)| self.borrowed(x));
+            }
             ExprKind::Field(x, _) | ExprKind::Try(x) => self.borrowed(x),
             // On pointers only `==`, `!=` and `+`, which borrow; the rest are on scalars.
             ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {

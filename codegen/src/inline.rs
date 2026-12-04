@@ -159,6 +159,10 @@ impl Facts {
                 self.expr(a);
                 self.expr(b);
             }
+            ExprKind::Contract(c) => {
+                self.expr(&c.cond);
+                c.shown.iter().for_each(|(_, x)| self.expr(x));
+            }
             ExprKind::If(cond, then, els) => {
                 self.expr(cond);
                 self.block(then);

@@ -222,6 +222,7 @@ fn with_modules(path: &str, root: String, root_id: FileId) -> Result<Program, i3
                 hint,
                 file,
                 sides: None,
+                call_site: None,
             }],
             "deps",
         );
@@ -1684,6 +1685,8 @@ fn run_program(
         Ok(k) => k,
         Err(e) => return internal(format!("{e:#}")),
     };
+    // Contracts are checked when tests run; `kio run` and a `kio mcp` tool erase them (C30).
+    kio.contracts(test.is_some());
     if let (Some(path), Some(f)) = (audit, audit_file) {
         kio.audit(f, dir_paths);
         set_json(|o| o.audit = Some(path.clone()));

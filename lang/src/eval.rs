@@ -118,6 +118,41 @@ pub const CONTRACT_VIOLATED: &str = "contract violated: ";
 /// How a clause that stopped (a runtime error inside it) reports; never a violation.
 pub const CLAUSE_STOPPED: &str = "contract clause stopped: ";
 
+/// The first line of a violation of `kind` clause `text` of function `func` (its key), which
+/// compiled code reports too (`contract::compile`).
+pub fn violation_header(func: &str, kind: &str, text: &str) -> String {
+    let name = func.rsplit("::").next().unwrap_or(func);
+    format!("{CONTRACT_VIOLATED}`{kind} {text}` of {name}")
+}
+
+/// The property a run of `entry` is, if any (L54): the entry when it is a test with data
+/// parameters, or the test a `prop::case_entry` calls. A `requires` false at a call written in
+/// its body (or a closure of it, `in_property`) discards the case.
+pub fn property(m: &Module, entry: FuncId) -> Option<FuncId> {
+    let main = &m.funcs[entry.0 as usize];
+    let test = match &main.body.tail {
+        Some(t) if main.name.ends_with("::case") => match &t.kind {
+            ExprKind::Call(f, _) => *f,
+            _ => entry,
+        },
+        _ => entry,
+    };
+    let f = &m.funcs[test.0 as usize];
+    let data = f.locals[..f.params as usize]
+        .iter()
+        .any(|l| !matches!(l.ty, Ty::Cap(_)));
+    (f.name != "main" && data).then_some(test)
+}
+
+/// Whether the function named `f` is `property`, or a closure written in its body.
+pub fn in_property(m: &Module, property: Option<FuncId>, f: &str) -> bool {
+    let Some(p) = property else { return false };
+    let owner = &m.funcs[p.0 as usize].name;
+    f == owner
+        || f.strip_prefix(owner.as_str())
+            .is_some_and(|rest| rest.starts_with("::{closure#"))
+}
+
 /// Why evaluation left the normal path.
 enum Stop {
     Return(Value),
@@ -300,20 +335,7 @@ fn run_func(m: &Module, entry: FuncId, caps: &mut dyn Caps, mut value: Option<Va
         stack.push(Value::Cap(param.name.clone()));
     }
     stack.resize(main.locals.len(), Value::Unit);
-    // The property whose own body's `requires` violations discard the case (L54): the
-    // entry when it is a test with data parameters, or the test a `prop::case_entry` calls.
-    let test = match &main.body.tail {
-        Some(t) if main.name.ends_with("::case") => match &t.kind {
-            ExprKind::Call(f, _) => *f,
-            _ => entry,
-        },
-        _ => entry,
-    };
-    let f = &m.funcs[test.0 as usize];
-    let data = f.locals[..f.params as usize]
-        .iter()
-        .any(|l| !matches!(l.ty, Ty::Cap(_)));
-    let property = (f.name != "main" && data).then_some(test);
+    let property = property(m, entry);
     let mut it = Interp {
         m,
         entry,
@@ -830,6 +852,7 @@ impl<'a> Interp<'a> {
                 true => Ok(Value::Unit),
                 false => Err(fail(e.span, DISCARDED)),
             },
+            ExprKind::Contract(_) => unreachable!("a compiled clause: the interpreter checks Func::contract"),
         }
     }
 
@@ -1020,21 +1043,13 @@ impl<'a> Interp<'a> {
 
     /// Whether `f` is the property being run, or a closure written in its body.
     fn in_property(&self, f: FuncId) -> bool {
-        let Some(p) = self.property else { return false };
-        if f == p {
-            return true;
-        }
-        let name = &self.m.funcs[f.0 as usize].name;
-        let owner = &self.m.funcs[p.0 as usize].name;
-        name.strip_prefix(owner.as_str())
-            .is_some_and(|rest| rest.starts_with("::{closure#"))
+        in_property(self.m, self.property, &self.m.funcs[f.0 as usize].name)
     }
 
     /// The error for `clause` of `func` false: the clause as written, then each parameter path
     /// it names with its value.
     fn violation(&mut self, func: &Func, kind: &str, clause: &Clause) -> RunErr {
-        let name = func.name.rsplit("::").next().unwrap_or(&func.name);
-        let mut msg = format!("{CONTRACT_VIOLATED}`{kind} {}` of {name}", clause.text);
+        let mut msg = violation_header(&func.name, kind, &clause.text);
         for (text, slot, fields) in &clause.shown {
             let mut v = self.local(*slot).clone();
             for &i in fields {
@@ -1524,6 +1539,7 @@ fn pure(e: &Expr) -> bool {
         ExprKind::CallValue(f, xs) => pure(f) && xs.iter().all(pure),
         ExprKind::Block(_) | ExprKind::If(..) | ExprKind::Match(..) | ExprKind::Mutate(..) => false,
         ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Assume(x) => pure(x),
+        ExprKind::Contract(_) => false,
         ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
             pure(a) && pure(b)
         }

@@ -94,9 +94,19 @@ pub const EXTRA: u32 = u32::MAX - 2;
 /// (host/src/compiled.rs).
 pub const TEXT: u32 = u32::MAX - 3;
 
+/// The error site whose `trap` returns: the error that follows happened while contract clause
+/// `a` (a site) was being evaluated, so the host reports it at the clause as `contract clause
+/// stopped: ..` (C30; host/src/compiled.rs). `rt_trap` sends it from the runtime's clause word.
+pub const CLAUSE: u32 = u32::MAX - 5;
+
 /// A runtime error at `site` whose message shows `texts` (`{s0}`, `{s1}`): each goes first, 8
 /// bytes per `trap` at `TEXT`, which returns.
 pub fn trap_texts(site: u32, texts: &[&[u8]]) -> ! {
+    trap_texts_with(site, texts, 0)
+}
+
+/// `trap_texts` with `a` for the message.
+pub fn trap_texts_with(site: u32, texts: &[&[u8]], a: i64) -> ! {
     for (i, text) in texts.iter().enumerate() {
         for chunk in text.chunks(8) {
             let mut b = [0u8; 8];
@@ -104,7 +114,7 @@ pub fn trap_texts(site: u32, texts: &[&[u8]]) -> ! {
             trap(TEXT, i64::from_le_bytes(b), ((i as i64) << 8) | chunk.len() as i64);
         }
     }
-    rt_trap(site, 0, 0)
+    rt_trap(site, a, 0)
 }
 
 /// A runtime error at `site` whose message needs a third value `c`: `trap` has two, so `c`
@@ -116,9 +126,14 @@ pub fn trap3(site: u32, a: i64, b: i64, c: i64) -> ! {
 
 /// A runtime error at `site`: the host formats the message with `a` and `b`. Generated code
 /// calls this, not the import, and the call keeps the import in the module, so codegen never
-/// adds one (which would shift every function index).
+/// adds one (which would shift every function index). Inside a contract clause, `CLAUSE` names
+/// the clause first.
 #[no_mangle]
 pub extern "C" fn rt_trap(site: u32, a: i64, b: i64) -> ! {
+    let clause = abi::clause();
+    if clause != 0 {
+        trap(CLAUSE, i64::from(clause - 1), 0);
+    }
     trap(site, a, b);
     core::arch::wasm32::unreachable()
 }

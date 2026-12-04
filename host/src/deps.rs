@@ -180,6 +180,7 @@ pub(crate) fn load(
                 hint,
                 file: in_file as u32,
                 sides: None,
+                call_site: None,
             }],
             "deps",
         );

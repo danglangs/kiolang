@@ -245,6 +245,22 @@ pub enum ExprKind {
     /// `assume(cond)`, only in a test: the run stops with `eval::DISCARDED` if `cond` is false,
     /// and `kio test` discards the case.
     Assume(Box<Expr>),
+    /// A contract clause compiled (C30): only in the wrapper `contract::compile` builds for
+    /// codegen, never from lowering. The interpreter checks `Func::contract` itself.
+    Contract(Box<Check>),
+}
+
+/// A contract clause as compiled code checks it (`ExprKind::Contract`): `cond` false stops the
+/// run with `header` and the value of each shown path; a `requires` adds the call site, and at a
+/// call written in the property's own body discards the case instead.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Check {
+    pub cond: Expr,
+    pub requires: bool,
+    /// `eval::violation_header`: the clause as written, of which function.
+    pub header: Rc<str>,
+    /// Each parameter (or `result`) path the clause names, as written, and its value.
+    pub shown: Vec<(Rc<str>, Expr)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
