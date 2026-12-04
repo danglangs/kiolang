@@ -1,0 +1,1110 @@
+//! Obligations (contracts.md 3.2, H79): for one function in the fragment, each thing a proof must
+//! show, as an SMT-LIB 2 query `assumptions and path and not goal`, `unsat` when it holds.
+//!
+//! The function is executed symbolically, without forking: each value is a term, each branch
+//! runs under its path condition and the branches join with `ite`. `Int` is the mathematical
+//! integers; each `+ - * -x abs` adds an obligation that its result is in i64's range, and once
+//! passed a fact that it is, guarded by its path (kio stops on overflow, so a value that exists is
+//! in range). Names are generated: `@v3` while encoding, renamed `v0 v1 ..` (`T` sorts, `c`
+//! constructors, `s` selectors, `f` functions) in the order each query first uses them.
+
+use crate::{helpers, Refusal};
+use lang::digest::sha256;
+use lang::ir::{
+    BinOp, Block, Builtin, Expr, ExprKind, FuncId, Module, Pat, Place, PlaceStep, Stmt, StmtKind, Ty, UnOp,
+};
+use lang::Span;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// What an obligation shows. Clause indexes are 0-based, into `Contract::requires` or `ensures`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    /// O1 (stage 4, H82): `callee`'s `requires` number `index` at a call.
+    CallRequires { callee: String, index: u32 },
+    /// O2: an operator in the body stays in range.
+    NoStop,
+    /// O3: `ensures` number `index` holds whenever the function returns.
+    Ensures(u32),
+    /// O4: an operator in a clause stays in range.
+    ClauseStop { requires: bool, index: u32 },
+}
+
+/// What a proof of an obligation takes on trust, beside `requires` and `Int`'s stops.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Assumption {
+    /// A callee meets its contract (stage 4, H82).
+    Contract { function: String },
+    /// An opaque call in a clause returns: `call` is the callee.
+    Opaque { call: String },
+    /// A helper unfolded in a clause returns: its own arithmetic does not stop.
+    Partial,
+}
+
+#[derive(Debug, Clone)]
+pub struct Obligation {
+    pub function: String,
+    pub kind: Kind,
+    pub span: Span,
+    pub assumes: Vec<Assumption>,
+    pub query: String,
+    /// sha256 of `"kio-vc 1\n"` and `query`: the obligation's identity.
+    pub hash: [u8; 32],
+}
+
+const HEADER: &str = "(set-logic QF_UFDTLIA)\n";
+const MIN: &str = "(- 9223372036854775808)";
+const MAX: &str = "9223372036854775807";
+
+/// Every obligation of `f`, in evaluation order: each `requires`' O4s, the body's O2s, then per
+/// `ensures` its O4s and its O3. `Err` is `fragment`'s refusals.
+pub fn obligations(m: &Module, f: FuncId) -> Result<Vec<Obligation>, Vec<Refusal>> {
+    let h = helpers(m, f)?;
+    let func = &m.funcs[f.0 as usize];
+    let mut e = Enc::new(m, h.unfold);
+    let mut env = vec![None; func.locals.len()];
+    for (p, slot) in env.iter_mut().enumerate().take(func.params as usize) {
+        *slot = Some(e.declare(&func.locals[p].ty));
+    }
+    let no = Vec::new();
+    let (requires, ensures) = func.contract.as_ref().map_or((&no, &no), |c| (&c.requires, &c.ensures));
+    for (i, cl) in requires.iter().enumerate() {
+        e.group = Group::Requires(i as u32);
+        let mut fr = Frame::new(f, env.clone(), Mode::Clause(true, i as u32), "true".into());
+        let v = e.expr(&mut fr, &cl.cond).expect("a clause has a value");
+        e.fact(v, None);
+    }
+    e.group = Group::Body;
+    let mut fr = Frame::new(f, env.clone(), Mode::Body, "true".into());
+    if let Some(v) = e.block(&mut fr, &func.body) {
+        fr.rets.push((fr.pc.clone(), v));
+    }
+    if let Some(c) = func.contract.as_ref().filter(|c| !c.ensures.is_empty()) {
+        let (returned, result) = e.merge(fr.rets, &func.ret);
+        env[c.result.0 as usize] = Some(result);
+        for (i, cl) in ensures.iter().enumerate() {
+            let group = Group::Ensures(i as u32);
+            e.group = group;
+            let mut fr = Frame::new(f, env.clone(), Mode::Clause(false, i as u32), returned.clone());
+            let goal = e.expr(&mut fr, &cl.cond).expect("a clause has a value");
+            e.pending.push(Pending {
+                kind: Kind::Ensures(i as u32),
+                span: cl.span,
+                group,
+                point: e.seq,
+                path: returned.clone(),
+                goal,
+            });
+        }
+    }
+    Ok(e.pending.iter().map(|p| e.query(&func.name, p)).collect())
+}
+
+/// Where a fact or obligation arises, which decides the facts an obligation assumes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Group {
+    /// True of the names it mentions wherever they exist: parameter ranges, `len >= 0`.
+    Always,
+    Requires(u32),
+    Body,
+    Ensures(u32),
+}
+
+/// Whether a fact from `fg` at `fseq` holds where an obligation from `og` at `point` is checked:
+/// what ran before it. `ensures` are not assumed of each other; `requires` are, in order.
+fn before((fg, fseq): (Group, u32), (og, point): (Group, u32)) -> bool {
+    use Group::*;
+    match (fg, og) {
+        (Always, _) => true,
+        (Requires(j), Requires(i)) => j < i || (j == i && fseq < point),
+        (Requires(_), _) => true,
+        (Body, Body) => fseq < point,
+        (Body, Ensures(_)) => true,
+        (Ensures(j), Ensures(i)) => j == i && fseq < point,
+        _ => false,
+    }
+}
+
+struct Fact {
+    group: Group,
+    seq: u32,
+    text: String,
+    tag: Option<Assumption>,
+}
+
+struct Pending {
+    kind: Kind,
+    span: Span,
+    group: Group,
+    point: u32,
+    path: String,
+    goal: String,
+}
+
+enum Decl {
+    /// `(declare-sort T 0)`
+    Sort,
+    /// A datatype: its constructors' text, `((c0 (s0 Int)) (c1))`.
+    Data(String),
+    /// `(declare-fun ..)`, `(declare-const ..)` or `(define-fun ..)`, as text.
+    Fun(String),
+    Value(String),
+}
+
+struct Item {
+    /// The names it declares: a sort, or a datatype's sort, constructors and selectors.
+    names: Vec<String>,
+    decl: Decl,
+    tag: Option<Assumption>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Body,
+    /// A clause: `requires` or not, its index.
+    Clause(bool, u32),
+    /// An unfolded helper's body.
+    Helper,
+}
+
+struct Frame {
+    f: FuncId,
+    env: Vec<Option<String>>,
+    mode: Mode,
+    /// The path condition: `"false"` once every path has returned.
+    pc: String,
+    /// Each return so far: its path and value.
+    rets: Vec<(String, String)>,
+}
+
+impl Frame {
+    fn new(f: FuncId, env: Vec<Option<String>>, mode: Mode, pc: String) -> Frame {
+        Frame {
+            f,
+            env,
+            mode,
+            pc,
+            rets: Vec::new(),
+        }
+    }
+
+    fn dead(&self) -> bool {
+        self.pc == "false"
+    }
+}
+
+/// A constructor's name and its selectors' names.
+type Ctor = (String, Vec<String>);
+
+#[derive(PartialEq)]
+enum FunKey {
+    Call(FuncId),
+    Len(Ty),
+}
+
+struct Enc<'a> {
+    m: &'a Module,
+    unfold: Vec<FuncId>,
+    items: Vec<Item>,
+    /// Each defined term, to its name.
+    defs: HashMap<(String, String), String>,
+    sorts: Vec<(Ty, String)>,
+    /// Each datatype's constructors and their selectors.
+    ctors: Vec<(Ty, Vec<Ctor>)>,
+    funs: Vec<(FunKey, String)>,
+    lits: Vec<(Rc<str>, String)>,
+    n: u32,
+    seq: u32,
+    group: Group,
+    facts: Vec<Fact>,
+    pending: Vec<Pending>,
+}
+
+impl<'a> Enc<'a> {
+    fn new(m: &'a Module, unfold: Vec<FuncId>) -> Self {
+        Enc {
+            m,
+            unfold,
+            items: Vec::new(),
+            defs: HashMap::new(),
+            sorts: Vec::new(),
+            ctors: Vec::new(),
+            funs: Vec::new(),
+            lits: Vec::new(),
+            n: 0,
+            seq: 0,
+            group: Group::Always,
+            facts: Vec::new(),
+            pending: Vec::new(),
+        }
+    }
+
+    fn fresh(&mut self, class: char) -> String {
+        self.n += 1;
+        format!("@{class}{}", self.n)
+    }
+
+    fn fact(&mut self, text: String, tag: Option<Assumption>) {
+        self.fact_in(self.group, text, tag);
+    }
+
+    fn fact_in(&mut self, group: Group, text: String, tag: Option<Assumption>) {
+        if text == "true" {
+            return;
+        }
+        self.facts.push(Fact {
+            group,
+            seq: self.seq,
+            text,
+            tag,
+        });
+        self.seq += 1;
+    }
+
+    // ---- sorts
+
+    fn sort(&mut self, t: &Ty) -> String {
+        match t {
+            Ty::Int => return "Int".into(),
+            Ty::Bool => return "Bool".into(),
+            Ty::Never => unreachable!("no value has type `!`"),
+            _ => {}
+        }
+        if let Some((_, s)) = self.sorts.iter().find(|(x, _)| x == t) {
+            return s.clone();
+        }
+        let s = self.fresh('T');
+        self.sorts.push((t.clone(), s.clone()));
+        let Some(variants) = self.variants(t) else {
+            self.items.push(Item {
+                names: vec![s.clone()],
+                decl: Decl::Sort,
+                tag: None,
+            });
+            return s;
+        };
+        // Named before the fields' sorts, so a recursive type finds itself.
+        let mut cs = Vec::new();
+        for v in &variants {
+            let c = self.fresh('c');
+            let sels = v.iter().map(|_| self.fresh('s')).collect();
+            cs.push((c, sels));
+        }
+        self.ctors.push((t.clone(), cs.clone()));
+        let mut body = String::new();
+        let mut names = vec![s.clone()];
+        for ((c, sels), tys) in cs.into_iter().zip(&variants) {
+            body.push_str(&format!(" ({c}"));
+            names.push(c);
+            for (sel, ty) in sels.into_iter().zip(tys) {
+                body.push_str(&format!(" ({sel} {})", self.sort(ty)));
+                names.push(sel);
+            }
+            body.push(')');
+        }
+        self.items.push(Item {
+            names,
+            decl: Decl::Data(format!("({})", &body[1..])),
+            tag: None,
+        });
+        s
+    }
+
+    /// A datatype's variants and their payload types; `None` for an opaque type.
+    fn variants(&self, t: &Ty) -> Option<Vec<Vec<Ty>>> {
+        Some(match t {
+            Ty::Unit => vec![vec![]],
+            Ty::Struct(s) => vec![self.m.structs[s.0 as usize]
+                .fields
+                .iter()
+                .map(|(_, t)| t.clone())
+                .collect()],
+            Ty::Enum(e) => self.m.enums[e.0 as usize]
+                .variants
+                .iter()
+                .map(|(_, xs)| xs.clone())
+                .collect(),
+            Ty::Option(x) => vec![vec![], vec![(**x).clone()]],
+            Ty::Result(a, b) => vec![vec![(**a).clone()], vec![(**b).clone()]],
+            _ => return None,
+        })
+    }
+
+    fn ctor(&mut self, t: &Ty, i: u32) -> String {
+        self.sort(t);
+        let (_, cs) = self.ctors.iter().find(|(x, _)| x == t).expect("a datatype");
+        cs[i as usize].0.clone()
+    }
+
+    /// Selector `j` of variant `i` applied to `x`, and the field's type.
+    fn sel(&mut self, t: &Ty, i: u32, j: usize, x: &str) -> (String, Ty) {
+        self.sort(t);
+        let (_, cs) = self.ctors.iter().find(|(x, _)| x == t).expect("a datatype");
+        let s = cs[i as usize].1[j].clone();
+        let ty = self.variants(t).expect("a datatype")[i as usize][j].clone();
+        let sort = self.sort(&ty);
+        (self.def(&sort, format!("({s} {x})")), ty)
+    }
+
+    fn unit(&mut self) -> String {
+        self.ctor(&Ty::Unit, 0)
+    }
+
+    // ---- values
+
+    /// A name for `term`, defined once per sort and text.
+    fn def(&mut self, sort: &str, term: String) -> String {
+        if !term.starts_with('(') {
+            return term;
+        }
+        let key = (sort.to_string(), term);
+        if let Some(v) = self.defs.get(&key) {
+            return v.clone();
+        }
+        let v = self.fresh('v');
+        self.items.push(Item {
+            names: vec![v.clone()],
+            decl: Decl::Value(format!("(define-fun {v} () {sort} {})", key.1)),
+            tag: None,
+        });
+        self.defs.insert(key, v.clone());
+        v
+    }
+
+    /// A new unconstrained value of type `t` (a parameter); an `Int` is in range.
+    fn declare(&mut self, t: &Ty) -> String {
+        let sort = self.sort(t);
+        let v = self.fresh('v');
+        self.items.push(Item {
+            names: vec![v.clone()],
+            decl: Decl::Value(format!("(declare-const {v} {sort})")),
+            tag: None,
+        });
+        if *t == Ty::Int {
+            self.fact_in(Group::Always, range(&v), None);
+        }
+        v
+    }
+
+    fn and(&mut self, a: &str, b: &str) -> String {
+        match (a, b) {
+            ("true", x) | (x, "true") => x.into(),
+            ("false", _) | (_, "false") => "false".into(),
+            _ => self.def("Bool", format!("(and {a} {b})")),
+        }
+    }
+
+    fn not(&mut self, a: &str) -> String {
+        match a {
+            "true" => "false".into(),
+            "false" => "true".into(),
+            _ => self.def("Bool", format!("(not {a})")),
+        }
+    }
+
+    fn or(&mut self, xs: &[String]) -> String {
+        let xs: Vec<&String> = xs.iter().filter(|x| *x != "false").collect();
+        match xs.as_slice() {
+            [] => "false".into(),
+            [x] => (*x).clone(),
+            _ if xs.iter().any(|x| *x == "true") => "true".into(),
+            _ => {
+                let all: Vec<&str> = xs.iter().map(|x| x.as_str()).collect();
+                self.def("Bool", format!("(or {})", all.join(" ")))
+            }
+        }
+    }
+
+    /// `vals[i]` where `conds[i]` holds first, the last value otherwise.
+    fn chain(&mut self, conds: &[String], vals: &[String], sort: &str) -> String {
+        let mut acc = vals.last().expect("a value").clone();
+        for i in (0..vals.len() - 1).rev() {
+            let (c, v) = (&conds[i], &vals[i]);
+            acc = if *v == acc {
+                acc
+            } else if sort == "Bool" && v == "true" {
+                self.or(&[c.clone(), acc])
+            } else if sort == "Bool" && acc == "false" {
+                self.and(c, v)
+            } else {
+                self.def(sort, format!("(ite {c} {v} {acc})"))
+            };
+        }
+        acc
+    }
+
+    /// Whether any path returned, and the value returned, of `rets`.
+    fn merge(&mut self, rets: Vec<(String, String)>, ty: &Ty) -> (String, String) {
+        let (pcs, vals): (Vec<String>, Vec<String>) = rets.into_iter().unzip();
+        if vals.is_empty() {
+            return ("false".into(), self.declare(ty));
+        }
+        let sort = self.sort(ty);
+        (self.or(&pcs), self.chain(&pcs, &vals, &sort))
+    }
+
+    /// An operator's result, `term`: an obligation that it is in range (outside a helper), then
+    /// the fact that it is.
+    fn op(&mut self, fr: &Frame, term: String, span: Span) -> String {
+        let v = self.def("Int", term);
+        let goal = range(&v);
+        let kind = match fr.mode {
+            Mode::Body => Some(Kind::NoStop),
+            Mode::Clause(requires, index) => Some(Kind::ClauseStop { requires, index }),
+            Mode::Helper => None,
+        };
+        if let Some(kind) = kind {
+            self.pending.push(Pending {
+                kind,
+                span,
+                group: self.group,
+                point: self.seq,
+                path: fr.pc.clone(),
+                goal: goal.clone(),
+            });
+        }
+        let tag = (fr.mode == Mode::Helper).then_some(Assumption::Partial);
+        self.fact(implies(&fr.pc, &goal), tag);
+        v
+    }
+
+    /// A part of a value that exists on path `pc`: an `Int` part is in range there. Skipped
+    /// when an earlier fact every later obligation assumes already says so on every path.
+    fn part(&mut self, pc: &str, v: &str, ty: &Ty) {
+        if *ty != Ty::Int {
+            return;
+        }
+        let r = range(v);
+        let known = self
+            .facts
+            .iter()
+            .any(|f| f.text == r && (f.group == self.group || !matches!(f.group, Group::Ensures(_))));
+        if !known {
+            self.fact(implies(pc, &r), None);
+        }
+    }
+
+    fn lit(&mut self, s: &Rc<str>) -> String {
+        if let Some((_, v)) = self.lits.iter().find(|(x, _)| x == s) {
+            return v.clone();
+        }
+        let sort = self.sort(&Ty::Str);
+        let v = self.fresh('v');
+        self.items.push(Item {
+            names: vec![v.clone()],
+            decl: Decl::Value(format!("(declare-const {v} {sort})")),
+            tag: None,
+        });
+        let others: Vec<String> = self.lits.iter().map(|(_, o)| o.clone()).collect();
+        for o in others {
+            self.fact_in(Group::Always, format!("(distinct {o} {v})"), None);
+        }
+        self.lits.push((s.clone(), v.clone()));
+        v
+    }
+
+    fn fun(&mut self, key: FunKey, args: &[Ty], ret: &Ty, tag: Option<Assumption>) -> String {
+        if let Some((_, f)) = self.funs.iter().find(|(k, _)| *k == key) {
+            return f.clone();
+        }
+        let sorts: Vec<String> = args.iter().map(|t| self.sort(t)).collect();
+        let r = self.sort(ret);
+        let f = self.fresh('f');
+        self.items.push(Item {
+            names: vec![f.clone()],
+            decl: Decl::Fun(format!("(declare-fun {f} ({}) {r})", sorts.join(" "))),
+            tag,
+        });
+        self.funs.push((key, f.clone()));
+        f
+    }
+
+    // ---- evaluation
+
+    fn block(&mut self, fr: &mut Frame, b: &Block) -> Option<String> {
+        for s in &b.stmts {
+            if fr.dead() {
+                return None;
+            }
+            self.stmt(fr, s);
+        }
+        if fr.dead() {
+            return None;
+        }
+        match &b.tail {
+            Some(t) => self.expr(fr, t),
+            None => Some(self.unit()),
+        }
+    }
+
+    fn stmt(&mut self, fr: &mut Frame, s: &Stmt) {
+        match &s.kind {
+            StmtKind::Let(l, e) => {
+                if let Some(v) = self.expr(fr, e) {
+                    fr.env[l.0 as usize] = Some(v);
+                }
+            }
+            StmtKind::Expr(e) => {
+                self.expr(fr, e);
+            }
+            StmtKind::Return(e) => {
+                let v = match e {
+                    Some(e) => self.expr(fr, e),
+                    None => Some(self.unit()),
+                };
+                if let Some(v) = v {
+                    fr.rets.push((fr.pc.clone(), v));
+                    fr.pc = "false".into();
+                }
+            }
+            StmtKind::Assign(place, op, e) => {
+                let Some(v) = self.expr(fr, e) else { return };
+                let new = match op {
+                    None => v,
+                    Some(o) => {
+                        let old = self.read(fr, place);
+                        let sym = match o {
+                            BinOp::Add => "+",
+                            BinOp::Sub => "-",
+                            _ => unreachable!("refused by the fragment"),
+                        };
+                        self.op(fr, format!("({sym} {old} {v})"), s.span)
+                    }
+                };
+                let root = place.root.0 as usize;
+                let ty = self.m.funcs[fr.f.0 as usize].locals[root].ty.clone();
+                let old = fr.env[root].clone().expect("assigned before use");
+                fr.env[root] = Some(self.update(&old, &ty, &place.steps, new));
+            }
+            StmtKind::While(..)
+            | StmtKind::Loop(_)
+            | StmtKind::ForList(..)
+            | StmtKind::ForRange(..)
+            | StmtKind::Break
+            | StmtKind::Continue => unreachable!("refused by the fragment"),
+        }
+    }
+
+    fn read(&mut self, fr: &Frame, place: &Place) -> String {
+        let root = place.root.0 as usize;
+        let mut ty = self.m.funcs[fr.f.0 as usize].locals[root].ty.clone();
+        let mut v = fr.env[root].clone().expect("assigned before use");
+        for step in &place.steps {
+            let PlaceStep::Field(i) = step else {
+                unreachable!("refused by the fragment")
+            };
+            (v, ty) = self.sel(&ty, 0, *i as usize, &v);
+        }
+        v
+    }
+
+    /// `old` of type `ty` with the part at `steps` replaced by `new`.
+    fn update(&mut self, old: &str, ty: &Ty, steps: &[PlaceStep], new: String) -> String {
+        let Some((PlaceStep::Field(i), rest)) = steps.split_first() else {
+            return new;
+        };
+        let fields = self.variants(ty).expect("a struct").remove(0);
+        let mut args = Vec::new();
+        for j in 0..fields.len() {
+            let (part, fty) = self.sel(ty, 0, j, old);
+            args.push(if j == *i as usize {
+                self.update(&part, &fty, rest, new.clone())
+            } else {
+                part
+            });
+        }
+        let c = self.ctor(ty, 0);
+        let sort = self.sort(ty);
+        self.def(&sort, format!("({c} {})", args.join(" ")))
+    }
+
+    fn exprs(&mut self, fr: &mut Frame, es: &[Expr]) -> Option<Vec<String>> {
+        let mut out = Vec::new();
+        for e in es {
+            out.push(self.expr(fr, e)?);
+        }
+        Some(out)
+    }
+
+    /// `e`'s value, or `None` when every path through it returned.
+    fn expr(&mut self, fr: &mut Frame, e: &Expr) -> Option<String> {
+        if fr.dead() {
+            return None;
+        }
+        Some(match &e.kind {
+            ExprKind::Int(i) => int(*i),
+            ExprKind::Bool(b) => b.to_string(),
+            ExprKind::Str(s) => self.lit(s),
+            ExprKind::Float(_) => self.declare(&e.ty),
+            ExprKind::Unit => self.unit(),
+            ExprKind::Local(l) => fr.env[l.0 as usize].clone().expect("assigned before use"),
+            ExprKind::Unary(op, x) => {
+                let x = self.expr(fr, x)?;
+                match op {
+                    UnOp::Neg => self.op(fr, format!("(- {x})"), e.span),
+                    UnOp::Not => self.not(&x),
+                    UnOp::FNeg => unreachable!("refused by the fragment"),
+                }
+            }
+            ExprKind::Binary(BinOp::And, a, b, _) => return self.short(fr, a, b, true),
+            ExprKind::Binary(BinOp::Or, a, b, _) => return self.short(fr, a, b, false),
+            ExprKind::Binary(op, a, b, at) => {
+                let x = self.expr(fr, a)?;
+                let y = self.expr(fr, b)?;
+                let sym = match op {
+                    BinOp::Add => "+",
+                    BinOp::Sub => "-",
+                    BinOp::Mul => "*",
+                    BinOp::Lt => "<",
+                    BinOp::Le => "<=",
+                    BinOp::Gt => ">",
+                    BinOp::Ge => ">=",
+                    BinOp::Eq | BinOp::Ne => "=",
+                    _ => unreachable!("refused by the fragment"),
+                };
+                match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => self.op(fr, format!("({sym} {x} {y})"), *at),
+                    BinOp::Ne => {
+                        let eq = self.def("Bool", format!("(= {x} {y})"));
+                        self.not(&eq)
+                    }
+                    _ => self.def("Bool", format!("({sym} {x} {y})")),
+                }
+            }
+            ExprKind::If(c, then, els) => {
+                let x = self.expr(fr, c)?;
+                let nx = self.not(&x);
+                let (pc0, env0, n0) = (fr.pc.clone(), fr.env.clone(), fr.rets.len());
+                fr.pc = self.and(&pc0, &x);
+                let v = self.block(fr, then);
+                let first = (std::mem::replace(&mut fr.pc, self.and(&pc0, &nx)), fr.env.clone(), v);
+                fr.env = env0;
+                let v = match els {
+                    Some(x) => self.expr(fr, x),
+                    None => Some(self.unit()),
+                };
+                let second = (fr.pc.clone(), fr.env.clone(), v);
+                return self.join(fr, pc0, n0, vec![x, nx], vec![first, second], &e.ty);
+            }
+            ExprKind::Block(b) => return self.block(fr, b),
+            ExprKind::Call(g, args) => {
+                let vals = self.exprs(fr, args)?;
+                let m = self.m;
+                let callee = &m.funcs[g.0 as usize];
+                if self.unfold.contains(g) {
+                    let mut env = vec![None; callee.locals.len()];
+                    for (slot, v) in env.iter_mut().zip(vals) {
+                        *slot = Some(v);
+                    }
+                    let mut h = Frame::new(*g, env, Mode::Helper, fr.pc.clone());
+                    if let Some(v) = self.block(&mut h, &callee.body) {
+                        h.rets.push((h.pc.clone(), v));
+                    }
+                    let ret = callee.ret.clone();
+                    self.merge(h.rets, &ret).1
+                } else {
+                    let tys: Vec<Ty> = args.iter().map(|a| a.ty.clone()).collect();
+                    let tag = Assumption::Opaque {
+                        call: callee.name.clone(),
+                    };
+                    let f = self.fun(FunKey::Call(*g), &tys, &e.ty, Some(tag));
+                    let sort = self.sort(&e.ty);
+                    let v = if vals.is_empty() {
+                        f
+                    } else {
+                        self.def(&sort, format!("({f} {})", vals.join(" ")))
+                    };
+                    if e.ty == Ty::Int {
+                        self.fact_in(Group::Always, range(&v), None);
+                    }
+                    v
+                }
+            }
+            ExprKind::Builtin(b, recv, args) => {
+                let r = self.expr(fr, recv)?;
+                let args = self.exprs(fr, args)?;
+                let test = |s: &mut Self, i| {
+                    let c = s.ctor(&recv.ty, i);
+                    s.def("Bool", format!("((_ is {c}) {r})"))
+                };
+                match b {
+                    Builtin::IntAbs => self.op(fr, format!("(ite (< {r} 0) (- {r}) {r})"), e.span),
+                    Builtin::IntMin => self.def("Int", format!("(ite (<= {r} {0}) {r} {0})", args[0])),
+                    Builtin::IntMax => self.def("Int", format!("(ite (>= {r} {0}) {r} {0})", args[0])),
+                    Builtin::OptionIsNone | Builtin::ResultIsOk => test(self, 0),
+                    Builtin::OptionIsSome | Builtin::ResultIsErr => test(self, 1),
+                    Builtin::StrLen | Builtin::BytesLen | Builtin::ListLen => {
+                        let f = self.fun(
+                            FunKey::Len(recv.ty.clone()),
+                            std::slice::from_ref(&recv.ty),
+                            &Ty::Int,
+                            None,
+                        );
+                        let v = self.def("Int", format!("({f} {r})"));
+                        self.fact_in(Group::Always, format!("(<= 0 {v} {MAX})"), None);
+                        v
+                    }
+                    _ => unreachable!("refused by the fragment"),
+                }
+            }
+            ExprKind::StructLit(s, fields) => {
+                let mut vals = vec![String::new(); fields.len()];
+                for (i, x) in fields {
+                    vals[*i as usize] = self.expr(fr, x)?;
+                }
+                let ty = Ty::Struct(*s);
+                self.construct(&ty, 0, vals)
+            }
+            ExprKind::Variant(_, i, xs) => {
+                let vals = self.exprs(fr, xs)?;
+                self.construct(&e.ty, *i, vals)
+            }
+            ExprKind::Field(x, i) => {
+                let v = self.expr(fr, x)?;
+                let (p, ty) = self.sel(&x.ty, 0, *i as usize, &v);
+                self.part(&fr.pc, &p, &ty);
+                p
+            }
+            ExprKind::Match(s, arms) => {
+                let t = self.expr(fr, s)?;
+                let (pc0, env0, n0) = (fr.pc.clone(), fr.env.clone(), fr.rets.len());
+                let mut rest = "true".to_string();
+                let (mut guards, mut outs) = (Vec::new(), Vec::new());
+                for arm in arms {
+                    let (cond, binds) = self.pat(fr.f, &arm.pat, &t, &s.ty);
+                    let taken = self.and(&rest, &cond);
+                    let nc = self.not(&cond);
+                    rest = self.and(&rest, &nc);
+                    fr.pc = self.and(&pc0, &taken);
+                    fr.env = env0.clone();
+                    for (l, v) in binds {
+                        let ty = self.m.funcs[fr.f.0 as usize].locals[l.0 as usize].ty.clone();
+                        self.part(&fr.pc.clone(), &v, &ty);
+                        fr.env[l.0 as usize] = Some(v);
+                    }
+                    let v = self.expr(fr, &arm.body);
+                    outs.push((fr.pc.clone(), fr.env.clone(), v));
+                    guards.push(taken);
+                }
+                return self.join(fr, pc0, n0, guards, outs, &e.ty);
+            }
+            ExprKind::Try(x) => {
+                let v = self.expr(fr, x)?;
+                let (ok, fail) = match x.ty {
+                    Ty::Option(_) => (1, 0),
+                    _ => (0, 1),
+                };
+                let c = self.ctor(&x.ty, ok);
+                let is_ok = self.def("Bool", format!("((_ is {c}) {v})"));
+                let not_ok = self.not(&is_ok);
+                let ret = self.m.funcs[fr.f.0 as usize].ret.clone();
+                let back = match x.ty {
+                    Ty::Option(_) => self.construct(&ret, 0, vec![]),
+                    _ => {
+                        let (err, _) = self.sel(&x.ty, 1, 0, &v);
+                        self.construct(&ret, fail, vec![err])
+                    }
+                };
+                let at = self.and(&fr.pc, &not_ok);
+                fr.rets.push((at, back));
+                fr.pc = self.and(&fr.pc.clone(), &is_ok);
+                let (p, ty) = self.sel(&x.ty, ok, 0, &v);
+                self.part(&fr.pc.clone(), &p, &ty);
+                p
+            }
+            _ => unreachable!("refused by the fragment: {:?}", e.kind),
+        })
+    }
+
+    fn construct(&mut self, ty: &Ty, i: u32, vals: Vec<String>) -> String {
+        let c = self.ctor(ty, i);
+        if vals.is_empty() {
+            return c;
+        }
+        let sort = self.sort(ty);
+        self.def(&sort, format!("({c} {})", vals.join(" ")))
+    }
+
+    /// `a && b` (`and`) or `a || b`: `b` runs only on the path that needs it.
+    fn short(&mut self, fr: &mut Frame, a: &Expr, b: &Expr, and: bool) -> Option<String> {
+        let x = self.expr(fr, a)?;
+        let nx = self.not(&x);
+        let (pc0, env0, n0) = (fr.pc.clone(), fr.env.clone(), fr.rets.len());
+        let (run, skip) = if and { (&x, &nx) } else { (&nx, &x) };
+        let skipped = (self.and(&pc0, skip), env0, Some((!and).to_string()));
+        fr.pc = self.and(&pc0, run);
+        let v = self.expr(fr, b);
+        let ran = (fr.pc.clone(), fr.env.clone(), v);
+        let (guards, outs) = if and {
+            (vec![x.clone(), nx], vec![ran, skipped])
+        } else {
+            (vec![x.clone(), nx], vec![skipped, ran])
+        };
+        self.join(fr, pc0, n0, guards, outs, &Ty::Bool)
+    }
+
+    /// Joins the branches `outs` (each its final path, locals and value), taken under `guards`
+    /// from path `pc0`, when `n0` returns had been seen before them.
+    fn join(
+        &mut self,
+        fr: &mut Frame,
+        pc0: String,
+        n0: usize,
+        guards: Vec<String>,
+        outs: Vec<(String, Vec<Option<String>>, Option<String>)>,
+        ty: &Ty,
+    ) -> Option<String> {
+        let live: Vec<usize> = (0..outs.len()).filter(|&i| outs[i].0 != "false").collect();
+        if live.is_empty() {
+            fr.pc = "false".into();
+            return None;
+        }
+        let returned = fr.rets.len() > n0;
+        let conds: Vec<String> = if returned {
+            live.iter().map(|&i| outs[i].0.clone()).collect()
+        } else {
+            live.iter().map(|&i| guards[i].clone()).collect()
+        };
+        fr.pc = if returned { self.or(&conds) } else { pc0 };
+        let m = self.m;
+        let locals = &m.funcs[fr.f.0 as usize].locals;
+        for k in 0..fr.env.len() {
+            let vals: Option<Vec<String>> = live.iter().map(|&i| outs[i].1[k].clone()).collect();
+            fr.env[k] = match vals {
+                Some(vals) => {
+                    let sort = self.sort(&locals[k].ty);
+                    Some(self.chain(&conds, &vals, &sort))
+                }
+                None => None,
+            };
+        }
+        let vals: Vec<String> = live.iter().map(|&i| outs[i].2.clone().expect("a live value")).collect();
+        let sort = self.sort(ty);
+        Some(self.chain(&conds, &vals, &sort))
+    }
+
+    /// Whether `t` of type `ty` matches `p`, and the locals it binds.
+    fn pat(&mut self, f: FuncId, p: &Pat, t: &str, ty: &Ty) -> (String, Vec<(lang::ir::LocalId, String)>) {
+        match p {
+            Pat::Wild => ("true".into(), vec![]),
+            Pat::Bind(l) => ("true".into(), vec![(*l, t.to_string())]),
+            Pat::Int(i) => (self.def("Bool", format!("(= {t} {})", int(*i))), vec![]),
+            Pat::Bool(true) => (t.to_string(), vec![]),
+            Pat::Bool(false) => (self.not(t), vec![]),
+            Pat::Str(s) => {
+                let v = self.lit(&Rc::from(s.as_str()));
+                (self.def("Bool", format!("(= {t} {v})")), vec![])
+            }
+            Pat::Variant(i, ps) => {
+                let c = self.ctor(ty, *i);
+                let mut cond = if self.variants(ty).expect("a datatype").len() == 1 {
+                    "true".to_string()
+                } else {
+                    self.def("Bool", format!("((_ is {c}) {t})"))
+                };
+                let mut binds = Vec::new();
+                for (j, sub) in ps.iter().enumerate() {
+                    let (x, xty) = self.sel(ty, *i, j, t);
+                    let (c, b) = self.pat(f, sub, &x, &xty);
+                    cond = self.and(&cond, &c);
+                    binds.extend(b);
+                }
+                (cond, binds)
+            }
+            Pat::Or(alts) => {
+                let mut conds = Vec::new();
+                let mut binds = Vec::new();
+                for a in alts {
+                    let (c, b) = self.pat(f, a, t, ty);
+                    conds.push(c);
+                    binds.push(b);
+                }
+                let cond = self.or(&conds);
+                let mut out = Vec::new();
+                for (l, _) in binds[0].clone() {
+                    let vals: Vec<String> = binds
+                        .iter()
+                        .map(|b| {
+                            b.iter()
+                                .find(|(x, _)| *x == l)
+                                .expect("each alternative binds it")
+                                .1
+                                .clone()
+                        })
+                        .collect();
+                    let lty = self.m.funcs[f.0 as usize].locals[l.0 as usize].ty.clone();
+                    let sort = self.sort(&lty);
+                    out.push((l, self.chain(&conds, &vals, &sort)));
+                }
+                (cond, out)
+            }
+        }
+    }
+
+    // ---- queries
+
+    fn query(&self, function: &str, p: &Pending) -> Obligation {
+        let mut asserts = Vec::new();
+        let mut tags = Vec::new();
+        let mut always = Vec::new();
+        for f in &self.facts {
+            if f.group == Group::Always {
+                always.push(f);
+            } else if before((f.group, f.seq), (p.group, p.point)) {
+                asserts.push((f.seq, f.text.clone()));
+                tags.extend(f.tag.clone());
+            }
+        }
+        let mut tail = Vec::new();
+        if p.path != "true" {
+            tail.push(p.path.clone());
+        }
+        tail.push(format!("(not {})", p.goal));
+        let mut needed: HashSet<String> = HashSet::new();
+        for (_, t) in &asserts {
+            needed.extend(symbols(t).map(String::from));
+        }
+        for t in &tail {
+            needed.extend(symbols(t).map(String::from));
+        }
+        let mut kept = vec![false; self.items.len()];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (i, it) in self.items.iter().enumerate().rev() {
+                if !kept[i] && it.names.iter().any(|n| needed.contains(n)) {
+                    kept[i] = true;
+                    changed = true;
+                    let text = match &it.decl {
+                        Decl::Sort => "",
+                        Decl::Data(t) | Decl::Fun(t) | Decl::Value(t) => t,
+                    };
+                    needed.extend(symbols(text).map(String::from));
+                }
+            }
+        }
+        // A fact true wherever its names exist, when they are in the query.
+        for f in always {
+            if symbols(&f.text).all(|s| needed.contains(s)) {
+                asserts.push((f.seq, f.text.clone()));
+            }
+        }
+        asserts.sort_by_key(|(seq, _)| *seq);
+
+        let mut text = String::from(HEADER);
+        let kept: Vec<&Item> = self
+            .items
+            .iter()
+            .zip(&kept)
+            .filter(|(_, k)| **k)
+            .map(|(i, _)| i)
+            .collect();
+        for it in &kept {
+            if let Decl::Sort = it.decl {
+                text.push_str(&format!("(declare-sort {} 0)\n", it.names[0]));
+            }
+        }
+        let data: Vec<(&String, &String)> = kept
+            .iter()
+            .filter_map(|it| match &it.decl {
+                Decl::Data(d) => Some((&it.names[0], d)),
+                _ => None,
+            })
+            .collect();
+        if !data.is_empty() {
+            let heads: Vec<String> = data.iter().map(|(s, _)| format!("({s} 0)")).collect();
+            let bodies: Vec<&str> = data.iter().map(|(_, d)| d.as_str()).collect();
+            text.push_str(&format!(
+                "(declare-datatypes ({}) ({}))\n",
+                heads.join(" "),
+                bodies.join(" ")
+            ));
+        }
+        for it in &kept {
+            if let Decl::Fun(t) = &it.decl {
+                text.push_str(t);
+                text.push('\n');
+            }
+        }
+        for it in &kept {
+            if let Decl::Value(t) = &it.decl {
+                text.push_str(t);
+                text.push('\n');
+            }
+        }
+        for t in asserts.iter().map(|(_, t)| t).chain(&tail) {
+            text.push_str(&format!("(assert {t})\n"));
+        }
+        text.push_str("(check-sat)\n");
+        let query = rename(&text);
+
+        let mut assumes = Vec::new();
+        for t in kept.iter().filter_map(|it| it.tag.clone()).chain(tags) {
+            if !assumes.contains(&t) {
+                assumes.push(t);
+            }
+        }
+        let mut bytes = b"kio-vc 1\n".to_vec();
+        bytes.extend_from_slice(query.as_bytes());
+        Obligation {
+            function: function.to_string(),
+            kind: p.kind.clone(),
+            span: p.span,
+            assumes,
+            hash: sha256(&bytes),
+            query,
+        }
+    }
+}
+
+fn int(i: i64) -> String {
+    if i < 0 {
+        format!("(- {})", (i as i128).unsigned_abs())
+    } else {
+        i.to_string()
+    }
+}
+
+fn range(v: &str) -> String {
+    format!("(<= {MIN} {v} {MAX})")
+}
+
+fn implies(pc: &str, t: &str) -> String {
+    if pc == "true" {
+        t.to_string()
+    } else {
+        format!("(=> {pc} {t})")
+    }
+}
+
+/// The generated names in `text`.
+fn symbols(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c == '(' || c == ')' || c.is_whitespace())
+        .filter(|t| t.starts_with('@'))
+}
+
+/// `text` with each generated name `@<class><n>` renamed `<class><k>`, `k` counting each class
+/// from 0 in order of first appearance.
+fn rename(text: &str) -> String {
+    let mut map: HashMap<&str, String> = HashMap::new();
+    let mut counts: HashMap<char, u32> = HashMap::new();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('@') {
+        out.push_str(&rest[..i]);
+        let end = rest[i + 1..]
+            .find(|c: char| c == '(' || c == ')' || c.is_whitespace())
+            .map_or(rest.len(), |j| i + 1 + j);
+        let tok = &rest[i..end];
+        let name = map.entry(tok).or_insert_with(|| {
+            let class = tok[1..].chars().next().expect("a class");
+            let n = counts.entry(class).or_insert(0);
+            *n += 1;
+            format!("{class}{}", *n - 1)
+        });
+        out.push_str(name);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}

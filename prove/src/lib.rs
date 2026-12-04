@@ -6,6 +6,9 @@ use lang::ir::BinOp::*;
 use lang::ir::{Block, Builtin, Expr, ExprKind, FuncId, Module, PlaceStep, Stmt, StmtKind, Ty, UnOp};
 use lang::Span;
 
+mod vc;
+pub use vc::{obligations, Assumption, Kind, Obligation};
+
 /// A form outside the fragment: where, why (the form, then the reason), and the fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
