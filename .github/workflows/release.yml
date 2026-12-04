@@ -110,10 +110,14 @@ jobs:
   load:
     # bench/apps/load.py (REL8, docs/perf.md "Per release"): req/s and p99 of kio-web's board,
     # shortlinks and filedrop under the candidate and the previous release, interleaved on this
-    # one runner; fails when a row's median req/s is under 0.90x or p99 over 1.25x the previous's.
+    # one runner; fails on a regression (a steady row's median req/s under 0.90x or p99 over 1.25x
+    # the previous's) and on an inconclusive run (the old kio itself not steady: re-run). The step's
+    # `verdict` output (pass, regression, inconclusive, error) tells publish which.
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      verdict: ${{ steps.load.outputs.verdict }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -129,10 +133,16 @@ jobs:
           path: build
       - run: tar -xzf build/kio-x86_64-unknown-linux-musl.tar.gz -C build
       - run: echo "OHA=$(tools/install-oha.sh "$RUNNER_TEMP/oha")" >>"$GITHUB_ENV"
-      - run: >
-          python3 bench/apps/load.py --oha "$OHA" --kio-web kio-web
-          --new "${NEW:-build/kio-x86_64-unknown-linux-musl/kio}" --old "${OLD:-previous}"
-          --downloads "$RUNNER_TEMP/releases" --report load.md --json load.json
+      - id: load
+        run: |
+          set +e
+          python3 bench/apps/load.py --oha "$OHA" --kio-web kio-web \
+            --new "${NEW:-build/kio-x86_64-unknown-linux-musl/kio}" --old "${OLD:-previous}" \
+            --downloads "$RUNNER_TEMP/releases" --report load.md --json load.json
+          rc=$?
+          case $rc in 0) v=pass ;; 1) v=regression ;; 3) v=inconclusive ;; *) v=error ;; esac
+          echo "verdict=$v" >>"$GITHUB_OUTPUT"
+          exit $rc
         env:
           NEW: ${{ inputs.new }}
           OLD: ${{ inputs.old }}
@@ -175,6 +185,7 @@ jobs:
           BUILD: ${{ needs.build.result }}
           REPRODUCE: ${{ needs.reproduce.result }}
           LOAD: ${{ needs.load.result }}
+          LOAD_VERDICT: ${{ needs.load.outputs.verdict }}
           COMMIT: ${{ inputs.commit }}
           TAG: ${{ inputs.tag }}
           MESSAGE: ${{ inputs.message }}
@@ -198,8 +209,23 @@ jobs:
           git fetch --force --no-tags origin "+refs/tags/$tag:refs/tags/$tag"
           reasons=()
           [ "$BUILD" = success ] || reasons+=("build: $BUILD $here")
-          [ "$REPRODUCE" = success ] || reasons+=("reproduce (REL5): $REPRODUCE $here")
-          [ "$LOAD" = success ] || reasons+=("load (REL8): $LOAD $here")
+          # reproduce gates on the Linux rebuild only; macOS is reported (open_questions 949), so its
+          # job's outcome (cancelled when no runner took it, or a difference) is a note.
+          remarks=() linux=
+          while IFS=$'\t' read -r job result; do
+            case $job in
+              *linux*) linux=1; [ "$result" = success ] || reasons+=("$job (REL5): ${result:-not run} $here") ;;
+              *) [ "$result" = success ] || remarks+=("$job: ${result:-not run}, reported only (open_questions 949) $here") ;;
+            esac
+          done < <(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+                     -q '.jobs[] | select(.name | startswith("reproduce")) | [.name, .conclusion // ""] | @tsv')
+          [ -n "$linux" ] || reasons+=("reproduce (REL5): no Linux job ($REPRODUCE) $here")
+          case $LOAD_VERDICT in
+            pass) ;;
+            inconclusive) reasons+=("load (REL8): inconclusive, the runner was too noisy to compare (not a regression); re-run the load job $here") ;;
+            regression) reasons+=("load (REL8): regression against the previous release (see the job summary) $here") ;;
+            *) [ "$LOAD" = success ] || reasons+=("load (REL8): $LOAD${LOAD_VERDICT:+ ($LOAD_VERDICT)} $here") ;;
+          esac
           msg=()
           if [ -n "$MESSAGE" ]; then printf '%s\n' "$MESSAGE" >message.txt; msg=(--message-file message.txt); fi
           python3 tools/release-notes.py "$tag" "${msg[@]}" >notes.md 2>notes.err || reasons+=("notes: $(cat notes.err)")
@@ -212,6 +238,13 @@ jobs:
               echo "**Not published** (release.yml, REL9), commit ${sha:0:12}:"
               printf -- '- %s\n' "${reasons[@]}"
               echo
+            fi
+            if [ ${#remarks[@]} != 0 ]; then
+              echo "Not blocking:"
+              printf -- '- %s\n' "${remarks[@]}"
+              echo
+            fi
+            if [ ${#reasons[@]} != 0 ] || [ ${#remarks[@]} != 0 ]; then
               echo '---'
               echo
             fi

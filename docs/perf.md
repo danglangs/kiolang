@@ -103,11 +103,14 @@ Setup requests are sent and not rows: filedrop's login, board's posts 3-20 (the 
 
 The release workflow's `load` job runs `bench/apps/load.py` at each `v*` tag and on `workflow_dispatch` (REL8, open_questions 948, 987, 988): requests a second and p99 of kio-web's board, shortlinks and filedrop under the candidate (the tag's Linux build) and the previous release (downloaded, its archive checked against its `.sha256` before it runs), on one ubuntu-latest runner. Per app a read and a write route (board index and reply, shortlinks redirect and create, filedrop download and upload of 100 KB), each at `oha -c 12` and `-c 64`: a fresh server, 3 s of warm-up, 20 s measured. Five rounds; within a round the two kios alternate on every measurement, the first swapped each round. kio-web is at the previous release's commit, on the system clock with the apps' rate limits opened (100,000 a second). Startup to listening, idle RSS and RSS after load are reported, not gated.
 
-| Gated (medians of 5 rounds, per row) | Fails when |
+| Gated (medians of 5 rounds, per row) | Regression (exit 1) when |
 |---|---|
 | req/s | under 0.90x the previous release's |
 | p99 | over 1.25x the previous release's |
-| statuses | anything but the route's status, or over 5% 429/503 (the apps' answer when a store is contended): the gate stops, exit 2 |
+| 429/503 (the apps' answer when a store is contended) | over 5% of one of the new kio's runs |
+| statuses | anything but the route's status, 429 or 503: the gate stops, exit 2 |
+
+A row counts only when the previous release itself was steady on it: its 5 rounds within 1.25x max/min in req/s and 1.5x in p99, and none of its runs over 5% 429/503. Otherwise the row is unsteady and, without a regression on a steady row, the run is **inconclusive** (exit 3): the runner was too noisy, re-run it (open_questions 1028). REL8's quiet run reached 1.12x and 1.13x; three noisy runs on 2026-12-04 reached 2.36x and 3.54x, failing rows no steady kio would. `bench/apps/load.py --self-test` classifies those four runs (bench/apps/load-samples.json).
 
 - The report is the job summary and the `load` artifact (`load.md`, every sample in `load.json`).
 - Locally: `python3 bench/apps/load.py --old v0.1.30 --new v0.1.31 --oha "$(tools/install-oha.sh)"` (a path for either; `--old previous`; `--rounds`, `--duration`, `--apps` for a quick look). About 50 minutes for the whole run. On a loaded machine p99 moves by 2x between two runs of one binary: compare only on an idle runner.

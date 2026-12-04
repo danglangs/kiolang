@@ -14,9 +14,15 @@ machine's load reaches both.
 
 --old/--new: a kio binary's path, a release tag (vX.Y.Z: its archive for this machine downloaded
 into --downloads and checked against its .sha256 before anything in it runs), or for --old
-`previous`, the highest release tag in this repo below --new's version. Exit 0 when every row passes,
-1 when one fails (median req/s under 0.90x or median p99 over 1.25x the old kio's), 2 on a usage or
-setup error.
+`previous`, the highest release tag in this repo below --new's version.
+
+Exit 0 when every row passes; 1 on a regression: a row where the old kio was steady and the new one's
+median req/s is under 0.90x, its median p99 over 1.25x the old's, or over 5% of its responses are 429
+or 503; 3 when the run is inconclusive: no regression, but on some row the old kio itself was not
+steady (its rounds' req/s spread past 1.25x max/min, p99 past 1.5x, or over 5% 429/503), so the
+machine was too noisy to measure and the run should be repeated; 2 on a usage or setup error.
+
+  bench/apps/load.py --self-test     # the classification on recorded runs (bench/apps/load-samples.json)
 """
 import argparse
 import hashlib
@@ -38,8 +44,12 @@ from run import App, ROOT, csrf_of, form
 OHA_VERSION = "1.17.0"
 REPO = "https://github.com/danglangs/kiolang"
 RPS_MIN, P99_MAX = 0.90, 1.25
+# The old kio's own max/min across rounds on a row, past which the runner was too noisy to compare:
+# REL8's quiet run 47347626468 reached 1.12 (req/s) and 1.13 (p99), the noisy runs' failing rows 1.53 and 2.56.
+SPREAD_RPS, SPREAD_P99 = 1.25, 1.5
 BIG = "100000"
 BUSY_MAX = 0.05
+EXIT_REGRESSION, EXIT_INCONCLUSIVE = 1, 3
 CREATE = b'{"url": "https://example.com/docs?q=1#top"}'
 
 
@@ -264,10 +274,11 @@ class Oha:
         # Under load the apps refuse a few requests by design: a 429 with `retry-after: 1` when the
         # rate-limit store is too contended to decide (one client address here), a 503 when the
         # database stayed busy. Allowed, up to BUSY_MAX of the responses, and reported.
+        # Over BUSY_MAX of them is judged by classify (a noisy machine or a regression), not here.
         busy = codes.get(429, 0) + codes.get(503, 0)
-        if set(codes) - {status, 429, 503} or busy > BUSY_MAX * sum(codes.values()) or res.get("errorDistribution"):
+        if set(codes) - {status, 429, 503} or res.get("errorDistribution"):
             die(f"{a.name} {method} {path} at c={conc}: statuses {codes}, errors {res.get('errorDistribution')}; "
-                f"every response must be {status} (429 and 503 at most {BUSY_MAX:.0%})\n  hint: a refused request "
+                f"every response must be {status}, 429 or 503\n  hint: a refused request "
                 "measures nothing; run the route's setup by hand and update it in this script")
         res["busy"] = busy
         return res
@@ -297,14 +308,89 @@ def ratio(old, new):
     return new / old if old else float("inf")
 
 
+def spread(xs):
+    return max(xs) / min(xs) if min(xs) > 0 else float("inf")
+
+
+def classify(samples):
+    """(regressions, unsteady): a gate miss on a row whose old kio was steady is a regression; every
+    row whose old kio was not steady is listed in unsteady, with its misses, and decides nothing."""
+    regressions, unsteady = [], []
+    for k in dict.fromkeys(tuple(s["key"]) for w in ("old", "new") for s in samples[w]):
+        old = [s for s in samples["old"] if tuple(s["key"]) == k]
+        new = [s for s in samples["new"] if tuple(s["key"]) == k]
+        row = f"{k[0]}/{k[1]} c={k[2]}"
+        busy = lambda ss: max(s["busy"] / s["requests"] for s in ss) if ss else 0
+        noise = []
+        if len(old) < 2:
+            noise.append(f"{len(old)} round(s) of the old kio, so its steadiness is unknown")
+        if len(old) > 1 and spread([s["rps"] for s in old]) > SPREAD_RPS:
+            noise.append(f"old req/s {spread([s['rps'] for s in old]):.2f}x max/min over rounds (over {SPREAD_RPS:.2f}x)")
+        if len(old) > 1 and spread([s["p99"] for s in old]) > SPREAD_P99:
+            noise.append(f"old p99 {spread([s['p99'] for s in old]):.2f}x max/min over rounds (over {SPREAD_P99:.2f}x)")
+        if busy(old) > BUSY_MAX:
+            noise.append(f"old 429/503 {busy(old):.0%} of a run's responses (over {BUSY_MAX:.0%})")
+        misses = []
+        if old and new:
+            ro, rn = (statistics.median(s["rps"] for s in ss) for ss in (old, new))
+            po, pn = (statistics.median(s["p99"] for s in ss) * 1000 for ss in (old, new))
+            if ratio(ro, rn) < RPS_MIN:
+                misses.append(f"req/s {ro:,.0f} -> {rn:,.0f}, {ratio(ro, rn):.2f}x the old kio's (under {RPS_MIN:.2f}x)")
+            if ratio(po, pn) > P99_MAX:
+                misses.append(f"p99 {po:.2f} -> {pn:.2f} ms, {ratio(po, pn):.2f}x the old kio's (over {P99_MAX:.2f}x)")
+        if busy(new) > BUSY_MAX:
+            misses.append(f"new 429/503 {busy(new):.0%} of a run's responses (over {BUSY_MAX:.0%})")
+        if noise:
+            unsteady.append(f"{row}: " + "; ".join(noise) + ("; misses: " + "; ".join(misses) if misses else ""))
+        else:
+            regressions += [f"{row}: {m}" for m in misses]
+    return regressions, unsteady
+
+
+def verdict(regressions, unsteady):
+    return EXIT_REGRESSION if regressions else EXIT_INCONCLUSIVE if unsteady else 0
+
+
+def self_test():
+    """The classification of recorded runs: REL8's quiet one, the dry runs' noisy ones."""
+    def load(rows):
+        return [{"key": r[:3], "rps": r[3], "p99": r[4], "requests": r[5], "busy": r[6]} for r in rows]
+    recorded = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "load-samples.json")))
+    runs = {r: {w: load(v[w]) for w in ("old", "new")} for r, v in recorded.items()}
+    quiet = runs["47347626468"]
+    slower = {"old": quiet["old"], "new": [dict(s, rps=s["rps"] * 0.8) if s["key"][1] == "create" else s for s in quiet["new"]]}
+    refused = {"old": quiet["old"], "new": [dict(s, busy=s["requests"] // 10) if s["key"][1] == "reply" else s for s in quiet["new"]]}
+    # A regression on a steady row stands even when another row is noisy.
+    mixed = {"old": [dict(s, rps=s["rps"] * (2 if i % 2 else 1)) if s["key"][1] == "index" else s
+                     for i, s in enumerate(slower["old"])], "new": slower["new"]}
+    first = next(i for i, s in enumerate(quiet["old"]) if s["key"] == ["shortlinks", "create", 64])
+    busy_old = {"old": [dict(s, busy=s["requests"] // 11) if i == first else s for i, s in enumerate(quiet["old"])],
+                "new": quiet["new"]}
+    cases = [("quiet REL8 run 47347626468", quiet, 0),
+             ("quiet run, old create c=64 refused 9% in one round", busy_old, EXIT_INCONCLUSIVE),
+             ("noisy dry run 47361120131", runs["47361120131"], EXIT_INCONCLUSIVE),
+             ("noisy dry run 47372936109", runs["47372936109"], EXIT_INCONCLUSIVE),
+             ("run 47369674110: one round, old create c=64 refused 9%", runs["47369674110"], EXIT_INCONCLUSIVE),
+             ("steady old, new create 0.8x", slower, EXIT_REGRESSION),
+             ("steady old, new reply refuses 10%", refused, EXIT_REGRESSION),
+             ("steady create regressed, index noisy", mixed, EXIT_REGRESSION)]
+    failed = 0
+    for name, samples, want in cases:
+        got = verdict(*classify(samples))
+        if got != want:
+            failed += 1
+            print(f"FAIL {name}: exit {got}, want {want}: {classify(samples)}", file=sys.stderr)
+    print(f"{len(cases) - failed} of {len(cases)} passed")
+    return 1 if failed else 0
+
+
 def report(a, kios, sha, samples):
-    """The Markdown report and the failures."""
+    """The Markdown report, the regressions and the unsteady rows."""
     med = lambda which, key, *k: statistics.median(s[key] for s in samples[which] if s["key"][:len(k)] == k)
     lines = [f"Old: {kios['old']['version']} ({kios['old']['from']}); new: {kios['new']['version']} ({kios['new']['from']}); "
              f"kio-web {sha[:12]}; {platform.system()} {platform.machine()}, {os.cpu_count()} CPUs; "
              f"{a.rounds} rounds, oha {OHA_VERSION}, {a.warmup} s warm-up, {a.duration} s measured; medians.", "",
              "| Row | c | req/s old | req/s new | ratio | p99 old | p99 new | ratio |", "|---|---|---|---|---|---|---|---|"]
-    failures = []
     for app, route, _ in ROUTES:
         if app not in a.apps:
             continue
@@ -314,10 +400,6 @@ def report(a, kios, sha, samples):
             po, pn = med("old", "p99", *k) * 1000, med("new", "p99", *k) * 1000
             rr, pr = ratio(ro, rn), ratio(po, pn)
             lines.append(f"| {app}/{route} | {c} | {ro:,.0f} | {rn:,.0f} | {rr:.2f}x | {po:.2f} ms | {pn:.2f} ms | {pr:.2f}x |")
-            if rr < RPS_MIN:
-                failures.append(f"{app}/{route} c={c}: req/s {ro:,.0f} -> {rn:,.0f}, {rr:.2f}x the old kio's (under {RPS_MIN:.2f}x)")
-            if pr > P99_MAX:
-                failures.append(f"{app}/{route} c={c}: p99 {po:.2f} -> {pn:.2f} ms, {pr:.2f}x the old kio's (over {P99_MAX:.2f}x)")
     lines += ["", "| App | startup old | startup new | idle RSS old | idle RSS new | RSS after load old | RSS after load new |",
               "|---|---|---|---|---|---|---|"]
     for app in [x for x in ("board", "shortlinks", "filedrop") if x in a.apps]:
@@ -325,10 +407,12 @@ def report(a, kios, sha, samples):
         lines.append(f"| {app} | {v['old', 'startup'] * 1000:.0f} ms | {v['new', 'startup'] * 1000:.0f} ms | "
                      f"{v['old', 'idle_rss'] / 1024:.1f} MB | {v['new', 'idle_rss'] / 1024:.1f} MB | "
                      f"{v['old', 'loaded_rss'] / 1024:.1f} MB | {v['new', 'loaded_rss'] / 1024:.1f} MB |")
-    return "\n".join(lines) + "\n", failures
+    return "\n".join(lines) + "\n", *classify(samples)
 
 
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        return self_test()
     ap = argparse.ArgumentParser()
     ap.add_argument("--old", required=True, help="a kio path, a release tag, or `previous`")
     ap.add_argument("--new", required=True, help="a kio path or a release tag")
@@ -376,7 +460,7 @@ def main():
                         samples[which].append(s)
                         print(f"round {rnd + 1} {app}/{route} c={c} {which}: {s['rps']:,.0f} req/s, "
                               f"p99 {s['p99'] * 1000:.2f} ms, {s['requests']} requests ({s['busy']} 429 or 503)", flush=True)
-        text, failures = report(a, kios, sha, samples)
+        text, regressions, unsteady = report(a, kios, sha, samples)
     except SystemExit as e:
         if isinstance(e.code, str):  # run.py's die: a setup error, not a slower kio
             print(e.code, file=sys.stderr)
@@ -389,16 +473,20 @@ def main():
     if a.json:
         json.dump({"kio": {w: {k: v for k, v in kios[w].items() if k != "v"} for w in kios}, "kio_web": sha,
                    "samples": samples}, open(a.json, "w"), indent=1)
-    if failures:
-        text += ("\nFailed:\n\n" + "".join(f"- {f}\n" for f in failures) +
-                 "\nThe new kio is slower than the previous release on these rows, measured in the same rounds on "
-                 "this machine. Find the cause: bench/apps/run.py shows whether fuel or memory a request grew (the "
-                 "guest's work); if not, the time is the host's (startup of an instance, I/O, the listener). "
-                 "A row near its bound may be noise: rerun the job once, and if it fails again, fix it before release.\n")
+    if regressions:
+        text += ("\nRegression:\n\n" + "".join(f"- {f}\n" for f in regressions) +
+                 "\nThe new kio is slower than the previous release on these rows, whose old kio was steady, measured "
+                 "in the same rounds on this machine. Find the cause: bench/apps/run.py shows whether fuel or memory a "
+                 "request grew (the guest's work); if not, the time is the host's (startup of an instance, I/O, the "
+                 "listener). A row near its bound may be noise: rerun the job once, and if it fails again, fix it "
+                 "before release.\n")
+    if unsteady:
+        text += ("\nInconclusive: the old kio was not steady on these rows, so this machine was too noisy to compare "
+                 "them; re-run the job (this is not a regression).\n\n" + "".join(f"- {f}\n" for f in unsteady))
     print(text)
     if a.report:
         open(a.report, "w").write(text)
-    return 1 if failures else 0
+    return verdict(regressions, unsteady)
 
 
 if __name__ == "__main__":
