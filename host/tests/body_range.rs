@@ -27,7 +27,7 @@ fn pattern(n: usize) -> Vec<u8> {
 /// A `PUT /up` carrying `body`: spooled when over 1 MB, as `--listen` receives it, else in memory.
 fn request(body: &[u8]) -> Request {
     let spool = (body.len() > kio_host::SPOOL_MEMORY).then(|| {
-        let mut s = Spool::new().unwrap();
+        let mut s = Spool::new(u64::MAX).unwrap();
         for chunk in body.chunks(64 << 10) {
             s.append(chunk).unwrap();
         }
@@ -232,7 +232,7 @@ fn io_stops_the_second_chunk() {
 #[test]
 fn the_spool_has_no_name() {
     let before = spool_entries();
-    let mut s = Spool::new().unwrap();
+    let mut s = Spool::new(u64::MAX).unwrap();
     s.append(&pattern(2 * MB)).unwrap();
     assert_eq!(s.len(), 2 * MB as u64);
     assert_eq!(spool_entries(), before);
@@ -248,12 +248,19 @@ fn the_spool_has_no_name() {
 
 /// The `.kio-body-` entries of the system temp directory.
 fn spool_entries() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(std::env::temp_dir())
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with(".kio-body-"))
-        .collect();
+    let list = || -> Vec<String> {
+        std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".kio-body-"))
+            .collect()
+    };
+    // A name seen once is a spool of another test between its open and its unlink; one still
+    // there 100 ms later would be a leak.
+    let first = list();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let mut names: Vec<String> = list().into_iter().filter(|n| first.contains(n)).collect();
     names.sort();
     names
 }

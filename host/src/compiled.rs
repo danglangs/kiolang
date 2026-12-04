@@ -1585,6 +1585,16 @@ impl Server {
         self.limits.body
     }
 
+    /// The bytes every spooled body may hold at once (`Limits::spool`).
+    pub fn spool_budget(&self) -> u64 {
+        self.limits.spool
+    }
+
+    /// Set the spool budget to what `listen` can hold at once, before the audit header is written.
+    pub fn set_spool_budget(&mut self, listen: &crate::listen::ListenLimits) {
+        self.limits.spool = listen.spool_budget(self.limits.body);
+    }
+
     pub fn files(&self) -> &[(String, String)] {
         &self.program.files
     }

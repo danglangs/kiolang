@@ -1925,6 +1925,18 @@ impl State {
         Ok(self.table.get(&Resource::<Request>::new_borrow(h.rep()))?)
     }
 
+    /// `len` bytes of the request's body from `offset` (checked by the caller): a spooled body is
+    /// read on a worker under the run's deadline, as `read_range_file` reads a file, so a stuck
+    /// temp filesystem stops the run instead of holding its thread.
+    fn body_bytes(&mut self, h: &Resource<kio::caps::web::Incoming>, offset: u64, len: u64) -> Result<Vec<u8>> {
+        let req = self.request(h)?;
+        let Some(spool) = req.spool.clone() else {
+            return Ok(req.body_range(offset, len));
+        };
+        let read = self.within(move || spool.read_range(offset, len))?;
+        read.map_err(|e| wasmtime::Error::msg(format!("the body: {e}")))
+    }
+
     /// Run `work` on a detached thread and wait for it until the run's deadline; past it, stop the
     /// run. The thread finishes in the background and its result is dropped. Past `MAX_WORKERS`
     /// such threads alive in the process, the run stops as a timeout.
@@ -2826,34 +2838,55 @@ impl Request {
         self.spool.as_ref().map_or(self.body.len() as u64, Spool::len)
     }
 
-    /// `len` bytes of the body from `offset`: fewer at the end, none at or past it.
-    fn body_range(&self, offset: u64, len: u64) -> io::Result<Vec<u8>> {
-        match &self.spool {
-            Some(spool) => spool.read_range(offset, len),
-            None => {
-                let from = (offset.min(self.body.len() as u64)) as usize;
-                let to = from + (len.min((self.body.len() - from) as u64)) as usize;
-                Ok(self.body[from..to].to_vec())
-            }
-        }
+    /// `len` bytes of an in-memory body from `offset`: fewer at the end, none at or past it. A
+    /// spooled body is read by `Spool::read_range` under the run's deadline (`State::body_bytes`).
+    fn body_range(&self, offset: u64, len: u64) -> Vec<u8> {
+        let from = (offset.min(self.body.len() as u64)) as usize;
+        let to = from + (len.min((self.body.len() - from) as u64)) as usize;
+        self.body[from..to].to_vec()
     }
 }
 
 /// A request body a server keeps in memory; a larger one is spooled (H74).
 pub const SPOOL_MEMORY: usize = 1 << 20;
 
+/// Bytes in every live `Spool` of the process: a server's spools together stay within
+/// `Limits::spool` (H74 review M1), whatever `--body-mb` allows each request.
+static SPOOLED: AtomicU64 = AtomicU64::new(0);
+
+/// The bytes spooled right now (tests).
+#[doc(hidden)]
+pub fn spooled_bytes() -> u64 {
+    SPOOLED.load(Relaxed)
+}
+
 /// A request body the host spooled before the run (H74): a file in the system temp directory,
 /// created with mode 0600 and unlinked at once, so it has no name while the run holds it and is
 /// gone when the last `Request` holding it is dropped. Never under a granted `--dir`.
 #[derive(Clone, Debug)]
 pub struct Spool {
-    file: Arc<std::fs::File>,
+    inner: Arc<SpoolFile>,
     len: u64,
 }
 
+/// The file and what it holds against `SPOOLED`, released when the last `Spool` clone drops.
+#[derive(Debug)]
+struct SpoolFile {
+    file: std::fs::File,
+    charged: AtomicU64,
+    budget: u64,
+}
+
+impl Drop for SpoolFile {
+    fn drop(&mut self) {
+        SPOOLED.fetch_sub(self.charged.load(Relaxed), Relaxed);
+    }
+}
+
 impl Spool {
-    /// A new, empty spool in the system temp directory.
-    pub fn new() -> io::Result<Spool> {
+    /// A new, empty spool in the system temp directory, allowed to hold what fits under `budget`
+    /// bytes spooled process-wide (`Limits::spool`).
+    pub fn new(budget: u64) -> io::Result<Spool> {
         let mut salt = [0u8; 8];
         getrandom::fill(&mut salt).map_err(|e| io::Error::other(format!("the OS gave no randomness: {e}")))?;
         let path = std::env::temp_dir().join(format!(
@@ -2868,15 +2901,29 @@ impl Spool {
         // Unlinked before anything is written: a crash leaves nothing, and no name can be opened.
         std::fs::remove_file(&path)?;
         Ok(Spool {
-            file: Arc::new(file),
+            inner: Arc::new(SpoolFile {
+                file,
+                charged: AtomicU64::new(0),
+                budget,
+            }),
             len: 0,
         })
     }
 
-    /// Append `data` at the end.
+    /// Append `data` at the end. `QuotaExceeded` when the process's spools would pass the budget:
+    /// nothing is written, and the request is refused.
     pub fn append(&mut self, data: &[u8]) -> io::Result<()> {
-        (&*self.file).write_all(data)?;
-        self.len += data.len() as u64;
+        let n = data.len() as u64;
+        if SPOOLED.fetch_add(n, Relaxed) + n > self.inner.budget {
+            SPOOLED.fetch_sub(n, Relaxed);
+            return Err(io::Error::new(
+                io::ErrorKind::QuotaExceeded,
+                format!("spooled request bodies would pass {} bytes", self.inner.budget),
+            ));
+        }
+        self.inner.charged.fetch_add(n, Relaxed);
+        (&self.inner.file).write_all(data)?;
+        self.len += n;
         Ok(())
     }
 
@@ -2898,7 +2945,7 @@ impl Spool {
         let mut data = vec![0; room];
         let mut done = 0;
         while done < room {
-            match self.file.read_at(&mut data[done..], offset + done as u64) {
+            match self.inner.file.read_at(&mut data[done..], offset + done as u64) {
                 Ok(0) => break,
                 Ok(n) => done += n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -3009,14 +3056,11 @@ impl kio::caps::web::HostIncoming for State {
             "body",
             "body",
             |s| {
-                let req = s.request(&r)?;
-                let len = req.body_len();
+                let len = s.request(&r)?.body_len();
                 if len > READ_CAP {
                     wasmtime::bail!("the body is {len} bytes; read it with body_range");
                 }
-                let body = req
-                    .body_range(0, len)
-                    .map_err(|e| wasmtime::Error::msg(format!("the body: {e}")))?;
+                let body = s.body_bytes(&r, 0, len)?;
                 s.spend_io(body.len())?;
                 Ok(body)
             },
@@ -3053,8 +3097,7 @@ impl kio::caps::web::HostIncoming for State {
                 if let Some(msg) = lang::eval::body_range_error(offset, len) {
                     wasmtime::bail!("{msg}");
                 }
-                let data = (s.request(&r)?.body_range(offset as u64, len as u64))
-                    .map_err(|e| wasmtime::Error::msg(format!("the body: {e}")))?;
+                let data = s.body_bytes(&r, offset as u64, len as u64)?;
                 s.spend_io(data.len())?;
                 Ok(data)
             },
@@ -3904,6 +3947,9 @@ pub struct Limits {
     pub io: u64,
     /// Bytes of a request body a server receives (`--body-mb`, H74); over it, 413 before the run.
     pub body: usize,
+    /// Bytes every spooled body of a server may hold at once (`ListenLimits::spool_budget`, H74
+    /// review M1); a request that would pass it is 503. 0 outside `--listen`.
+    pub spool: u64,
 }
 
 /// `--body-mb`'s largest value.
@@ -3919,6 +3965,7 @@ impl Default for Limits {
             calls: 10_000,
             io: 100 << 20,
             body: SPOOL_MEMORY,
+            spool: 0,
         }
     }
 }
@@ -4329,7 +4376,7 @@ fn audit_header(
         .collect();
     let init_field = init.map_or(String::new(), |i| format!(r#","init":{}"#, i.field));
     format!(
-        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{},"body":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}"{init_field}}}"#,
+        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{},"body":{},"spool":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}"{init_field}}}"#,
         program_hash(files),
         dep_json.join(","),
         grant_json.join(","),
@@ -4340,6 +4387,7 @@ fn audit_header(
         l.calls,
         l.io,
         l.body,
+        l.spool,
         json(WASMTIME_VERSION),
         engine_hash()
     )

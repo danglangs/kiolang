@@ -6,7 +6,7 @@ use crate::{Request, Response, Server, Spool, SPOOL_MEMORY};
 use cap_std::fs::Dir;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Body, Bytes, Incoming};
 use hyper::service::service_fn;
 use hyper::{Method, StatusCode, Version};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -83,6 +83,15 @@ pub struct ListenLimits {
     pub ws_idle: Duration,
     pub ws_origins: Vec<String>,
     pub hosts: Vec<String>,
+}
+
+impl ListenLimits {
+    /// The bytes the server's spooled bodies may hold at once (H74 review M1): a body for every
+    /// worker and every queued request, so no admitted request is refused for it, and nothing
+    /// beyond that for the connections still receiving.
+    pub fn spool_budget(&self, body: usize) -> u64 {
+        (self.workers + self.queued) as u64 * body as u64
+    }
 }
 
 impl Default for ListenLimits {
@@ -171,7 +180,11 @@ fn serve_on(
     limits: ListenLimits,
     bound: impl FnOnce(SocketAddr),
 ) -> Result<(), String> {
-    // `init` (L36), unless `kio run` ran it: before the socket listens.
+    // `init` (L36), unless `kio run` ran it (which set the spool budget too): before the socket
+    // listens.
+    if server.spool_budget() == 0 {
+        server.set_spool_budget(&limits);
+    }
     server.start(&dirs)?;
     // A full `send_all` per worker fits the HTTP pool: a live run never sees `busy` (#164).
     crate::size_http_pool(limits.workers);
@@ -279,27 +292,31 @@ async fn handle(
     if ctx.server.ws_params().is_some() {
         return Ok(upgrade(ctx, slot, req));
     }
-    Ok(
-        match read_request(req, peer, ctx.body_deadline, ctx.server.body_limit()).await {
+    let caps = (ctx.server.body_limit(), ctx.server.spool_budget());
+    Ok(match read_request(req, peer, ctx.body_deadline, caps).await {
+        Err(status) => reply(status),
+        Ok(request) => match run(ctx, alive, request).await {
+            Ok(r) => respond(r),
             Err(status) => reply(status),
-            Ok(request) => match run(ctx, alive, request).await {
-                Ok(r) => respond(r),
-                Err(status) => reply(status),
-            },
         },
-    )
+    })
 }
 
 /// The request as the guest sees it, from the client at `peer`, or the status to answer with
 /// instead. The whole body arrives before the run starts, so `--timeout` never includes the
-/// client: within `deadline`, and up to `max_body` bytes (413 past it, before the run).
+/// client: within `deadline`, and up to `max_body` bytes (413 past it, before the run); the
+/// server's spools together stay under `budget` (503 past it).
 async fn read_request(
     req: hyper::Request<Incoming>,
     peer: &str,
     deadline: Duration,
-    max_body: usize,
+    (max_body, budget): (usize, u64),
 ) -> Result<Request, StatusCode> {
     let (parts, body) = req.into_parts();
+    // A declared `content-length` over the cap is refused before a byte of the body is read.
+    if body.size_hint().lower() > max_body as u64 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
     let mut header_names = Vec::new();
     let mut header_values = Vec::new();
     for (name, value) in &parts.headers {
@@ -308,7 +325,7 @@ async fn read_request(
         header_values.push(value.to_string());
     }
     // A slow client must not hold a connection forever.
-    let (body, spool) = tokio::time::timeout(deadline, receive_body(Limited::new(body, max_body)))
+    let (body, spool) = tokio::time::timeout(deadline, receive_body(Limited::new(body, max_body), budget))
         .await
         .map_err(|_| StatusCode::REQUEST_TIMEOUT)??;
     Ok(Request {
@@ -324,9 +341,10 @@ async fn read_request(
 
 /// The body as it arrives (H74): in memory up to `SPOOL_MEMORY`; past that, every full buffer
 /// goes to a `Spool` the host owns, so the process holds at most about `SPOOL_MEMORY` of a body
-/// whatever `--body-mb` allows. `Limited` refuses the first frame past `max_body` (and a declared
-/// `content-length` over it before any), so nothing over the cap is spooled.
-async fn receive_body(mut body: Limited<Incoming>) -> Result<(Vec<u8>, Option<Spool>), StatusCode> {
+/// whatever `--body-mb` allows. `Limited` refuses the first data frame past `max_body` (a
+/// declared length over it was refused before the first), so nothing over the cap is spooled;
+/// the spools of the whole server stay under `budget`.
+async fn receive_body(mut body: Limited<Incoming>, budget: u64) -> Result<(Vec<u8>, Option<Spool>), StatusCode> {
     let mut data = Vec::new();
     let mut spool: Option<Spool> = None;
     while let Some(frame) = body.frame().await {
@@ -339,33 +357,49 @@ async fn receive_body(mut body: Limited<Incoming>) -> Result<(Vec<u8>, Option<Sp
         })?;
         let Ok(chunk) = frame.into_data() else { continue };
         if data.len() + chunk.len() > SPOOL_MEMORY {
-            let s = match spool.take() {
-                Some(s) => s,
-                None => Spool::new().map_err(spool_failed)?,
-            };
-            spool = Some(spool_write(s, std::mem::take(&mut data)).await?);
+            spool = Some(spool_write(spool.take(), std::mem::take(&mut data), budget).await?);
         }
         data.extend_from_slice(&chunk);
     }
     match spool {
-        Some(s) => Ok((Vec::new(), Some(spool_write(s, data).await?))),
+        Some(s) => Ok((Vec::new(), Some(spool_write(Some(s), data, budget).await?))),
         None => Ok((data, None)),
     }
 }
 
-/// Append `data` to the spool off the runtime's threads (a disk write may block).
-async fn spool_write(mut spool: Spool, data: Vec<u8>) -> Result<Spool, StatusCode> {
-    tokio::task::spawn_blocking(move || spool.append(&data).map(|()| spool))
+/// Append `data` to the spool, made first when there is none, off the runtime's threads (a
+/// create or a disk write may block).
+async fn spool_write(spool: Option<Spool>, data: Vec<u8>, budget: u64) -> Result<Spool, StatusCode> {
+    let work = move || {
+        let mut spool = match spool {
+            Some(s) => s,
+            None => Spool::new(budget)?,
+        };
+        spool.append(&data)?;
+        Ok(spool)
+    };
+    tokio::task::spawn_blocking(work)
         .await
         .map_err(|e| spool_failed(std::io::Error::other(e)))?
         .map_err(spool_failed)
 }
 
-/// The spool could not be made or written (the temp directory full or unwritable): 500 before
-/// the run, the cause on stderr.
+/// The body could not be spooled: 503 with `retry-after` before the run, so a client or a load
+/// balancer sees a server condition, not a program failure. Past the budget (M1) or the temp
+/// directory full or unwritable; the cause on stderr, at most one line a minute, since a client
+/// can bring either on.
 fn spool_failed(e: std::io::Error) -> StatusCode {
-    eprintln!("request refused: cannot spool the body: {e}");
-    StatusCode::INTERNAL_SERVER_ERROR
+    static LAST: Mutex<Option<(std::time::Instant, u64)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    match &mut *last {
+        Some((at, held)) if at.elapsed() < Duration::from_secs(60) => *held += 1,
+        state => {
+            let held = state.map_or(0, |(_, n)| n);
+            eprintln!("request refused: cannot spool the body: {e} ({held} more refused since the last line)");
+            *state = Some((std::time::Instant::now(), 0));
+        }
+    }
+    StatusCode::SERVICE_UNAVAILABLE
 }
 
 /// `Incoming.peer()` (H64): the accepted socket's IP, never a header. No port; IPv6 in RFC 5952
@@ -561,6 +595,11 @@ fn respond(r: Response) -> hyper::Response<Full<Bytes>> {
 fn reply(status: StatusCode) -> hyper::Response<Full<Bytes>> {
     let mut r = hyper::Response::new(Full::new(Bytes::new()));
     *r.status_mut() = status;
+    // A refused request is worth retrying once a worker, a queue slot or spool room is free.
+    if status == StatusCode::SERVICE_UNAVAILABLE {
+        r.headers_mut()
+            .insert("retry-after", hyper::header::HeaderValue::from_static("1"));
+    }
     r
 }
 

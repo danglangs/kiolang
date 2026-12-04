@@ -3287,6 +3287,8 @@ fn serve(
     server.grant_https(https);
     server.grant_kvs(kvs);
     server.grant_sources(sources);
+    // H74: what every spooled body may hold at once, in the audit header's limits.
+    server.set_spool_budget(&listen::ListenLimits::default());
     if let Some((path, f, dir_paths)) = audit {
         if let Err(e) = server.audit(f, dir_paths) {
             return refuse(format!("--audit {path}: {e}"));

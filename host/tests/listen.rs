@@ -1373,12 +1373,19 @@ fn pattern(n: usize) -> Vec<u8> {
 
 /// The `.kio-body-` entries of the system temp directory (H74's spools, if any had a name).
 fn spool_entries() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(std::env::temp_dir())
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with(".kio-body-"))
-        .collect();
+    let list = || -> Vec<String> {
+        std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".kio-body-"))
+            .collect()
+    };
+    // A name seen once is a spool of another test between its open and its unlink; one still
+    // there 100 ms later would be a leak.
+    let first = list();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let mut names: Vec<String> = list().into_iter().filter(|n| first.contains(n)).collect();
     names.sort();
     names
 }
@@ -1432,6 +1439,12 @@ fn a_spooled_body_is_read_in_ranges() {
     );
     let lines = wait_ends(&log, 1);
     assert_eq!(lines[0]["limits"]["body"], 32 << 20);
+    let defaults = ListenLimits::default();
+    assert_eq!(lines[0]["limits"]["spool"], defaults.spool_budget(32 << 20));
+    assert_eq!(
+        defaults.spool_budget(32 << 20),
+        (defaults.workers + defaults.queued) as u64 * (32 << 20)
+    );
     let end = lines.last().unwrap();
     assert_eq!(end["outcome"], "ok");
     // The body's bytes once, and the 75-byte response `send` charges.
@@ -1613,4 +1626,98 @@ fn io_stops_the_second_chunk() {
         (&json("stopped:io"), &json(1 << 20), &json(1 << 20))
     );
     assert_eq!(lines.last().unwrap()["outcome"], "error");
+}
+
+/// `src` served in this process under `limits` and `listen`; the port.
+fn serve_src_with(src: &str, limits: kio_host::Limits, listen: ListenLimits) -> u16 {
+    let server = kio_host::Server::new(vec![("app.kio".into(), src.into())], limits)
+        .unwrap()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let _ = kio_host::listen::serve_with(server, vec![], bind, listen, |a| tx.send(a.port()).unwrap());
+    });
+    rx.recv().unwrap()
+}
+
+/// A `PUT /files` declaring `declared` bytes, with `first` sent at once; `finish` sends the
+/// rest. The response is the status, its head and its body.
+struct Slow(TcpStream);
+
+impl Slow {
+    fn start(port: u16, declared: usize, first: &[u8]) -> Slow {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
+        write!(
+            s,
+            "PUT /files HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncontent-length: {declared}\r\n\r\n"
+        )
+        .unwrap();
+        s.write_all(first).unwrap();
+        Slow(s)
+    }
+
+    fn finish(mut self, rest: &[u8]) -> (u16, String, Vec<u8>) {
+        let _ = self.0.write_all(rest);
+        let mut raw = Vec::new();
+        let _ = self.0.read_to_end(&mut raw);
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").expect("no response head") + 4;
+        let head = String::from_utf8(raw[..split].to_vec()).unwrap().to_ascii_lowercase();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, head, raw[split..].to_vec())
+    }
+}
+
+/// H74 review M1 and L1, in one process so the spool count is this test's alone. The budget is
+/// `(workers + queued) x body`: here one worker, no queue, 2 MB bodies, so 2 MB of spool. Two
+/// clients each hold 1.25 MB less a byte (about 1 MB spooled each, within the budget); the first
+/// to finish would pass it and is 503 with `retry-after`, nothing more written; its spool is
+/// released at once, so the second finishes and runs; after its run the count is 0 and a fresh
+/// upload succeeds. Then a declared `content-length` far over the cap is 413 before the body is
+/// read (16 bytes sent, no 10 s wait) and spools nothing.
+#[test]
+fn spooled_bodies_stay_under_the_budget_and_a_declared_length_is_checked_first() {
+    let limits = kio_host::Limits {
+        body: 2 << 20,
+        ..kio_host::Limits::web()
+    };
+    let listen = ListenLimits {
+        workers: 1,
+        queued: 0,
+        ..ListenLimits::default()
+    };
+    assert_eq!(listen.spool_budget(limits.body), 2 << 20);
+    let port = serve_src_with(RANGES, limits, listen);
+    let n = (5 << 20) / 4;
+    let body = pattern(n);
+    let a = Slow::start(port, n, &body[..n - 1]);
+    let b = Slow::start(port, n, &body[..n - 1]);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let held = kio_host::spooled_bytes();
+    assert!(held > (3 << 20) / 2 && held <= 2 << 20, "{held}");
+    let (status, head, _) = a.finish(&body[n - 1..]);
+    assert_eq!(status, 503, "{head}");
+    assert!(head.contains("retry-after: 1\r\n"), "{head}");
+    let (status, _, got) = b.finish(&body[n - 1..]);
+    assert_eq!((status, String::from_utf8(got).unwrap()), (200, format!("{n} {n}")));
+    let start = std::time::Instant::now();
+    while kio_host::spooled_bytes() != 0 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{}",
+            kio_host::spooled_bytes()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        send(port, "PUT", "/files", &body),
+        (200, format!("{n} {n}").into_bytes())
+    );
+    // L1: the declared length is checked before any frame.
+    let start = std::time::Instant::now();
+    let (status, _, _) = Slow::start(port, 10 << 30, &body[..16]).finish(b"");
+    assert_eq!(status, 413);
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+    assert_eq!(kio_host::spooled_bytes(), 0);
 }
