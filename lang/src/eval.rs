@@ -31,7 +31,7 @@ pub trait Caps {
     }
     /// Whether a call made while a contract clause is evaluated has its own contract checked
     /// too (H101: the prover's witness and replay runs), except a call to a function whose
-    /// clause is being evaluated. Off for every other run: clauses run unchecked.
+    /// checked call is in progress (body or clause). Off for every other run: clauses run unchecked.
     fn clause_calls(&self) -> bool {
         false
     }
