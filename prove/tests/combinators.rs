@@ -306,7 +306,6 @@ fn other_built_ins_closures_and_function_values_stay_refused() {
 fn f(s: Str, x: Option<Int>, g: fn(Int) -> Int, xs: List<Int>) -> Int {
     let a = s.repeat(3);
     let b = x.map(g);
-    let c = xs.map(|v| v + 1);
     let h = |v: Int| v + 1;
     let d = h(1);
     let e = if s == \"\" { |v: Int| v } else { |v: Int| v + 2 };
@@ -328,8 +327,6 @@ fn f(s: Str, x: Option<Int>, g: fn(Int) -> Int, xs: List<Int>) -> Int {
                 "`.repeat()` on `Str`: not among the built-ins a proof reads".into()
             ),
             ("g".into(), format!("a function value: {first}")),
-            ("xs.map(|v| v + 1)".into(), format!("`.map()`: {first}")),
-            ("|v| v + 1".into(), format!("a closure: {first}")),
             ("h(1)".into(), format!("a call through a function value: {first}")),
             ("|v: Int| v".into(), format!("a closure: {first}")),
             ("|v: Int| v + 2".into(), format!("a closure: {first}")),
@@ -345,7 +342,7 @@ fn f(s: Str, x: Option<Int>, g: fn(Int) -> Int, xs: List<Int>) -> Int {
 fn a_function_argument_that_is_not_a_closure_or_function_is_refused() {
     // H95 review M1: which function a field, a call or a branch holds is not known; a `let`
     // local reassigned no longer holds the closure bound. Each is refused, never encoded.
-    let hint = "pass a closure or function only to `map`, `and_then`, `map_err` or `unwrap_or_else` on an `Option` or `Result`; keep other uses in tested helpers";
+    let hint = "pass a closure or function only to `map`, `and_then`, `map_err` or `unwrap_or_else` on an `Option` or `Result`, or to `map`, `filter`, `all` or `any` on a `List` (`all`, `any` on `Bytes`); keep other uses in tested helpers";
     let src = "struct Cfg { f: fn(Int) -> Int }
 
 fn make() -> fn(Int) -> Int { |v: Int| v + 1 }

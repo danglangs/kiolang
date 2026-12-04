@@ -1346,3 +1346,119 @@ fn a_requires_that_always_stops_names_its_stop() {
         "{out}"
     );
 }
+
+/// H97: `map`, `filter`, `all`, `any` over a list. A known list is unrolled in the interpreter's
+/// order (an element `all` or `any` never reaches has no stop); any other is read over an index.
+/// Each refutation replays: the run stops at the closure's operator on the element named.
+const LISTS: &str = "#[ensures(true)]
+fn third(a: Int) -> List<Int> { [1, 2, a].map(|x| x + 1) }
+
+#[requires(xs.len() == 3 && xs[0] == 0 && xs[1] == 0)]
+fn each(xs: List<Int>) -> List<Int> { xs.map(|x| x + 1) }
+
+#[ensures(!result)]
+fn skipped(a: Int) -> Bool { [0, a].all(|x| x + 1 < 1) }
+
+#[ensures(true)]
+fn reached(a: Int) -> Bool { [0, a].any(|x| x + 1 > 5) }
+
+#[ensures(xs.filter(|x| x > 0).len() <= xs.len())]
+#[ensures(xs.filter(|x| x > 0).len() == xs.len())]
+fn kept(xs: List<Int>) -> Int { 0 }
+
+#[ensures(result == xs.map(|y| y > k))]
+fn over(xs: List<Int>, k: Int) -> List<Bool> { xs.map(|x| x > k) }
+
+#[ensures(true)]
+fn stops(xs: List<Int>) -> Bool { xs.all(|x| x + 1 > 0) }
+
+#[test]
+fn t() { skipped(9223372036854775807); }
+
+fn main() {}
+";
+
+#[test]
+fn list_closures_refute_by_the_interpreters_order() {
+    let Some(z3) = z3() else { return };
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("prog.kio"), LISTS).unwrap();
+    let (code, out, err) = kio(
+        t.path(),
+        &["check", "prog.kio", "--prove", "--all", "--solver", &z3],
+        None,
+    );
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(code, 1, "{out}");
+    // `map` runs every element: the third overflows at `MAX`.
+    let b = block(&out, "third");
+    assert!(
+        b[1].starts_with("  proved        no overflow at prog.kio:2:53"),
+        "{out}"
+    );
+    assert!(
+        b[2].starts_with("  proved        no overflow at prog.kio:2:53"),
+        "{out}"
+    );
+    assert_eq!(b[3], "  refuted       no overflow at prog.kio:2:53", "{out}");
+    assert_eq!(b[7], "                values: a = 9223372036854775807", "{out}");
+    // Over a list of unknown length, the element and the list replayed.
+    let b = block(&out, "each");
+    let at = b
+        .iter()
+        .position(|l| l.starts_with("  refuted       no overflow at prog.kio:5:52"))
+        .expect(&out);
+    assert_eq!(
+        b[at + 4],
+        "                values: xs = [0, 0, 9223372036854775807]",
+        "{out}"
+    );
+    // `all` stops at element 0's `false`: element 1's `x + 1` never runs.
+    let b = block(&out, "skipped");
+    assert!(b[1..].iter().all(|l| l.starts_with("  proved ")), "{out}");
+    // `any` goes on past element 0's `false`, and element 1 overflows.
+    let b = block(&out, "reached");
+    assert!(
+        b[1].starts_with("  proved        no overflow at prog.kio:11:47"),
+        "{out}"
+    );
+    assert_eq!(b[2], "  refuted       no overflow at prog.kio:11:47", "{out}");
+    // `filter` keeps at most every element; what it keeps is not known, and the clause is false.
+    let b = block(&out, "kept");
+    assert!(b[1].starts_with("  proved        ensures 1 "), "{out}");
+    assert!(
+        b[2].ends_with("counterexample did not replay: it needs a result of `filter` the proof does not know (a built-in is known only as a function of its values)"),
+        "{out}"
+    );
+    // A closure computing the same term is the same function.
+    assert!(
+        block(&out, "over")[1].starts_with("  proved        ensures 1 "),
+        "{out}"
+    );
+    let b = block(&out, "stops");
+    assert_eq!(
+        b[1],
+        "  unknown       not in fragment at prog.kio:21:35: `.all()` over a list of unknown length, its closure can stop (no overflow): an element's call or stop under a quantifier is not an obligation a proof can pin",
+        "{out}"
+    );
+    // The interpreter agrees: `skipped` at `MAX` returns; each pasted test stops where the
+    // proof says.
+    let tests: Vec<String> = ["third", "each", "reached"]
+        .iter()
+        .map(|f| {
+            let b = block(&out, f);
+            let i = b.iter().position(|l| l.contains("test (paste it")).expect(&out);
+            let end = b[i + 1..].iter().position(|l| l.trim() == "}").expect(&out) + i + 2;
+            (b[i + 1..end].iter().map(|l| &l[18..])).collect::<Vec<_>>().join("\n")
+        })
+        .collect();
+    let with = format!("{LISTS}\n{}\n", tests.join("\n\n"));
+    std::fs::write(t.path().join("prog.kio"), with).unwrap();
+    let (code, out, err) = kio(t.path(), &["test", "prog.kio"], None);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("ok   t  "), "{out}");
+    for f in ["third", "each", "reached"] {
+        assert!(out.contains(&format!("FAIL {f}_refuted_")), "{f}\n{out}{err}");
+    }
+    assert_eq!(out.matches("Int overflow").count(), 3, "{out}{err}");
+}

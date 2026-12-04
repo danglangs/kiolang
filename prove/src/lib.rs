@@ -77,7 +77,7 @@ const CONTENTS: (&str, &str) = (
 );
 const FIRST: (&str, &str) = (
     "not in the first fragment",
-    "pass a closure or function only to `map`, `and_then`, `map_err` or `unwrap_or_else` on an `Option` or `Result`; keep other uses in tested helpers",
+    "pass a closure or function only to `map`, `and_then`, `map_err` or `unwrap_or_else` on an `Option` or `Result`, or to `map`, `filter`, `all` or `any` on a `List` (`all`, `any` on `Bytes`); keep other uses in tested helpers",
 );
 /// A built-in outside H95's allowlist (contracts.md W.2, W3).
 const BUILTIN: (&str, &str) = (
@@ -95,6 +95,12 @@ const OTHER: (&str, &str) = (
 const THROUGH: (&str, &str) = (
     "a clause unfolds only a helper that calls no contracted function",
     "state what the clause needs in a helper that calls no contracted function, or in the callee's `ensures`",
+);
+/// A closure over a list of unknown length runs under a quantifier (H97): it may not call a
+/// function, and under `all` or `any`, which may stop before an element, may not stop.
+pub(crate) const QUANT: (&str, &str) = (
+    "an element's call or stop under a quantifier is not an obligation a proof can pin",
+    "give the list a known length (a literal or `push`es), or keep the closure to comparisons, `&&`, `||` and built-ins that cannot stop; else keep the function `tested`",
 );
 /// Unfolded calls per function, chains and repeats counted (open_questions 973).
 pub const BUDGET: u32 = 256;
@@ -663,6 +669,8 @@ impl<'a> Walk<'a> {
             OptionMap | OptionAndThen | ResultMap | ResultMapErr | ResultAndThen | OptionUnwrapOrElse
             | ResultUnwrapOrElse | OptionUnwrapOr | ResultUnwrapOr | OptionOkOr | ResultOk | ResultErr
             | OptionUnwrap | OptionExpect | ResultUnwrap | ResultExpect | ResultUnwrapErr => return,
+            // H97: unrolled over a known length, else quantified.
+            ListMap | ListFilter | ListAny | ListAll | BytesAny | BytesAll => return,
             // H95: uninterpreted functions of their values.
             b if uninterpreted(b) => return,
             // H94: contents as byte strings and sequences.
@@ -684,7 +692,6 @@ impl<'a> Walk<'a> {
             | FloatSqrt | FloatIsNan | FloatIsFinite | FloatIsInfinite | FloatMin | FloatMax => {
                 return self.refuse(span, format!("{form}, a `Float` operation"), FLOAT_EQ);
             }
-            ListMap | ListFilter | ListAny | ListAll | BytesAny | BytesAll => FIRST,
             _ => match recv {
                 Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Map(..) | Ty::HashMap(..) => {
                     let form = format!("{form} on `{}`", show(self.m, recv));
@@ -697,11 +704,12 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// For a combinator that applies its function argument (H95), how many values it passes.
+/// For a combinator that applies its function argument (H95, H97), how many values it passes.
 pub(crate) fn applies(b: Builtin) -> Option<usize> {
     use Builtin::*;
     match b {
         OptionMap | OptionAndThen | ResultMap | ResultMapErr | ResultAndThen | ResultUnwrapOrElse => Some(1),
+        ListMap | ListFilter | ListAny | ListAll | BytesAny | BytesAll => Some(1),
         OptionUnwrapOrElse => Some(0),
         _ => None,
     }

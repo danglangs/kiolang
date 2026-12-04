@@ -16,7 +16,7 @@ const EQ: &str =
 const EQ_HINT: &str = "keep it tested; compare the fields that matter";
 const CONTENTS: &str = "contents are not in the fragment";
 const CONTENTS_HINT: &str = "move the text work into a contracted helper and use its `ensures`";
-const FIRST_HINT: &str = "pass a closure or function only to `map`, `and_then`, `map_err` or `unwrap_or_else` on an `Option` or `Result`; keep other uses in tested helpers";
+const FIRST_HINT: &str = "pass a closure or function only to `map`, `and_then`, `map_err` or `unwrap_or_else` on an `Option` or `Result`, or to `map`, `filter`, `all` or `any` on a `List` (`all`, `any` on `Bytes`); keep other uses in tested helpers";
 const BUILTIN: &str = "not among the built-ins a proof reads";
 const BUILTIN_HINT: &str = "keep it in a tested helper whose `ensures` states what the function needs; the built-ins a proof reads are W3's list in contracts.md \"Widening the fragment\" W.2";
 

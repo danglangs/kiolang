@@ -22,8 +22,12 @@
 //! ranges over every SMT string, a superset of kio's values, and each operation encoded means on
 //! byte strings exactly what kio's does; every way one stops (an index or slice out of bounds, a
 //! `Str` slice off a character boundary) is an O2 or O4 at its span, a fact only after it.
+//!
+//! `map`, `filter`, `all` and `any` with a closure (H97) are unrolled over a list whose elements
+//! the encoder built, each element's closure inlined where the interpreter runs it; over any other
+//! list the closure's body is read once under a quantifier.
 
-use crate::{show, walk, Helpers, Refusal, Scope, BUDGET, SPENT};
+use crate::{show, walk, Helpers, Refusal, Scope, BUDGET, QUANT, SPENT};
 use lang::digest::sha256;
 use lang::ir::{
     BinOp, Block, Builtin, Expr, ExprKind, FuncId, Module, Pat, Place, PlaceStep, Stmt, StmtKind, Ty, UnOp,
@@ -235,6 +239,25 @@ pub fn obligations(m: &Module, f: FuncId) -> Result<(Vec<Obligation>, Vec<Refusa
             });
         }
     }
+    // The encoder's refusals (H97): in the body or a `requires` the function's, in an `ensures` that
+    // clause's alone, as `fragment`'s.
+    let mut refused = refused;
+    let late = std::mem::take(&mut e.refused);
+    if late.iter().any(|r| !matches!(r.scope, Scope::Ensures(_))) {
+        refused.extend(late);
+        refused.sort_by_key(|r| (r.span.file, r.span.start, r.span.end));
+        refused.dedup();
+        return Err(refused);
+    }
+    for r in late {
+        if let Scope::Ensures(i) = r.scope {
+            e.pending.retain(|p| p.group != Group::Ensures(i));
+        }
+        if !refused.contains(&r) {
+            refused.push(r);
+        }
+    }
+    refused.sort_by_key(|r| (r.span.file, r.span.start, r.span.end));
     let vacuity = e.vacuity(&func.name, func.span);
     let os = (vacuity.into_iter())
         .chain(e.pending.iter().map(|p| e.query(&func.name, p)))
@@ -351,6 +374,11 @@ enum FunKey {
     Call(FuncId),
     /// An allowlisted built-in (H95) at its receiver's and arguments' types.
     Builtin(Builtin, Vec<Ty>),
+    /// `map` or `filter` (H97) over a list of unknown length, a function of the list and the other
+    /// values its closure's body reads (their sorts, the list's first), one per body: its value at
+    /// the bound element with its names and those values numbered in order (`canon`), so two
+    /// closures that compute the same term are one function.
+    Apply(Builtin, String, String),
 }
 
 /// A closure or function value (H95): a closure's lifted function and its captures' values at
@@ -399,6 +427,15 @@ struct Enc<'a> {
     pending: Vec<Pending>,
     /// Generated names a model may show: parameters and constructors.
     meaning: HashMap<String, Name>,
+    /// Forms only the encoder can refuse (H97: a closure under a quantifier that calls or stops).
+    refused: Vec<Refusal>,
+    /// Each program function called so far, by name, in order.
+    called: Vec<String>,
+    /// Each value name's sort: a defined or declared name, a quantifier's bound element.
+    sort_of: HashMap<String, String>,
+    /// The names bound inside a quantifier already built (its element, index and lets): never a
+    /// value outside it.
+    bound: HashSet<String>,
 }
 
 impl<'a> Enc<'a> {
@@ -425,6 +462,10 @@ impl<'a> Enc<'a> {
             facts: Vec::new(),
             pending: Vec::new(),
             meaning: HashMap::new(),
+            refused: Vec::new(),
+            called: Vec::new(),
+            sort_of: HashMap::new(),
+            bound: HashSet::new(),
         }
     }
 
@@ -646,6 +687,7 @@ impl<'a> Enc<'a> {
             return v.clone();
         }
         let v = self.fresh('v');
+        self.sort_of.insert(v.clone(), sort.to_string());
         self.items.push(Item {
             names: vec![v.clone()],
             decl: Decl::Value(format!("(define-fun {v} () {sort} {})", key.1)),
@@ -660,6 +702,7 @@ impl<'a> Enc<'a> {
     fn declare(&mut self, t: &Ty) -> String {
         let sort = self.sort(t);
         let v = self.fresh('v');
+        self.sort_of.insert(v.clone(), sort.clone());
         self.items.push(Item {
             names: vec![v.clone()],
             decl: Decl::Value(format!("(declare-const {v} {sort})")),
@@ -1135,6 +1178,12 @@ impl<'a> Enc<'a> {
                     }
                     // H95: each as the `match` it abbreviates; a function argument runs only on
                     // its variant's path, any other argument was evaluated above, on every path.
+                    Builtin::ListMap
+                    | Builtin::ListFilter
+                    | Builtin::ListAny
+                    | Builtin::ListAll
+                    | Builtin::BytesAny
+                    | Builtin::BytesAll => self.listq(fr, *b, &recv.ty, &r, &args[0], &e.ty, e.span),
                     b if crate::applies(*b).is_some() => self.combinator(fr, *b, &recv.ty, &r, &args[0], &e.ty, e.span),
                     Builtin::OptionUnwrapOr | Builtin::ResultUnwrapOr => {
                         let i = if matches!(recv.ty, Ty::Option(_)) { 1 } else { 0 };
@@ -1283,6 +1332,14 @@ impl<'a> Enc<'a> {
         format!("#k{}", self.fnvals.len() - 1)
     }
 
+    /// The closure or function value a token `#k<n>` stands for.
+    fn fnval_at(&self, f: &str) -> FnVal {
+        let k: usize = f.strip_prefix("#k").and_then(|n| n.parse().ok()).unwrap_or_else(|| {
+            unreachable!("refused by the fragment: a function argument that is not a closure or function")
+        });
+        self.fnvals[k].clone()
+    }
+
     /// Whether `r` (an `Option` or `Result`, `ty`) is variant `i`, and its payload when that
     /// variant has one: a part of `r`, a kio value on the path where it is that variant.
     fn unpack(&mut self, fr: &Frame, ty: &Ty, r: &str, i: u32) -> (String, Option<String>) {
@@ -1311,10 +1368,7 @@ impl<'a> Enc<'a> {
     #[allow(clippy::too_many_arguments)]
     fn combinator(&mut self, fr: &Frame, b: Builtin, ty: &Ty, r: &str, f: &str, out: &Ty, span: Span) -> String {
         use Builtin as B;
-        let k: usize = f.strip_prefix("#k").and_then(|n| n.parse().ok()).unwrap_or_else(|| {
-            unreachable!("refused by the fragment: a function argument that is not a closure or function")
-        });
-        let fv = self.fnvals[k].clone();
+        let fv = self.fnval_at(f);
         // The variant `f` runs on: `Some`, `Ok`, `Err`, `None`.
         let run = match b {
             B::OptionMap | B::OptionAndThen | B::ResultMapErr | B::ResultUnwrapOrElse => 1,
@@ -1374,6 +1428,345 @@ impl<'a> Enc<'a> {
         }
     }
 
+    /// `r.b(f)` (H97), `r` a `List` or `Bytes` (`ty`), `f` a closure or function value's token, the
+    /// result of type `out`: unrolled when `r`'s elements are known on the path, as lang's
+    /// `with_fn` runs them; else under a quantifier (`quantified`).
+    #[allow(clippy::too_many_arguments)]
+    fn listq(&mut self, fr: &Frame, b: Builtin, ty: &Ty, r: &str, f: &str, out: &Ty, span: Span) -> String {
+        use Builtin as B;
+        let fv = self.fnval_at(f);
+        let Some(xs) = self.known(ty, r) else {
+            return self.quantified(fr, b, ty, r, &fv, out, span);
+        };
+        // Element `k` runs on the path where every earlier one let the run reach it: `all` stops at
+        // the first `false`, `any` at the first `true`.
+        let mut path = fr.pc.clone();
+        let mut ys = Vec::new();
+        for x in &xs {
+            if path == "false" {
+                break;
+            }
+            let y = self.apply_fn(fr, &fv, vec![x.clone()], path.clone(), span);
+            path = match b {
+                B::ListAll | B::BytesAll => self.and(&path, &y),
+                B::ListAny | B::BytesAny => {
+                    let ny = self.not(&y);
+                    self.and(&path, &ny)
+                }
+                _ => path,
+            };
+            ys.push(y);
+        }
+        match b {
+            B::ListAll | B::BytesAll => {
+                let mut acc = "true".to_string();
+                for y in ys.iter().rev() {
+                    acc = self.and(y, &acc);
+                }
+                acc
+            }
+            B::ListAny | B::BytesAny => self.or(&ys),
+            B::ListMap => {
+                let Ty::List(t) = out else {
+                    unreachable!("`map` returns a `List`")
+                };
+                self.seq(t, &ys)
+            }
+            _ => {
+                let Ty::List(t) = ty else {
+                    unreachable!("`filter` is on a `List`")
+                };
+                let sort = self.sort(ty);
+                let empty = format!("(as seq.empty {sort})");
+                let mut kept = Vec::new();
+                for (x, y) in xs.iter().zip(&ys) {
+                    let one = self.seq(t, std::slice::from_ref(x));
+                    kept.push(self.ite(ty, y, one, empty.clone()));
+                }
+                match kept.as_slice() {
+                    [] => self.def(&sort, empty),
+                    [one] => one.clone(),
+                    _ => self.def(&sort, format!("(seq.++ {})", kept.join(" "))),
+                }
+            }
+        }
+    }
+
+    /// The elements of `r` (a `List` or `Bytes`, `ty`) when the term the encoder built for it
+    /// fixes how many there are: a literal, `push`es, a concatenation of those, or an `ite` of two
+    /// of one length; `Bytes` from a literal's codes. `None` otherwise.
+    fn known(&mut self, ty: &Ty, r: &str) -> Option<Vec<String>> {
+        let t = self.terms.get(r).cloned().unwrap_or_else(|| r.to_string());
+        let p = parts(&t);
+        let list = matches!(ty, Ty::List(_));
+        match (p[0].as_str(), list) {
+            ("as", true) if p.get(1).map(String::as_str) == Some("seq.empty") => Some(Vec::new()),
+            ("seq.unit", true) => Some(vec![p[1].clone()]),
+            ("\"\"", false) => Some(Vec::new()),
+            ("str.from_code", false) if p[1].bytes().all(|b| b.is_ascii_digit()) => Some(vec![p[1].clone()]),
+            ("seq.++", true) | ("str.++", false) => {
+                let mut out = Vec::new();
+                for q in &p[1..] {
+                    out.extend(self.known(ty, q)?);
+                }
+                Some(out)
+            }
+            ("ite", _) if p.len() == 4 => {
+                let (a, b) = (self.known(ty, &p[2])?, self.known(ty, &p[3])?);
+                if a.len() != b.len() {
+                    return None;
+                }
+                let el = match ty {
+                    Ty::List(x) => (**x).clone(),
+                    _ => Ty::Int,
+                };
+                Some(
+                    (a.into_iter().zip(b))
+                        .map(|(x, y)| self.ite(&el, &p[1], x, y))
+                        .collect(),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// `r.b(f)` (H97) over a list of unknown length: the closure's body encoded once at a bound
+    /// element `x` (of a `List`, any element; of `Bytes`, the byte at index `0 <= i < len`), its
+    /// terms let-bound inside each quantifier. `all` is `forall x`, `any` `exists x`; `map` and
+    /// `filter` are functions of the list, one per closure body (`canon`): `map`'s result has the
+    /// list's length and element `i` the body's value at element `i`, `filter`'s is no longer than
+    /// the list. Every element runs under `map` and `filter`, so each stop in the body is an
+    /// obligation at every element, assuming only what the body showed before it at that element;
+    /// its facts follow every obligation. `all` and `any` may stop before an element, so a body that
+    /// can stop is refused there; a body that calls a function is refused under any of them. A
+    /// callee's clause (no obligations, read over the integers) is read whole.
+    #[allow(clippy::too_many_arguments)]
+    fn quantified(&mut self, fr: &Frame, b: Builtin, ty: &Ty, r: &str, fv: &FnVal, out: &Ty, span: Span) -> String {
+        use Builtin as B;
+        let bytes = *ty == Ty::Bytes;
+        let el = match ty {
+            Ty::List(x) => (**x).clone(),
+            _ => Ty::Int,
+        };
+        let n = self.len(fr, ty, r);
+        let (i, x) = (self.fresh('i'), self.fresh('x'));
+        let sort = self.sort(&el);
+        self.sort_of.insert(i.clone(), "Int".into());
+        self.sort_of.insert(x.clone(), sort.clone());
+        let elem = if bytes {
+            format!("(str.to_code (str.at {r} {i}))")
+        } else {
+            format!("(seq.nth {r} {i})")
+        };
+        // What every element is, where the list is a value a run holds.
+        let real = self.real.contains(r);
+        let kind = match real || fr.mode == Mode::Body {
+            true if bytes => Some(format!("(<= 0 {x} 255)")),
+            true => self.kind_of(&x, &el),
+            false => None,
+        };
+        if real {
+            self.real.insert(x.clone());
+        }
+        let (items0, facts0, pending0, called0) = (
+            self.items.len(),
+            self.facts.len(),
+            self.pending.len(),
+            self.called.len(),
+        );
+        let y = self.apply_fn(
+            &Frame::new(fr.f, Vec::new(), fr.mode, "true".into()),
+            fv,
+            vec![x.clone()],
+            "true".into(),
+            span,
+        );
+        let pending = self.pending.split_off(pending0);
+        let facts = self.facts.split_off(facts0);
+        // Each term the body defined that reads `x`, in order, taken out of the query's items: it
+        // is let-bound where a quantifier needs it.
+        let mut dep: Vec<(String, String)> = Vec::new();
+        let mut reads: HashSet<String> = HashSet::from([x.clone()]);
+        let mut k = items0;
+        while k < self.items.len() {
+            let name = self.items[k].names[0].clone();
+            match self.terms.get(&name) {
+                Some(t) if symbols(t).any(|s| reads.contains(s)) => {
+                    dep.push((name.clone(), t.clone()));
+                    // Bound inside a quantifier: no model value to read.
+                    self.meaning.remove(&name);
+                    reads.insert(name);
+                    self.items.remove(k);
+                }
+                _ => k += 1,
+            }
+        }
+        self.bound.extend(reads.iter().cloned());
+        self.bound.insert(i.clone());
+        // The refusals: a call, or under `all`/`any` a stop (a callee's clause has neither).
+        if fr.mode != Mode::Callee {
+            let stops = matches!(b, B::ListAll | B::ListAny | B::BytesAll | B::BytesAny);
+            let what = if let Some(name) = self.called.get(called0) {
+                Some(format!("calls `{name}`"))
+            } else if stops && !pending.is_empty() {
+                Some(format!("can stop ({})", pending[0].stop.what()))
+            } else {
+                None
+            };
+            if let Some(what) = what {
+                let m = crate::method(&format!("{b:?}"));
+                let scope = match self.group {
+                    Group::Requires(i) => Scope::Requires(i),
+                    Group::Ensures(i) => Scope::Ensures(i),
+                    _ => Scope::Body,
+                };
+                let of = if bytes { "`Bytes`" } else { "list" };
+                self.refused.push(Refusal {
+                    span,
+                    why: format!(
+                        "`.{m}()` over a {of} of unknown length, its closure {what}: {}",
+                        QUANT.0
+                    ),
+                    hint: QUANT.1.to_string(),
+                    scope,
+                    inner: None,
+                });
+                return self.declare(out);
+            }
+        }
+        let range = format!("(and (<= 0 {i}) (< {i} {n}))");
+        // `t` inside the lets of the terms it reads, innermost last.
+        let lets = |t: &str| -> String {
+            let mut need: HashSet<String> = symbols(t).map(String::from).collect();
+            let mut used = Vec::new();
+            for (v, d) in dep.iter().rev() {
+                if need.contains(v) {
+                    need.extend(symbols(d).map(String::from));
+                    used.push((v, d));
+                }
+            }
+            let mut s = t.to_string();
+            for (v, d) in used {
+                s = format!("(let (({v} {d})) {s})");
+            }
+            s
+        };
+        // Over a `List`, `x` ranges over its elements: z3 4.15.3 finds no model of a quantifier over
+        // the indices of a `Seq String` even where one is plain (open_questions 1016). Over `Bytes`,
+        // `i` over its indices, `x` the byte there.
+        let (binder, guard) = match bytes {
+            true => (format!("(({i} Int))"), range.clone()),
+            false => (format!("(({x} {sort}))"), format!("(seq.contains {r} (seq.unit {x}))")),
+        };
+        let wrap = |t: &str| match bytes {
+            true => format!("(let (({x} {elem})) {})", lets(t)),
+            false => lets(t),
+        };
+        let forall = |t: &str| format!("(forall {binder} (=> {guard} {}))", wrap(t));
+        let given = |hyps: Vec<&str>, t: &str| -> String {
+            match hyps.as_slice() {
+                [] => t.to_string(),
+                [h] => format!("(=> {h} {t})"),
+                _ => format!("(=> (and {}) {t})", hyps.join(" ")),
+            }
+        };
+        // Each stop at element `i`, on its path there, given what the body showed before it there.
+        for p in &pending {
+            let mut hyps: Vec<&str> = kind.iter().map(String::as_str).collect();
+            hyps.extend(
+                (facts.iter())
+                    .filter(|f| f.seq < p.point && f.group != Group::Stops)
+                    .map(|f| f.text.as_str()),
+            );
+            let goal = given(hyps, &implies(&p.path, &p.goal));
+            let goal = self.def("Bool", forall(&goal));
+            self.obligation((p.kind.clone(), p.stop), (p.span, p.at), fr.pc.clone(), goal);
+        }
+        // Then what the body showed, at every element (on `fr`'s path). A fact true wherever its
+        // names exist stays so when it does not read `x`; one that does holds at every element,
+        // a fact of this group (a query keeps an `Always` fact only when it needs every name).
+        for f in facts {
+            let closed = !symbols(&f.text).any(|s| reads.contains(s));
+            let q = forall(&given(kind.iter().map(String::as_str).collect(), &f.text));
+            match f.group {
+                Group::Always if closed => self.always(f.text),
+                Group::Always => self.push_fact(self.group, q, f.tag, f.source),
+                g => self.push_fact(g, implies(&fr.pc, &q), f.tag, f.source),
+            }
+        }
+        match b {
+            // Every element is a kio value where `kind` is known: exact there.
+            B::ListAll | B::BytesAll => self.def("Bool", forall(&given(kind.iter().map(String::as_str).collect(), &y))),
+            B::ListAny | B::BytesAny => {
+                let at = match &kind {
+                    Some(k) => format!("(and {k} {y})"),
+                    None => y.clone(),
+                };
+                self.def("Bool", format!("(exists {binder} (and {guard} {}))", wrap(&at)))
+            }
+            _ => {
+                // A function of the list and of every value the body reads besides its element (a
+                // capture, or an enclosing quantifier's element): the same body text with other
+                // values is the same function at other arguments.
+                let text = lets(&y);
+                let free: Vec<String> = (symbols(&text).map(String::from))
+                    .filter(|s| self.sort_of.contains_key(s) && !self.bound.contains(s))
+                    .fold(Vec::new(), |mut out, s| {
+                        if !out.contains(&s) {
+                            out.push(s);
+                        }
+                        out
+                    });
+                let mut sorts = vec![self.sort(ty)];
+                sorts.extend(free.iter().map(|s| self.sort_of[s].clone()));
+                // Its own names, the inner quantifiers' and the values it reads, by position.
+                let mut local: HashSet<String> = symbols(&text)
+                    .filter(|s| self.bound.contains(*s))
+                    .map(String::from)
+                    .collect();
+                local.extend(free.iter().cloned());
+                let key = FunKey::Apply(b, sorts.join(" "), canon(&text, &local));
+                let f = match self.funs.iter().find(|(k, _)| *k == key) {
+                    Some((_, f)) => f.clone(),
+                    None => {
+                        let f = self.fresh('f');
+                        let r = self.sort(out);
+                        let decl = Decl::Fun(format!("(declare-fun {f} ({}) {r})", sorts.join(" ")));
+                        self.items.push(Item {
+                            names: vec![f.clone()],
+                            decl,
+                            tag: None,
+                        });
+                        self.funs.push((key, f.clone()));
+                        // What `filter` keeps is not known: a model's choice may not replay
+                        // (row 1006).
+                        if b == B::ListFilter {
+                            let line = format!("filter {}\n", show(self.m, ty));
+                            self.builtins.push((f.clone(), line, "filter".into()));
+                        }
+                        f
+                    }
+                };
+                let sort = self.sort(out);
+                let mut args = vec![r.to_string()];
+                args.extend(free);
+                let v = self.def(&sort, format!("({f} {})", args.join(" ")));
+                let m = self.def("Int", format!("(seq.len {v})"));
+                if b == B::ListMap {
+                    self.fact(format!("(= {m} {n})"), None);
+                    let at = format!(
+                        "(forall (({i} Int)) (=> {range} (let (({x} {elem})) {})))",
+                        lets(&format!("(= (seq.nth {v} {i}) {y})"))
+                    );
+                    self.fact(at, None);
+                } else {
+                    self.fact(format!("(<= {m} {n})"), None);
+                }
+                v
+            }
+        }
+    }
+
     /// Allowlisted built-in `b` (H95) of receiver `r` and `args` (types `tys`, the receiver's
     /// first), result type `ty`: an uninterpreted function of them, a kio value; first, each way
     /// it stops as an obligation (`split`'s empty separator, `iso_utc` out of range).
@@ -1424,6 +1817,7 @@ impl<'a> Enc<'a> {
     fn call_fn(&mut self, fr: &Frame, g: FuncId, tys: &[Ty], vals: Vec<String>, ty: &Ty, span: Span) -> String {
         let m = self.m;
         let callee = &m.funcs[g.0 as usize];
+        self.called.push(callee.name.clone());
         let body = fr.mode == Mode::Body;
         if body && self.h.callees.contains(&g) {
             return self.call(fr, g, tys, vals, ty, span);
@@ -2022,6 +2416,33 @@ fn implies(pc: &str, t: &str) -> String {
     } else {
         format!("(=> {pc} {t})")
     }
+}
+
+/// `text` with each of the names `local` holds replaced by `#k`, `k` counting from 0 in order of
+/// first appearance: a closure body's term the same whichever names its encoding drew.
+fn canon(text: &str, local: &HashSet<String>) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('@') {
+        out.push_str(&rest[..i]);
+        let end = rest[i + 1..]
+            .find(|c: char| c == '(' || c == ')' || c.is_whitespace())
+            .map_or(rest.len(), |j| i + 1 + j);
+        let tok = &rest[i..end];
+        if local.contains(tok) {
+            let k = seen.iter().position(|t| *t == tok).unwrap_or_else(|| {
+                seen.push(tok);
+                seen.len() - 1
+            });
+            out.push_str(&format!("#{k}"));
+        } else {
+            out.push_str(tok);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The generated names in `text`.
