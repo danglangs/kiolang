@@ -1712,45 +1712,95 @@ fn parent_of<'a>(
     Ok((parent, name))
 }
 
-/// `Dir.rename` (H86): the regular file `from` gets the name `to`, only if no entry has `to`,
-/// atomically. Each parent is opened beneath the root, so both names are single components of a
-/// handle inside it and the kernel follows no symlink at either (`renameat` moves a symlink
-/// itself). A missing `from` is `not-found`, anything but a regular file `denied`, an existing
-/// `to` (a dangling symlink too) `exists`. The rename never replaces (Linux `RENAME_NOREPLACE`,
-/// macOS `RENAME_EXCL`); on a filesystem without one, a hard link of `from` as `to`, which fails
-/// on an existing name too and does not follow a symlink, then an unlink of `from`; if that
-/// unlink fails, `to` is unlinked again and the call fails. Never a copy: across filesystems
-/// (`EXDEV`) is `denied`. `native` false (tests only) takes the fallback.
+/// `Dir.rename` (H86): the regular file `from` gets the name `to`, only if no entry has `to`.
+/// Each parent is opened beneath the root, so both names are single components of a handle
+/// inside it and the kernel follows no symlink at either. `from` is opened without following a
+/// symlink and checked on the open file, which pins its identity (device, inode): whatever has
+/// a name afterwards is compared with it, so an entry swapped in between (a symlink, a
+/// directory) is put back and the call is `denied`. A missing `from` is `not-found`, anything
+/// but a regular file `denied`, an existing `to` (a dangling symlink too) `exists`. The rename
+/// never replaces (Linux `RENAME_NOREPLACE`, macOS `RENAME_EXCL`); on a filesystem without one,
+/// a hard link of `from` as `to` (fails on an existing name, follows no symlink), then an unlink
+/// of `from`, each name unlinked only while it still has the file's identity (`unlink_if`).
+/// Never a copy: across filesystems (`EXDEV`) is `denied`. `native` false (tests only) takes
+/// the fallback.
 fn rename_file(dir: &RealDir, from: &str, to: &str, native: bool) -> Result<(), IoErr> {
-    use rustix::{fs::AtFlags, io::Errno};
+    use rustix::{
+        fs::{AtFlags, FileType, Mode, OFlags},
+        io::Errno,
+    };
     let (src, from) = parent_of(dir, from, |_| IoErr::Denied)?;
     let (dst, to) = parent_of(dir, to, |t| t.map_or(IoErr::NotFound, |_| IoErr::Exists))?;
-    match src.symlink_metadata(from) {
-        Ok(m) if m.is_file() => {}
-        Ok(_) => return Err(IoErr::Denied),
-        Err(e) => return Err(io_err(&e)),
+    let err = |e: Errno| match e {
+        Errno::EXIST => IoErr::Exists,
+        e => io_err(&io::Error::from_raw_os_error(e.raw_os_error())),
+    };
+    // Linux: `O_PATH` needs no read permission and has no side effects. Elsewhere a read-only,
+    // non-blocking open: a file the host cannot read is `denied`. A symlink is `ELOOP` (or, under
+    // `O_PATH`, the link itself): `denied` either way.
+    #[cfg(target_os = "linux")]
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let file = rustix::fs::openat(&src, from, flags, Mode::empty()).map_err(err)?;
+    let st = rustix::fs::fstat(&file).map_err(err)?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+        return Err(IoErr::Denied);
     }
+    let id = (st.st_dev, st.st_ino);
     // A cheap early answer; the exclusive rename or link below still decides.
     if dst.symlink_metadata(to).is_ok() {
         return Err(IoErr::Exists);
     }
-    let err = |e: Errno| match e {
-        Errno::EXIST => IoErr::Exists,
-        e => io_err(&io::Error::from_raw_os_error(e.raw_os_error())),
+    // Test only: another writer swaps `from` for a symlink after the check.
+    #[cfg(feature = "test-hooks")]
+    if from == "hook-swap" {
+        let _ = rustix::fs::renameat(&src, "hook-swap.link", &src, from);
+    }
+    let at = |d: &RealDir, name: &str| {
+        let st = rustix::fs::statat(d, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        Some((st.st_dev, st.st_ino))
     };
     let renamed = match native {
         true => rustix::fs::renameat_with(&src, from, &dst, to, rustix::fs::RenameFlags::NOREPLACE),
         false => Err(Errno::NOSYS),
     };
     match renamed {
+        Ok(()) if at(&dst, to) == Some(id) => Ok(()),
+        // Something else was moved: put it back (never replacing) and refuse. If `from` was taken
+        // meanwhile, it stays at `to`, inside the root.
+        Ok(()) => {
+            let _ = rustix::fs::renameat_with(&dst, to, &src, from, rustix::fs::RenameFlags::NOREPLACE);
+            Err(IoErr::Denied)
+        }
         // A guard, not a pattern: on Linux `NOTSUP` and `OPNOTSUPP` are one value.
         Err(e) if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&e) => {
             rustix::fs::linkat(&src, from, &dst, to, AtFlags::empty()).map_err(err)?;
-            if let Err(e) = rustix::fs::unlinkat(&src, from, AtFlags::empty()) {
-                let _ = rustix::fs::unlinkat(&dst, to, AtFlags::empty());
-                return Err(err(e));
+            // Unlink `name` only while it still has identity `want`: a name another writer took
+            // meanwhile is left alone. Narrows the window between the check and the unlink.
+            let unlink_if = |d: &RealDir, name: &str, want: Option<_>| match want.is_some() && at(d, name) == want {
+                true => rustix::fs::unlinkat(d, name, AtFlags::empty()).map(|()| true),
+                false => Ok(false),
+            };
+            if at(&dst, to) != Some(id) {
+                // The link is not of this file (`from` was swapped): take back `to` if it is a
+                // second name of what `from` now holds, and refuse.
+                let _ = unlink_if(&dst, to, at(&src, from));
+                return Err(IoErr::Denied);
             }
-            Ok(())
+            // Test only: another writer replaces `from` between the link and the unlink.
+            #[cfg(feature = "test-hooks")]
+            if from == "hook-replace" {
+                let _ = rustix::fs::renameat(&src, "hook-replace.new", &src, from);
+            }
+            match unlink_if(&src, from, Some(id)) {
+                // `from` now names another file, or none: this file's only name is `to`, done.
+                Ok(_) => Ok(()),
+                Err(e) => {
+                    let _ = unlink_if(&dst, to, Some(id));
+                    Err(err(e))
+                }
+            }
         }
         r => r.map_err(err),
     }

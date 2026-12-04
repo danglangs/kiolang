@@ -228,3 +228,46 @@ fn guide_land_runs_as_shown() {
     }
     assert!(guide.contains("prints `Ok(\"true false hello world\")` and leaves `stored.txt` alone"));
 }
+
+/// A regular `from` swapped for a symlink after the host checked it (a test hook does the swap)
+/// is not moved: the host compares the moved entry's identity with the file it checked, puts
+/// the symlink back and refuses, on the rename and on the link fallback.
+#[test]
+fn a_swap_after_the_check_is_put_back() {
+    for fallback in [false, true] {
+        let outer = tempfile::tempdir().unwrap();
+        std::fs::write(outer.path().join("secret"), "s").unwrap();
+        let r = outer.path().join("root");
+        std::fs::create_dir(&r).unwrap();
+        std::fs::write(r.join("hook-swap"), "x").unwrap();
+        symlink("../secret", r.join("hook-swap.link")).unwrap();
+        let mut kio = Kio::new(Limits::default()).unwrap();
+        if fallback {
+            kio.link_fallback();
+        }
+        let src = r#"fn main(d: Dir) -> Result<(), IoErr> { d.rename("hook-swap", "to") }"#;
+        let d = kio_host::open_dir(&r).unwrap();
+        let value = kio.run(src, vec![("d".into(), d)]).unwrap().unwrap().value;
+        assert_eq!(value, "IoErr::Denied", "fallback: {fallback}");
+        assert!(std::fs::symlink_metadata(r.join("to")).is_err(), "fallback: {fallback}");
+        assert!(std::fs::symlink_metadata(r.join("hook-swap")).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(outer.path().join("secret")).unwrap(), "s");
+    }
+}
+
+/// On the link fallback, a `from` another writer replaced between the link and the unlink is
+/// left alone (a test hook does the replace): the renamed file is at `to`, the new one at `from`.
+#[test]
+fn the_fallback_never_unlinks_a_replaced_from() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    std::fs::write(r.join("hook-replace"), "old").unwrap();
+    std::fs::write(r.join("hook-replace.new"), "new").unwrap();
+    let mut kio = Kio::new(Limits::default()).unwrap();
+    kio.link_fallback();
+    let src = r#"fn main(d: Dir) -> Result<(), IoErr> { d.rename("hook-replace", "to") }"#;
+    let d = kio_host::open_dir(r).unwrap();
+    assert_eq!(kio.run(src, vec![("d".into(), d)]).unwrap().unwrap().value, "Ok(())");
+    assert_eq!(std::fs::read_to_string(r.join("to")).unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(r.join("hook-replace")).unwrap(), "new");
+}
