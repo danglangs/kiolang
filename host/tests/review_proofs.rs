@@ -363,6 +363,7 @@ fn the_json_fields() {
         "status",
         "strategy",
         "test",
+        "vacuity",
         "values",
         "what",
     ];

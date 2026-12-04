@@ -15,7 +15,7 @@ mod solver;
 mod vc;
 pub use solver::{
     find, pinned_sha256, rlimit, run, run_capped, solve, unpinned, version, Answer, Run, Solver, Strategy, FIND_HINT,
-    WALL,
+    OUT_OF_MEMORY, WALL,
 };
 pub use vc::{identity, obligations, Assumption, Kind, Name, Obligation, Source, Stop};
 

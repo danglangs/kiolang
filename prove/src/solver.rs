@@ -18,6 +18,8 @@ const MEMORY_MB: u32 = 512;
 /// Kills a child that runs past it: `Unknown("wall cap")`. Far above what `rlimit` allows on a
 /// slow machine, so `rlimit`, not the machine, decides `unknown`.
 pub const WALL: Duration = Duration::from_secs(60);
+/// `Unknown`'s reason when z3 exits 101, its status at the `-memory` cap (`MEMORY_MB`).
+pub const OUT_OF_MEMORY: &str = "the solver ran out of its 512 MB memory";
 /// The fix for either of `find`'s errors.
 pub const FIND_HINT: &str = "tools/install-z3.sh, or --solver PATH";
 
@@ -344,6 +346,7 @@ fn attempt(s: &Solver, o: &Obligation, query: &str, rlimit: u64, wall: Duration)
     };
     match status {
         None => return unknown("wall cap".into()),
+        Some(st) if st.code() == Some(101) => return unknown(OUT_OF_MEMORY.into()),
         Some(st) if !st.success() => return unknown(format!("the solver failed ({st}): {first}")),
         Some(_) => {}
     }

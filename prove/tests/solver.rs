@@ -92,13 +92,15 @@ macro_rules! answers {
 }
 
 /// Each fake's script after the `--version` line; builtins only, as the environment is empty.
-const FAKES: [(&str, &str); 11] = [
+const FAKES: [(&str, &str); 12] = [
     ("unsat", "echo unsat"),
     ("upper", "echo UNSAT"),
     ("garbage", "echo '(error \"line 1: oops\")'"),
     ("slow", "/bin/sleep 30\necho unsat"),
     ("crash", "echo unsat\nkill -9 $$"),
     ("fails", "echo unsat\nexit 3"),
+    // z3's status at its `-memory` cap (H100).
+    ("memory", "exit 101"),
     // `sat` at the query's end, then on `(get-model)` the model the test wrote beside it.
     (
         "model",
@@ -168,6 +170,17 @@ fn a_killed_or_failing_child_is_never_unsat() {
     assert!(matches!(&a, Answer::Unknown(w) if w.contains("unsat")), "{a:?}");
     let a = solve(&fake("fails"), &o, 1);
     assert!(matches!(&a, Answer::Unknown(w) if w.contains("unsat")), "{a:?}");
+}
+
+#[test]
+fn exit_101_is_the_memory_cap() {
+    let o = add_o2();
+    let r = run(&fake("memory"), &o, 1);
+    assert_eq!(
+        r.answer,
+        Answer::Unknown("the solver ran out of its 512 MB memory".into())
+    );
+    assert_eq!(r.simplify_rlimit, None);
 }
 
 #[test]

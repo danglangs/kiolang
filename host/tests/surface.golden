@@ -422,6 +422,10 @@ json check-prove proofs.functions[].obligations[].span.line number
 json check-prove proofs.functions[].obligations[].status string
 json check-prove proofs.functions[].obligations[].strategy string
 json check-prove proofs.functions[].obligations[].test null|string
+json check-prove proofs.functions[].obligations[].vacuity object
+json check-prove proofs.functions[].obligations[].vacuity.by string
+json check-prove proofs.functions[].obligations[].vacuity.draw null
+json check-prove proofs.functions[].obligations[].vacuity.values null
 json check-prove proofs.functions[].obligations[].values null|object
 json check-prove proofs.functions[].obligations[].values{} string
 json check-prove proofs.functions[].obligations[].what string
@@ -510,6 +514,10 @@ json review contracts.functions[].clauses[].proof.span.line number
 json review contracts.functions[].clauses[].proof.status string
 json review contracts.functions[].clauses[].proof.strategy string
 json review contracts.functions[].clauses[].proof.test null|string
+json review contracts.functions[].clauses[].proof.vacuity object
+json review contracts.functions[].clauses[].proof.vacuity.by string
+json review contracts.functions[].clauses[].proof.vacuity.draw null
+json review contracts.functions[].clauses[].proof.vacuity.values null
 json review contracts.functions[].clauses[].proof.values null|object
 json review contracts.functions[].clauses[].proof.values{} string
 json review contracts.functions[].clauses[].proof.what string
@@ -549,6 +557,10 @@ json review contracts.functions[].obligations[].span.line number
 json review contracts.functions[].obligations[].status string
 json review contracts.functions[].obligations[].strategy string
 json review contracts.functions[].obligations[].test null
+json review contracts.functions[].obligations[].vacuity object
+json review contracts.functions[].obligations[].vacuity.by string
+json review contracts.functions[].obligations[].vacuity.draw null
+json review contracts.functions[].obligations[].vacuity.values null
 json review contracts.functions[].obligations[].values null
 json review contracts.functions[].obligations[].what string
 json review contracts.functions[].program null

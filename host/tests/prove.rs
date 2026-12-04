@@ -366,6 +366,7 @@ fn the_json_carries_each_obligation() {
             "status",
             "strategy",
             "test",
+            "vacuity",
             "values",
             "what"
         ]
@@ -1677,4 +1678,183 @@ fn division_refutes_a_zero_divisor_and_min_by_minus_one_with_replayed_values() {
     assert_eq!(all.matches("division by zero").count(), 2, "{all}");
     assert!(all.contains("Int overflow"), "{all}");
     assert!(all.contains("5 failed") || all.contains("0 passed"), "{all}");
+}
+
+/// `kio ARGS` in `cwd` with the vacuity query's `rlimit` at 1 (`KIO_TEST_VACUITY_RLIMIT`, read by
+/// a debug build only), so the solver cannot tell whether a function's assumptions hold together.
+fn kio_unsure(cwd: &Path, args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_kio"))
+        .args(args)
+        .current_dir(cwd)
+        .env("KIO_TEST_VACUITY_RLIMIT", "1")
+        .output()
+        .unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (out.status.code().unwrap(), text(&out.stdout), text(&out.stderr))
+}
+
+/// H100: `hundred`'s first draw (x = -534904783426661026) overflows at `*` and is skipped; the
+/// second returns. `rare`'s `requires` no draw meets; `via`'s callee `wrong` breaks its `ensures`
+/// on every input, so every run stops there.
+const WITNESS: &str = "#[requires(x != 0)]
+#[ensures(result != 0)]
+fn hundred(x: Int) -> Int { x * 100 }
+
+#[requires(x == 123456789123)]
+#[ensures(result == x)]
+fn rare(x: Int) -> Int { x }
+
+#[ensures(result == x + 1)]
+fn wrong(x: Int) -> Int { x }
+
+#[requires(x >= 0 && x <= 100)]
+#[ensures(result >= x)]
+fn via(x: Int) -> Int { wrong(x) }
+
+fn main() { let y = hundred(1) + rare(123456789123) + via(1); }
+";
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_run_witnesses_assumptions_the_solver_could_not_tell() {
+    let Some(z3) = z3() else { return };
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("prog.kio"), WITNESS).unwrap();
+    let human = ["check", "prog.kio", "--prove", "--solver", &z3];
+    let (code, out, err) = kio_unsure(t.path(), &human);
+    assert_eq!(code, 1, "{out}{err}");
+    for l in out.lines() {
+        assert!(!(l.contains("unknown") && l.contains("proved")), "{l}\n{out}");
+    }
+    let b = block(&out, "hundred");
+    assert_eq!(
+        b[1], "  assumptions hold together: witnessed by a run at x = -26744",
+        "{out}"
+    );
+    assert!(
+        b[2].starts_with("  refuted       no overflow at prog.kio:3:31"),
+        "{out}"
+    );
+    let ens = b.iter().find(|l| l.contains("ensures 1")).expect(&out);
+    assert!(
+        ens.starts_with("  proved        ensures 1 `result != 0` at prog.kio:2:1  z3"),
+        "{out}"
+    );
+    // No draw meets the `requires`, or every run stops at a callee's violated `ensures`: no
+    // witness, and the reason says so.
+    let unsure = "the solver could not tell whether its assumptions hold together: rlimit 1 reached (no run of 100 drawn inputs returned)";
+    for (f, line) in [("rare", "6:1"), ("via", "13:1")] {
+        let b = block(&out, f);
+        assert!(
+            !b.iter().any(|l| l.contains("witnessed") || l.contains("proved ")),
+            "{out}"
+        );
+        assert!(
+            b.iter().any(|l| l.starts_with("  unknown       ensures 1 ")
+                && l.ends_with(&format!("at prog.kio:{line}: {unsure}"))),
+            "{out}"
+        );
+    }
+    // `--json`: each obligation's `vacuity`, the draw and the values.
+    let json = ["check", "prog.kio", "--prove", "--solver", &z3, "--json"];
+    let (_, j1, _) = kio_unsure(t.path(), &json);
+    let v: Value = serde_json::from_str(&j1).unwrap();
+    let fs = v["proofs"]["functions"].as_array().unwrap();
+    let f = |n: &str| {
+        fs.iter().find(|f| f["function"] == n).unwrap()["obligations"]
+            .as_array()
+            .unwrap()
+    };
+    for o in f("hundred") {
+        assert_eq!(
+            o["vacuity"],
+            serde_json::json!({"by": "run", "draw": 2, "values": {"x": "-26744"}})
+        );
+    }
+    assert!(f("rare")
+        .iter()
+        .all(|o| o["vacuity"].is_null() && o["status"] == "unknown"));
+    // The same witness, statuses and obligation hashes on a second run, and the hashes are
+    // those of a run whose solver answered the vacuity query itself.
+    let (_, j2, _) = kio_unsure(t.path(), &json);
+    assert_eq!(j1, j2);
+    let (_, plain, _) = kio(t.path(), &json, None);
+    let p: Value = serde_json::from_str(&plain).unwrap();
+    let hashes = |v: &Value| -> Vec<Value> {
+        (v["proofs"]["functions"].as_array().unwrap().iter())
+            .flat_map(|f| {
+                f["obligations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|o| o["obligation"].clone())
+            })
+            .collect()
+    };
+    assert_eq!(hashes(&v), hashes(&p));
+    let fs = p["proofs"]["functions"].as_array().unwrap();
+    let hundred = fs.iter().find(|f| f["function"] == "hundred").unwrap();
+    for o in hundred["obligations"].as_array().unwrap() {
+        assert_eq!(
+            o["vacuity"],
+            serde_json::json!({"by": "solver", "draw": null, "values": null})
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn contradictory_requires_are_never_witnessed() {
+    let Some(z3) = z3() else { return };
+    // The vacuity query `unsat`: `contradictory`, no run sought.
+    let (_, out, _t) = prove(VACUOUS, &z3);
+    let b = block(&out, "never");
+    assert!(b[1].starts_with("  contradictory the assumptions"), "{out}");
+    assert!(!out.contains("witnessed"), "{out}");
+    // Made `unknown`: no draw meets both `requires`, so nothing is proved.
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("prog.kio"), VACUOUS).unwrap();
+    let (_, out, _) = kio_unsure(t.path(), &["check", "prog.kio", "--prove", "--solver", &z3]);
+    assert!(!out.contains("witnessed") && !out.contains("proved"), "{out}");
+}
+
+/// H100: a function proved through a witness, on both sides of a review, then with its `requires`
+/// narrowed in NEW so no draw meets it.
+const WITNESSED: &str = "#[requires(x != 0 && x > -1000 && x < 1000)]
+#[ensures(result != 0)]
+fn hundred(x: Int) -> Int { x * 100 }
+fn main() { let y = hundred(1); }
+";
+
+#[cfg(debug_assertions)]
+#[test]
+fn review_compares_witnessed_proofs_as_any_other() {
+    let Some(z3) = z3() else { return };
+    let t = tempfile::tempdir().unwrap();
+    for d in ["old", "new"] {
+        std::fs::create_dir(t.path().join(d)).unwrap();
+        std::fs::write(t.path().join(d).join("app.kio"), WITNESSED).unwrap();
+    }
+    let args = [
+        "review",
+        "new/app.kio",
+        "--base",
+        "old/app.kio",
+        "--mutants",
+        "0",
+        "--solver",
+        &z3,
+    ];
+    let (code, out, err) = kio_unsure(t.path(), &args);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("  proved         ensures 1: result != 0: "), "{out}");
+    assert!(!out.contains("no longer proved"), "{out}");
+    let narrowed = WITNESSED.replace("x != 0 && x > -1000 && x < 1000", "x == 777");
+    std::fs::write(t.path().join("new/app.kio"), narrowed).unwrap();
+    let (code, out, err) = kio_unsure(t.path(), &args);
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(
+        out.contains("  not checked  ~ hundred: ensures 1 `result != 0` no longer proved: unknown: the solver could not tell whether its assumptions hold together: rlimit 1 reached (no run of 100 drawn inputs returned)"),
+        "{out}"
+    );
 }

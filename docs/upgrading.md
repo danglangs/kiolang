@@ -20,7 +20,7 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+- `kio check --prove` and `kio review` (H100): when the solver cannot tell whether a function's assumptions hold together but an obligation's query is `unsat`, a run on one of 100 drawn inputs (seed 1) that returns with contracts on shows they do, and the obligation is `proved` (the block's line `assumptions hold together: witnessed by a run at ..`); none returns: the reason ends `(no run of 100 drawn inputs returned)`. Added key `obligations[].vacuity` (`{by: "solver"|"run", draw, values}` or `null`). z3 at its memory cap reads `the solver ran out of its 512 MB memory`, not `the solver failed (exit status: 101)`. Obligation hashes unchanged.
 
 ## 0.1.32
 

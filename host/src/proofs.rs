@@ -84,6 +84,20 @@ pub struct Line {
     /// `unknown` because the solver ran past the wall cap, not its `rlimit`: a machine's answer,
     /// which review does not compare.
     pub wall: bool,
+    /// What showed the function's assumptions hold together (H100); `None` when nothing did or
+    /// it has none.
+    pub vacuity: Option<Vacuity>,
+}
+
+/// What showed a function's assumptions satisfiable: its vacuity query's `sat`, or a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Vacuity {
+    Solver,
+    /// The run's draw (1-based, of `TRIES`) and its parameters' values.
+    Run {
+        draw: u64,
+        values: Vec<(String, String)>,
+    },
 }
 
 /// What an obligation takes on trust (a callee's contract, an opaque call's result) or depends on
@@ -139,6 +153,7 @@ impl Line {
             test: None,
             no_test: None,
             wall: false,
+            vacuity: None,
         }
     }
 }
@@ -289,10 +304,11 @@ impl<'a> Prover<'a> {
         let mut consistent: Result<(), String> = Ok(());
         // They contradict: an obligation's `unsat` then counts only when its own facts hold together.
         let mut contradictory = false;
+        let mut vacuity = None;
         for o in os.iter().filter(|o| o.kind == Kind::Vacuity) {
-            let r = prove::run(self.solver, o, rlimit);
+            let r = prove::run(self.solver, o, vacuity_rlimit(rlimit));
             match r.answer {
-                Answer::Sat(_) => {}
+                Answer::Sat(_) => vacuity = Some(Vacuity::Solver),
                 Answer::Unsat => {
                     contradictory = true;
                     let mut l = Line::new("assumptions", "the assumptions".into(), o.span, Status::Contradictory);
@@ -306,6 +322,8 @@ impl<'a> Prover<'a> {
                 Answer::Unknown(why) => consistent = Err(why),
             }
         }
+        // Lines whose own query is `unsat` but whose assumptions the solver could not tell.
+        let mut unsure_unsat = Vec::new();
         for o in os.iter().filter(|o| o.kind != Kind::Vacuity) {
             let mut l = self.line(f, o);
             l.hash = Some(hex(&o.hash));
@@ -340,7 +358,10 @@ impl<'a> Prover<'a> {
                 }
                 Answer::Unsat => match &consistent {
                     Ok(()) => l.status = Status::Proved,
-                    Err(why) => unsure(&mut l, why),
+                    Err(why) => {
+                        unsure(&mut l, why);
+                        unsure_unsat.push(out.len());
+                    }
                 },
                 Answer::Unknown(why) => {
                     l.status = Status::Unknown;
@@ -351,6 +372,28 @@ impl<'a> Prover<'a> {
                 Answer::Sat(model) => self.replay(f, o, &model, &r.calls, &mut l),
             }
             out.push(l);
+        }
+        // H100: a run that returns shows the assumptions hold together, as the solver's `sat`
+        // would; then each `unsat` proves its obligation.
+        if !unsure_unsat.is_empty() {
+            match self.witness(f) {
+                Some((draw, values)) => {
+                    vacuity = Some(Vacuity::Run { draw, values });
+                    for &i in &unsure_unsat {
+                        let l = &mut out[i];
+                        (l.status, l.reason, l.hint, l.wall) = (Status::Proved, None, None, false);
+                    }
+                }
+                None => {
+                    for &i in &unsure_unsat {
+                        let r = out[i].reason.as_mut().expect("an unsure line has its reason");
+                        r.push_str(&format!(" (no run of {TRIES} drawn inputs returned)"));
+                    }
+                }
+            }
+        }
+        for l in out.iter_mut().filter(|l| l.kind != "assumptions") {
+            l.vacuity = vacuity.clone();
         }
         // An `ensures` outside the fragment: its own line, the others proved without it.
         let c = self.m().funcs[f.0 as usize].contract.as_ref();
@@ -625,6 +668,45 @@ impl<'a> Prover<'a> {
         }
     }
 
+    /// H100: the first of `TRIES` drawn inputs on which `f`, called with contracts on (each
+    /// call's `requires` and `ensures` evaluated, as under `kio test`), returns normally: its
+    /// draw, 1-based, and the values. A draw failing `f`'s `requires`, or on which any call stops
+    /// or breaks a clause, is skipped. Draws are the replay's (`SEED`), so the witness is the
+    /// same every run.
+    fn witness(&self, f: FuncId) -> Option<(u64, Vec<(String, String)>)> {
+        let func = &self.m().funcs[f.0 as usize];
+        let params: Vec<(String, Ty)> = (func.locals[..func.params as usize].iter())
+            .map(|p| (p.name.clone(), p.ty.clone()))
+            .collect();
+        let mut entry = self.m().clone();
+        entry.main = f;
+        for i in 0..TRIES {
+            let mut rng = Rng::for_case(SEED, i);
+            let size = size_of_case(i as usize);
+            let args: Vec<Value> = params
+                .iter()
+                .map(|(_, t)| generate(self.m(), t, &mut rng, size))
+                .collect();
+            case_entry(&mut entry, &args);
+            let main = entry.main.0 as usize;
+            entry.funcs[main].name = format!("{}#witness", func.name);
+            let r = run_module(&entry, &mut NoCaps(0));
+            entry.funcs.pop();
+            entry.main = f;
+            if r.is_ok() {
+                let values = (params.iter().zip(&args))
+                    .map(|((n, _), v)| (n.clone(), debug_literal(self.m(), v)))
+                    .collect();
+                return Some((i + 1, values));
+            }
+            // Nothing drawn: every run is this one.
+            if params.is_empty() {
+                break;
+            }
+        }
+        None
+    }
+
     /// Whether the run's error `e` is the violation or stop `o` is about.
     fn shows(&self, f: FuncId, o: &Obligation, e: &RunErr) -> bool {
         let func = &self.m().funcs[f.0 as usize];
@@ -690,6 +772,19 @@ fn declares(text: &str, m: &str) -> bool {
     (lang::parse::parse_all(text, 0).items.iter()).any(|i| matches!(i, lang::ast::Item::Mod(n, _) if n == m))
 }
 
+/// The vacuity query's `rlimit`; in a debug build `KIO_TEST_VACUITY_RLIMIT` when set, so a test
+/// makes it `unknown` (H100).
+fn vacuity_rlimit(rlimit: u64) -> u64 {
+    #[cfg(debug_assertions)]
+    if let Some(n) = std::env::var("KIO_TEST_VACUITY_RLIMIT")
+        .ok()
+        .and_then(|n| n.parse().ok())
+    {
+        return n;
+    }
+    rlimit
+}
+
 /// What `Answer::Unknown` says when the wall cap stopped the solver.
 const WALL_CAP: &str = "wall cap";
 
@@ -732,7 +827,7 @@ fn limit_hint(why: &str, query: &str) -> String {
         "z3 searched for a counterexample holding a long `List`, `Str` or `Bytes`, work its `rlimit` does not count: bound the length in a `requires` (`xs.len() <= 1000`), or keep the function `tested`".into()
     } else if why == WALL_CAP {
         "the solver hung far past its `rlimit`'s usual time: a fault of the machine or the solver, not of the proof; run it again".into()
-    } else if why.starts_with("rlimit") {
+    } else if why.starts_with("rlimit") || why == prove::OUT_OF_MEMORY {
         "the solver gave up within its limit: split the function, simplify the clause, or keep it `tested`".into()
     } else {
         "keep the function `tested`; its tests show what the proof could not".into()
@@ -1144,6 +1239,16 @@ pub fn solver_note(solver: &Solver, l: &Line) -> String {
 pub fn human(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<String> {
     const IND: &str = "                ";
     let mut out = Vec::new();
+    if let Some(Some(Vacuity::Run { values, .. })) = lines.iter().map(|l| &l.vacuity).find(|v| v.is_some()) {
+        let at = match values.is_empty() {
+            true => String::new(),
+            false => {
+                let vs: Vec<String> = values.iter().map(|(p, v)| format!("{p} = {v}")).collect();
+                format!(" at {}", vs.join(", "))
+            }
+        };
+        out.push(format!("  assumptions hold together: witnessed by a run{at}"));
+    }
     for l in lines {
         let mut head = format!("  {:<13} {} at {}", l.status.word(), l.what, loc(src, l.span));
         match l.status {
@@ -1239,6 +1344,15 @@ pub fn json(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<se
                 "values": if l.status == Status::Refuted { json!(values) } else { serde_json::Value::Null },
                 "test": l.test,
                 "no_test": l.no_test,
+                "vacuity": match &l.vacuity {
+                    None => serde_json::Value::Null,
+                    Some(Vacuity::Solver) => json!({"by": "solver", "values": null, "draw": null}),
+                    Some(Vacuity::Run { draw, values }) => {
+                        let vs: serde_json::Map<String, serde_json::Value> =
+                            values.iter().map(|(p, v)| (p.clone(), json!(v))).collect();
+                        json!({"by": "run", "values": vs, "draw": draw})
+                    }
+                },
             })
         })
         .collect()
