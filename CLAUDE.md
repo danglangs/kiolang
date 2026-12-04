@@ -53,6 +53,7 @@ tools/capgen  generates lang/src/caps_gen.rs from caps.wit
 
 - Commits use the repo's configured git identity; never change `user.email`. No `Co-Authored-By` or AI-attribution lines in commits or PRs.
 - Stage named files; never `git commit -a` or `git add .` while other work is in the tree.
+- Releasing: the release commit renames upgrading.md's `## Unreleased` to `## X.Y.Z`; once its `ci`, `libs` and `upgrade` runs are green, `git tag -a vX.Y.Z -F notes.md` (headline and changes, [docs/release-notes.md](docs/release-notes.md#tagging-and-publishing)) and push the tag; release.yml publishes, or leaves a draft naming what failed.
 - Never hand-edit `lang/src/caps_gen.rs`: `cargo run -p capgen` (CI checks it).
 - Parallel agents use separate `CARGO_TARGET_DIR`s, and never build a crate another agent is editing.
 

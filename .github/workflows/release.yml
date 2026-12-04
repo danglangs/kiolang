@@ -2,8 +2,9 @@ name: release
 # Builds the release archives (tools/release-build.sh), follows docs/first-job.md
 # with each, rebuilds each in another path and CARGO_HOME (`reproduce`: the Linux
 # archive and binary must match byte for byte, macOS is reported), measures req/s
-# and p99 against the previous release (`load`), and on a v* tag uploads them to a
-# DRAFT release. Publishing the draft is a manual step.
+# and p99 against the previous release (`load`), and at a v* tag publishes the
+# release when all of that and the tagged commit's ci, libs and upgrade runs passed
+# (`publish`, REL9); otherwise it leaves a draft naming what failed.
 on:
   push:
     tags: ["v*"]
@@ -15,6 +16,17 @@ on:
       old:
         description: "load: the kio compared with, a release tag (default: the release below new's version)"
         default: ""
+      commit:
+        description: "publish dry run: the commit whose ci, libs and upgrade runs gate (default: this run's)"
+        default: ""
+      tag:
+        description: "publish dry run: the release whose notes and Latest flag are computed (default: the newest v* tag)"
+        default: ""
+      message:
+        description: "publish dry run: text standing in for the tag's message (tags to v0.1.31 carry only their name)"
+        default: ""
+permissions:
+  contents: read
 jobs:
   build:
     strategy:
@@ -132,17 +144,100 @@ jobs:
           name: load
           path: load.*
           if-no-files-found: ignore
-  draft:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+  publish:
+    # REL9 (open_questions 946). At a v* tag: a draft with the archives, both sha256 files and the
+    # notes (tools/release-notes.py: the annotated tag's message, then upgrading.md's section), then
+    # published, Latest only when no v* tag is higher, if build, reproduce and load passed here and the
+    # tagged commit's push runs of ci, libs and upgrade succeeded (tools/release-wait.py, at most 60
+    # min). Otherwise the draft's body names each failure and the job fails; after a fix or a re-run,
+    # "Re-run failed jobs" here checks again and publishes. workflow_dispatch is a dry run: the same
+    # steps on a draft `dry-run-RUN_ID` (no tag is made; it targets the default branch), and the publish command printed, not run.
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
+    needs: [build, reproduce, load]
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     permissions:
-      contents: write
+      contents: write # create and publish the release
+      actions: read # the ci, libs and upgrade runs
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
+          fetch-depth: 0 # the tags and the gated commit
+      - uses: actions/download-artifact@v4
+        continue-on-error: true # a failed build still leaves a draft naming it
+        with:
+          pattern: kio-*
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" kio-*.tar.gz kio-*.sha256
-        env:
+          path: dist
+      - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          BUILD: ${{ needs.build.result }}
+          REPRODUCE: ${{ needs.reproduce.result }}
+          LOAD: ${{ needs.load.result }}
+          COMMIT: ${{ inputs.commit }}
+          TAG: ${{ inputs.tag }}
+          MESSAGE: ${{ inputs.message }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          here="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            tag=${TAG:-$(git describe --tags --abbrev=0 --match 'v*')}
+            sha=$(git rev-parse --verify "${COMMIT:-$GITHUB_SHA}^{commit}")
+            name=dry-run-$GITHUB_RUN_ID
+            # The draft targets the default branch, not $sha: GITHUB_TOKEN may not create a release
+            # whose new tag would point at a commit with other workflow files (HTTP 403; a draft
+            # checks it too). The title and body name the gated commit; the draft is never published.
+            create=(--target "$DEFAULT_BRANCH" --title "dry run: $tag at ${sha:0:12}")
+          else
+            tag=$GITHUB_REF_NAME sha=$GITHUB_SHA name=$GITHUB_REF_NAME
+            create=(--verify-tag --title "$tag")
+          fi
+          # checkout can leave the triggering tag lightweight; fetch the tag object itself.
+          git fetch --force --no-tags origin "+refs/tags/$tag:refs/tags/$tag"
+          reasons=()
+          [ "$BUILD" = success ] || reasons+=("build: $BUILD $here")
+          [ "$REPRODUCE" = success ] || reasons+=("reproduce (REL5): $REPRODUCE $here")
+          [ "$LOAD" = success ] || reasons+=("load (REL8): $LOAD $here")
+          msg=()
+          if [ -n "$MESSAGE" ]; then printf '%s\n' "$MESSAGE" >message.txt; msg=(--message-file message.txt); fi
+          python3 tools/release-notes.py "$tag" "${msg[@]}" >notes.md 2>notes.err || reasons+=("notes: $(cat notes.err)")
+          minutes=60
+          [ ${#reasons[@]} = 0 ] || minutes=0 # already red: one look, no waiting
+          python3 tools/release-wait.py "$sha" --minutes $minutes >runs.txt || true
+          while read -r line; do reasons+=("$line"); done < <(grep -v ': success ' runs.txt || true)
+          {
+            if [ ${#reasons[@]} != 0 ]; then
+              echo "**Not published** (release.yml, REL9), commit ${sha:0:12}:"
+              printf -- '- %s\n' "${reasons[@]}"
+              echo
+              echo '---'
+              echo
+            fi
+            cat notes.md
+          } >body.md
+          shopt -s nullglob
+          assets=(dist/kio-*.tar.gz dist/kio-*.sha256)
+          if draft=$(gh release view "$name" --json isDraft -q .isDraft 2>/dev/null); then
+            [ "$draft" = true ] || { echo "$name is already published"; exit 1; }
+            gh release edit "$name" --notes-file body.md
+            [ ${#assets[@]} = 0 ] || gh release upload "$name" --clobber "${assets[@]}"
+          else
+            gh release create "$name" --draft "${create[@]}" --notes-file body.md "${assets[@]}"
+          fi
+          publish=(gh release edit "$tag" --draft=false --latest="$(python3 tools/release-notes.py --latest "$tag")")
+          {
+            echo "### $name: $([ ${#reasons[@]} = 0 ] && echo "publishable: ${publish[*]}" || echo "stays a draft")"
+            echo "gated commit $sha; ci, libs, upgrade:"
+            echo '```'
+            cat runs.txt
+            echo '```'
+            cat body.md
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ ${#reasons[@]} = 0 ] || exit 1
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "dry run: would run: ${publish[*]}"
+          else
+            "${publish[@]}"
+          fi

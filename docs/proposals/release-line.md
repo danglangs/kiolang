@@ -97,9 +97,9 @@ Each release's REL8 row is appended to perf.md "Per release", so the numbers a d
 
 ## 4. Releases
 
-Today: `release.yml` builds, runs first-job.md, and leaves a draft with an empty body; publishing is by hand. **v0.1.13 to v0.1.29 (17 releases) were unpublished drafts with empty bodies** (published 2026-12-04 by REL10) (not only v0.1.22-v0.1.29); v0.1.12 and earlier, v0.1.30 and v0.1.31 are published. Each draft has its 4 assets. status.md's "each release's contents in its GitHub notes" is false for 17 of 32.
+Before REL9: `release.yml` built, ran first-job.md, and left a draft with an empty body; publishing was by hand. From REL9 its `publish` job publishes on green and otherwise leaves a draft naming each failure ([release-notes.md](../release-notes.md#tagging-and-publishing); first real publish at v0.1.32). **v0.1.13 to v0.1.29 (17 releases) were unpublished drafts with empty bodies** (published 2026-12-04 by REL10) (not only v0.1.22-v0.1.29); v0.1.12 and earlier, v0.1.30 and v0.1.31 are published. Each draft has its 4 assets. status.md's "each release's contents in its GitHub notes" is false for 17 of 32.
 
-**Recommended (door 946):** the workflow publishes. The notes are the annotated tag's message (headline and changes, written at tagging) followed by upgrading.md's section for that version; a lightweight tag or a missing section stops it. It publishes only when, for the tagged commit, the `ci` and `upgrade` workflows concluded success and the REL5 rebuild matches; otherwise the draft stays, its body naming why.
+**Recommended (door 946):** the workflow publishes. The notes are the annotated tag's message (headline and changes, written at tagging) followed by upgrading.md's section for that version; a lightweight tag or a missing section stops it. It publishes only when, for the tagged commit, the `ci`, `libs` and `upgrade` workflows concluded success, the REL5 rebuild matches and REL8 passes; otherwise the draft stays, its body naming why.
 
 **Recommended (door 945):** publish the 17 drafts, notes from upgrading.md's section and one line saying they were published 2026-12 from the draft CI built at the tag, `--latest=false`, each asset's sha256 checked against its `.sha256` first. The tags and changelog are already public; a user pinning v0.1.25 cannot download it today. Deleting them instead would leave tags with no binaries.
 
