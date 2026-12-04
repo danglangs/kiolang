@@ -370,7 +370,7 @@ Stages 1-3 make a function's promise explicit, tested and, for a fragment, prove
 | 4. Across calls | the verifier proves a caller establishes each callee's `requires`, uses the callee's `ensures` after the call, and proves the caller's own `ensures`; it never re-reads the callee's body | a call to a function without a supported contract makes the caller's result `unknown`, never `proved` |
 | 5. Bound to the library used | evidence names the implementation's source hash, its contract, the contracts of its dependencies and the verification semantics' version; `kio.deps` pins carry it | a source or dependency change invalidates evidence unless the new implementation re-satisfies the same contract; a source hash alone is not conformance |
 
-Statuses everywhere: `proved` (every obligation discharged under stated assumptions), `tested` (with case and discard counts and the configuration), `unknown`, `refuted` (a counterexample, minimized), `vacuous` (the assumptions contradict, 3.3). `unknown` never becomes `proved`; a property that discards most inputs is shown as weak, not reassuring.
+Statuses everywhere: `proved` (every obligation discharged under stated assumptions), `tested` (with case and discard counts and the configuration), `unknown`, `refuted` (a counterexample, minimized), `contradictory` (the assumptions contradict, 3.3). `unknown` never becomes `proved`; a property that discards most inputs is shown as weak, not reassuring.
 
 Review: every contract change is shown and escalated at first (strengthened `requires`, weakened `ensures`, a removed clause, a previously proved obligation now unknown, a new assumption); a semantic weakened/strengthened classification may come later, never from text matching. A contract change is authorized like a grant: the requirement's `json gate` block names it, or the gate escalates.
 
@@ -452,12 +452,12 @@ Each obligation is one query, `assumptions and path and not goal`: `unsat` is `p
 | Status | When | Shown with |
 |---|---|---|
 | `proved` | the solver returned `unsat` for the obligation, and `sat` for its function's vacuity query | the solver and version, the `rlimit` used, and every assumption: each callee whose contract was used with that callee's own status (`assumes backoff's contract (tested)`), each opaque clause call (`check(q) returns`). These two are the only assumptions an obligation carries (`Assumption::{Contract, Opaque}`); a helper's arithmetic is an O4, not an assumption |
-| `vacuous` | the function's vacuity query is `unsat`: its `requires` and the contracts it assumes contradict, so every obligation's `unsat` says nothing | each clause the solver's unsat core names (`requires 1 and requires 3 contradict`, `backoff's contract at 172:44`), hint "a contradiction proves anything: fix the clause"; never the word `proved` |
+| `contradictory` | the function's vacuity query is `unsat`: its `requires` and the contracts it assumes contradict, so every obligation's `unsat` says nothing | each clause the solver's unsat core names (`requires 1 and requires 3 contradict`, `backoff's contract at 172:44`), hint "a contradiction proves anything: fix the clause"; never the word `proved` |
 | `tested` | not proved; reached by tests (H73's status, unchanged) | cases, discards, seed |
 | `unknown` | not in fragment, a call to an uncontracted function, `rlimit` or wall cap, no solver, or a counterexample that did not replay | the reason, the span, the hint; never the word `proved` |
 | `refuted` | `sat`, and the model's values, replayed as a test in the interpreter with contracts on, show that violation (or that stop, for O2/O4) | the values as a property's minimal input, and the test to paste |
 
-A model that does not replay (the solver chose a callee result the real callee never returns) is `unknown`: "counterexample did not replay: it needs `backoff` to return -1, which its contract allows; strengthen `backoff`'s `ensures`". Opaque values in a replay (a `Str` field) come from the property generator under a fixed seed, 100 tries, the model's fragment values held; none meeting the `requires` is the same `unknown`. A clause's status is the best evidence it has: `refuted` (by proof or a failing test) over `proved` over `tested` over `unknown` (`vacuous` ranks as `unknown`); the page shows proof and test evidence side by side. A function's line carries its O1, O2 and O4 obligations: a clause can be `proved` ("whenever `f` returns") beside a `refuted  no overflow` on the same function.
+A model that does not replay (the solver chose a callee result the real callee never returns) is `unknown`: "counterexample did not replay: it needs `backoff` to return -1, which its contract allows; strengthen `backoff`'s `ensures`". Opaque values in a replay (a `Str` field) come from the property generator under a fixed seed, 100 tries, the model's fragment values held; none meeting the `requires` is the same `unknown`. A clause's status is the best evidence it has: `refuted` (by proof or a failing test) over `proved` over `tested` over `unknown` (`contradictory` ranks as `unknown`); the page shows proof and test evidence side by side. A function's line carries its O1, O2 and O4 obligations: a clause can be `proved` ("whenever `f` returns") beside a `refuted  no overflow` on the same function.
 
 ```
 after_failure : none  (contract: 4 clauses; z3 4.15.3)
@@ -485,13 +485,13 @@ An obligation's identity hashes the verification semantics' version, `f`'s lower
 
 | Change, OLD to NEW | Shown | Exit |
 |---|---|---|
-| an obligation `proved` in OLD is `unknown`, `vacuous` or gone in NEW | `not checked  ~ after_failure: ensures 2 no longer proved: <reason>` | 3 (lost evidence, as a removed test) |
+| an obligation `proved` in OLD is `unknown`, `contradictory` or gone in NEW | `not checked  ~ after_failure: ensures 2 no longer proved: <reason>` | 3 (lost evidence, as a removed test) |
 | a new assumption (an opaque clause call, a callee's contract newly assumed, a callee whose status fell from `proved`) | `not checked  + after_failure assumes check(q) returns` | 3 |
 | a `refuted` obligation | `error`, the values and the test | 1, as a failing test |
 | a callee's body changed, its contract and the caller's obligations not | `proved  kept: after_failure (backoff's body changed, its contract did not)` | unchanged |
 | newly `proved` | `proved  + ...` | unchanged |
 
-`--json`: `contracts[].clauses[].status` gains `"proved"`, `"refuted"` and `"vacuous"` (`"tested"`, `"not checked"` as H73); a new `proof` object per clause and per O1/O2/O4 obligation: `{status: "proved"|"unknown"|"refuted"|"vacuous", reason, span, hint, assumes: [{kind: "contract"|"opaque", name, status}], obligation: "<sha256>", solver, rlimit, values, test}`; `contracts[].kept[]`. The gate (stage 2's CT rules) reads them: CT3 accepts `proved`; a requirement block may say `proof: required` for a function, escalating unless every obligation is `proved` and no assumed callee is below `tested`; a lost proof (exit 3 above) escalates as CT4 does. Those gate rules are pinned with stage 2's gate work, not here.
+`--json`: `contracts[].clauses[].status` gains `"proved"`, `"refuted"` and `"contradictory"` (`"tested"`, `"not checked"` as H73); a new `proof` object per clause and per O1/O2/O4 obligation: `{status: "proved"|"unknown"|"refuted"|"vacuous", reason, span, hint, assumes: [{kind: "contract"|"opaque", name, status}], obligation: "<sha256>", solver, rlimit, values, test}`; `contracts[].kept[]`. The gate (stage 2's CT rules) reads them: CT3 accepts `proved`; a requirement block may say `proof: required` for a function, escalating unless every obligation is `proved` and no assumed callee is below `tested`; a lost proof (exit 3 above) escalates as CT4 does. Those gate rules are pinned with stage 2's gate work, not here.
 
 ### 3.6 Milestone
 
