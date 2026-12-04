@@ -4150,7 +4150,6 @@ fn print_violation(prog: &Program, d: &Diag, (c, values): (&lang::ContractClause
         lang::ClauseKind::Ensures => {
             "the body returned a value the contract excludes; fix the body, or the clause if the requirement changed"
         }
-        // L58: only the interpreter checks an invariant until C33.
         lang::ClauseKind::Invariant if d.message.lines().next().is_some_and(|l| l.ends_with(", on entry")) => {
             "the code before the loop leaves it false: fix that code, or the invariant"
         }

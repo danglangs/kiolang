@@ -163,20 +163,21 @@ impl Analysis<'_> {
                     self.expr(e, live);
                 }
             }
-            // The condition runs each pass, but a `break` or `continue` in it is the enclosing
-            // loop's, as in codegen.
-            StmtKind::While(cond, body, _) => {
-                let end = self.loop_live(live, Some(cond), body, None);
+            // The head (each invariant's check, C33, then the condition) runs each pass, but a
+            // `break` or `continue` in it is the enclosing loop's, as in codegen.
+            StmtKind::While(cond, body, invs) => {
+                let head: Vec<&Expr> = invs.iter().map(|c| &c.cond).chain([cond]).collect();
+                let end = self.loop_live(live, &head, body, None);
                 self.loops.push(end.clone());
                 let mut l = end.clone();
                 self.block(body, &mut l);
                 self.loops.pop();
                 l.union(&end);
-                self.expr(cond, &mut l);
+                self.exprs_ref(&head, &mut l);
                 live.union(&l);
             }
             StmtKind::Loop(body) => {
-                let end = self.loop_live(live, None, body, None);
+                let end = self.loop_live(live, &[], body, None);
                 self.loops.push(end.clone());
                 let mut l = end.clone();
                 self.block(body, &mut l);
@@ -186,11 +187,11 @@ impl Analysis<'_> {
             }
             // The iterable (or the bounds) once before the loop; `x` set at each pass.
             StmtKind::ForList(x, xs, body) => {
-                self.for_body(*x, body, live);
+                self.for_body(*x, body, &[], live);
                 self.expr(xs, live);
             }
-            StmtKind::ForRange(i, a, b, body, _) => {
-                self.for_body(*i, body, live);
+            StmtKind::ForRange(i, a, b, body, invs) => {
+                self.for_body(*i, body, invs, live);
                 self.expr(b, live);
                 self.expr(a, live);
             }
@@ -201,28 +202,31 @@ impl Analysis<'_> {
         }
     }
 
-    fn for_body(&mut self, x: LocalId, body: &ir::Block, live: &mut Live) {
-        let end = self.loop_live(live, None, body, Some(x));
+    /// A `for` loop's passes; a range loop's head checks its invariants (C33) with `x` set.
+    fn for_body(&mut self, x: LocalId, body: &ir::Block, invs: &[ir::Clause], live: &mut Live) {
+        let head: Vec<&Expr> = invs.iter().map(|c| &c.cond).collect();
+        let end = self.loop_live(live, &head, body, Some(x));
         self.loops.push(end.clone());
         let mut l = end.clone();
         self.block(body, &mut l);
         self.loops.pop();
         live.union(&l);
         live.union(&end);
+        self.exprs_ref(&head, live);
         self.kill(x, live);
     }
 
-    /// What is live at the end of a pass of a loop over `cond` and `body` that `after` follows:
-    /// `after`, and every local the loop mentions but does not declare (`x` is the `for`
-    /// loop's own).
-    fn loop_live(&self, after: &Live, cond: Option<&Expr>, body: &ir::Block, x: Option<LocalId>) -> Live {
+    /// What is live at the end of a pass of a loop over `head` (its invariants' checks and
+    /// condition) and `body` that `after` follows: `after`, and every local the loop mentions
+    /// but does not declare (`x` is the `for` loop's own).
+    fn loop_live(&self, after: &Live, head: &[&Expr], body: &ir::Block, x: Option<LocalId>) -> Live {
         let (mut used, mut declared) = (Live::new(self.size), Live::new(self.size));
         let mut see = |id: LocalId, decl: bool| match decl {
             true => declared.insert(id),
             false => used.insert(id),
         };
-        if let Some(c) = cond {
-            each_local(c, &mut see);
+        for e in head {
+            each_local(e, &mut see);
         }
         each_local_block(body, &mut see);
         if let Some(x) = x {
@@ -244,6 +248,12 @@ impl Analysis<'_> {
     }
 
     fn exprs(&mut self, xs: &[Expr], live: &mut Live) {
+        for x in xs.iter().rev() {
+            self.expr(x, live);
+        }
+    }
+
+    fn exprs_ref(&mut self, xs: &[&Expr], live: &mut Live) {
         for x in xs.iter().rev() {
             self.expr(x, live);
         }
@@ -451,7 +461,8 @@ fn each_local_block(b: &ir::Block, f: &mut impl FnMut(LocalId, bool)) {
                 each_local(value, f);
             }
             StmtKind::Return(value) => value.iter().for_each(|e| each_local(e, f)),
-            StmtKind::While(cond, body, _) => {
+            StmtKind::While(cond, body, invs) => {
+                invs.iter().for_each(|c| each_local(&c.cond, f));
                 each_local(cond, f);
                 each_local_block(body, f);
             }
@@ -461,10 +472,11 @@ fn each_local_block(b: &ir::Block, f: &mut impl FnMut(LocalId, bool)) {
                 f(*x, true);
                 each_local_block(body, f);
             }
-            StmtKind::ForRange(i, a, b, body, _) => {
+            StmtKind::ForRange(i, a, b, body, invs) => {
                 each_local(a, f);
                 each_local(b, f);
                 f(*i, true);
+                invs.iter().for_each(|c| each_local(&c.cond, f));
                 each_local_block(body, f);
             }
             StmtKind::Break | StmtKind::Continue => {}
@@ -593,7 +605,8 @@ fn each_expr_block(b: &ir::Block, f: &mut impl FnMut(&Expr)) {
                 each_expr(value, f);
             }
             StmtKind::Return(value) => value.iter().for_each(|e| each_expr(e, f)),
-            StmtKind::While(cond, body, _) => {
+            StmtKind::While(cond, body, invs) => {
+                invs.iter().for_each(|c| each_expr(&c.cond, f));
                 each_expr(cond, f);
                 each_expr_block(body, f);
             }
@@ -602,9 +615,10 @@ fn each_expr_block(b: &ir::Block, f: &mut impl FnMut(&Expr)) {
                 each_expr(xs, f);
                 each_expr_block(body, f);
             }
-            StmtKind::ForRange(_, a, b, body, _) => {
+            StmtKind::ForRange(_, a, b, body, invs) => {
                 each_expr(a, f);
                 each_expr(b, f);
+                invs.iter().for_each(|c| each_expr(&c.cond, f));
                 each_expr_block(body, f);
             }
             StmtKind::Break | StmtKind::Continue => {}
@@ -836,7 +850,8 @@ impl Uses<'_> {
                     }
                 }
                 StmtKind::Return(value) => value.iter().for_each(|e| self.owned(e)),
-                StmtKind::While(cond, body, _) => {
+                StmtKind::While(cond, body, invs) => {
+                    invs.iter().for_each(|c| self.owned(&c.cond));
                     self.owned(cond);
                     self.block(body);
                 }
@@ -846,9 +861,10 @@ impl Uses<'_> {
                     self.for_vars.push(*x);
                     self.block(body);
                 }
-                StmtKind::ForRange(_, a, b, body, _) => {
+                StmtKind::ForRange(_, a, b, body, invs) => {
                     self.owned(a);
                     self.owned(b);
+                    invs.iter().for_each(|c| self.owned(&c.cond));
                     self.block(body);
                 }
                 StmtKind::Break | StmtKind::Continue => {}

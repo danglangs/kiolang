@@ -171,7 +171,9 @@ pub enum StmtKind {
     ForList(LocalId, Expr, Block),
     /// `for i in a..b` and its invariants, checked as `While`'s with `i` the value the next
     /// iteration would take (`a` on entry, `b` at the final head when `a <= b`). The
-    /// `for b in bytes` that lowering builds carries none.
+    /// `for b in bytes` that lowering builds carries none. After `contract::compile` each
+    /// invariant's `cond` is its `ExprKind::Contract` check (C33); `contract::erase` empties both
+    /// loops' lists.
     ForRange(LocalId, Expr, Expr, Block, Vec<Clause>),
     Break,
     Continue,
@@ -269,6 +271,9 @@ pub struct Check {
     pub row: Rc<str>,
     /// Each parameter (or `result`) path the clause names, as written, and its value.
     pub shown: Vec<(Rc<str>, Expr)>,
+    /// A loop invariant's (C33): the loop's hidden iteration count, which a violation's header
+    /// ends with (`, on entry` at 0, else `, after iteration K`). `None` for a clause.
+    pub iteration: Option<LocalId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

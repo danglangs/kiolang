@@ -183,8 +183,8 @@ fn compile(
 /// diagnostics. A test entry's authority report is its line alone, as `main`'s
 /// (`lang::entry_report`), so the report check holds it to its own calls. With `profile`, the
 /// code has `--fuel-profile`'s hooks (`codegen::compile_profiled`). With `contracts`, every
-/// `#[requires]`/`#[ensures]` is checked around its function (C30); without, every clause is
-/// erased (`kio run`, `--listen`).
+/// `#[requires]`/`#[ensures]` is checked around its function (C30) and every `#[invariant]` at
+/// its loop's head (C33); without, every clause and invariant is erased (`kio run`, `--listen`).
 fn lower(
     files: &[(String, String)],
     entry: &str,
@@ -203,20 +203,6 @@ fn lower(
         Ok(p) => p,
         Err(diags) => return Ok(Err(diags.into_iter().map(Diag::from).collect())),
     };
-    // L58: compiled code checks no invariant until C33, and erasing them silently would make a
-    // passing run say nothing about them: refuse the entry's program (the interpreter checks them).
-    let tests: Vec<String> = program.tests().iter().map(|t| t.name.clone()).collect();
-    let invariants = lang::contract_clauses(&program)
-        .into_iter()
-        .filter(|c| c.kind == lang::ClauseKind::Invariant && (c.function == entry || !tests.contains(&c.function)));
-    if let Some(first) = invariants.min_by_key(|c| (c.span.file, c.span.start)) {
-        let hint = "run the tests with the interpreter build, or remove the `#[invariant]` lines until the release that compiles them";
-        return Ok(Err(vec![Diag::from(lang::Diag {
-            span: first.span,
-            msg: "invariants are not compiled yet".to_string(),
-            hint: Some(hint.to_string()),
-        })]));
-    }
     let mut value = None;
     let (report, shown, mut module) = match entry {
         "main" => {
@@ -246,7 +232,8 @@ fn lower(
         }
     };
     edit(&mut module);
-    // C30: each clause compiled around its function's body, or every clause erased (`kio run`).
+    // C30, C33: each clause compiled around its function's body and each invariant at its loop's
+    // head, or every one erased (`kio run`).
     match contracts {
         true => lang::contract::compile(&mut module),
         false => lang::contract::erase(&mut module),

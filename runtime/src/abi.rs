@@ -89,7 +89,8 @@ pub(crate) fn clause() -> u32 {
     unsafe { (*CONTRACT.0.get())[1] }
 }
 
-/// The values a violation shows, `\n  <name> = <value>` each, until `rt_contract_fail` sends them.
+/// What a violation adds to its header: an invariant's iteration, then the values it shows,
+/// `\n  <name> = <value>` each, until `rt_contract_fail` sends them.
 struct Shown(UnsafeCell<Vec<u8>>);
 
 // SAFETY: one thread, as `Registered`.
@@ -112,6 +113,29 @@ pub unsafe extern "C" fn rt_contract_shown(name: u32, desc: u32, slot: i64) {
     out.extend_from_slice(unsafe { obj::bytes(ptr(name)) });
     out.extend_from_slice(b" = ");
     out.extend_from_slice(&v);
+}
+
+/// Where a false loop invariant was checked (C33): `, on entry` when `k` is 0, else `, after
+/// iteration K`, the end of the violation's first line. Generated code sends it before the shown
+/// values.
+#[no_mangle]
+pub extern "C" fn rt_contract_iteration(k: i64) {
+    // SAFETY: one thread; nothing else holds the buffer.
+    let out = unsafe { &mut *SHOWN.0.get() };
+    if k == 0 {
+        out.extend_from_slice(b", on entry");
+        return;
+    }
+    out.extend_from_slice(b", after iteration ");
+    // `k` counts iterations: at least 1, so its digits from the last.
+    let (mut digits, mut n) = ([0u8; 20], k.unsigned_abs());
+    let mut i = digits.len();
+    while n > 0 {
+        i -= 1;
+        digits[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    out.extend_from_slice(&digits[i..]);
 }
 
 /// A contract clause found false: the run stops at `site` with `header` (a `Str`) and the shown

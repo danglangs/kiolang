@@ -60,8 +60,11 @@ fn generated(program: fn(u64) -> String) {
     let first = env("KIO_GEN_SEED", 0x6b69_6f00);
     let caps = lang::CapTable::v0();
     let (mut values, mut errors, mut limited) = (0, 0, 0);
+    // Programs with an invariant (C33), and runs stopped by one.
+    let (mut invariants, mut violated) = (0, 0);
     for seed in first..first + n {
         let src = program(seed);
+        invariants += src.contains("#[invariant(") as usize;
         let fail = |what: String| -> ! { panic!("seed {seed}: {what}\n{src}") };
         if let Err(d) = lang::check(&src, &caps) {
             let line = src[..d[0].span.start].lines().count();
@@ -83,11 +86,14 @@ fn generated(program: fn(u64) -> String) {
         match (Some(c), interpreted(&src)) {
             (Some(c), Some(i)) if c != i => fail(format!("compiled: {c:?}\ninterpreted: {i:?}")),
             (Some(Ok(_)), Some(_)) => values += 1,
-            (Some(Err(_)), Some(_)) => errors += 1,
+            (Some(Err((m, ..))), Some(_)) => {
+                errors += 1;
+                violated += m.starts_with("contract violated: `invariant") as usize;
+            }
             _ => limited += 1,
         }
     }
-    println!("{n} programs from seed {first}: {values} values, {errors} runtime errors, {limited} stopped by a limit");
+    println!("{n} programs from seed {first}: {values} values, {errors} runtime errors ({violated} violated an invariant), {limited} stopped by a limit; {invariants} with an invariant");
     assert!(values >= n / 3, "too few programs ran to a value");
 }
 

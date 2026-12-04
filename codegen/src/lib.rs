@@ -2410,7 +2410,7 @@ impl<'m> FuncGen<'_, 'm> {
                 }
                 self.exit();
             }
-            StmtKind::While(cond, body, _) => {
+            StmtKind::While(cond, body, invs) => {
                 // `while i < b.len()` with a body that does not write `b`: `b.len()` once, before
                 // the first pass (C25).
                 let hoisted = match &cond.kind {
@@ -2432,8 +2432,10 @@ impl<'m> FuncGen<'_, 'm> {
                         .local_set(n);
                     (i, n)
                 });
+                self.count_from_zero(invs);
                 let brk = self.open(Open::Block, BlockType::Empty);
                 let cont = self.open(Open::Loop, BlockType::Empty);
+                self.loop_head(invs);
                 match hoisted {
                     Some((i, n)) => {
                         self.sink().local_get(i).local_get(n).i64_lt_s();
@@ -2452,7 +2454,7 @@ impl<'m> FuncGen<'_, 'm> {
                 let cont = self.open(Open::Loop, BlockType::Empty);
                 self.loop_body(body, brk, cont);
             }
-            StmtKind::ForRange(id, a, b, body, _) => {
+            StmtKind::ForRange(id, a, b, body, invs) => {
                 // Both bounds once, before the first pass; `i` is not `mut`, so it counts.
                 let Val::One(i) = self.local(*id) else {
                     unreachable!("an Int local")
@@ -2468,8 +2470,15 @@ impl<'m> FuncGen<'_, 'm> {
                         self.bounded.push((*id, b));
                     }
                 }
+                self.count_from_zero(invs);
                 let brk = self.open(Open::Block, BlockType::Empty);
                 let top = self.open(Open::Loop, BlockType::Empty);
+                if !invs.is_empty() {
+                    // At the final head `i` is `end`: the body's bounds fact does not hold there.
+                    let body_facts = std::mem::replace(&mut self.bounded, saved.clone());
+                    self.loop_head(invs);
+                    self.bounded = body_facts;
+                }
                 self.sink().local_get(i).local_get(end).i64_ge_s();
                 self.br_if(brk);
                 let cont = self.open(Open::Block, BlockType::Empty);
@@ -3065,6 +3074,35 @@ impl<'m> FuncGen<'_, 'm> {
         self.br(cont);
         self.close();
         self.close();
+    }
+
+    /// The hidden iteration count of a loop with invariants (C33, `lang::contract::compile`).
+    fn iteration(&self, invs: &[ir::Clause]) -> Option<u32> {
+        let ExprKind::Contract(c) = &invs.first()?.cond.kind else {
+            unreachable!("contract::compile made each invariant its check")
+        };
+        let Val::One(count) = self.local(c.iteration.expect("an invariant's count")) else {
+            unreachable!("an Int local")
+        };
+        Some(count)
+    }
+
+    /// Zeroes the iteration count where a loop with invariants is entered.
+    fn count_from_zero(&mut self, invs: &[ir::Clause]) {
+        if let Some(count) = self.iteration(invs) {
+            self.sink().i64_const(0).local_set(count);
+        }
+    }
+
+    /// A loop's head (C33), where its `continue` and back edge go, before the exit test: each
+    /// invariant's check, then the count up by one, so the next head reports the iterations
+    /// completed.
+    fn loop_head(&mut self, invs: &[ir::Clause]) {
+        let Some(count) = self.iteration(invs) else { return };
+        for inv in invs {
+            self.expr(&inv.cond);
+        }
+        self.sink().local_get(count).i64_const(1).i64_add().local_set(count);
     }
 
     /// Leaves `e`'s value on the stack, if its type has one. An expression of type `!` ends
@@ -5414,6 +5452,13 @@ impl<'m> FuncGen<'_, 'm> {
         self.hook(row, true);
         self.sink().i32_const(0).i32_const(0).i32_store(clause).i32_eqz();
         self.open(Open::If, BlockType::Empty);
+        if let Some(count) = c.iteration {
+            let Val::One(count) = self.local(count) else {
+                unreachable!("an Int local")
+            };
+            self.sink().local_get(count);
+            self.call_rt("rt_contract_iteration");
+        }
         for (name, x) in &c.shown {
             let name = self.statics.str(name);
             let desc = self.statics.desc(&x.ty);

@@ -86,7 +86,5 @@ pub fn programs(src: &str) -> Vec<String> {
         }
         out.extend([l.clone(), s]);
     }
-    // L58: compiled code refuses an invariant until C33, so the two sides cannot agree yet.
-    out.retain(|p| !p.contains("#[invariant("));
     out
 }

@@ -63,6 +63,11 @@ pub struct Features {
     /// results: `HashMap::new()`, copies, `insert`, `remove`, `get`, `len`, `keys`, `==`, and
     /// `for` over `keys()` (insertion order).
     pub hashmaps: bool,
+    /// `#[invariant]` on some `while` and range `for` loops (C33): true by construction
+    /// (`c >= 0` on a counter, `i >= lo` on a range), and in one program of every 10 seeds a
+    /// false one planted on `main`'s first such loop (`c < bound`, `i < hi`: false at the final
+    /// head).
+    pub invariants: bool,
 }
 
 impl Default for Features {
@@ -78,6 +83,7 @@ impl Default for Features {
             closures: true,
             strings: true,
             hashmaps: true,
+            invariants: true,
         }
     }
 }
@@ -98,6 +104,8 @@ pub fn program(seed: u64, features: &Features) -> String {
         ind: 0,
         this: None,
         ret_bound: MAX_STR,
+        plant: false,
+        invariants: Rng::new(seed ^ 0x1a5_0c33),
     };
     let mut out = String::from("const MAX: Int = 9223372036854775807;\nconst NEG: Int = -7;\n");
     if features.adts {
@@ -109,6 +117,8 @@ pub fn program(seed: u64, features: &Features) -> String {
             out += "\n";
         }
     }
+    // Planted in `main`, which every run reaches.
+    g.plant = features.invariants && seed.is_multiple_of(10);
     out += &g.main();
     out
 }
@@ -249,6 +259,11 @@ struct Gen<'a> {
     this: Option<(String, Vec<Ty>)>,
     /// The longest `Str` the function being generated may return.
     ret_bound: u64,
+    /// A false invariant is still to be planted on the next `while` or range `for`.
+    plant: bool,
+    /// Draws for invariants alone, so that a program is the one it was without them plus its
+    /// `#[invariant]` lines.
+    invariants: Rng,
 }
 
 impl Gen<'_> {
@@ -772,7 +787,8 @@ impl Gen<'_> {
                     true => format!(" && {}", self.expr(Ty::Bool, 1)),
                     false => String::new(),
                 };
-                format!("{pad}let mut {c} = 0;\n{pad}while {c} < {bound}{extra}")
+                let inv = self.invariant(&format!("{c} >= 0"), &format!("{c} < {bound}"));
+                format!("{pad}let mut {c} = 0;\n{inv}{pad}while {c} < {bound}{extra}")
             }
             1 => {
                 self.declare(c.clone(), Ty::Int, true, true);
@@ -784,7 +800,11 @@ impl Gen<'_> {
                     true => self.rng.below(10).to_string(),
                     false => format!("({} % 10)", self.expr(Ty::Int, 1)),
                 };
-                format!("{pad}for {c} in {lo}..{}", self.rng.below(41))
+                let hi = self.rng.below(41);
+                // `lo` is at least -9, and the head's `i` at least `lo`.
+                let least = if lo.starts_with('(') { "-9" } else { &lo };
+                let inv = self.invariant(&format!("{c} >= {least}"), &format!("{c} < {hi}"));
+                format!("{inv}{pad}for {c} in {lo}..{hi}")
             }
         };
         self.mult *= runs;
@@ -805,6 +825,22 @@ impl Gen<'_> {
         self.loops -= 1;
         self.mult /= runs;
         Some(format!("{head} {body}\n"))
+    }
+
+    /// The `#[invariant]` line before a loop, if any: `held`, or `planted` (false) when one is
+    /// still to be planted.
+    fn invariant(&mut self, held: &str, planted: &str) -> String {
+        if !self.features.invariants {
+            return String::new();
+        }
+        let pad = self.pad();
+        if std::mem::take(&mut self.plant) {
+            return format!("{pad}#[invariant({planted})]\n");
+        }
+        match self.invariants.chance(30) {
+            true => format!("{pad}#[invariant({held})]\n"),
+            false => String::new(),
+        }
     }
 
     /// A loop body whose first statement, `step`, counts the loop's counter.

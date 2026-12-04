@@ -1,6 +1,7 @@
 //! C30: compiled code checks a function's contract as the interpreter does (both ways on every
 //! row of language.md's semantics table), `kio test` runs it, `kio run` erases it; a clause's
-//! fuel is measured (compiler-todo C30's numbers); `kio check` notes the contract.
+//! fuel is measured (compiler-todo C30's numbers); `kio check` notes the contract. C33: loop
+//! invariants the same way (every L58 row both ways, erased byte for byte, fuel per head).
 use kio_host::{Interp, Kio, Limits};
 use std::path::Path;
 use std::process::Command;
@@ -539,10 +540,10 @@ fn main() -> Int { half(4) }
     assert!(err.contains("`--contracts` is not for --listen"), "{err}");
 }
 
-/// L58: until C33 compiles invariants, the compiled paths refuse a program with one (no silent
-/// erasure); `kio check` accepts it and notes it; the interpreter checks it.
+/// C33: `kio test` and `kio run --contracts` check an invariant at every loop head; `kio run`
+/// erases it, so a broken one lets the run finish; `kio check` notes it.
 #[test]
-fn compiled_test_and_run_refuse_a_program_with_an_invariant() {
+fn kio_test_checks_an_invariant_and_kio_run_erases_it() {
     let prog = "fn main() -> Int { count(3) }
 
 fn count(n: Int) -> Int {
@@ -557,40 +558,264 @@ fn counts() { assert_eq(count(3), 3); }
 ";
     let t = tempfile::tempdir().unwrap();
     std::fs::write(t.path().join("prog.kio"), prog).unwrap();
-    let hint = "hint: run the tests with the interpreter build, or remove the `#[invariant]` lines until \
-                the release that compiles them";
     let (code, out, err) = kio(t.path(), &["test", "prog.kio"]);
-    assert_eq!(code, 1, "{out}{err}");
-    assert_eq!(
-        out,
-        format!("FAIL counts\n  prog.kio:5:5: invariants are not compiled yet\n  {hint}\n0 passed, 1 failed\n")
-    );
-    let (code, out, err) = kio(t.path(), &["run", "prog.kio"]);
-    assert_eq!((code, out.as_str()), (1, ""), "{err}");
-    assert_eq!(
-        err,
-        format!("prog.kio:5:5: error: invariants are not compiled yet\n  {hint}\n")
-    );
+    assert_eq!((code, out.as_str()), (0, "ok   counts\n1 passed, 0 failed\n"), "{err}");
     let (code, out, err) = kio(t.path(), &["check", "prog.kio"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("count : none  (1 invariant, checked in tests)"), "{out}");
-    // The interpreter checks it: true here, and false with the bound broken.
-    assert_eq!(interpreted(prog), Ok("3".to_string()));
+    assert_eq!(both(prog), Ok("3".to_string()));
     let broken = prog.replace("i <= n", "i < n");
-    let (msg, ..) = interpreted(&broken).unwrap_err();
-    assert_eq!(
-        msg,
-        "contract violated: `invariant i < n` of count, after iteration 3\n  i = 3\n  n = 3"
-    );
-    // A test whose own loop has one refuses only that test.
-    let other =
-        format!("{prog}\n#[test]\nfn own() {{ let mut i = 0; #[invariant(i <= 1)] while i < 1 {{ i += 1; }} }}\n")
-            .replace("#[invariant(i <= n)]\n    ", "");
-    std::fs::write(t.path().join("other.kio"), &other).unwrap();
-    let (code, out, err) = kio(t.path(), &["test", "other.kio"]);
-    assert_eq!(code, 1, "{out}{err}");
+    std::fs::write(t.path().join("broken.kio"), &broken).unwrap();
+    let (code, out, _) = kio(t.path(), &["test", "broken.kio"]);
+    assert_eq!(code, 1, "{out}");
     assert!(
-        out.starts_with("ok   counts\nFAIL own\n  other.kio:13:27: invariants are not compiled yet\n"),
+        out.starts_with("FAIL counts\n  broken.kio:5:5: contract violated: `invariant i < n` of count"),
         "{out}"
     );
+    assert_eq!(
+        fails(&broken),
+        (
+            "contract violated: `invariant i < n` of count, after iteration 3\n  i = 3\n  n = 3".to_string(),
+            "#[invariant(i < n)]".to_string(),
+            None
+        )
+    );
+    let (code, out, err) = kio(t.path(), &["run", "broken.kio"]);
+    assert_eq!((code, out.as_str()), (0, "3\n"), "{err}");
+    let (code, _, err) = kio(t.path(), &["run", "broken.kio", "--contracts"]);
+    assert_eq!(code, 1);
+    assert!(
+        err.starts_with("broken.kio:5:5: error: contract violated: `invariant i < n` of count"),
+        "{err}"
+    );
+}
+
+/// Each row of L58's semantics (language.md "Invariants") both ways: the message with its
+/// iteration and values, and the span, or the value.
+#[test]
+fn every_invariant_row_agrees_both_ways() {
+    let main =
+        |pre: &str, inv: &str, rest: &str| format!("fn main() -> Int {{\n{pre}\n#[invariant({inv})]\n{rest}\n}}");
+    let w = "let mut i = 0;";
+    let rows: [(String, &str); 16] = [
+        // On entry, after an iteration, at the final head.
+        (main(w, "i > 0", "while i < 5 { i += 1; }\ni"), "contract violated: `invariant i > 0` of main, on entry\n  i = 0"),
+        (main(w, "i <= 3", "while i < 5 { i += 1; }\ni"), "contract violated: `invariant i <= 3` of main, after iteration 4\n  i = 4"),
+        (main(w, "i < 3", "while i < 3 { i += 1; }\ni"), "contract violated: `invariant i < 3` of main, after iteration 3\n  i = 3"),
+        // Two invariants held at every head.
+        (main("let mut i = 0;\nlet mut s = 0;\n#[invariant(i >= 0 && i <= 4)]", "s == i * 2", "while i < 4 { i += 1; s += 2; }\ns"), "8"),
+        // A range loop's variable is the next value: `b` at the final head, `a` on an empty range.
+        (main("let mut s = 0;", "s == i * (i - 1) / 2", "for i in 0..5 { s += i; }\ns"), "10"),
+        (main("let mut s = 0;", "i < 5", "for i in 2..5 { s += i; }\ns"), "contract violated: `invariant i < 5` of main, after iteration 3\n  i = 5"),
+        (main("let mut s = 0;", "i == 5", "for i in 5..3 { s += i; }\ns"), "0"),
+        (main("let mut s = 0;", "i == 3", "for i in 5..3 { s += i; }\ns"), "contract violated: `invariant i == 3` of main, on entry\n  i = 5"),
+        // `continue` reaches the head; `break` and `return` do not.
+        (main("let mut i = 0;\nlet mut k = 0;", "k < 2", "while i < 5 { i += 1; if i < 4 { k += 1; continue; } }\nk"), "contract violated: `invariant k < 2` of main, after iteration 2\n  k = 2"),
+        (main("let mut k = 0;\nlet mut s = 0;", "k < 2", "for i in 0..5 { if i < 3 { k += 1; continue; } s += i; }\ns"), "contract violated: `invariant k < 2` of main, after iteration 2\n  k = 2"),
+        (main("let mut k = 0;", "k == 0", "while true { k = 1; break; }\nk"), "1"),
+        ("fn f() -> Int {\nlet mut k = 0;\n#[invariant(k == 0)]\nfor i in 0..10 { k = i + 1; return k; }\nk\n}\nfn main() -> Int { f() }".to_string(), "1"),
+        // An inner loop's count starts again at each entry; the outer one's counts on.
+        (main("let mut total = 0;\nfor i in 0..3 {\nlet mut j = 0;", "j < 2 || i < 1", "while j < 3 { j += 1; total += 1; }\n}\ntotal"), "contract violated: `invariant j < 2 || i < 1` of main, after iteration 2\n  j = 2\n  i = 1"),
+        (main("let mut total = 0;", "total < 5", "for i in 0..3 { let mut j = 0; while j < 3 { j += 1; total += 1; } }\ntotal"), "contract violated: `invariant total < 5` of main, after iteration 2\n  total = 6"),
+        // A field path and the loop variable shown; heap values freed at every head.
+        ("struct P { n: Int }\nfn main() -> Int {\nlet mut p = P { n: 0 };\nlet mut c = 0;\n#[invariant(p.n + c <= i)]\nfor i in 0..3 { p.n = p.n + 1; c += 1; }\nc\n}".to_string(), "contract violated: `invariant p.n + c <= i` of main, after iteration 1\n  p.n = 1\n  c = 1\n  i = 1"),
+        (main("let mut xs: List<Str> = [];\nlet mut s = \"\";", "xs.len() == i && s.len() == i && xs.all(|x| x.len() == 1)", "for i in 0..40 { xs.push(\"x\"); s = s + \"y\"; }\nxs.len()"), "40"),
+    ];
+    for (src, want) in rows {
+        match both(&src) {
+            Ok(v) => assert_eq!(v, want, "{src}"),
+            Err((msg, s, e, _)) => {
+                assert_eq!(msg, want, "{src}");
+                assert!(src[s..e].starts_with("#[invariant("), "{src}");
+            }
+        }
+    }
+    // A violation shows a heap value, clipped, and the run frees what it holds.
+    let src = main(
+        "let mut xs: List<Int> = [];",
+        "xs.len() < 3",
+        "for i in 0..5 { xs.push(i); }\nxs.len()",
+    );
+    assert_eq!(
+        fails(&src).0,
+        "contract violated: `invariant xs.len() < 3` of main, after iteration 3\n  xs = [0, 1, 2]"
+    );
+    // In a closure the function it is written in is named; a closure called in a loop.
+    let closure = "fn f() -> Int {
+    let g = |n: Int| { let mut i = 0; #[invariant(i < 1)] while i < n { i += 1; } i };
+    g(2)
+}
+fn main() -> Int { f() }";
+    assert_eq!(
+        fails(closure).0,
+        "contract violated: `invariant i < 1` of f, after iteration 1\n  i = 1"
+    );
+    let called = "fn main() -> Int {
+    let add = |a: Int, b: Int| a + b;
+    let mut s = 0;
+    #[invariant(add(s, 0) == i * (i - 1) / 2 && [0, 1, 2, 3].filter(|x| x < i).len() == i)]
+    for i in 0..4 { s = add(s, i); }
+    s
+}";
+    assert_eq!(both(called), Ok("6".to_string()));
+}
+
+/// A stop inside an invariant is `contract clause stopped` at the attribute; a limit stays the
+/// limit (fuel compiled, the deadline interpreted); at a range loop's final head `b[i]` is out of bounds although `i < b.len()` held in
+/// every pass (codegen's bounds fact is the body's, not the head's).
+#[test]
+fn a_stop_inside_an_invariant_is_a_stopped_clause() {
+    let src = "fn main() -> Int {
+    let xs: List<Int> = [];
+    #[invariant(xs[i] >= 0)]
+    for i in 0..1 { }
+    1
+}";
+    let (msg, at, _) = fails(src);
+    assert_eq!(msg, "contract clause stopped: index 0 out of bounds for length 0");
+    assert_eq!(at, "#[invariant(xs[i] >= 0)]");
+    let head = "fn main() -> Int {
+    let b = \"abc\".to_bytes();
+    let mut s = 0;
+    #[invariant(b[i] > 0)]
+    for i in 0..b.len() { s += b[i]; }
+    s
+}";
+    let (msg, at, _) = fails(head);
+    assert_eq!(msg, "contract clause stopped: index 3 out of bounds for length 3");
+    assert_eq!(at, "#[invariant(b[i] > 0)]");
+    let slow = "fn slow(n: Int) -> Bool { let mut i = 0; while i < n { i += 1; } true }
+fn main() -> Int {
+    let mut k = 0;
+    #[invariant(slow(1000000000))]
+    while k < 1 { k += 1; }
+    k
+}";
+    let mut k = Kio::new(Limits {
+        fuel: 1_000_000,
+        ..Limits::default()
+    })
+    .unwrap();
+    let msg = format!("{:#}", k.run(slow, vec![]).expect_err("a limit"));
+    assert!(msg.starts_with("out of fuel"), "{msg}");
+    // The interpreter has no fuel: its limit is the deadline, never a stopped clause either.
+    let mut i = Interp::new(Limits {
+        timeout_secs: 1,
+        ..Limits::default()
+    })
+    .unwrap();
+    let msg = format!("{:#}", i.run(slow, vec![]).expect_err("a limit"));
+    assert!(msg.starts_with("timed out after 1 s"), "{msg}");
+}
+
+/// No invariant is checked inside a clause (open_questions 1062): a loop in a function a clause
+/// calls runs unchecked; called from a body, it is checked.
+#[test]
+fn a_loop_in_a_function_a_clause_calls_is_not_checked() {
+    let src = "fn count(n: Int) -> Int {
+    let mut i = 0;
+    #[invariant(i < 2)]
+    while i < n { i += 1; }
+    i
+}
+#[ensures(result == count(n))]
+fn f(n: Int) -> Int { n }
+fn main() -> Int { f(3) }";
+    assert_eq!(both(src), Ok("3".to_string()));
+    let body = src.replace("fn main() -> Int { f(3) }", "fn main() -> Int { count(3) }");
+    assert_eq!(
+        fails(&body).0,
+        "contract violated: `invariant i < 2` of count, after iteration 2\n  i = 2"
+    );
+}
+
+/// Each invariant is a profile row `f{invariant L.K}` (L58's numbering, a closure's loops among
+/// its function's), one call per evaluation.
+#[test]
+fn an_invariant_is_a_profile_row_per_evaluation() {
+    let src = "fn main() -> Int {
+    let mut s = 0;
+    #[invariant(s >= 0)]
+    #[invariant(s < 100)]
+    for i in 0..10 {
+        let g = |n: Int| { let mut j = 0; #[invariant(j <= n)] while j < n { j += 1; } j };
+        s += g(2);
+    }
+    let mut k = 0;
+    #[invariant(k <= 3)]
+    while k < 3 { k += 1; }
+    s + k
+}";
+    let mut kio = Kio::new(limits()).unwrap();
+    kio.fuel_profile();
+    assert_eq!(outcome(kio.run(src, vec![])), Ok("23".to_string()));
+    let p = kio.take_profile().unwrap();
+    let calls = |name: &str| p.rows().iter().find(|(n, _)| *n == name).map(|(_, r)| r.calls);
+    assert_eq!(calls("main{invariant 1.1}"), Some(11));
+    assert_eq!(calls("main{invariant 1.2}"), Some(11));
+    assert_eq!(calls("main{invariant 2.1}"), Some(30));
+    assert_eq!(calls("main{invariant 3.1}"), Some(4));
+}
+
+/// `kio run` erases every invariant: the module is byte for byte the one of the program with
+/// its invariants blanked to spaces (the same spans).
+#[test]
+fn an_erased_invariant_leaves_the_module_byte_identical() {
+    let src = "struct P { n: Int }
+fn count(n: Int) -> Int {
+    let mut i = 0;
+    let mut p = P { n: 0 };
+    #[invariant(i <= n && p.n == i)]
+    #[invariant(\"abc\".len() == 3)]
+    while i < n { i += 1; p.n += 1; }
+    let mut s = 0;
+    #[invariant(s >= 0)]
+    for j in 0..n { s += j; }
+    i + s
+}
+fn main() -> Int { count(4) }";
+    let mut blank = src.to_string();
+    while let Some(at) = blank.find("#[invariant(") {
+        let end = at + blank[at..].find(")]\n").unwrap() + 2;
+        blank.replace_range(at..end, &" ".repeat(end - at));
+    }
+    assert!(!blank.contains("invariant"));
+    let mut kio = Kio::new(limits()).unwrap();
+    kio.contracts(false);
+    let files = |s: &str| vec![("prog".to_string(), s.to_string())];
+    let (erased, _) = kio.wasm_and_native(&files(src)).unwrap();
+    let (blanked, _) = kio.wasm_and_native(&files(&blank)).unwrap();
+    assert!(erased == blanked, "the erased module differs");
+    kio.contracts(true);
+    let (checked, _) = kio.wasm_and_native(&files(src)).unwrap();
+    assert!(checked != blanked);
+}
+
+/// The fuel an invariant adds per loop head (compiler-todo C33's measurement): a `while` over
+/// 1,000 iterations (1,001 heads) with one `Int` comparison invariant, against the same loop
+/// without it, checked and erased.
+#[test]
+fn an_invariant_costs_a_few_fuel_per_head() {
+    let program = |inv: &str| {
+        format!("fn main() -> Int {{\n    let mut i = 0;\n    let mut s = 0;\n    {inv}\n    while i < 1000 {{ s += i; i += 1; }}\n    s\n}}")
+    };
+    let with = program("#[invariant(i <= 1000)]");
+    let without = program("");
+    let erased = |src: &str| {
+        let mut kio = Kio::new(limits()).unwrap();
+        kio.contracts(false);
+        assert!(outcome(kio.run(src, vec![])).is_ok());
+        kio.used().unwrap().fuel
+    };
+    assert_eq!(erased(&with), erased(&without), "an erased invariant costs nothing");
+    let base = fuel(&without);
+    let per_head = (fuel(&with) - base) as f64 / 1001.0;
+    // A second invariant adds its check alone: the rest of the first's cost is the count.
+    let two = (fuel(&program("#[invariant(i <= 1000)]\n    #[invariant(s >= 0)]")) - base) as f64 / 1001.0;
+    let check = two - per_head;
+    println!(
+        "loop of 1,000 iterations: {base} fuel; an `i <= 1000` invariant: +{per_head:.1} per head (the check {check:.1}, the count {:.1})",
+        per_head - check
+    );
+    assert!(per_head < 30.0 && per_head - check < 10.0, "{per_head} {check}");
 }

@@ -132,7 +132,8 @@ fn stmt_writes_each<'e>(s: &'e Stmt, f: &mut impl FnMut(LocalId, Option<&'e Expr
             f(place.root, known.then_some(value));
         }
         StmtKind::Return(value) => value.iter().for_each(|e| expr_writes_each(e, f)),
-        StmtKind::While(cond, body, _) => {
+        StmtKind::While(cond, body, invs) => {
+            invs.iter().for_each(|c| expr_writes_each(&c.cond, f));
             expr_writes_each(cond, f);
             block_writes(body, f);
         }
@@ -142,11 +143,12 @@ fn stmt_writes_each<'e>(s: &'e Stmt, f: &mut impl FnMut(LocalId, Option<&'e Expr
             f(*x, None);
             block_writes(body, f);
         }
-        StmtKind::ForRange(i, a, b, body, _) => {
+        StmtKind::ForRange(i, a, b, body, invs) => {
             expr_writes_each(a, f);
             expr_writes_each(b, f);
             // Counts up from `a`, below the end: no overflow.
             f(*i, Some(a));
+            invs.iter().for_each(|c| expr_writes_each(&c.cond, f));
             block_writes(body, f);
         }
         StmtKind::Break | StmtKind::Continue => {}
