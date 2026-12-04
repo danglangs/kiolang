@@ -100,3 +100,19 @@ jobqueue::migrations: step 2's name is the table's, so two queues' steps read al
 jobqueue::limits_ok: no bound on max_backoff_ms, so `now + backoff` can overflow under a satisfied contract
 - && q.max_backoff_ms <= MAX_MS
 +
+---
+jobqueue::backoff: the wait triples, so attempt n + 1 waits more than twice attempt n's (ensures 3)
+- d = d * 2;
++ d = d * 3;
+---
+jobqueue::backoff: one doubling too many, so the first retry waits twice backoff_ms (ensures 2)
+- for _i in 1..attempts
++ for _i in 0..attempts
+---
+jobqueue::parse_state: every known name parses as pending (ensures 1)
+- return Some(st);
++ return Some(State::Pending);
+---
+jobqueue::parse_state: `dead` is not parsed, so a dead job reads as an unknown state (ensures 2)
+- if state_str(st) == s {
++ if state_str(st) == s && s != "dead" {

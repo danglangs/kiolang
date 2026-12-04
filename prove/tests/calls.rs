@@ -138,8 +138,10 @@ fn after_failure_is_proved_through_backoffs_contract() {
     for (k, _, a) in &got[1..] {
         assert_eq!(a, &[contract.clone(), limits_ok.clone()], "{k:?}");
     }
-    // The query states `backoff`'s clauses, never its body: no loop, no doubling.
-    assert!(os.iter().all(|o| !o.query.contains("(* ")), "{}", os[1].query);
+    // The query states `backoff`'s clauses, never its body: no loop, no `d * 2` (the clause's
+    // `2 * backoff(q, attempts - 1)`, LIB69, is its contract's, over an uninterpreted `backoff`).
+    assert!(os.iter().all(|o| !o.query.contains("(* v")), "{}", os[1].query);
+    assert!(os[1].query.contains("(* 2 v"), "{}", os[1].query);
 }
 
 #[test]

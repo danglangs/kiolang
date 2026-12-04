@@ -195,6 +195,10 @@ fn hex_round_trip(x: Bytes) {
   assert_eq(encoding::from_hex(encoding::hex(x).to_uppercase()), Ok(x));
 }
 
+// LIB69: `base64url`'s contract (length and alphabet) is this property's oracle.
+#[test]
+fn base64url_holds(x: Bytes) { encoding::base64url(x); }
+
 #[test]
 fn base64url_round_trip(x: Bytes) {
   assert_eq(encoding::from_base64url(encoding::base64url(x)), Ok(x));

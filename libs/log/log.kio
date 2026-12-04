@@ -22,6 +22,7 @@ pub fn logger(format: Format, min: Level) -> Logger {
   Logger { format: format, min: min, redact: sensitive(), fields: [] }
 }
 
+#[ensures(result.format == l.format && result.min == l.min && result.redact == l.redact)]
 pub fn with(l: Logger, fields: List<Field>) -> Logger {
   let mut all = l.fields;
   for f in fields { all.push(f); }
@@ -119,6 +120,8 @@ fn merged(l: Logger, fields: List<Field>) -> List<Field> {
   out
 }
 
+#[ensures(result.is_some() == enabled(l, level))]
+#[ensures(l.format != Format::Logfmt || result.map(|s| s.starts_with("level=" + level_str(level) + " ")).unwrap_or(true))]
 pub fn line(l: Logger, level: Level, msg: Str, fields: List<Field>) -> Option<Str> {
   if !enabled(l, level) { return None; }
   let fs = merged(l, fields);
@@ -151,6 +154,7 @@ fn del_escaped(s: Str) -> Str {
   if s.contains(del) { s.replace(del, "\\u007f") } else { s }
 }
 
+#[ensures(result.starts_with("level=" + level_str(level) + " msg="))]
 fn logfmt_line(level: Level, msg: Str, fs: List<Field>) -> Str {
   let mut out = "level=".to_bytes();
   out.extend(level_str(level).to_bytes());

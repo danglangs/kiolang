@@ -98,7 +98,7 @@ fn retry_at_queue_and_after_failure_are_proved_backoff_is_not() {
     for (f, words) in [
         ("schema::queue", &["proved"][..]),
         ("jobqueue::after_failure", &["proved"; 6][..]),
-        ("jobqueue::backoff", &["unknown"][..]),
+        ("jobqueue::backoff", &["unknown"; 2][..]),
     ] {
         assert_eq!(block(&out, f).1, words, "{out}");
     }
@@ -123,6 +123,7 @@ fn retry_at_queue_and_after_failure_are_proved_backoff_is_not() {
     assert_eq!(
         by,
         [
+            ("jobqueue::parse_state", true),
             ("jobqueue::backoff", true),
             ("jobqueue::after_failure", true),
             ("schema::queue", true)
@@ -137,12 +138,14 @@ fn retry_at_queue_and_after_failure_are_proved_backoff_is_not() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(block(&out, "after_failure").1, ["proved"; 6], "{out}");
     let (b, words) = block(&out, "backoff");
-    assert_eq!(words, ["unknown"], "{out}");
-    assert!(
-        b[1].starts_with("  unknown       not in fragment at jobqueue.kio:118:5: a `for` loop"),
-        "{out}"
-    );
+    assert_eq!(words, ["unknown"; 2], "{out}");
+    assert!(b[1].starts_with(SELF_CALL), "{out}");
+    assert!(b.iter().any(|l| l.starts_with(FOR_LOOP)), "{out}");
 }
+
+/// `backoff`'s refusals (LIB69 added its clause naming `backoff` at `attempts - 1`).
+const SELF_CALL: &str = "  unknown       not in fragment at jobqueue.kio:119:72: a call to `backoff` in its own clause";
+const FOR_LOOP: &str = "  unknown       not in fragment at jobqueue.kio:122:5: a `for` loop";
 
 const DEAD_IF: &str = "attempts >= q.max_attempts { State::Dead }";
 

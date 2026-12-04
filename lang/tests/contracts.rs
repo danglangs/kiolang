@@ -497,7 +497,7 @@ fn jobqueue_files(dir: &str) -> [(&'static str, String); 3] {
 
 /// libs/jobqueue's suite under the interpreter, as far as it needs no `Db`: every example test and
 /// property without a capability parameter, the properties for 40 cases each at seed 1. The
-/// contracts on `after_failure` and `backoff` are checked on every call; a case may be discarded,
+/// contracts on `after_failure`, `backoff` and `parse_state` are checked on every call; a case may be discarded,
 /// none may fail.
 #[test]
 fn jobqueues_pure_suite_passes_in_the_interpreter() {
@@ -534,9 +534,11 @@ fn jobqueues_pure_suite_passes_in_the_interpreter() {
             "after_failure_holds",
             "after_failure_is_dead_at_the_limit",
             "backoff_doubles_to_its_cap",
+            "backoff_holds",
             "backoff_is_bounded_and_monotone",
             "check_names_what_is_wrong",
             "limits_ok_is_check_on_the_numbers",
+            "parse_state_holds",
             "states_round_trip",
             "steps_are_flows_schema_for_jobs",
         ]

@@ -39,7 +39,7 @@ main : input list read
 | `DecodeErr { at, msg }`, `err_text(e)` | `at` is the byte offset in the input; `"<msg> (at byte N)"` |
 | `hex(Bytes) -> Str` | lowercase |
 | `from_hex(Str) -> Result<Bytes, DecodeErr>` | either case; a non-hex character at its byte, else an odd length at the last digit |
-| `base64url(Bytes)`, `base64url_padded(Bytes)` | `-_` alphabet, without and with `=` |
+| `base64url(Bytes)`, `base64url_padded(Bytes)` | `-_` alphabet, without and with `=`. `base64url(b)` `ensures` its length is `(b.len() * 4 + 2) / 3` and every character is `A-Z a-z 0-9 - _` (`tested`: a caller's proof reads these facts of the built-in through it) |
 | `from_base64url(Str) -> Result<Bytes, DecodeErr>` | padded or not, strict (below) |
 | `encode_segment(Str) -> Str` | one path segment: keeps `A-Z a-z 0-9 - . _ ~ ! $ & ' ( ) * + , ; = : @` |
 | `encode_query(Str) -> Str` | one query key or value: keeps `A-Z a-z 0-9 - . _ ~ ! $ ' ( ) * , ; : @ / ?` |
@@ -63,11 +63,11 @@ main : input list read
 
 ```
 $ kio test tests.kio
-18 passed, 0 failed
+19 passed, 0 failed
 ```
 
-RFC 4648 section 10 vectors (base16, and base64 as base64url padded and not), the two characters base64url changes, RFC 3986's segment and query sets, every error with its offset, Unicode table 3-7's boundaries and each invalid form; properties: hex, base64url (padded and not) and both percent encoders round-trip, a query string parses back to its pairs, `from_base64url` agrees with the built-in on any unpadded text and on cut valid encodings, `check_utf8` agrees with `try_to_str` and its prefix and bad sequence are what it says, `ct_eq_hex` is equality.
+RFC 4648 section 10 vectors (base16, and base64 as base64url padded and not), the two characters base64url changes, RFC 3986's segment and query sets, every error with its offset, Unicode table 3-7's boundaries and each invalid form; properties: hex, base64url (padded and not) and both percent encoders round-trip, a query string parses back to its pairs, `from_base64url` agrees with the built-in on any unpadded text and on cut valid encodings, `check_utf8` agrees with `try_to_str` and its prefix and bad sequence are what it says, `ct_eq_hex` is equality, `base64url`'s contract holds. [mutants](mutants): standard base64 and a stray character, each failing its clauses (LIB69; the code before it has none written yet).
 
 ## Cost
 
-Percent-encoding is a byte loop: about 200 fuel a byte (a 15-byte file name ~3,700; the built-in `url_encode` ~1,650). Decoding valid input costs what the built-in does plus a call; an error's scan about 200 fuel a byte. `check_utf8` on invalid bytes scans at about 64 fuel a byte.
+Percent-encoding is a byte loop: about 200 fuel a byte (a 15-byte file name ~3,700; the built-in `url_encode` ~1,650). Decoding valid input costs what the built-in does plus a call; an error's scan about 200 fuel a byte. `check_utf8` on invalid bytes scans at about 64 fuel a byte. Under `kio test`, `kio review` and `kio run --contracts`, `base64url`'s alphabet clause adds about 400 fuel a character of output (30 KB in: 15.8 M); a plain `kio run` pays nothing.

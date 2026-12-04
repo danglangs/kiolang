@@ -72,6 +72,8 @@ pub fn state_str(s: State) -> Str {
     }
 }
 
+#[ensures(result.map(|st| state_str(st) == s).unwrap_or(true))]
+#[ensures(result.is_some() == states().any(|st| state_str(st) == s))]
 pub fn parse_state(s: Str) -> Option<State> {
     for st in states() { if state_str(st) == s { return Some(st); } }
     None
@@ -113,6 +115,8 @@ fn db_err(e: DbErr) -> QErr { QErr::Db(e) }
 // The wait before attempt `attempts + 1`: backoff_ms doubled per earlier attempt, at most max_backoff_ms.
 #[requires(limits_ok(q) && attempts >= 0)]
 #[ensures(result >= q.backoff_ms && result <= q.max_backoff_ms)]
+#[ensures(attempts > 1 || result == q.backoff_ms)]
+#[ensures(attempts <= 1 || result == q.max_backoff_ms || result == 2 * backoff(q, attempts - 1))]
 pub fn backoff(q: Queue, attempts: Int) -> Int {
     let mut d = q.backoff_ms;
     for _i in 1..attempts {

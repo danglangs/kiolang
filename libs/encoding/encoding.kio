@@ -35,6 +35,8 @@ pub fn from_hex(s: Str) -> Result<Bytes, DecodeErr> {
 
 // ---- base64url (RFC 4648 section 5) ----
 
+#[ensures(result.len() == (b.len() * 4 + 2) / 3)]
+#[ensures(result.chars().all(|c| "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".contains(c)))]
 pub fn base64url(b: Bytes) -> Str { b.to_base64url() }
 
 pub fn base64url_padded(b: Bytes) -> Str {

@@ -8,7 +8,7 @@ info : out write
 int : none
 json : none
 level_str : none
-line : none
+line : none (contract: 2 clauses, checked in tests)
 logger : none
 parse_format : none
 parse_level : none
@@ -22,5 +22,5 @@ str : none
 time : none
 valid_request_id : none
 warn : out write
-with : none
+with : none (contract: 1 clause, checked in tests)
 write : out write

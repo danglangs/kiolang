@@ -28,3 +28,19 @@ log::request_line: a 5xx is logged as a warning
 log::request_line: the query, which may hold a token, is logged
 - str("path", r.path)
 + str("path", r.path + "?" + r.query)
+---
+log::with: adding context resets the threshold, so debug lines appear (ensures 1)
+- Logger { fields: all, ..l }
++ Logger { fields: all, min: Level::Debug, ..l }
+---
+log::line: a line below the threshold is still rendered (ensures 1)
+- if !enabled(l, level)
++ if false
+---
+log::line: a logfmt logger writes JSON lines (ensures 2)
+- Format::Logfmt => logfmt_line(level, msg, fs)
++ Format::Logfmt => json_line(level, msg, fs)
+---
+log::logfmt_line: the level key is misspelled, so `level=` filters miss every line (ensures 1)
+- "level="
++ "lvl="

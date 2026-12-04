@@ -1,5 +1,5 @@
 after_failure : none (contract: 4 clauses, checked in tests)
-backoff : none (contract: 2 clauses, checked in tests)
+backoff : none (contract: 4 clauses, checked in tests)
 check : none
 claim : db exec exec_rows query
 counts : db query
@@ -13,7 +13,7 @@ limits_ok : none
 list : db query
 list_before : db query
 migrations : none
-parse_state : none
+parse_state : none (contract: 2 clauses, checked in tests)
 queue : none
 requeue : db exec
 requeue_dead : db exec

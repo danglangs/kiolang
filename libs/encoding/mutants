@@ -1,0 +1,10 @@
+# Written mutants of encoding.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail. From LIB69 on: the
+# code before it has none here yet.
+encoding::base64url: standard base64, so `+`, `/` and `=` reach a URL or a file name (ensures 1, 2)
+- to_base64url
++ to_base64
+---
+encoding::base64url: a stray character after the encoding (ensures 1)
+- b.to_base64url()
++ b.to_base64url() + "A"

@@ -311,9 +311,17 @@ fn jobqueue_after_failure_is_proved_through_backoff() {
         "{out}"
     );
     assert!(!out.contains("`check(..)` returns"), "{out}");
+    // LIB69's clause naming `backoff` at `attempts - 1` is refused first, then the loop.
     let b = block(&out, "backoff");
     assert!(
-        b[1].starts_with("  unknown       not in fragment at jobqueue.kio:118:5: a `for` loop"),
+        b[1].starts_with(
+            "  unknown       not in fragment at jobqueue.kio:119:72: a call to `backoff` in its own clause"
+        ),
+        "{out}"
+    );
+    assert!(
+        b.iter()
+            .any(|l| l.starts_with("  unknown       not in fragment at jobqueue.kio:122:5: a `for` loop")),
         "{out}"
     );
 }

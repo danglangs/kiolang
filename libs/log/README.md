@@ -55,9 +55,9 @@ req 3: level=warn msg=request request_id=2c65caf3a65f13f2 method=POST path=/heal
 | `Level::Debug`, `Info`, `Warn`, `Error`; `Format::Json`, `Logfmt` | |
 | `Field { key: Str, value: Json }` | built by `str`, `int`, `float`, `bool`, `json(key, v)`; `time(key, ms)` is `ms.iso_utc()` text (the number outside years 0000-9999) |
 | `Logger { format, min, redact, fields }` | `logger(format, min)`: no context, `redact` = `sensitive()` |
-| `with(l, fields)`, `redacting(l, names)` | a copy with context fields or redacted names appended |
+| `with(l, fields)`, `redacting(l, names)` | a copy with context fields or redacted names appended; `with` `ensures` the format, `min` and redacted names are `l`'s (`tested`) |
 | `enabled(l, level)` | `level` at or above `min` |
-| `line(l, level, msg, fields) -> Option<Str>` | the rendered line, `None` below `min` (pure) |
+| `line(l, level, msg, fields) -> Option<Str>` | the rendered line, `None` below `min` (pure). It `ensures` `Some` exactly when `enabled(l, level)`, and a logfmt line starts `level=<level> ` (both `proved` by `kio check log.kio --prove`) |
 | `write(out: Log, l, level, msg, fields) -> Result<(), LogErr>` | `out.write(line)`; nothing below `min` |
 | `debug`, `info`, `warn`, `error(out, l, msg, fields)` | `write` at that level |
 | `parse_level(s)`, `parse_format(s)`, `level_str(level)` | `debug info warn warning error` and `json logfmt`, any case; for a `--value` |
@@ -83,11 +83,11 @@ req 3: level=warn msg=request request_id=2c65caf3a65f13f2 method=POST path=/heal
 
 ```
 $ kio test tests.kio
-22 passed, 0 failed
+24 passed, 0 failed
 ```
 
-Exact lines for both formats, every value kind, quoting and escapes, key sanitizing, the threshold, repeated and reserved keys, redaction (flat, nested, context, empty list), request ids (`request_id` from a `router::Request`'s header in any case, `request_id_of` keeps a valid one and draws only otherwise, checked against a second `Rng` on the same seed), `request_line`'s level at each status edge and its path without the query; properties: no line holds a control byte or DEL, a JSON line parses back to its fields, a redacted value never appears in the line, a picked id is always valid. `kio test` gives a `Log` as a buffer shown only when a test fails, so lines are asserted through `line` (FRICTION 89); `writes_through_log` checks that writing succeeds. [mutants](mutants): 7 wrong behaviours in `request_id_of`, `request_id` and `request_line`, each failing a test (the code before LIB32 has none written yet).
+Exact lines for both formats, every value kind, quoting and escapes, key sanitizing, the threshold, repeated and reserved keys, redaction (flat, nested, context, empty list), request ids (`request_id` from a `router::Request`'s header in any case, `request_id_of` keeps a valid one and draws only otherwise, checked against a second `Rng` on the same seed), `request_line`'s level at each status edge and its path without the query; properties: no line holds a control byte or DEL, a JSON line parses back to its fields, a redacted value never appears in the line, a picked id is always valid, and `with`'s and `line`'s contracts (with `logfmt_line`'s, a logfmt line starts `level=<level> msg=`) hold at every level against every threshold. `kio test` gives a `Log` as a buffer shown only when a test fails, so lines are asserted through `line` (FRICTION 89); `writes_through_log` checks that writing succeeds. [mutants](mutants): 11 wrong behaviours, each failing a test: 7 in `request_id_of`, `request_id` and `request_line`, and for LIB69 one per contract clause (`with` resetting `min`, `line` rendering below the threshold or logfmt as JSON, `lvl=` for `level=`); the code before LIB32 has none written yet.
 
 ## Cost
 
-About 34,000 fuel per line with five fields (JSON; logfmt 28,000) and 1,500 below the threshold, so a `--listen` request (10M fuel) can log a few hundred lines. Rendering pushes bytes; the redaction check compares lengths before bytes (a `to_lowercase` per name doubled the cost: FRICTION 91).
+About 34,000 fuel per line with five fields (JSON; logfmt 28,000) and 1,500 below the threshold, so a `--listen` request (10M fuel) can log a few hundred lines. Rendering pushes bytes; the redaction check compares lengths before bytes (a `to_lowercase` per name doubled the cost: FRICTION 91). Under `kio test`, `kio review` and `kio run --contracts` the contracts add about 2,500 fuel a `with` (it compares the redacted names) and 1,400 a logfmt line (500 JSON); a plain `kio run` pays nothing.

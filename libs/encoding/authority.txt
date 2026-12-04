@@ -1,4 +1,4 @@
-base64url : none
+base64url : none (contract: 2 clauses, checked in tests)
 base64url_padded : none
 check_utf8 : none
 ct_eq : none

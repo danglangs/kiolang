@@ -351,11 +351,16 @@ fn jobqueues_backoff_is_refused_at_its_for() {
         .into_iter()
         .map(|r| show(&src, r))
         .collect();
-    assert_eq!(rs.len(), 1, "{rs:?}");
-    assert_eq!((rs[0].0, rs[0].1), (118, 5));
-    assert!(rs[0].2.starts_with("for _i in 1..attempts"));
+    // LIB69's clause naming `backoff` at `attempts - 1` is refused first (W5: its body loops).
+    assert_eq!(rs.len(), 2, "{rs:?}");
     assert_eq!(
-        (rs[0].3.as_str(), rs[0].4.as_str()),
+        (rs[0].0, rs[0].1, rs[0].2.as_str()),
+        (119, 72, "backoff(q, attempts - 1)")
+    );
+    assert_eq!((rs[1].0, rs[1].1), (122, 5));
+    assert!(rs[1].2.starts_with("for _i in 1..attempts"));
+    assert_eq!(
+        (rs[1].3.as_str(), rs[1].4.as_str()),
         (format!("a `for` loop: {LOOP}").as_str(), LOOP_HINT)
     );
 }

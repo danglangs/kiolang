@@ -265,3 +265,23 @@ fn picked_id_is_valid(given: Option<Str>, random: Bytes) {
   assume(random.len() > 0 && random.len() <= 64);
   assert(log::valid_request_id(log::pick_request_id(given, random)), "valid");
 }
+
+// ---- contracts (LIB69): each property's cases evaluate every clause of the function it names;
+// the contracts are the oracles, so the properties assert nothing of their own.
+
+fn level_of(n: Int) -> log::Level { [log::Level::Debug, log::Level::Info, log::Level::Warn, log::Level::Error][n.within(0, 4)] }
+fn format_of(json: Bool) -> log::Format { if json { log::Format::Json } else { log::Format::Logfmt } }
+
+#[test]
+fn with_holds(json: Bool, min: Int, key: Str, v: Str) {
+  let l = log::redacting(log::logger(format_of(json), level_of(min)), [key]);
+  log::with(log::with(l, [log::str(key, v)]), []);
+}
+
+// `line` at every level against every threshold, so each case is enabled or not; a logfmt case
+// also evaluates `logfmt_line`'s clause.
+#[test]
+fn line_holds(json: Bool, min: Int, level: Int, msg: Str, key: Str, v: Str) {
+  let l = log::with(log::logger(format_of(json), level_of(min)), [log::str(key, v)]);
+  log::line(l, level_of(level), msg, [log::int(key, 1)]);
+}

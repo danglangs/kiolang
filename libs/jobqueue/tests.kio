@@ -198,6 +198,22 @@ fn backoff_is_bounded_and_monotone(base: Int, cap: Int, n: Int) {
     if y < c { assert_eq(y, x * 2); }
 }
 
+// LIB69: `backoff`'s and `parse_state`'s contracts are these properties' oracles.
+#[test]
+fn backoff_holds(base: Int, cap: Int, n: Int) {
+    let b = base.within(0, 100000);
+    let qq = jobqueue::Queue { backoff_ms: b, max_backoff_ms: b + cap.within(0, 1000000000000), ..jobqueue::queue("jobs") };
+    jobqueue::backoff(qq, n.within(0, 60));
+}
+
+// A state's name, a near miss, or any text.
+#[test]
+fn parse_state_holds(s: Str, pick: Int) {
+    let names = jobqueue::states().map(|st| jobqueue::state_str(st));
+    let i = pick.within(0, 15);
+    jobqueue::parse_state(if i < 5 { names[i] } else if i < 10 { names[i - 5].to_uppercase() } else { s });
+}
+
 #[test]
 fn states_round_trip() {
     assert_eq(jobqueue::states().map(|s| jobqueue::state_str(s)), ["pending", "claimed", "retry", "done", "dead"]);
