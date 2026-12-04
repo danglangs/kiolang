@@ -4603,8 +4603,15 @@ fn is_running_image(_: &std::fs::File) -> io::Result<bool> {
 }
 
 /// The sha256 of the running kio's executable in hex (REL6), read and hashed once a process.
+static HASH: std::sync::OnceLock<std::result::Result<String, String>> = std::sync::OnceLock::new();
+
+/// The hash if `kio_sha256` already took it, never taking it now: a run's start line reads this,
+/// so hashing never eats into the run's `--timeout` (the CLI hashes before anything runs).
+fn kio_sha256_taken() -> Option<&'static str> {
+    HASH.get().and_then(|h| h.as_deref().ok())
+}
+
 pub fn kio_sha256() -> std::result::Result<&'static str, String> {
-    static HASH: std::sync::OnceLock<std::result::Result<String, String>> = std::sync::OnceLock::new();
     let hash = HASH.get_or_init(|| {
         use sha2::{Digest, Sha256};
         open_own_exe();
@@ -4639,7 +4646,7 @@ impl Given {
         let cli: Vec<String> = self.cli_grants.iter().map(|f| json(f)).collect();
         format!(
             r#""kio":"{KIO_VERSION}","kio_sha256":{},"grants_sha256":{},"cli_grants":[{}]"#,
-            kio_sha256().map_or("null".into(), json),
+            kio_sha256_taken().map_or("null".into(), json),
             self.grants_sha256.as_deref().map_or("null".into(), json),
             cli.join(",")
         )

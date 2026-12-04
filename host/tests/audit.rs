@@ -35,6 +35,8 @@ fn primer(limits: Limits, out_files: &[&str], hide: Option<(&str, &str)>) -> (Lo
 
 /// `primer`, compiled if `compiled`.
 fn primer_on(compiled: bool, limits: Limits, out_files: &[&str], hide: Option<(&str, &str)>) -> (Log, bool) {
+    // The start line names the hash only once taken, as `kio run` takes it before running (REL6).
+    let _ = kio_host::kio_sha256();
     let src = std::fs::read_to_string("../examples/invoices.kio").unwrap();
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     std::fs::write(a.path().join("invoices.csv"), "a,1\nb,2\n").unwrap();
@@ -350,6 +352,7 @@ fn ws_upgrade_calls_are_logged_by_name() {
     let names = ("m".to_string(), "w".to_string());
     let run = |compiled: bool, hide: Option<&str>| {
         let log = Log::default();
+        let _ = kio_host::kio_sha256();
         let stopped = if compiled {
             let mut c = Kio::new(Limits::default()).unwrap();
             c.audit(log.clone(), vec![]);
