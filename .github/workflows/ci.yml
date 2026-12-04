@@ -119,3 +119,27 @@ jobs:
           COMMIT: ${{ github.event.head_commit.message }}
           TITLE: ${{ github.event.pull_request.title }}
           BODY: ${{ github.event.pull_request.body }}
+  perf-apps:
+    # bench/apps/run.py: fuel and peak memory per route of kio-web's board, shortlinks and filedrop
+    # (at the commit bench/apps/baseline.json names) against that baseline (REL7, docs/perf.md "Apps").
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: danglangs/kio-web
+          path: kio-web
+          fetch-depth: 0 # the baseline's commit
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0 # as rust-toolchain.toml
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --release -p kio
+      # As perf: `perf-ok: board/reply` in the commit message waives a row.
+      - run: python3 bench/apps/run.py --kio-web kio-web --message "$COMMIT $TITLE $BODY"
+        env:
+          COMMIT: ${{ github.event.head_commit.message }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}

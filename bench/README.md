@@ -19,6 +19,7 @@ Needs Rust, Python 3, `ab` (ApacheBench, on macOS by default) and a kio-web chec
 | `run.py` | times everything and prints the table |
 | `profile.py` | a `sample` profile of one compiled run, naming compiled frames |
 | `gate.py`, `baseline.json` | the CI regression gate: fuel and peak memory per program against the baseline ([perf.md](../docs/perf.md#regression-gate)) |
+| `apps/run.py`, `apps/baseline.json` | the CI apps gate: fuel and peak memory per route of kio-web's board, shortlinks and filedrop ([perf.md](../docs/perf.md#apps)) |
 
 How times are taken:
 - Wall time of a whole process, best of `RUNS` (5) after one discarded run. Each column's startup (an empty program, `python3 -c pass`) is subtracted, so a time is the work alone.

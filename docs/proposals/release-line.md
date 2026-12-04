@@ -78,6 +78,7 @@ Written as a short section at the top of upgrading.md, enforced by REL3 and REL4
 | `--listen` hello and bookings vs Rust twins, CPU a request | bench/listen, `listen-bench` by hand (C24: 160-165 µs, 19 k req/s on 4 vCPU) | no |
 | board under load: p50/p95 per route, fuel per request | kio-web board/load.sh, A1 once (16x25: reply p95 4.8 ms, 0.67 M fuel) | no |
 | shortlinks, filedrop | nothing per request | no |
+| board, shortlinks, filedrop: fuel and peak memory per route (REL7, since 2026-12-04) | bench/apps/run.py, CI `perf-apps` every push | yes, 2% |
 
 A deployer of board, shortlinks or filedrop wants per route: req/s and p99 at a stated concurrency, fuel a request (sizes `--fuel`), peak memory a request (sizes `--memory`), idle and loaded RSS, startup to listening.
 

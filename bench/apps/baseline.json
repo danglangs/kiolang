@@ -1,0 +1,109 @@
+{
+  "kio": "kio 0.1.31 (09b51f7)",
+  "kio_web": "dd74cca9347f74a9c91bd0bc1e7fb0e813463d30",
+  "fuel_model": 1,
+  "wasmtime": "50.0.1",
+  "engine": "c8730b254c66fadf",
+  "rows": {
+    "board/login_form": {
+      "status": 200,
+      "fuel": 732109,
+      "peak_memory": 1376256
+    },
+    "board/login": {
+      "status": 303,
+      "fuel": 902409,
+      "peak_memory": 1376256
+    },
+    "board/index": {
+      "status": 200,
+      "fuel": 819295,
+      "peak_memory": 1376256
+    },
+    "board/post": {
+      "status": 303,
+      "fuel": 933259,
+      "peak_memory": 1376256
+    },
+    "board/reply": {
+      "status": 303,
+      "fuel": 909146,
+      "peak_memory": 1376256
+    },
+    "board/thread": {
+      "status": 200,
+      "fuel": 2131341,
+      "peak_memory": 1441792
+    },
+    "board/edit": {
+      "status": 303,
+      "fuel": 879185,
+      "peak_memory": 1376256
+    },
+    "board/delete": {
+      "status": 303,
+      "fuel": 837788,
+      "peak_memory": 1376256
+    },
+    "board/429": {
+      "status": 429,
+      "fuel": 866451,
+      "peak_memory": 1376256
+    },
+    "shortlinks/create": {
+      "status": 201,
+      "fuel": 543876,
+      "peak_memory": 1310720
+    },
+    "shortlinks/redirect": {
+      "status": 301,
+      "fuel": 174125,
+      "peak_memory": 1310720
+    },
+    "shortlinks/stats": {
+      "status": 200,
+      "fuel": 197743,
+      "peak_memory": 1310720
+    },
+    "shortlinks/404": {
+      "status": 404,
+      "fuel": 168625,
+      "peak_memory": 1310720
+    },
+    "shortlinks/refused_token": {
+      "status": 401,
+      "fuel": 172741,
+      "peak_memory": 1310720
+    },
+    "filedrop/upload_100k": {
+      "status": 201,
+      "fuel": 9242411,
+      "peak_memory": 1835008
+    },
+    "filedrop/upload_2m": {
+      "status": 201,
+      "fuel": 172410156,
+      "peak_memory": 2424832
+    },
+    "filedrop/download_100k": {
+      "status": 200,
+      "fuel": 258627,
+      "peak_memory": 1441792
+    },
+    "filedrop/download_2m": {
+      "status": 200,
+      "fuel": 260470,
+      "peak_memory": 2424832
+    },
+    "filedrop/list": {
+      "status": 200,
+      "fuel": 268700,
+      "peak_memory": 1310720
+    },
+    "filedrop/delete": {
+      "status": 204,
+      "fuel": 242469,
+      "peak_memory": 1310720
+    }
+  }
+}

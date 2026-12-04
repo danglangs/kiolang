@@ -65,6 +65,40 @@ Time (`ms`) is printed, not gated: runners are noisy. A row shrinking over 2% pr
 - Waive: name the rows in the commit message (a push's head commit; a pull request's title or body): `perf-ok: fib, tree` or `perf-ok: all`. Then update the baseline, or the next push fails again.
 - Locally: `python3 bench/gate.py [--kio PATH] [--message TEXT] [--baseline PATH]`; about 1.5 s on an Apple Silicon Mac after the release build.
 
+## Apps
+
+CI's `perf-apps` job runs `bench/apps/run.py` on every push and pull request (REL7, open_questions 948): kio-web's board, shortlinks and filedrop, at the commit `bench/apps/baseline.json` names, each under `kio run --listen 127.0.0.1:0 --audit` with `--rng rng=seed:1`, `--clock clock=fixed:2026-11-09T12:00:00Z`, fresh stores and the app's own server.grants otherwise; a fixed script of requests sent one at a time (board's conf with `post_burst = 21`, so the 22nd post or edit is the 429); each row's fuel and peak memory read from its request's audit `end` line. Two runs agree to the unit. Rows, status and the gate as gate.py's above (2%, `perf-ok: board/reply` or `perf-ok: all`, the fuel model refused when it differs); the status is never waived. About 4 s after the release build.
+
+Baseline (kio 0.1.31 at 09b51f7, kio-web dd74cca, fuel model 1, Wasmtime 50.0.1):
+
+| Row | Status | Fuel | Peak memory |
+|---|---|---|---|
+| board/login_form | 200 | 732,109 | 1.31 MB |
+| board/login | 303 | 902,409 | 1.31 MB |
+| board/index | 200 | 819,295 | 1.31 MB |
+| board/post | 303 | 933,259 | 1.31 MB |
+| board/reply | 303 | 909,146 | 1.31 MB |
+| board/thread | 200 | 2,131,341 | 1.38 MB |
+| board/edit | 303 | 879,185 | 1.31 MB |
+| board/delete | 303 | 837,788 | 1.31 MB |
+| board/429 | 429 | 866,451 | 1.31 MB |
+| shortlinks/create | 201 | 543,876 | 1.25 MB |
+| shortlinks/redirect | 301 | 174,125 | 1.25 MB |
+| shortlinks/stats | 200 | 197,743 | 1.25 MB |
+| shortlinks/404 | 404 | 168,625 | 1.25 MB |
+| shortlinks/refused_token | 401 | 172,741 | 1.25 MB |
+| filedrop/upload_100k | 201 | 9,242,411 | 1.75 MB |
+| filedrop/upload_2m | 201 | 172,410,156 | 2.31 MB |
+| filedrop/download_100k | 200 | 258,627 | 1.38 MB |
+| filedrop/download_2m | 200 | 260,470 | 2.31 MB |
+| filedrop/list | 200 | 268,700 | 1.25 MB |
+| filedrop/delete | 204 | 242,469 | 1.25 MB |
+
+Setup requests are sent and not rows: filedrop's login, board's posts 3-20 (the thread page shows 20). Upload 100 KB is a multipart form, 2 MB a `PUT` (a form is at most 1 MB); both hash the bytes (about 86 fuel a byte).
+
+- Update: `python3 bench/apps/run.py --update` (the baseline's kio-web commit; `--rev REV` moves it), then commit `bench/apps/baseline.json`.
+- Locally: `python3 bench/apps/run.py [--kio PATH] [--kio-web PATH] [--message TEXT]`; `--kio-web` defaults to `$KIO_WEB`, else `../kio-web`.
+
 ## Interpreter guest (until C5)
 
 History: the guest, wizer and the pre-initialized checked program no longer exist (C5).
