@@ -26,9 +26,9 @@ pub use check::{
 };
 pub use eval::{run, run_entry, Caps, Key, RunErr, Value};
 pub use report::{
-    authority, entry_authority, entry_report, items_used, library_report, main_http_paths, main_http_verbs,
-    match_leaves, operators, origins, reachable, report, report_diff, shown, shown_report, users, Authority,
-    AuthorityDiff, Binding, Shown, COVERS, HTTP_METHODS,
+    authority, contract_clauses, entry_authority, entry_report, items_used, library_report, main_http_paths,
+    main_http_verbs, match_leaves, operators, origins, reachable, report, report_diff, shown, shown_report, users,
+    Authority, AuthorityDiff, Binding, ContractClause, Shown, COVERS, HTTP_METHODS,
 };
 
 /// Byte offsets `start..end` into source file number `file`; 0 is the root.

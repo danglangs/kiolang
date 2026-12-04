@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 mod api;
+mod contracts;
 mod mutants;
 
 const USAGE: &str =
@@ -260,7 +261,7 @@ pub(crate) fn review(path: &str, flags: &[&str], json: bool) -> i32 {
     let identity = identity(&inputs, &mut page);
     let code = if !checks || !binds || failed || !page.changed.is_empty() {
         1
-    } else if page.added || removed {
+    } else if page.added || removed || page.contracts_changed {
         3
     } else {
         0
@@ -269,6 +270,7 @@ pub(crate) fn review(path: &str, flags: &[&str], json: bool) -> i32 {
         let line = json!({
             "requirements": requirements.as_ref().map(|r| r.1.clone()),
             "authority": page.authority_json,
+            "contracts": page.contracts_json,
             "tests": tests,
             "resources": page.resources_json,
             "not_checked": page.not_checked_json,
@@ -281,6 +283,9 @@ pub(crate) fn review(path: &str, flags: &[&str], json: bool) -> i32 {
         section("Requirements", rows);
     }
     section("Authority", &page.authority);
+    if !page.contracts.is_empty() {
+        section("Contracts", &page.contracts);
+    }
     section("Tests", &page.tests);
     if checks {
         section("Resources", &labelled("measured", &page.resources));
@@ -315,6 +320,11 @@ struct Page {
     authority_json: serde_json::Value,
     added: bool,
     tests: Vec<Row>,
+    /// The Contracts section (H73), empty when neither side has a contract.
+    contracts: Vec<Row>,
+    contracts_json: serde_json::Value,
+    /// A contract clause was added, removed or changed: exit 3.
+    contracts_changed: bool,
     resources: Vec<String>,
     resources_json: serde_json::Value,
     not_checked: Vec<Row>,
@@ -1381,7 +1391,7 @@ fn bind(path: &str, g: &str, extra: &[String]) -> i32 {
     };
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
     match read_program(path) {
-        Ok(prog) => run_program(&prog, &flags, grants_file.as_deref(), true, None, None),
+        Ok(prog) => run_program(&prog, &flags, grants_file.as_deref(), true, None, None, false),
         Err(code) => code,
     }
 }
@@ -1834,10 +1844,18 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
     let mut properties = Vec::new();
     for r in &new_r {
         if let Some(p) = &r.r.prop {
-            // A failed property's cases are its FAIL line below, not evidence.
-            let label = if failed(r) { "error" } else { "tested" };
+            // A failed property's cases are its FAIL line below, not evidence; one that
+            // discarded most of its inputs is weak evidence (H73).
+            let label = match () {
+                _ if failed(r) => "error",
+                _ if p.weak() => "not checked",
+                _ => "tested",
+            };
             page.tests.push((label, format!("{}: {}", r.name, p.summary())));
-            properties.push(json!({"name": r.name, "cases": p.compiled, "seed": p.seed, "discarded": p.discarded}));
+            properties.push(
+                json!({"name": r.name, "cases": p.compiled, "seed": p.seed, "discarded": p.discarded,
+                "weak": p.weak()}),
+            );
         }
     }
     // What each NEW test's body states (H72), read from its source: `asserts` are its call
@@ -1908,6 +1926,8 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
         Some(r) if r.suite == 0 => mutants::run(inputs, &suites, &changes, &runs, &mut page.tests),
         _ => (json!(null), false, false),
     };
+    (page.contracts, page.contracts_json, page.contracts_changed) =
+        contracts::section(&suites, &changes, &new, &mutants);
     let down: Vec<String> = (old_down.iter()).map(|&i| suites[i].prefix()).collect();
     resources(&old_r, &new_r, &changed, &down, page);
     let failed = new.iter().any(|r| r.is_err()) || !failures.is_empty() || unfinished;

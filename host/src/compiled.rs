@@ -1068,6 +1068,7 @@ impl Kio {
         let mut bound_ok = false;
         let mut store = new_store(&self.engine, &self.limits)?;
         store.data_mut().tool = self.tool.clone();
+        store.data_mut().contracts = self.contracts;
         #[cfg(feature = "test-hooks")]
         {
             store.data_mut().fail_writes = self.fail_writes;
@@ -1290,6 +1291,7 @@ impl Kio {
         lang::prop::case_entry(&mut module, &case.values());
         let start = std::time::Instant::now();
         let mut s = State::limited(&self.limits);
+        s.contracts = self.contracts;
         let (kvs, sources) = (std::mem::take(&mut self.kvs), std::mem::take(&mut self.sources));
         let bound = push_grants(&mut s, dirs, https, Handles::default(), kvs, sources, None)?;
         if let Some((out, paths)) = self.audit.take() {
@@ -1304,11 +1306,15 @@ impl Kio {
                 let r = crate::interp::interpret(&mut s, &bound, |c| lang::eval::run_module(&module, c));
                 match (r, state_limit(&s, &self.limits)) {
                     (Err(_), Some(msg)) => Err(wasmtime::Error::msg(Stopped(msg))),
-                    (Err(e), None) => Ok(Err(vec![Diag::from(lang::Diag {
-                        span: e.span,
-                        msg: e.msg,
-                        hint: None,
-                    })])),
+                    (Err(e), None) => Ok(Err(vec![Diag {
+                        sides: e.sides.map(|s| *s),
+                        call_site: e.call_site,
+                        ..Diag::from(lang::Diag {
+                            span: e.span,
+                            msg: e.msg,
+                            hint: None,
+                        })
+                    }])),
                     (Ok(v), _) => {
                         // Shown as compiled code shows it: a failed test's error alone.
                         let failed = matches!(&v, lang::Value::Enum(lang::ir::EnumRef::Result, 1, _));
@@ -1521,7 +1527,7 @@ impl Server {
         } else {
             write_line(
                 &out,
-                &audit_header(&self.program.files, &self.deps, &self.limits, &grants, None),
+                &audit_header(&self.program.files, &self.deps, &self.limits, &grants, None, false),
             )?;
         }
         self.audit = Some(out);
@@ -1555,7 +1561,7 @@ impl Server {
         let audit = self.audit.is_some();
         let run = on_run_stack(|| k.run_init(&files, copies, self.https.clone(), Some(0), audit)).map_err(cannot)?;
         if let (Some(out), Some(grants)) = (&self.audit, self.header.take()) {
-            let header = audit_header(&files, &self.deps, &self.limits, &grants, Some(&run.audit));
+            let header = audit_header(&files, &self.deps, &self.limits, &grants, Some(&run.audit), false);
             let written = write_line(out, &header).and_then(|()| {
                 let mut out = out.lock().unwrap_or_else(PoisonError::into_inner);
                 out.write_all(&run.audit.lines)?;

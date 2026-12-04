@@ -155,7 +155,10 @@ fn filter_and_exit_codes() {
     let (code, out, err) = pass.kio(&[]);
     assert_eq!(
         (code, out.as_str()),
-        (0, "ok   a\nok   b\n2 passed, 0 failed\n"),
+        (
+            0,
+            "ok   a\nnote: a asserts nothing and reaches no contract\nok   b\n2 passed, 0 failed\n"
+        ),
         "{err}"
     );
     // A filter that matches nothing is a usage error; a file with no tests passes.
@@ -263,7 +266,10 @@ fn quiet(log: Log) { let _ = log.write("not shown"); }
     let (_, out, _) = c.kio(&["--filter", "logs"]);
     assert!(out.contains("  log:\n    one\n    two\n"), "{out}");
     let (_, out, _) = c.kio(&["--filter", "quiet"]);
-    assert_eq!(out, "ok   quiet\n1 passed, 0 failed\n");
+    assert_eq!(
+        out,
+        "ok   quiet\nnote: quiet asserts nothing and reaches no contract\n1 passed, 0 failed\n"
+    );
     // Every temporary directory is gone.
     let left: Vec<_> = std::fs::read_dir(c.dir.path().join("tmp")).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
@@ -1432,7 +1438,13 @@ fn a_discarded_result_warns() {
     assert_eq!((code, out.as_str()), (0, "7\n"));
     assert!(err.ends_with(&want), "{err}");
     let (code, out, err) = c.kio(&[]);
-    assert_eq!((code, out.as_str()), (0, "ok   t\n1 passed, 0 failed\n"));
+    assert_eq!(
+        (code, out.as_str()),
+        (
+            0,
+            "ok   t\nnote: t asserts nothing and reaches no contract\n1 passed, 0 failed\n"
+        )
+    );
     assert!(err.ends_with(&want), "{err}");
     let row = serde_json::json!([{"message": msg, "hint": hint, "file": c.app, "line": 2, "col": 20}]);
     let (code, j) = c.json(&[]);
@@ -1560,7 +1572,13 @@ fn other() {}
     let msg = format!("`--clock now` in {g}:2 is the system clock in tests too");
     let hint = "give the tests `--clock now=fixed:2026-01-01T00:00:00Z` in a tests grants file";
     let (code, out, err) = c.kio(&["--grants", &g]);
-    assert_eq!((code, out.as_str()), (0, "ok   other\nok   t\n2 passed, 0 failed\n"));
+    assert_eq!(
+        (code, out.as_str()),
+        (
+            0,
+            "ok   other\nnote: other asserts nothing and reaches no contract\nok   t\n2 passed, 0 failed\n"
+        )
+    );
     assert_eq!(err, format!("kio: warning: {msg}\n  hint: {hint}\n"));
     let (code, j) = c.json(&["--grants", &g]);
     let row = serde_json::json!([{"message": msg, "hint": hint, "file": g, "line": 2, "col": 1}]);

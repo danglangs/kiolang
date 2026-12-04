@@ -49,12 +49,14 @@ pub fn compile(m: &mut Module) {
             ty: f.ret.clone(),
             span: f.span,
         };
-        let mut stmts: Vec<Stmt> = c.requires.iter().map(|cl| check(m, f, cl, true)).collect();
+        let mut stmts: Vec<Stmt> = (c.requires.iter().enumerate())
+            .map(|(i, cl)| check(m, f, cl, true, i + 1))
+            .collect();
         stmts.push(Stmt {
             kind: StmtKind::Let(c.result, call),
             span: f.span,
         });
-        stmts.extend(c.ensures.iter().map(|cl| check(m, f, cl, false)));
+        stmts.extend((c.ensures.iter().enumerate()).map(|(i, cl)| check(m, f, cl, false, i + 1)));
         let tail = Some(Box::new(local(f, c.result, f.span)));
         m.funcs[i].body = Block { stmts, tail };
         m.funcs.push(body);
@@ -69,9 +71,9 @@ fn local(f: &Func, id: LocalId, span: Span) -> Expr {
     }
 }
 
-/// Clause `cl` of `f` as a statement of the wrapper: the check, with each shown path as the
-/// field reads it names from its slot.
-fn check(m: &Module, f: &Func, cl: &Clause, requires: bool) -> Stmt {
+/// Clause `cl` of `f`, the `n`th of its kind, as a statement of the wrapper: the check, with
+/// each shown path as the field reads it names from its slot.
+fn check(m: &Module, f: &Func, cl: &Clause, requires: bool, n: usize) -> Stmt {
     let kind = if requires { "requires" } else { "ensures" };
     let shown = cl
         .shown
@@ -96,6 +98,7 @@ fn check(m: &Module, f: &Func, cl: &Clause, requires: bool) -> Stmt {
         cond: cl.cond.clone(),
         requires,
         header: violation_header(&f.name, kind, &cl.text).into(),
+        row: format!("{}{{{kind} {n}}}", f.name).into(),
         shown,
     };
     Stmt {

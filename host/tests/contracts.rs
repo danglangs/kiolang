@@ -252,7 +252,7 @@ fn dead_at_the_limit() {{ after_failure(q(), 3, 0); }}
     assert_eq!(code, 1, "{out}{err}");
     assert_eq!(
         out,
-        "FAIL dead_at_the_limit\n  prog.kio:5:1: contract violated: `ensures (result.state == State::Dead) == (attempts >= q.max_attempts)` of after_failure\\n  result.state = State::Retry\\n  attempts = 3\\n  q.max_attempts = 3\nok   retries_below_the_limit\n1 passed, 1 failed\n"
+        "FAIL dead_at_the_limit  (contracts: after_failure 3 clauses)\n  prog.kio:5:1: contract violated: `ensures (result.state == State::Dead) == (attempts >= q.max_attempts)` of after_failure\n    result.state = State::Retry\n    attempts = 3\n    q.max_attempts = 3\n  hint: the body returned a value the contract excludes; fix the body, or the clause if the requirement changed\nok   retries_below_the_limit  (contracts: after_failure 3 clauses)\n1 passed, 1 failed\n"
     );
     // `kio run`: every clause erased, the same call runs and the wrong value flows on.
     let (code, out, err) = kio(t.path(), &["run", "prog.kio"]);
@@ -406,4 +406,139 @@ fn half(n: Int) -> Int { n / 2 }
         out,
         "main : none\nhalf : none  (contract: 2 clauses, checked in tests)\n"
     );
+}
+
+/// H73: `kio test --json` reports a violation as an error of kind `contract` with the clause,
+/// its values and, for a `requires`, the call site; the text shows them on lines of their own.
+#[test]
+fn a_violation_in_kio_test_json_is_a_contract_error() {
+    let t = tempfile::tempdir().unwrap();
+    let prog = "#[requires(n >= 0)]
+fn f(n: Int) -> Int { n }
+fn step(a: Int) -> Int { f(a) }
+#[test]
+fn neg() { step(-2); }
+";
+    std::fs::write(t.path().join("prog.kio"), prog).unwrap();
+    let (code, out, err) = kio(t.path(), &["test", "prog.kio", "--json"]);
+    assert_eq!(code, 1, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let e = &v["tests"][0]["error"];
+    assert_eq!(e["kind"], "contract", "{e}");
+    assert_eq!(e["function"], "f");
+    assert_eq!(e["clause"], "requires");
+    assert_eq!(e["index"], 1);
+    assert_eq!(e["text"], "n >= 0");
+    assert_eq!(e["span"], serde_json::json!({"file": "prog.kio", "line": 1, "col": 1}));
+    assert_eq!(e["values"], serde_json::json!([{"name": "n", "value": "-2"}]));
+    assert_eq!(
+        e["call_site"],
+        serde_json::json!({"file": "prog.kio", "line": 3, "col": 26})
+    );
+    assert_eq!(
+        e["hint"],
+        "the caller must establish it: check before the call, or weaken the clause"
+    );
+    assert_eq!(
+        v["tests"][0]["contracts"],
+        serde_json::json!([{"function": "f", "clauses": 1}])
+    );
+    let (_, out, _) = kio(t.path(), &["test", "prog.kio"]);
+    assert_eq!(
+        out,
+        "FAIL neg  (contracts: f 1 clause)
+  prog.kio:1:1: contract violated: `requires n >= 0` of f
+    called from prog.kio:3:26
+    n = -2
+  hint: the caller must establish it: check before the call, or weaken the clause
+0 passed, 1 failed
+"
+    );
+}
+
+/// H73: a property that discards most of its inputs at a `requires` is weak, with the discards
+/// per clause; a test that asserts nothing and reaches no contract gets a note.
+#[test]
+fn kio_test_notes_weak_properties_and_empty_tests() {
+    let t = tempfile::tempdir().unwrap();
+    let prog = "#[requires(n >= 0)]
+fn f(n: Int) -> Int { n }
+#[test]
+fn mostly(x: Int) { f(x.within(-9, 2)); }
+#[test]
+fn nothing() { let y = 1 + 1; }
+#[test]
+fn asserts() { assert_eq(1 + 1, 2); }
+";
+    std::fs::write(t.path().join("prog.kio"), prog).unwrap();
+    let (code, out, err) = kio(t.path(), &["test", "prog.kio"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "ok   asserts");
+    assert!(
+        lines[1].starts_with("ok   mostly  (100 cases compiled; seed 1; ")
+            && lines[1].ends_with(" at f requires 1); weak; contracts: f 1 clause)"),
+        "{out}"
+    );
+    assert!(lines[2].starts_with("note: mostly is weak: "), "{out}");
+    assert_eq!(lines[3], "ok   nothing");
+    assert_eq!(lines[4], "note: nothing asserts nothing and reaches no contract");
+    let (_, out, _) = kio(t.path(), &["test", "prog.kio", "--json", "--filter", "mostly"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let row = &v["tests"][0];
+    assert_eq!(row["weak"], true, "{row}");
+    assert_eq!(row["discards"][0]["function"], "f");
+    assert_eq!(row["discards"][0]["cases"], row["discarded"], "{row}");
+}
+
+/// H73: `kio run --contracts` checks every clause for that run: a violating run fails, and the
+/// audit start line and `--json`'s `used` say so; without it the clauses are erased.
+#[test]
+fn kio_run_contracts_turns_checking_on() {
+    let t = tempfile::tempdir().unwrap();
+    let prog = "#[ensures(result * 2 <= n)]
+fn half(n: Int) -> Int { n / 2 + 1 }
+fn main() -> Int { half(4) }
+";
+    std::fs::write(t.path().join("prog.kio"), prog).unwrap();
+    let (code, out, err) = kio(t.path(), &["run", "prog.kio", "--audit", "off.log"]);
+    assert_eq!((code, out.as_str()), (0, "3\n"), "{err}");
+    let (code, out, err) = kio(t.path(), &["run", "prog.kio", "--contracts", "--audit", "on.log"]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(
+        err,
+        "prog.kio:1:1: error: contract violated: `ensures result * 2 <= n` of half
+  result = 3
+  n = 4
+  hint: the body returned a value the contract excludes; fix the body, or the clause if the requirement changed
+"
+    );
+    let start = |f: &str| {
+        std::fs::read_to_string(t.path().join(f))
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    assert!(
+        start("off.log").ends_with(r#","contracts":"off"}"#),
+        "{}",
+        start("off.log")
+    );
+    assert!(
+        start("on.log").ends_with(r#","contracts":"on"}"#),
+        "{}",
+        start("on.log")
+    );
+    for (flags, used) in [(&["--json"][..], "off"), (&["--json", "--contracts"][..], "on")] {
+        let mut args = vec!["run", "prog.kio"];
+        args.extend(flags);
+        let (_, out, _) = kio(t.path(), &args);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["used"]["contracts"], used, "{out}");
+    }
+    let (code, _, err) = kio(t.path(), &["run", "prog.kio", "--contracts", "--listen", "127.0.0.1:0"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("`--contracts` is not for --listen"), "{err}");
 }

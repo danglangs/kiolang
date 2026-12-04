@@ -259,6 +259,9 @@ pub struct Check {
     pub requires: bool,
     /// `eval::violation_header`: the clause as written, of which function.
     pub header: Rc<str>,
+    /// The clause's profile row (H73): `f{ensures 1}`, the function's key and the clause's kind
+    /// and 1-based index among its kind, so a profiled run shows each clause's fuel per call.
+    pub row: Rc<str>,
     /// Each parameter (or `result`) path the clause names, as written, and its value.
     pub shown: Vec<(Rc<str>, Expr)>,
 }

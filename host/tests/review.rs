@@ -316,6 +316,7 @@ fn json_fields() {
         keys,
         [
             "authority",
+            "contracts",
             "identity",
             "not_checked",
             "requirements",
@@ -343,6 +344,8 @@ fn json_fields() {
     assert_eq!(v["identity"]["fuel_model"], 1);
     assert_eq!(v["identity"]["wasmtime"], kio_host::WASMTIME_VERSION);
     assert_eq!(v["identity"]["engine"], kio_host::engine_hash());
+    // Neither side has a contract: no Contracts section, `contracts` null.
+    assert_eq!(v["contracts"], serde_json::Value::Null);
 }
 
 #[test]
@@ -4117,4 +4120,180 @@ fn a_function_is_named_one_way_in_every_field() {
     let quiet = ["lib::quiet", "worker.kio: quiet"];
     assert_eq!(field(&v["tests"]["unreached_changed"], "function"), quiet, "{out}");
     assert_eq!(field(&mutants["unmutated_changed"], "function"), quiet, "{out}");
+}
+
+/// H73: OLD's contract on `after_failure`.
+const CONTRACT_OLD: &str = r#"struct Queue { max_attempts: Int }
+enum State { Dead, Retry }
+
+#[requires(attempts >= 1)]
+#[ensures((result == State::Dead) == (attempts >= q.max_attempts))]
+#[ensures(result == State::Dead || result == State::Retry)]
+fn after_failure(q: Queue, attempts: Int) -> State {
+    if attempts >= q.max_attempts { State::Dead } else { State::Retry }
+}
+
+#[ensures(result >= 0)]
+fn spare(n: Int) -> Int { n * n }
+
+fn main() -> Int { match after_failure(Queue { max_attempts: 3 }, 1) { State::Dead => spare(1), State::Retry => 0 } }
+
+#[test]
+fn holds(attempts: Int) { after_failure(Queue { max_attempts: 3 }, attempts.within(1, 6)); }
+
+#[test]
+fn dead() { assert(after_failure(Queue { max_attempts: 3 }, 3) == State::Dead, "dead"); }
+"#;
+
+/// H73: the Contracts section, line by line: the mode, each function's and clause's status,
+/// fuel and discards, and a changed, an added and a removed clause, each escalated (exit 3).
+#[test]
+fn contracts_section() {
+    let new = CONTRACT_OLD
+        .replace(
+            "#[ensures(result == State::Dead || result == State::Retry)]",
+            "#[ensures(true)]",
+        )
+        .replace(
+            "#[requires(attempts >= 1)]",
+            "#[requires(attempts >= 1)]\n#[requires(q.max_attempts >= 1)]",
+        )
+        .replace("#[ensures(result >= 0)]\n", "")
+        .replace("within(1, 6)", "within(-6, 6)");
+    let s = Sides::new(CONTRACT_OLD, &new);
+    let (code, out, err) = s.review(&["--mutants", "0"]);
+    assert_eq!(code, 3, "{out}{err}");
+    let titles: Vec<&str> = out.lines().filter(|l| !l.starts_with(' ')).collect();
+    assert_eq!(titles[..3], ["Authority", "Contracts", "Tests"], "{out}");
+    let lines = Sides::section(&out, "Contracts");
+    let fuel = |l: &str| l.contains("; fuel ") && l.contains(" per call");
+    assert_eq!(
+        lines[0],
+        "  tested       contracts are checked in kio test and in this review; kio run does not check them"
+    );
+    assert!(
+        lines[1].starts_with("  tested       after_failure: 4 clauses; reached by 1 test and 1 property ("),
+        "{out}"
+    );
+    assert!(
+        lines[2].starts_with("  tested         requires 1: attempts >= 1: tested by ")
+            && lines[2].contains(" cases (seed 1, 100 cases a property)")
+            && fuel(&lines[2])
+            && lines[2].contains("; discarded ")
+            && lines[2].ends_with(" of 100 property cases"),
+        "{out}"
+    );
+    assert!(
+        lines[3].starts_with("  tested         requires 2: q.max_attempts >= 1: tested by "),
+        "{out}"
+    );
+    assert!(lines[3].ends_with("; discarded 0 of 100 property cases"), "{out}");
+    assert!(
+        lines[4].starts_with(
+            "  tested         ensures 1: (result == State::Dead) == (attempts >= q.max_attempts): tested by "
+        ) && fuel(&lines[4]),
+        "{out}"
+    );
+    assert!(
+        lines[5].starts_with(
+            "  not checked    ensures 2: true: not checked (vacuous: it names no parameter and not `result`)"
+        ),
+        "{out}"
+    );
+    assert_eq!(
+        lines[6..],
+        [
+            "  not checked  ~ after_failure: ensures 2 changed: `result == State::Dead || result == State::Retry` -> `true`",
+            "  not checked  + after_failure: requires 2 added: q.max_attempts >= 1",
+            "  not checked  - spare: ensures 1 removed: result >= 0",
+        ],
+        "{out}"
+    );
+    for word in ["enforced", "proved"] {
+        assert!(!lines.iter().any(|l| l.contains(word)), "{word}: {out}");
+    }
+    // The property discards most of its inputs at `requires 1`: weak, not evidence.
+    let tests = Sides::section(&out, "Tests");
+    assert!(
+        tests
+            .iter()
+            .any(|l| l.starts_with("  not checked  holds: 100 cases compiled; seed 1; ") && l.ends_with("; weak")),
+        "{out}"
+    );
+    let (code, out, _) = s.review(&["--mutants", "0", "--json"]);
+    assert_eq!(code, 3);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let c = &v["contracts"];
+    let changes: Vec<(&str, &str)> = (c["changes"].as_array().unwrap().iter())
+        .map(|d| (d["change"].as_str().unwrap(), d["function"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            ("changed", "after_failure"),
+            ("added", "after_failure"),
+            ("removed", "spare")
+        ]
+    );
+    assert_eq!(
+        c["changes"][0]["old_text"],
+        "result == State::Dead || result == State::Retry"
+    );
+    let f = &c["functions"][0];
+    assert_eq!(f["function"], "after_failure");
+    let clause = &f["clauses"][0];
+    assert_eq!(
+        (clause["kind"].as_str(), clause["index"].as_u64()),
+        (Some("requires"), Some(1))
+    );
+    assert_eq!(clause["status"], "tested");
+    assert_eq!(
+        clause["span"],
+        serde_json::json!({"file": s.new.as_str(), "line": 4, "col": 1})
+    );
+    assert!(clause["fuel_per_call"].as_u64().is_some(), "{clause}");
+    assert!(clause["discarded"].as_u64().unwrap() > 50, "{clause}");
+    assert_eq!(f["clauses"][1]["change"], "added");
+    assert_eq!(f["clauses"][3]["status"], "not checked");
+    assert_eq!(f["discarded"][0]["clause"], "requires 1");
+}
+
+/// H73: a contract unchanged on both sides exits as without one; a function no test reaches is
+/// `not checked`; each `ensures` is a mutant site, counted in the section.
+#[test]
+fn unchanged_contracts_and_ensures_mutants() {
+    let s = Sides::new(
+        CONTRACT_OLD,
+        &CONTRACT_OLD.replace("max_attempts: 3 }, 1)", "max_attempts: 4 }, 1)"),
+    );
+    let (code, out, err) = s.review(&[]);
+    assert_eq!(code, 0, "{out}{err}");
+    let lines = Sides::section(&out, "Contracts");
+    assert!(
+        lines.contains(&"  not checked  spare: 1 clause; reached by no test".to_string()),
+        "{out}"
+    );
+    assert!(
+        lines.contains(&"  not checked    ensures 1: result >= 0: not checked (reached by no test)".to_string()),
+        "{out}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains(" changed: ") || l.contains(" added: ")),
+        "{out}"
+    );
+    // `main` changed and reaches both contracted functions: `after_failure`'s clauses are sites.
+    let s = Sides::new(
+        CONTRACT_OLD,
+        &CONTRACT_OLD.replace("if attempts >= q.max_attempts", "if q.max_attempts <= attempts"),
+    );
+    let (code, out, err) = s.review(&["--mutants", "100"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let lines = Sides::section(&out, "Contracts");
+    let last = lines.last().unwrap();
+    assert!(
+        last.starts_with("  tested       mutants: contracts: ") && last.ends_with(" ensures mutants killed"),
+        "{out}"
+    );
+    let tests = Sides::section(&out, "Tests");
+    assert!(tests.iter().any(|l| l.contains("contract: ensures 1")), "{out}");
 }

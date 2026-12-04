@@ -82,3 +82,26 @@ fn lit(e: &Expr) -> Option<Lit> {
         _ => None,
     }
 }
+
+/// Whether test `test` can fail on a value (H73): it returns a `Result`, or it or a function it
+/// may run calls `assert` or `assert_eq`. A test that does neither and reaches no contract
+/// passes whatever its code computes.
+pub fn asserts(p: &Program, test: &str) -> bool {
+    if p.sigs
+        .get(test)
+        .is_some_and(|s| matches!(s.ret, crate::check::Ty::Result(..)))
+    {
+        return true;
+    }
+    crate::report::reachable(p, [test]).iter().any(|k| {
+        let Some(f) = p.funcs.get(k) else { return false };
+        let mut found = false;
+        walk_block(&f.body, &mut |n| {
+            let Node::Expr(e) = n else { return };
+            if let ExprKind::Call(callee, _) = &e.kind {
+                found |= matches!(&callee.kind, ExprKind::Name(c) if !p.types.contains_key(&callee.span) && (c == "assert" || c == "assert_eq"));
+            }
+        });
+        found
+    })
+}

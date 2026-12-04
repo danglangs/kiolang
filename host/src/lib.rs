@@ -1493,6 +1493,8 @@ pub struct State {
     sent_at: Option<u32>,
     /// The `kio mcp` tool this run is a call of (H59), for the audit start line.
     pub(crate) tool: Option<String>,
+    /// Whether this run checks contract clauses (`kio run --contracts`, H73), for the start line.
+    pub(crate) contracts: bool,
     table: ResourceTable,
 }
 
@@ -1537,6 +1539,7 @@ impl State {
             profile: None,
             sent_at: None,
             tool: None,
+            contracts: false,
             table: ResourceTable::new(),
         }
     }
@@ -4342,7 +4345,7 @@ fn start_audit(
         })
         .collect();
     let out: SharedLog = Arc::new(Mutex::new(out));
-    let mut header = audit_header(files, deps, l, &grants, init);
+    let mut header = audit_header(files, deps, l, &grants, init, s.contracts);
     if let Some(tool) = &s.tool {
         header.insert_str(header.len() - 1, &format!(r#","tool":{}"#, json(tool)));
     }
@@ -4364,6 +4367,7 @@ fn audit_header(
     l: &Limits,
     grants: &[(String, &str, Option<String>)],
     init: Option<&InitAudit>,
+    contracts: bool,
 ) -> String {
     let grant_json: Vec<String> = grants
         .iter()
@@ -4383,8 +4387,9 @@ fn audit_header(
         })
         .collect();
     let init_field = init.map_or(String::new(), |i| format!(r#","init":{}"#, i.field));
+    let contracts = if contracts { "on" } else { "off" };
     format!(
-        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{},"body":{},"spool":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}"{init_field}}}"#,
+        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{},"body":{},"spool":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}","contracts":"{contracts}"{init_field}}}"#,
         program_hash(files),
         dep_json.join(","),
         grant_json.join(","),

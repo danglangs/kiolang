@@ -284,7 +284,7 @@ impl Tool {
             args: self.args.as_deref().map(|a| (a, value)),
             engine: &self.engine,
         };
-        run_program(&self.prog, &flags, self.grants.as_deref(), dry, None, Some(tool))
+        run_program(&self.prog, &flags, self.grants.as_deref(), dry, None, Some(tool), false)
     }
 
     /// A `tools/call` of this tool with `arguments` (absent is `{}`): the MCP result. An error

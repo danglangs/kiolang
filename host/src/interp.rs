@@ -211,6 +211,8 @@ impl Interp {
             _ => None,
         };
         let mut s = State::limited(&self.limits);
+        // The interpreter evaluates every contract clause (L54): its start line says so (H73).
+        s.contracts = true;
         let handles = handles(&mut s)?;
         let (kvs, sources) = (std::mem::take(&mut self.kvs), std::mem::take(&mut self.sources));
         let bound = push_grants(&mut s, dirs, https, handles, kvs, sources, None)?;

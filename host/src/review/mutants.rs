@@ -31,6 +31,8 @@ struct Site {
     key: String,
     places: Places,
     constant: bool,
+    /// An edit of this `ensures` clause of `key` (H73): `ensures 1`.
+    clause: Option<String>,
 }
 
 /// Per run, where an edit or a constant falls in its program (`file`, `start`, `end`).
@@ -193,13 +195,40 @@ pub(super) fn run(
                 .filter(|(l, r, _)| l.file == span.file && r.file == span.file)
                 .map(|(l, r, op)| (l.end.saturating_sub(span.start), r.start.saturating_sub(span.start), op))
                 .collect();
-            let edits = edits(text, &ops);
+            // The body starts after the last contract clause: a clause may hold a `{`.
+            let clauses: Vec<lang::ContractClause> = (lang::contract_clauses(p).into_iter())
+                .filter(|c| c.function == f && c.span.file == span.file)
+                .collect();
+            let from = clauses.last().map_or(0, |c| c.span.end.saturating_sub(span.start));
+            let mut edits: Vec<(usize, usize, String, Option<String>)> = (edits(text, &ops, from).into_iter())
+                .map(|(s, e, to)| (s, e, to, None))
+                .collect();
+            // H73: each `ensures` clause is a site too; a survivor is a boundary no test evaluates.
+            for c in clauses.iter().filter(|c| !c.requires) {
+                let Some(t) = prog.files[file].1.get(c.span.start..c.span.end) else {
+                    continue;
+                };
+                let ops: Vec<(usize, usize, &str)> = (c.ops.iter())
+                    .map(|(l, r, op)| {
+                        (
+                            l.end.saturating_sub(c.span.start),
+                            r.start.saturating_sub(c.span.start),
+                            *op,
+                        )
+                    })
+                    .collect();
+                let at = c.span.start - span.start;
+                let label = format!("ensures {}", c.index);
+                edits.extend(
+                    (clause_edits(t, &ops).into_iter()).map(|(s, e, to)| (at + s, at + e, to, Some(label.clone()))),
+                );
+            }
             if edits.is_empty() || inputs.mutants == 0 {
                 no_mutant.push((shown, if edits.is_empty() { "no_sites" } else { "not_drawn" }));
                 continue;
             }
             groups.push((shown.clone(), edits.len()));
-            for (start, end, to) in edits {
+            for (start, end, to, clause) in edits {
                 let (start, end) = (span.start + start, span.start + end);
                 sites.push(Site {
                     run: k,
@@ -211,6 +240,7 @@ pub(super) fn run(
                     key: f.clone(),
                     places: places(k, (file, start, end), &f),
                     constant: false,
+                    clause,
                 });
             }
         }
@@ -244,6 +274,7 @@ pub(super) fn run(
                 places: places(k, (file, start, end), &c),
                 key: c,
                 constant: true,
+                clause: None,
             });
         }
     }
@@ -616,6 +647,10 @@ fn row(
         "how": how, "tests_run": tests_run, "fuel": fuel, "constant": s.constant,
         "did_not_check_in": end.unchecked.iter().map(|(p, n, why)| json!({"program": p, "tests": n, "error": why})).collect::<Vec<_>>(),
     });
+    // An edit of an `ensures` clause (H73) names it.
+    if let Some(c) = &s.clause {
+        row["clause"] = json!(c);
+    }
     if let (Some(r), Some(src)) = (row.as_object_mut(), source.as_object()) {
         r.extend(src.clone());
     }
@@ -668,6 +703,7 @@ fn place(
             key: w.func.clone(),
             places: Vec::new(),
             constant: false,
+            clause: None,
         }),
         [] => Err((
             format!("the `-` text is not in {f}"),
@@ -1051,7 +1087,12 @@ fn lines(
             true => format!("generated: {at}"),
             false => format!("{}:{}: {at}", text(m, "source"), m["entry"]),
         };
-        (source, text(m, "function"))
+        // An edit of a contract clause names it (H73).
+        let f = match m["clause"].as_str() {
+            Some(c) => format!("{}: {c}", text(m, "function")),
+            None => text(m, "function"),
+        };
+        (source, f)
     };
     // A written mutant stopped by T's limit is an `error` line of its own.
     let shown = |m: &&serde_json::Value| m["killed_by"].is_null() && (is_generated(m) || m["stopped_by"].is_null());
@@ -1257,6 +1298,8 @@ fn how(e: &serde_json::Value) -> Result<String, String> {
         "timeout" => "timeout; machine-dependent".into(),
         k @ ("memory" | "stack" | "calls" | "io") => format!("{k} limit"),
         "internal" => return Err(kio_host::escape_shown(e["message"].as_str().unwrap_or_default())),
+        // H73: a contract the edit broke, named.
+        "contract" => format!("contract: {} {}", e["clause"].as_str().unwrap_or_default(), e["index"]),
         _ => "failed".into(),
     })
 }
@@ -1311,13 +1354,29 @@ fn shown_text(t: &str) -> String {
 /// replacement)`, byte offsets into `text`. A comparison or logical operator is flipped only
 /// where the parser found one (`ops`: the bytes between its operands, and the operator), so
 /// `Vec<Int>` is never a site and `LIMIT > n` is.
-fn edits(text: &str, ops: &[(usize, usize, &str)]) -> Vec<(usize, usize, String)> {
+fn edits(text: &str, ops: &[(usize, usize, &str)], from: usize) -> Vec<(usize, usize, String)> {
     let Ok(toks) = lang::lex::lex(text) else {
         return vec![];
     };
-    let Some(body) = toks.iter().position(|t| t.kind == Kind::Sym("{")) else {
+    let Some(body) = (toks.iter()).position(|t| t.span.start >= from && t.kind == Kind::Sym("{")) else {
         return vec![];
     };
+    let mut out = token_edits(&toks, body, ops);
+    out.extend(dropped(&toks, body));
+    out
+}
+
+/// The edits in a contract clause's text `text` (H73): `edits`' token edits over the whole
+/// clause, no statement dropped.
+fn clause_edits(text: &str, ops: &[(usize, usize, &str)]) -> Vec<(usize, usize, String)> {
+    match lang::lex::lex(text) {
+        Ok(toks) => token_edits(&toks, 0, ops),
+        Err(_) => vec![],
+    }
+}
+
+/// The token edits of `toks` from index `body` on (`edits`).
+fn token_edits(toks: &[Token], body: usize, ops: &[(usize, usize, &str)]) -> Vec<(usize, usize, String)> {
     let mut out = Vec::new();
     let sym = |i: usize, s: &'static str| toks.get(i).is_some_and(|t| t.kind == Kind::Sym(s));
     for i in body..toks.len() {
@@ -1357,12 +1416,11 @@ fn edits(text: &str, ops: &[(usize, usize, &str)]) -> Vec<(usize, usize, String)
         }
         // `Some(x)` -> `None`.
         if t.kind == Kind::Ident("Some".into()) && sym(i + 1, "(") {
-            if let Some(close) = closing(&toks, i + 1) {
+            if let Some(close) = closing(toks, i + 1) {
                 out.push((t.span.start, toks[close].span.end, "None".into()));
             }
         }
     }
-    out.extend(dropped(&toks, body));
     out
 }
 

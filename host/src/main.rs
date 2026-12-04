@@ -10,10 +10,11 @@ use kio_host::{
 use lang::profile::Profile;
 use serde_json::json;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// `kio run`'s flags.
-const USAGE: &str = "[--grants file] [--dir name=path[:ro]]... [--http name=host[,host..]]... [--http-methods name=POST,PUT,..]... [--http-header name=Header:env:VAR|file:path]... [--kv name=path[:ro]|:memory:]... [--kv-mb mb] [--db name=path[:ro]|:memory:]... [--db-mb mb] [--rng name[=seed:N]]... [--clock name[=fixed:T]]... [--log name=path|-[:json]]... [--hmac name=[hex:|base64:]env:VAR|file:path[:verify]]... [--secret name=env:VAR|file:path]... [--value name=TEXT]... [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb] [--body-mb mb] [--audit log] [--fuel-profile file] [--listen addr] [--ws-origin origin]... [--host name]...";
+const USAGE: &str = "[--grants file] [--dir name=path[:ro]]... [--http name=host[,host..]]... [--http-methods name=POST,PUT,..]... [--http-header name=Header:env:VAR|file:path]... [--kv name=path[:ro]|:memory:]... [--kv-mb mb] [--db name=path[:ro]|:memory:]... [--db-mb mb] [--rng name[=seed:N]]... [--clock name[=fixed:T]]... [--log name=path|-[:json]]... [--hmac name=[hex:|base64:]env:VAR|file:path[:verify]]... [--secret name=env:VAR|file:path]... [--value name=TEXT]... [--fuel n] [--timeout secs] [--memory mb] [--stack kb] [--calls n] [--io mb] [--body-mb mb] [--audit log] [--fuel-profile file] [--listen addr] [--ws-origin origin]... [--host name]... [--contracts]";
 
 fn main() {
     // The host checks and lowers programs natively, and compiled code runs on this thread's stack
@@ -47,6 +48,8 @@ struct JsonOut {
     /// `run`: whether the runtime's native code came from the binary, and the cache lookups
     /// (C18, host/src/runtime_cache.rs).
     runtime_cache: Option<serde_json::Value>,
+    /// `run`: whether the run checked contract clauses (`--contracts`, H73): `used.contracts`.
+    contracts: bool,
 }
 
 /// `--json`'s report fields from `s` (P8): `report` holds `main`'s section only.
@@ -96,7 +99,8 @@ fn cli() -> i32 {
     let used = o.used.map(|u| {
         let ms = (u.ms * 10.0).round() / 10.0;
         json!({"fuel": u.fuel, "calls": u.calls, "io": u.io, "peak_memory": u.peak_memory, "ms": ms,
-            "fuel_model": kio_host::FUEL_MODEL, "wasmtime": kio_host::WASMTIME_VERSION, "engine": kio_host::engine_hash()})
+            "fuel_model": kio_host::FUEL_MODEL, "wasmtime": kio_host::WASMTIME_VERSION, "engine": kio_host::engine_hash(),
+            "contracts": if o.contracts { "on" } else { "off" }})
     });
     let line = json!({
         "ok": o.errors.is_empty(),
@@ -921,20 +925,42 @@ fn flag_error(flag: &str, label: &str, e: &str) -> String {
 /// `kio run`, or with `dry` `kio check --grants`: check the flags and bind them to `main`'s
 /// parameters, print the report and stop, reading no secret and opening no granted path.
 fn run(path: &str, flags: &[&str], dry: bool) -> i32 {
-    let (flags, grants_file) = match with_grants(flags) {
+    // `--contracts` (H73) is a flag of the command line, never of a grants file: whether this
+    // run checks every contract clause (default off; `kio test` always does).
+    let (mut contracts, mut rest, mut i) = (false, Vec::new(), 0);
+    while i < flags.len() {
+        if flags[i] == "--contracts" {
+            contracts = true;
+            i += 1;
+            continue;
+        }
+        rest.extend(flags.get(i..(i + 2).min(flags.len())).into_iter().flatten());
+        i += 2;
+    }
+    let flags = rest;
+    let (flags, grants_file) = match with_grants(&flags) {
         Ok(f) => f,
         Err(code) => return code,
     };
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+    let listen = flags.iter().step_by(2).any(|f| *f == "--listen");
     // `check --grants` serves nothing: a server's grants bind with `--json` too (H31).
-    if json_out() && !dry && flags.iter().step_by(2).any(|f| *f == "--listen") {
+    if json_out() && !dry && listen {
         return fail("`--json` reports one run; `--listen` serves many\n  hint: drop --json, or drop --listen".into());
+    }
+    if contracts && dry {
+        return fail("`--contracts` is a flag of kio run\n  hint: kio check runs nothing; drop it".into());
+    }
+    if contracts && listen {
+        return fail(
+            "`--contracts` is not for --listen: a server builds the program with every clause erased\n  hint: drop --contracts; check the handler's functions with kio test".into(),
+        );
     }
     let prog = match read_program(path) {
         Ok(p) => p,
         Err(code) => return code,
     };
-    run_program(&prog, &flags, grants_file.as_deref(), dry, None, None)
+    run_program(&prog, &flags, grants_file.as_deref(), dry, None, None, contracts)
 }
 
 /// One test `kio test` runs through `run_program`: the checked program, the test, and the
@@ -967,7 +993,8 @@ struct ToolRun<'a> {
 /// `run`'s work once the flags (`grants_file`'s first) and the program, as read, are known.
 /// With `test`, the test is the program's `main`: its parameters are bound, and its report line
 /// checked, as `main`'s are; nothing is printed but through `--json`'s object, which the caller
-/// captures. With `tool`, a `kio mcp` tool's call, captured too.
+/// captures. With `tool`, a `kio mcp` tool's call, captured too. `contracts`: `kio run
+/// --contracts` (H73), checking every clause as a test does.
 fn run_program(
     prog: &Program,
     flags: &[&str],
@@ -975,6 +1002,7 @@ fn run_program(
     dry: bool,
     mut test: Option<TestRun>,
     tool: Option<ToolRun>,
+    contracts: bool,
 ) -> i32 {
     let files = &prog.files[..];
     set_json(|o| o.deps = prog.deps.clone());
@@ -1685,8 +1713,10 @@ fn run_program(
         Ok(k) => k,
         Err(e) => return internal(format!("{e:#}")),
     };
-    // Contracts are checked when tests run; `kio run` and a `kio mcp` tool erase them (C30).
-    kio.contracts(test.is_some());
+    // Contracts are checked when tests run and under `--contracts` (H73); `kio run` without it
+    // and a `kio mcp` tool erase them (C30).
+    kio.contracts(test.is_some() || contracts);
+    set_json(|o| o.contracts = contracts);
     if let (Some(path), Some(f)) = (audit, audit_file) {
         kio.audit(f, dir_paths);
         set_json(|o| o.audit = Some(path.clone()));
@@ -1785,7 +1815,14 @@ fn run_program(
         // run-time error.
         Ok(Err(diags)) => {
             let kind = if kio.used().is_some() { "runtime" } else { "grant" };
-            print_diags(prog, diags, kind)
+            let clauses = match kind {
+                "runtime" => lang::contract_clauses(checked),
+                _ => Vec::new(),
+            };
+            match diags.iter().find_map(|d| Some((d, violated(d, &clauses)?))) {
+                Some((d, v)) => print_violation(prog, d, v),
+                None => print_diags(prog, diags, kind),
+            }
         }
     }
 }
@@ -1935,6 +1972,10 @@ struct TestResult {
     used: Option<Used>,
     /// Each fake that had a request with no entry: `hook: 3 requests, 1 unmatched: POST /x`.
     unmatched: Vec<String>,
+    /// Each contracted function the test may run, with its clauses' count (H73).
+    contracts: Vec<(String, usize)>,
+    /// Whether it can fail on a value (`lang::test_detail::asserts`).
+    asserts: bool,
 }
 
 /// How a property's cases ran: generated cases (each compiled), discards, shrink runs, and the
@@ -1949,18 +1990,39 @@ struct PropInfo {
     shrinks: usize,
     /// What the generated cases used (`TestResult::used`).
     used: Option<Used>,
+    /// Of `discarded`, those at each `requires` clause, by `(function, index)` (H73).
+    discards: BTreeMap<(String, usize), usize>,
 }
 
 impl PropInfo {
-    /// `100 cases compiled; seed 1`, and the discards if any.
+    /// `100 cases compiled; seed 1`, and the discards if any, with those at each `requires`.
     fn summary(&self) -> String {
         let cases = if self.compiled == 1 { "case" } else { "cases" };
         let mut line = format!("{} {cases} compiled; seed {}", self.compiled, self.seed);
         if self.discarded > 0 {
             line += &format!("; {} discarded", self.discarded);
+            let at: Vec<String> = (self.discards.iter())
+                .map(|((f, i), n)| format!("{n} at {} requires {i}", short(f)))
+                .collect();
+            if !at.is_empty() {
+                line += &format!(" ({})", at.join(", "));
+            }
+        }
+        if self.weak() {
+            line += "; weak";
         }
         line
     }
+
+    /// Most of its inputs discarded (H73): it passed on fewer cases than it generated.
+    fn weak(&self) -> bool {
+        self.discarded * 2 > self.compiled
+    }
+}
+
+/// Function key `f` as a violation names it: `web::f` is `f`.
+fn short(f: &str) -> &str {
+    f.rsplit("::").next().unwrap_or(f)
 }
 
 /// Runs `f` with `--json`'s object capturing what it reports when `capture`, and that object.
@@ -2130,6 +2192,13 @@ fn result_json(r: &TestResult) -> serde_json::Value {
     if r.error.is_some() && !r.unmatched.is_empty() {
         row["unmatched"] = json!(r.unmatched);
     }
+    row["contracts"] = (r.contracts.iter())
+        .map(|(f, n)| json!({"function": f, "clauses": n}))
+        .collect();
+    row["notes"] = match r.error {
+        None => json!(test_notes(r)),
+        Some(_) => json!([]),
+    };
     if let Some(p) = &r.prop {
         let input = (p.input.as_ref()).map(|(vs, _)| {
             vs.iter()
@@ -2141,6 +2210,10 @@ fn result_json(r: &TestResult) -> serde_json::Value {
         row["seed"] = json!(p.seed);
         row["discarded"] = json!(p.discarded);
         row["shrinks"] = json!(p.shrinks);
+        row["weak"] = json!(p.weak());
+        row["discards"] = (p.discards.iter())
+            .map(|((f, i), n)| json!({"function": f, "clause": "requires", "index": i, "cases": n}))
+            .collect();
         row["input"] = json!(input);
     }
     row
@@ -2372,14 +2445,21 @@ fn test_lines(tests: &Tests, r: &TestResult, verbose: bool) -> Vec<String> {
     out
 }
 
-/// The lines `kio test` prints for `r`: `ok   name`, or `FAIL name` and the failure in full.
+/// The lines `kio test` prints for `r`: `ok   name`, or `FAIL name` and the failure in full;
+/// what it checked (its cases, the contracts it reaches), and a note when that is little.
 fn result_lines(tests: &Tests, r: &TestResult) -> Vec<String> {
-    let summary = r
-        .prop
-        .as_ref()
-        .map_or(String::new(), |p| format!("  ({})", p.summary()));
+    let mut parts: Vec<String> = r.prop.iter().map(PropInfo::summary).collect();
+    if let Some(c) = contracts_note(r) {
+        parts.push(format!("contracts: {c}"));
+    }
+    let summary = match parts.is_empty() {
+        true => String::new(),
+        false => format!("  ({})", parts.join("; ")),
+    };
     let Some(e) = &r.error else {
-        return vec![format!("ok   {}{summary}", r.name)];
+        let mut out = vec![format!("ok   {}{summary}", r.name)];
+        out.extend(test_notes(r));
+        return out;
     };
     let mut out = vec![format!("FAIL {}{summary}", r.name)];
     if let Some((input, shrunk)) = r.prop.as_ref().and_then(|p| p.input.as_ref()) {
@@ -2420,6 +2500,30 @@ fn result_lines(tests: &Tests, r: &TestResult) -> Vec<String> {
     out
 }
 
+/// The contracts test `r` reaches: `after_failure 3 clauses, backoff 1 clause`.
+fn contracts_note(r: &TestResult) -> Option<String> {
+    let each: Vec<String> = (r.contracts.iter())
+        .map(|(f, n)| format!("{} {n} {}", short(f), if *n == 1 { "clause" } else { "clauses" }))
+        .collect();
+    (!each.is_empty()).then(|| each.join(", "))
+}
+
+/// The notes on a passing test `r` (H73): it asserts nothing and reaches no contract, so it
+/// passes whatever its code computes; or, a property, most of its inputs were discarded.
+fn test_notes(r: &TestResult) -> Vec<String> {
+    let mut out = Vec::new();
+    if !r.asserts && r.contracts.is_empty() {
+        out.push(format!("note: {} asserts nothing and reaches no contract", r.name));
+    }
+    if let Some(p) = r.prop.as_ref().filter(|p| p.weak()) {
+        out.push(format!(
+            "note: {} is weak: {} of {} inputs discarded; map the input into the precondition (`within`) rather than discard it",
+            r.name, p.discarded, p.compiled
+        ));
+    }
+    out
+}
+
 /// `n` with a comma every three digits: `10,000,000`.
 fn commas(n: u64) -> String {
     let digits = n.to_string();
@@ -2438,6 +2542,17 @@ fn commas(n: u64) -> String {
 /// failure's `left:` and `right:` lines) with no terminal escape, so it cannot print a forged
 /// `ok` or count.
 fn error_lines(e: &serde_json::Value) -> Vec<String> {
+    if e["kind"] == "contract" {
+        let at = |v: &serde_json::Value| {
+            (v["file"].as_str()).map(|f| format!("{}:{}:{}", kio_host::escape_shown(f), v["line"], v["col"]))
+        };
+        let mut out = contract_lines(e, at(&e["call_site"]));
+        if let Some(a) = at(e) {
+            out[0] = format!("{a}: {}", out[0]);
+        }
+        out.push(format!("hint: {}", e["hint"].as_str().unwrap_or_default()));
+        return out;
+    }
     let sides = match (e["left"].as_str(), e["right"].as_str()) {
         (Some(l), Some(r)) => Some([l, r]),
         _ => None,
@@ -2758,6 +2873,17 @@ fn run_test(tests: &Tests, t: &lang::TestFn) -> TestResult {
             (error, log, Some(info), used, Vec::new())
         }
     };
+    let reach = lang::reachable(&tests.program, [t.name.as_str()]);
+    let mut contracts: Vec<(String, usize)> = Vec::new();
+    for c in lang::contract_clauses(&tests.program)
+        .iter()
+        .filter(|c| reach.contains(&c.function))
+    {
+        match contracts.last_mut() {
+            Some((f, n)) if *f == c.function => *n += 1,
+            _ => contracts.push((c.function.clone(), 1)),
+        }
+    }
     TestResult {
         name: t.name.clone(),
         error,
@@ -2766,6 +2892,8 @@ fn run_test(tests: &Tests, t: &lang::TestFn) -> TestResult {
         prop,
         used,
         unmatched,
+        contracts,
+        asserts: lang::test_detail::asserts(&tests.program, &t.name),
     }
 }
 
@@ -2922,7 +3050,7 @@ fn run_once(tests: &Tests, t: &lang::TestFn, case: Option<(lang::prop::Case, boo
                 profile: tests.profile.as_deref(),
             };
             let grants = tests.grants_file.as_deref();
-            run_program(&tests.prog, &flags, grants, false, Some(run), None)
+            run_program(&tests.prog, &flags, grants, false, Some(run), None, false)
         }
     });
     drop(temps);
@@ -2959,7 +3087,8 @@ const MAX_SHRINK_RUNS: usize = 200;
 #[derive(Debug, PartialEq)]
 enum Verdict {
     Pass,
-    Discard,
+    /// Where: an `assume`'s, or a `requires` clause's at a call in the property's own body.
+    Discard(Option<(String, u64, u64)>),
     Fail(serde_json::Value),
 }
 
@@ -2967,7 +3096,16 @@ impl Verdict {
     fn of(r: &Once) -> Verdict {
         match &r.error {
             _ if r.code == 0 => Verdict::Pass,
-            Some(e) if e["kind"] == "runtime" && e["message"] == lang::eval::DISCARDED => Verdict::Discard,
+            Some(e) if e["kind"] == "runtime" && e["message"] == lang::eval::DISCARDED => {
+                let at = (e["file"].as_str()).map(|f| {
+                    (
+                        f.to_string(),
+                        e["line"].as_u64().unwrap_or(0),
+                        e["col"].as_u64().unwrap_or(0),
+                    )
+                });
+                Verdict::Discard(at)
+            }
             Some(e) => Verdict::Fail(e.clone()),
             None => Verdict::Fail(test_error("internal", "the test failed without an error", None)),
         }
@@ -2984,7 +3122,7 @@ impl Verdict {
     fn describe(&self) -> String {
         match self {
             Verdict::Pass => "passed".to_string(),
-            Verdict::Discard => "discarded".to_string(),
+            Verdict::Discard(_) => "discarded".to_string(),
             Verdict::Fail(e) => {
                 let at = match (e["line"].as_u64(), e["col"].as_u64()) {
                     (Some(l), Some(c)) => format!(" at {l}:{c}"),
@@ -3099,6 +3237,18 @@ fn run_property(tests: &Tests, t: &lang::TestFn) -> (Option<serde_json::Value>, 
             .map(|ty| lang::prop::generate(m, ty, &mut rng, size))
             .collect()
     };
+    // Each `requires` clause by where a discard at it is reported, as `(function, index)`.
+    let requires: BTreeMap<(String, u64, u64), (String, usize)> = (lang::contract_clauses(&tests.program).into_iter())
+        .filter(|c| c.requires)
+        .map(|c| {
+            let file = c.span.file as usize;
+            let (line, col) = lang::line_col(&tests.prog.files[file].1, c.span.start);
+            (
+                (json_path(&tests.prog, file), line as u64, col as u64),
+                (c.function, c.index),
+            )
+        })
+        .collect();
     // The cases in order until one fails, on `jobs` threads (`ordered`).
     let (setup, name) = (&tests.setup, t.name.as_str());
     let mut failed = None;
@@ -3124,8 +3274,11 @@ fn run_property(tests: &Tests, t: &lang::TestFn) -> (Option<serde_json::Value>, 
             });
             match verdict {
                 Verdict::Pass => true,
-                Verdict::Discard => {
+                Verdict::Discard(at) => {
                     info.discarded += 1;
+                    if let Some(c) = at.and_then(|at| requires.get(&at)) {
+                        *info.discards.entry(c.clone()).or_default() += 1;
+                    }
                     true
                 }
                 Verdict::Fail(e) => {
@@ -3664,6 +3817,87 @@ fn print_diags(prog: &Program, diags: Vec<Diag>, kind: &str) -> i32 {
         }
     }
     1
+}
+
+/// The clause a run-time error `d` reports violated (H73), found by its span (never by the
+/// message's text), and each value its message lists after the clause's header.
+fn violated<'c>(
+    d: &Diag,
+    clauses: &'c [lang::ContractClause],
+) -> Option<(&'c lang::ContractClause, Vec<(String, String)>)> {
+    let c = clauses
+        .iter()
+        .find(|c| c.span.file == d.file && c.span.start == d.start as usize && c.span.end == d.end as usize)?;
+    let header = lang::eval::violation_header(&c.function, c.kind(), &c.text);
+    let rest = d.message.strip_prefix(&header)?;
+    let values = (rest.split("\n  ").skip(1))
+        .map(|l| {
+            let (n, v) = l.split_once(" = ").unwrap_or((l, ""));
+            (n.to_string(), v.to_string())
+        })
+        .collect();
+    Some((c, values))
+}
+
+/// A contract violation (H73): in `--json` an error of kind `contract` with the clause, its
+/// values and the call site; else the clause, `called from` and each value on lines of their
+/// own, then the hint. Exit 1.
+fn print_violation(prog: &Program, d: &Diag, (c, values): (&lang::ContractClause, Vec<(String, String)>)) -> i32 {
+    let at = |file: u32, start: usize| {
+        let file = (file as usize).min(prog.files.len() - 1);
+        let (line, col) = lang::line_col(&prog.files[file].1, start);
+        (file, line, col)
+    };
+    let (file, line, col) = at(d.file, d.start as usize);
+    let call = d.call_site.map(|s| at(s.file, s.start));
+    let hint = match c.requires {
+        true => "the caller must establish it: check before the call, or weaken the clause",
+        false => {
+            "the body returned a value the contract excludes; fix the body, or the clause if the requirement changed"
+        }
+    };
+    let e = json!({
+        "kind": "contract", "message": d.message, "hint": hint,
+        "file": json_path(prog, file), "line": line, "col": col,
+        "function": c.function, "clause": c.kind(), "index": c.index, "text": c.text,
+        "span": {"file": json_path(prog, file), "line": line, "col": col},
+        "values": values.iter().map(|(n, v)| json!({"name": n, "value": v})).collect::<Vec<_>>(),
+        "call_site": call.map(|(f, l, c)| json!({"file": json_path(prog, f), "line": l, "col": c})),
+    });
+    if json_out() {
+        set_json(|o| o.errors.push(e));
+        return 1;
+    }
+    let call = call.map(|(f, l, c)| format!("{}:{l}:{c}", kio_host::escape_shown(&prog.shown(f))));
+    let mut lines = contract_lines(&e, call);
+    let first = lines.remove(0);
+    eprintln!(
+        "{}:{line}:{col}: error: {first}",
+        kio_host::escape_shown(&prog.shown(file))
+    );
+    lines.iter().for_each(|l| eprintln!("{l}"));
+    eprintln!("  hint: {hint}");
+    1
+}
+
+/// A `contract` error's lines (H73), each escaped: the clause and its function, then `called
+/// from` `call` (a `requires`), then each value the clause names, indented.
+fn contract_lines(e: &serde_json::Value, call: Option<String>) -> Vec<String> {
+    let text = |v: &serde_json::Value| kio_host::escape_shown(v.as_str().unwrap_or_default());
+    let name = e["function"].as_str().unwrap_or_default();
+    let name = name.rsplit("::").next().unwrap_or(name);
+    let mut out = vec![format!(
+        "{}`{} {}` of {}",
+        lang::eval::CONTRACT_VIOLATED,
+        text(&e["clause"]),
+        text(&e["text"]),
+        kio_host::escape_shown(name)
+    )];
+    out.extend(call.map(|c| format!("  called from {c}")));
+    for v in e["values"].as_array().into_iter().flatten() {
+        out.push(format!("  {} = {}", text(&v["name"]), text(&v["value"])));
+    }
+    out
 }
 
 /// The checker's warnings on `p` (LIB16): on stderr as `file:line:col: warning: ..`, or in

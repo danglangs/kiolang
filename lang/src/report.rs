@@ -539,6 +539,75 @@ pub fn operators(p: &Program, key: &str) -> Vec<(crate::Span, crate::Span, &'sta
     out
 }
 
+/// A contract clause (H73), as `kio test` and `kio review` show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractClause {
+    /// The function's key.
+    pub function: String,
+    pub requires: bool,
+    /// 1-based among the function's clauses of its kind, in source order.
+    pub index: usize,
+    /// The clause as written.
+    pub text: String,
+    /// The whole attribute, as a violation reports it.
+    pub span: crate::Span,
+    /// It names no parameter and not `result`, so it says nothing about the call.
+    pub vacuous: bool,
+    /// Each comparison and logical operator in it, as `operators`: where a clause mutant edits.
+    pub ops: Vec<(crate::Span, crate::Span, &'static str)>,
+}
+
+impl ContractClause {
+    pub fn kind(&self) -> &'static str {
+        if self.requires {
+            "requires"
+        } else {
+            "ensures"
+        }
+    }
+}
+
+/// Every contract clause of `p`, by function key, each function's in source order.
+pub fn contract_clauses(p: &Program) -> Vec<ContractClause> {
+    let mut keys: Vec<&String> = p
+        .funcs
+        .iter()
+        .filter(|(_, f)| !f.contract.is_empty())
+        .map(|(k, _)| k)
+        .collect();
+    keys.sort();
+    let mut out = Vec::new();
+    for k in keys {
+        let f = &p.funcs[k];
+        let (mut requires, mut ensures) = (0, 0);
+        for c in &f.contract {
+            let n = if c.requires { &mut requires } else { &mut ensures };
+            *n += 1;
+            let (mut ops, mut names) = (Vec::new(), false);
+            walk(&c.expr, &mut |n| {
+                let Node::Expr(e) = n else { return };
+                match &e.kind {
+                    ExprKind::Binary(op @ ("<" | "<=" | ">" | ">=" | "==" | "!=" | "&&" | "||"), l, r) => {
+                        ops.push((l.span, r.span, *op))
+                    }
+                    ExprKind::Name(x) => names |= x == "result" || f.params.iter().any(|q| q.name == *x),
+                    _ => {}
+                }
+            });
+            out.push(ContractClause {
+                function: k.clone(),
+                requires: c.requires,
+                index: *n,
+                text: c.text.clone(),
+                span: c.span,
+                vacuous: !names,
+                ops,
+            });
+        }
+    }
+    out
+}
+
 /// `hook send POST PUT, log write`: an `Http` method's verbs follow it once; `via op` comes
 /// after the methods (L53).
 fn uses_str(params: &[(String, BTreeSet<String>)]) -> String {

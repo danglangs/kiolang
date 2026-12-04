@@ -5299,7 +5299,11 @@ impl<'m> FuncGen<'_, 'm> {
         self.sink().i32_const(0).i32_load(clause).i32_eqz();
         self.open(Open::If, BlockType::Empty);
         self.sink().i32_const(0).i32_const(site as i32 + 1).i32_store(clause);
+        // Profiled, the clause is a row of its own (H73): its fuel per call on the page.
+        let row = self.row(&c.row);
+        self.hook(row, false);
         self.expr(&c.cond);
+        self.hook(row, true);
         self.sink().i32_const(0).i32_const(0).i32_store(clause).i32_eqz();
         self.open(Open::If, BlockType::Empty);
         for (name, x) in &c.shown {
