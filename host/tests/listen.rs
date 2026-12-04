@@ -1941,9 +1941,11 @@ fn a_slow_client_drains_after_the_run_and_holds_no_worker() {
     server.audit(std::fs::File::create(&log).unwrap(), vec![]).unwrap();
     let port = serve_server(
         server,
+        // One queued: the `end` line is written before the run frees its worker, so a request
+        // sent in that gap waits for it rather than being refused as busy (as in the H75 tests).
         ListenLimits {
             workers: 1,
-            queued: 0,
+            queued: 1,
             ..ListenLimits::default()
         },
     );
