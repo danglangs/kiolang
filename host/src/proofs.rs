@@ -77,12 +77,15 @@ pub struct Line {
     pub wall: bool,
 }
 
-/// What an obligation takes on trust: a callee's contract or an opaque call's result.
+/// What an obligation takes on trust (a callee's contract, an opaque call's result) or depends on
+/// (a function's body, unfolded).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assumed {
-    /// `contract` or `opaque`.
+    /// `contract`, `opaque` or `unfold`.
     pub kind: &'static str,
     pub name: String,
+    /// Why an opaque callee is: the form that kept it so and where (`a \`for\` loop at f.kio:3:5`).
+    pub why: Option<String>,
     /// A contract's function's own status (its proof summary).
     pub status: Option<Status>,
     /// Every contract that function's proofs rest on, transitively, each with its own status, in
@@ -255,16 +258,12 @@ impl<'a> Prover<'a> {
     }
 
     fn prove(&mut self, f: FuncId) -> Vec<Line> {
-        let os = match prove::obligations(self.m(), f) {
-            Ok(os) => os,
+        let (os, refused) = match prove::obligations(self.m(), f) {
+            Ok(x) => x,
             Err(refusals) => {
                 return (refusals.into_iter())
                     .map(|r| {
-                        let what = match r.why.starts_with("calls ") {
-                            true => "a body call",
-                            false => "not in fragment",
-                        };
-                        let mut l = Line::new("fragment", what.into(), r.span, Status::Unknown);
+                        let mut l = Line::new("fragment", "not in fragment".into(), r.span, Status::Unknown);
                         l.reason = Some(r.why);
                         l.hint = Some(r.hint);
                         l
@@ -341,6 +340,20 @@ impl<'a> Prover<'a> {
             }
             out.push(l);
         }
+        // An `ensures` outside the fragment: its own line, the others proved without it.
+        let c = self.m().funcs[f.0 as usize].contract.as_ref();
+        for r in refused {
+            let prove::Scope::Ensures(i) = r.scope else {
+                continue;
+            };
+            let text = c.map_or(String::new(), |c| c.ensures[i as usize].text.clone());
+            let what = format!("ensures {} `{}`", i + 1, shown(&text));
+            let mut l = Line::new("ensures", what, r.span, Status::Unknown);
+            (l.clause, l.text) = (Some(i + 1), Some(text));
+            l.reason = Some(format!("not in fragment: {}", r.why));
+            l.hint = Some(r.hint);
+            out.push(l);
+        }
         out
     }
 
@@ -404,6 +417,7 @@ impl<'a> Prover<'a> {
                     Assumed {
                         kind: "contract",
                         name: function.clone(),
+                        why: None,
                         status: Some(summary(&ls)),
                         rests,
                     }
@@ -411,6 +425,17 @@ impl<'a> Prover<'a> {
                 Assumption::Opaque { call } => Assumed {
                     kind: "opaque",
                     name: call.clone(),
+                    why: (o.why.iter().find(|(n, _)| n == call)).map(|(_, r)| {
+                        let form = r.why.split_once(": ").map_or(r.why.as_str(), |(f, _)| f);
+                        format!("{form} at {}", loc(self.src, r.span))
+                    }),
+                    status: None,
+                    rests: Vec::new(),
+                },
+                Assumption::Unfold { function } => Assumed {
+                    kind: "unfold",
+                    name: function.clone(),
+                    why: None,
                     status: None,
                     rests: Vec::new(),
                 },
@@ -899,9 +924,19 @@ fn assumed(l: &Line) -> Vec<String> {
                 s.word(),
                 w.word()
             ),
-            _ => format!("`{}(..)` returns", a.name),
+            _ => uncontracted(a),
         })
         .collect()
+}
+
+/// An opaque call's or an unfolded body's assumption as shown: `` `g(..)` returns (opaque: a
+/// `for` loop at f.kio:3:5) ``, `` `g`'s body (unfolded) ``.
+pub fn uncontracted(a: &Assumed) -> String {
+    match (a.kind, &a.why) {
+        ("unfold", _) => format!("`{}`'s body (unfolded)", a.name),
+        (_, Some(w)) => format!("`{}(..)` returns (opaque: {w})", a.name),
+        _ => format!("`{}(..)` returns", a.name),
+    }
 }
 
 /// `lines` as `kio check --prove` prints them under their function's line: per obligation its
@@ -986,7 +1021,7 @@ pub fn json(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<se
                     let rests: Vec<_> = (a.rests.iter())
                         .map(|(g, s)| json!({"name": g, "status": s.word()}))
                         .collect();
-                    json!({"kind": a.kind, "name": a.name, "status": a.status.map(Status::word), "rests_on": rests})
+                    json!({"kind": a.kind, "name": a.name, "status": a.status.map(Status::word), "rests_on": rests, "why": a.why})
                 })
                 .collect();
             let values: serde_json::Map<String, serde_json::Value> =

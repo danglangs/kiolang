@@ -298,12 +298,14 @@ fn a_clause_unfolds_a_helper_in_the_fragment_and_keeps_the_rest_opaque() {
 }
 
 #[test]
-fn a_body_with_a_call_refuses_only_the_call() {
-    // `main_like`: `let mut`, assignment, unary `-`, `==` and `len` on `Str` pass; the call to an
-    // uncontracted function does not.
-    let rs = refused(QUEUE, "main_like");
-    assert_eq!(rs.len(), 1, "{rs:?}");
-    assert_eq!(rs[0].2, "limits_ok(q)");
+fn a_body_call_to_an_uncontracted_function_is_unfolded_or_opaque() {
+    // `main_like`: `let mut`, assignment, unary `-`, `==` and `len` on `Str` pass; `limits_ok` is
+    // unfolded (H93).
+    let (m, f) = module(&[("main", QUEUE)], "main_like");
+    let h = helpers(&m, f).expect("in the fragment");
+    let names = |ids: &[FuncId]| -> Vec<String> { ids.iter().map(|g| m.funcs[g.0 as usize].name.clone()).collect() };
+    assert_eq!(names(&h.inline), ["limits_ok"]);
+    assert!(h.opaque_body.is_empty());
 }
 
 /// libs/jobqueue, its root, and sqlmigrate, which it declares.

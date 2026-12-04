@@ -10,12 +10,14 @@
 //! so nothing stops at them. Names are generated: `@v3` while encoding, renamed `v0 v1 ..` (`T`
 //! sorts, `c` constructors, `s` selectors, `f` functions) in the order each query first uses them.
 //!
-//! A call in the body (stage 4, H82) is an uninterpreted function of its arguments, the same term
-//! a clause call denotes: an O1 per callee `requires` at the call, and the fact that the callee's
-//! `requires` imply its `ensures` of it. Only the callee's clauses are read, so its body never
-//! reaches a query.
+//! A call in the body (stage 4, H82) to a contracted function is an uninterpreted function of its
+//! arguments, the same term a clause call denotes: an O1 per callee `requires` at the call, and
+//! the fact that the callee's `requires` imply its `ensures` of it. Only the callee's clauses are
+//! read, so its body never reaches a query. A body call to an uncontracted function (H93) runs its
+//! body at the call, in body mode (its operators O2s of the caller, then facts), or is an opaque
+//! function assumed to return; unfolded bodies are named in the obligation's identity.
 
-use crate::{helpers, show, Refusal};
+use crate::{show, walk, Helpers, Refusal, Scope, BUDGET, SPENT};
 use lang::digest::sha256;
 use lang::ir::{
     BinOp, Block, Builtin, Expr, ExprKind, FuncId, Module, Pat, Place, PlaceStep, Stmt, StmtKind, Ty, UnOp,
@@ -48,8 +50,11 @@ pub enum Kind {
 pub enum Assumption {
     /// A callee meets its contract (stage 4, H82).
     Contract { function: String },
-    /// An opaque call in a clause returns: `call` is the callee.
+    /// An opaque call returns: `call` is the callee.
     Opaque { call: String },
+    /// The proof read this function's body, unfolded at a call: not trusted, but an edit of the
+    /// body changes the obligation (its identity holds the body's hash).
+    Unfold { function: String },
 }
 
 /// What a `Vacuity` query's named assertion `n<k>` states: `Obligation::blame[k]`.
@@ -84,6 +89,8 @@ pub struct Obligation {
     /// (the interpreter points there, L56), else `span`.
     pub at: Span,
     pub assumes: Vec<Assumption>,
+    /// Why each `Opaque` callee in `assumes` is opaque: the first refusal that kept it so.
+    pub why: Vec<(String, Refusal)>,
     /// For a `Vacuity` query, what each named assertion states; empty for the others.
     pub blame: Vec<Source>,
     pub query: String,
@@ -92,8 +99,9 @@ pub struct Obligation {
     pub facts: String,
     /// The parameters, constructors and call results among the query's names, in first-use order.
     pub names: Vec<(String, Name)>,
-    /// sha256 of `"kio-vc 2\n"`, one line per assumption naming the function it trusts and its
-    /// signature (`identity`), an empty line, and `query`: the obligation's identity.
+    /// sha256 of `"kio-vc 3\n"`, one line per assumption naming the function it trusts and its
+    /// signature, or the function unfolded and its body's hash (`identity`), an empty line, and
+    /// `query`: the obligation's identity.
     pub hash: [u8; 32],
 }
 
@@ -103,11 +111,17 @@ const MAX: &str = "9223372036854775807";
 
 /// Every obligation of `f`: its `Vacuity` query (when it assumes a `requires` or a callee's
 /// contract), then in evaluation order each `requires`' O4s, the body's O1s and O2s, then per
-/// `ensures` its O4s and its O3. `Err` is `fragment`'s refusals.
-pub fn obligations(m: &Module, f: FuncId) -> Result<Vec<Obligation>, Vec<Refusal>> {
-    let h = helpers(m, f)?;
+/// `ensures` its O4s and its O3. `Err` is `fragment`'s refusals when one is in the body or a
+/// `requires`; else beside the obligations the refusals in `ensures` clauses, whose O3 and O4s are
+/// not built (no `ensures` assumes another).
+#[allow(clippy::type_complexity)]
+pub fn obligations(m: &Module, f: FuncId) -> Result<(Vec<Obligation>, Vec<Refusal>), Vec<Refusal>> {
+    let (h, refused) = walk(m, f);
+    if refused.iter().any(|r| !matches!(r.scope, Scope::Ensures(_))) {
+        return Err(refused);
+    }
     let func = &m.funcs[f.0 as usize];
-    let mut e = Enc::new(m, h.unfold, h.callees);
+    let mut e = Enc::new(m, h);
     let mut env = vec![None; func.locals.len()];
     for (p, slot) in env.iter_mut().enumerate().take(func.params as usize) {
         let v = e.declare(&func.locals[p].ty);
@@ -132,6 +146,9 @@ pub fn obligations(m: &Module, f: FuncId) -> Result<Vec<Obligation>, Vec<Refusal
         e.real.insert(result.clone());
         env[c.result.0 as usize] = Some(result);
         for (i, cl) in ensures.iter().enumerate() {
+            if refused.iter().any(|r| r.scope == Scope::Ensures(i as u32)) {
+                continue;
+            }
             let group = Group::Ensures(i as u32);
             e.group = group;
             let mut fr = Frame::new(f, env.clone(), Mode::Clause(false, i as u32), returned.clone());
@@ -148,10 +165,10 @@ pub fn obligations(m: &Module, f: FuncId) -> Result<Vec<Obligation>, Vec<Refusal
         }
     }
     let vacuity = e.vacuity(&func.name, func.span);
-    Ok(vacuity
-        .into_iter()
+    let os = (vacuity.into_iter())
         .chain(e.pending.iter().map(|p| e.query(&func.name, p)))
-        .collect())
+        .collect();
+    Ok((os, refused))
 }
 
 /// Where a fact or obligation arises, which decides the facts an obligation assumes.
@@ -263,9 +280,14 @@ enum FunKey {
 
 struct Enc<'a> {
     m: &'a Module,
-    unfold: Vec<FuncId>,
-    /// The contracted functions the body calls.
-    callees: Vec<FuncId>,
+    /// What the proof reads of each called function (`unfold`, `callees`, `inline`, ...).
+    h: Helpers,
+    /// Calls unfolded so far, against `BUDGET`.
+    spent: u32,
+    /// Each unfolding: where it began (its group and the sequence number it took) and the function.
+    unfolds: Vec<(Group, u32, FuncId)>,
+    /// Why each opaque function a query may call is opaque, the first reason met.
+    why: Vec<(String, Refusal)>,
     items: Vec<Item>,
     /// Each defined term, to its name.
     defs: HashMap<(String, String), String>,
@@ -287,11 +309,13 @@ struct Enc<'a> {
 }
 
 impl<'a> Enc<'a> {
-    fn new(m: &'a Module, unfold: Vec<FuncId>, callees: Vec<FuncId>) -> Self {
+    fn new(m: &'a Module, h: Helpers) -> Self {
         Enc {
             m,
-            unfold,
-            callees,
+            h,
+            spent: 0,
+            unfolds: Vec::new(),
+            why: Vec::new(),
             items: Vec::new(),
             defs: HashMap::new(),
             sorts: Vec::new(),
@@ -812,22 +836,30 @@ impl<'a> Enc<'a> {
                 let vals = self.exprs(fr, args)?;
                 let m = self.m;
                 let callee = &m.funcs[g.0 as usize];
-                if fr.mode == Mode::Body {
-                    self.call(fr, *g, args, vals, &e.ty, e.span)
-                } else if self.unfold.contains(g) {
-                    let mut env = vec![None; callee.locals.len()];
-                    for (slot, v) in env.iter_mut().zip(vals) {
-                        *slot = Some(v);
-                    }
-                    let mut h = Frame::new(*g, env, fr.mode, fr.pc.clone());
-                    if let Some(v) = self.block(&mut h, &callee.body) {
-                        h.rets.push((h.pc.clone(), v));
-                    }
-                    let ret = callee.ret.clone();
-                    self.merge(h.rets, &ret).1
-                } else {
-                    self.apply(*g, args, vals, &e.ty)
+                let body = fr.mode == Mode::Body;
+                if body && self.h.callees.contains(g) {
+                    return Some(self.call(fr, *g, args, vals, &e.ty, e.span));
                 }
+                let (unfold, why) = match body {
+                    true => (&self.h.inline, &self.h.opaque_body),
+                    false => (&self.h.unfold, &self.h.opaque_why),
+                };
+                let mut why = why.iter().find(|(h, _)| h == g).map(|(_, r)| r.clone());
+                if unfold.contains(g) {
+                    if self.spent < BUDGET {
+                        return Some(self.unfold(fr, *g, vals));
+                    }
+                    why = Some(Refusal {
+                        span: e.span,
+                        why: SPENT.to_string(),
+                        hint: crate::SPENT_HINT.to_string(),
+                        scope: Scope::Body,
+                    });
+                }
+                if let Some(r) = why.filter(|_| !self.why.iter().any(|(n, _)| *n == callee.name)) {
+                    self.why.push((callee.name.clone(), r));
+                }
+                self.apply(*g, args, vals, &e.ty)
             }
             ExprKind::Builtin(b, recv, args) => {
                 let r = self.expr(fr, recv)?;
@@ -925,6 +957,26 @@ impl<'a> Enc<'a> {
         })
     }
 
+    /// `g(vals)` with `g`'s body run at the call in `fr`'s mode (a body's: each operator an O2 of
+    /// the caller, then a fact; a clause's: an O4 of the clause), counted against the budget and
+    /// recorded, so every obligation after it names `g`'s body.
+    fn unfold(&mut self, fr: &Frame, g: FuncId, vals: Vec<String>) -> String {
+        self.spent += 1;
+        self.unfolds.push((self.group, self.seq, g));
+        self.seq += 1;
+        let m = self.m;
+        let callee = &m.funcs[g.0 as usize];
+        let mut env = vec![None; callee.locals.len()];
+        for (slot, v) in env.iter_mut().zip(vals) {
+            *slot = Some(v);
+        }
+        let mut h = Frame::new(g, env, fr.mode, fr.pc.clone());
+        if let Some(v) = self.block(&mut h, &callee.body) {
+            h.rets.push((h.pc.clone(), v));
+        }
+        self.merge(h.rets, &callee.ret).1
+    }
+
     /// What a proof assumes of contracted function `g`.
     fn contract(&self, g: FuncId) -> Assumption {
         Assumption::Contract {
@@ -936,7 +988,7 @@ impl<'a> Enc<'a> {
     /// callee the body calls is assumed to meet its contract, any other to return.
     fn apply(&mut self, g: FuncId, args: &[Expr], vals: Vec<String>, ty: &Ty) -> String {
         let tys: Vec<Ty> = args.iter().map(|a| a.ty.clone()).collect();
-        let tag = if self.callees.contains(&g) {
+        let tag = if self.h.callees.contains(&g) {
             self.contract(g)
         } else {
             Assumption::Opaque {
@@ -1142,12 +1194,16 @@ impl<'a> Enc<'a> {
             tail.push(p.path.clone());
         }
         tail.push(format!("(not {})", p.goal));
-        let mut o = self.assemble(function, p.kind.clone(), p.span, facts, tail, false);
+        let unfolds: Vec<FuncId> = (self.unfolds.iter())
+            .filter(|(g, seq, _)| before((*g, *seq), (p.group, p.point)))
+            .map(|u| u.2)
+            .collect();
+        let mut o = self.assemble(function, p.kind.clone(), p.span, facts, tail, false, &unfolds);
         let facts = (self.facts.iter())
             .filter(|f| f.group != Group::Always && before((f.group, f.seq), (p.group, p.point)))
             .collect();
         o.facts = self
-            .assemble(function, p.kind.clone(), p.span, facts, Vec::new(), false)
+            .assemble(function, p.kind.clone(), p.span, facts, Vec::new(), false, &unfolds)
             .query;
         o.at = p.at;
         o
@@ -1163,11 +1219,17 @@ impl<'a> Enc<'a> {
         let facts = (self.facts.iter())
             .filter(|f| matches!(f.group, Group::Requires(_)) || f.source.is_some())
             .collect();
-        Some(self.assemble(function, Kind::Vacuity, span, facts, Vec::new(), true))
+        let unfolds: Vec<FuncId> = (self.unfolds.iter())
+            .filter(|u| !matches!(u.0, Group::Ensures(_)))
+            .map(|u| u.2)
+            .collect();
+        Some(self.assemble(function, Kind::Vacuity, span, facts, Vec::new(), true, &unfolds))
     }
 
     /// The query asserting `facts`, the `Always` facts on the names they reach, then `tail`; with
-    /// `named`, each fact with a source as `n<k>` for an unsat core.
+    /// `named`, each fact with a source as `n<k>` for an unsat core. `unfolds`: the functions whose
+    /// bodies ran before it.
+    #[allow(clippy::too_many_arguments)]
     fn assemble(
         &self,
         function: &str,
@@ -1176,6 +1238,7 @@ impl<'a> Enc<'a> {
         facts: Vec<&Fact>,
         tail: Vec<String>,
         named: bool,
+        unfolds: &[FuncId],
     ) -> Obligation {
         let mut asserts: Vec<&Fact> = facts;
         let mut tags = Vec::new();
@@ -1277,12 +1340,21 @@ impl<'a> Enc<'a> {
             .collect();
 
         let mut assumes = Vec::new();
-        for t in kept.iter().filter_map(|it| it.tag.clone()).chain(tags) {
+        let unfolded = (unfolds.iter()).map(|g| Assumption::Unfold {
+            function: self.m.funcs[g.0 as usize].name.clone(),
+        });
+        for t in kept.iter().filter_map(|it| it.tag.clone()).chain(tags).chain(unfolded) {
             if !assumes.contains(&t) {
                 assumes.push(t);
             }
         }
-        let mut bytes = b"kio-vc 2\n".to_vec();
+        let why = (assumes.iter())
+            .filter_map(|a| match a {
+                Assumption::Opaque { call } => self.why.iter().find(|(n, _)| n == call).cloned(),
+                _ => None,
+            })
+            .collect();
+        let mut bytes = b"kio-vc 3\n".to_vec();
         for a in &assumes {
             bytes.extend_from_slice(identity(self.m, a).as_bytes());
         }
@@ -1295,6 +1367,7 @@ impl<'a> Enc<'a> {
             at: span,
             facts: String::new(),
             assumes,
+            why,
             blame,
             hash: sha256(&bytes),
             query,
@@ -1305,11 +1378,20 @@ impl<'a> Enc<'a> {
 
 /// An assumption's line in the hash: what it trusts, the function's name and signature. The
 /// query states a callee's contract and an opaque call's arguments, never which function they
-/// belong to, so swapping one opaque helper for another of the same shape changes only this.
+/// belong to, so swapping one opaque helper for another of the same shape changes only this. An
+/// unfolded function's line is its name and its body's hash, so any edit of the body changes it
+/// (review never shows `kept` across one).
 pub fn identity(m: &Module, a: &Assumption) -> String {
     let (what, name) = match a {
         Assumption::Contract { function } => ("contract", function),
         Assumption::Opaque { call } => ("opaque", call),
+        Assumption::Unfold { function } => {
+            let body = (m.funcs.iter())
+                .find(|g| g.name == *function)
+                .map_or(String::new(), |g| body_text(m, &g.body));
+            let h: String = sha256(body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+            return format!("unfold {function} {h}\n");
+        }
     };
     let sig = match m.funcs.iter().find(|g| g.name == *name) {
         Some(g) => {
@@ -1319,6 +1401,39 @@ pub fn identity(m: &Module, a: &Assumption) -> String {
         None => String::new(),
     };
     format!("{what} {name}{sig}\n")
+}
+
+/// A lowered body's debug text, without its spans (moving a function in its file is no edit of
+/// it) and with each called function's id replaced by its name (ids shift as functions are
+/// added).
+fn body_text(m: &Module, b: &Block) -> String {
+    let text = format!("{b:?}");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    loop {
+        let span = rest.find("Span {");
+        let id = rest.find("FuncId(");
+        let Some(i) = [span, id].into_iter().flatten().min() else {
+            break;
+        };
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        if Some(i) == span {
+            let end = rest.find('}').map_or(rest.len(), |j| j + 1);
+            out.push_str("Span");
+            rest = &rest[end..];
+        } else {
+            let end = rest.find(')').map_or(rest.len(), |j| j + 1);
+            let n: Option<usize> = rest["FuncId(".len()..end - 1].parse().ok();
+            match n.and_then(|n| m.funcs.get(n)) {
+                Some(g) => out.push_str(&format!("Func({})", g.name)),
+                None => out.push_str(&rest[..end]),
+            }
+            rest = &rest[end..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn int(i: i64) -> String {

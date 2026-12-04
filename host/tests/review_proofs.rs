@@ -379,7 +379,7 @@ fn the_json_fields() {
     assert_eq!(ensures["proof"]["obligation"].as_str().unwrap().len(), 64);
     assert_eq!(
         ensures["proof"]["assumes"],
-        serde_json::json!([{"kind": "contract", "name": "grow", "status": "proved", "rests_on": []}])
+        serde_json::json!([{"kind": "contract", "name": "grow", "status": "proved", "rests_on": [], "why": null}])
     );
     let o = &twice["obligations"][0];
     assert_eq!(keys(o), proof);
@@ -674,4 +674,43 @@ fn contracts_in_the_modules_the_root_declares_are_proved_and_refuted() {
         .map(|r| r["function"].as_str().unwrap())
         .collect();
     assert_eq!(refuted, ["bad::shrink"]);
+}
+
+/// H93: `g` proved through `inc`'s body, unfolded (`inc` has no contract).
+const UNFOLDED: &str = "fn inc(x: Int) -> Int { x + 1 }
+
+#[requires(x < 100)]
+#[ensures(result == x + 1)]
+fn g(x: Int) -> Int { inc(x) }
+
+fn main() -> Int { g(1) }
+
+#[test]
+fn t() { assert(g(3) == 4, \"ok\"); }
+";
+
+#[test]
+fn an_edit_of_an_unfolded_callee_is_proved_again_never_kept() {
+    let Some(z3) = z3() else { return };
+    // The same query (a local introduced and returned), but the proof read `inc`'s body.
+    let new = UNFOLDED.replace("{ x + 1 }", "{ let y = x + 1; y }");
+    let s = Sides::new(UNFOLDED, &new);
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 0, "{out}");
+    has(
+        &lines,
+        "  proved       ~ g: ensures 1 `result == x + 1` proved again: its obligation changed",
+        &out,
+    );
+    has(&lines, "                     assumes `inc`'s body (unfolded)", &out);
+    assert!(!out.contains("kept"), "{out}");
+    // An unfolded body is read, not trusted: no new assumption.
+    assert!(!out.contains("+ g assumes"), "{out}");
+    let (_, v) = s.json(&z3);
+    assert_eq!(v["contracts"]["kept"], serde_json::json!([]), "{v}");
+    // Unchanged, the same proofs are compared equal: nothing to report for `g`.
+    let s = Sides::new(UNFOLDED, UNFOLDED);
+    let (code, _, out) = s.contracts(&z3);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("~ g") && !out.contains("+ g"), "{out}");
 }

@@ -17,7 +17,9 @@ fn module(src: &str, name: &str) -> (Module, FuncId) {
 
 fn obs(src: &str, name: &str) -> Vec<Obligation> {
     let (m, f) = module(src, name);
-    obligations(&m, f).unwrap_or_else(|r| panic!("{name}: {r:?}"))
+    let (os, refused) = obligations(&m, f).unwrap_or_else(|r| panic!("{name}: {r:?}"));
+    assert_eq!(refused, [], "{name}");
+    os
 }
 
 /// Each obligation: its kind, where it points and the source there, its assumptions, its query.
@@ -111,19 +113,21 @@ fn kinds_and_assumptions() {
             (Kind::Ensures(0), vec![])
         ]
     );
+    // `ok`, the `requires`' helper, unfolded: every obligation after it names its body.
+    let ok = || vec![Assumption::Unfold { function: "ok".into() }];
     assert_eq!(
         kinds("retry"),
         [
-            (Kind::Vacuity, vec![]),
-            (Kind::NoStop, vec![]),
+            (Kind::Vacuity, ok()),
+            (Kind::NoStop, ok()),
             (
                 Kind::ClauseStop {
                     requires: false,
                     index: 0
                 },
-                vec![]
+                ok()
             ),
-            (Kind::Ensures(0), vec![]),
+            (Kind::Ensures(0), ok()),
         ]
     );
     // `double`'s `*` is unfolded and checked as an O4 of the `requires`, at its span in `double`.
@@ -131,13 +135,18 @@ fn kinds_and_assumptions() {
         requires: true,
         index: 0,
     };
+    let double = || {
+        vec![Assumption::Unfold {
+            function: "double".into(),
+        }]
+    };
     assert_eq!(
         kinds("twice"),
         [
-            (Kind::Vacuity, vec![]),
-            (r0.clone(), vec![]),
-            (Kind::NoStop, vec![]),
-            (Kind::Ensures(0), vec![])
+            (Kind::Vacuity, double()),
+            (r0.clone(), double()),
+            (Kind::NoStop, double()),
+            (Kind::Ensures(0), double())
         ]
     );
     let o4 = &obs(SRC, "twice")[1];
@@ -254,11 +263,13 @@ fn renaming_keeps_every_query_and_hash_and_two_runs_agree() {
         assert_eq!(a.len(), c.len(), "{name}");
         for ((x, y), z) in a.iter().zip(&b).zip(&c) {
             assert_eq!((&x.query, x.hash), (&y.query, y.hash), "{name}: two runs");
-            assert_eq!((&x.query, x.hash), (&z.query, z.hash), "{name}: renamed");
+            assert_eq!(x.query, z.query, "{name}: renamed");
+            // An unfolded helper's name is in the identity (`unfold NAME SHA256`, H93).
+            assert_eq!(x.hash == z.hash, x.assumes.is_empty(), "{name}: renamed");
         }
     }
     // No assumption: the version line, an empty line, the query.
-    let mut bytes = b"kio-vc 2\n\n".to_vec();
+    let mut bytes = b"kio-vc 3\n\n".to_vec();
     let o = &obs(SRC, "add")[0];
     bytes.extend_from_slice(o.query.as_bytes());
     assert_eq!(o.hash, lang::digest::sha256(&bytes));
@@ -301,7 +312,12 @@ fn first(q: Queue, n: Int) -> Int { if n > 0 { q.backoff_ms + 1 } else { q.backo
             (Kind::Ensures(1), "#[ensures(result <= q.max_backoff_ms + 1)]".into()),
         ]
     );
-    assert!(os.iter().all(|o| o.assumes.is_empty() && o.function == "first"));
+    let unfold = Assumption::Unfold {
+        function: "limits_ok".into(),
+    };
+    assert!(os
+        .iter()
+        .all(|o| o.assumes == [unfold.clone()] && o.function == "first"));
 }
 
 #[test]

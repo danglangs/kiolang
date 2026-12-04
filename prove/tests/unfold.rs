@@ -1,0 +1,232 @@
+//! H93 (contracts.md W1): a body call to an uncontracted function is unfolded (its body run at the
+//! call, its operators O2s of the caller) or opaque (assumed to return, nothing known of its
+//! result); a refusal in an `ensures` blocks only that clause. Answers checked by the pinned z3
+//! when `KIO_Z3` names it.
+
+mod pinned;
+
+use lang::ir::{FuncId, Module};
+use lang::lower::lower_entry;
+use lang::{check_files_for_tests, line_col, CapTable};
+use prove::{helpers, obligations, Assumption, Kind, Obligation, Refusal, Scope};
+
+fn module(src: &str, name: &str) -> (Module, FuncId) {
+    let p = check_files_for_tests(&[("main", src)], &CapTable::v0()).unwrap_or_else(|d| panic!("{d:?}"));
+    let m = lower_entry(&p, &CapTable::v0(), name);
+    (m.clone(), m.main)
+}
+
+fn obs(src: &str, name: &str) -> Vec<Obligation> {
+    let (m, f) = module(src, name);
+    let (os, refused) = obligations(&m, f).unwrap_or_else(|r| panic!("{name}: {r:?}"));
+    assert_eq!(refused, [], "{name}");
+    os
+}
+
+fn answer(o: &Obligation, want: &str) {
+    if let Some(a) = pinned::answer(o) {
+        assert_eq!(a, want, "{:?}\n{}", o.kind, o.query);
+    }
+}
+
+fn at<'a>(src: &'a str, o: &Obligation) -> &'a str {
+    &src[o.span.start..o.span.end]
+}
+
+fn unfold(g: &str) -> Assumption {
+    Assumption::Unfold { function: g.into() }
+}
+
+const INC: &str = "fn inc(x: Int) -> Int { x + 1 }
+
+#[ensures(result == x + 2)]
+fn f(x: Int) -> Int { inc(x) }
+";
+
+#[test]
+fn an_unfolded_callee_is_read_exactly_and_its_overflow_is_the_callers_o2() {
+    let os = obs(INC, "f");
+    let kinds: Vec<&Kind> = os.iter().map(|o| &o.kind).collect();
+    let e0 = Kind::ClauseStop {
+        requires: false,
+        index: 0,
+    };
+    assert_eq!(kinds, [&Kind::NoStop, &e0, &Kind::Ensures(0)]);
+    // `inc`'s `+`: an O2 reported under `f`, at `inc`'s operator; the run stops at `x + 1`.
+    assert_eq!((os[0].function.as_str(), at(INC, &os[0])), ("f", "+"));
+    assert_eq!(line_col(INC, os[0].span.start), (1, 27));
+    assert_eq!(&INC[os[0].at.start..os[0].at.end], "x + 1");
+    assert!(os.iter().all(|o| o.assumes == [unfold("inc")]), "{os:#?}");
+    answer(&os[0], "sat");
+    // `inc(x) == x + 2` is false for every `x`.
+    answer(&os[2], "sat");
+
+    // Bounded, and the clause `inc` meets: everything proved.
+    let ok = INC.replace(
+        "#[ensures(result == x + 2)]",
+        "#[requires(x < 100)]\n#[ensures(result == x + 1)]",
+    );
+    for o in &obs(&ok, "f") {
+        let want = if o.kind == Kind::Vacuity { "sat" } else { "unsat" };
+        answer(o, want);
+    }
+}
+
+const LOOP: &str = "fn g(x: Int) -> Int {
+    let mut s = 0;
+    for i in 0..3 { s = s + 0; }
+    s
+}
+
+#[ensures(result == 0)]
+#[ensures(result == g(x))]
+fn f(x: Int) -> Int { g(x) }
+";
+
+#[test]
+fn an_opaque_callee_is_assumed_to_return_and_nothing_more() {
+    let (m, f) = module(LOOP, "f");
+    let h = helpers(&m, f).expect("in the fragment");
+    let (g, why) = &h.opaque_body[0];
+    assert_eq!(m.funcs[g.0 as usize].name, "g");
+    assert!(why.why.starts_with("a `for` loop: "), "{}", why.why);
+    assert_eq!(line_col(LOOP, why.span.start), (3, 5));
+    assert!(h.inline.is_empty());
+
+    let os = obs(LOOP, "f");
+    let kinds: Vec<&Kind> = os.iter().map(|o| &o.kind).collect();
+    assert_eq!(kinds, [&Kind::Ensures(0), &Kind::Ensures(1)]);
+    let opaque = Assumption::Opaque { call: "g".into() };
+    for o in &os {
+        assert_eq!(o.assumes, std::slice::from_ref(&opaque));
+        assert_eq!(o.why.len(), 1);
+        assert_eq!((o.why[0].0.as_str(), &o.why[0].1), ("g", why));
+        // No fact of `g`'s body: the loop's `+` is nowhere.
+        assert!(!o.query.contains("(+ "), "{}", o.query);
+    }
+    // The result may be anything: `== 0` is not proved; it is `g(x)` by congruence.
+    answer(&os[0], "sat");
+    answer(&os[1], "unsat");
+}
+
+#[test]
+fn a_recursive_callee_is_opaque_and_one_calling_f_is_refused() {
+    let src = "fn down(n: Int) -> Int { if n <= 0 { 0 } else { down(n - 1) } }
+
+#[ensures(result >= 0)]
+fn f(n: Int) -> Int { down(n) }
+
+fn back(n: Int) -> Int { if n > 0 { h(n - 1) } else { 0 } }
+
+#[ensures(result >= 0)]
+fn h(n: Int) -> Int { back(n) }
+";
+    let (m, f) = module(src, "f");
+    let hs = helpers(&m, f).expect("in the fragment");
+    assert!(hs.inline.is_empty(), "{hs:?}");
+    let (_, why) = &hs.opaque_body[0];
+    assert!(why.why.starts_with("a recursive call to `down`: "), "{}", why.why);
+    let os = obs(src, "f");
+    assert!(os
+        .iter()
+        .all(|o| o.assumes == [Assumption::Opaque { call: "down".into() }]));
+    // `down` returns 0, but the proof does not read it.
+    answer(&os[0], "sat");
+
+    let (m, h) = module(src, "h");
+    let rs = obligations(&m, h).expect_err("refused");
+    assert_eq!(rs.len(), 1, "{rs:?}");
+    assert_eq!(&src[rs[0].span.start..rs[0].span.end], "back(n)");
+    assert_eq!(rs[0].scope, Scope::Body);
+    assert!(
+        rs[0].why.starts_with("a call to `back`, which calls `h`: "),
+        "{}",
+        rs[0].why
+    );
+}
+
+#[test]
+fn a_refusal_in_an_ensures_blocks_only_that_clause() {
+    let src = "#[ensures(result == x + 1)]
+#[ensures(result / 2 >= 0)]
+fn f(x: Int) -> Int { inc(x) }
+
+fn inc(x: Int) -> Int { if x < 100 { x + 1 } else { x + 1 - 1 + 1 } }
+";
+    let (m, f) = module(src, "f");
+    let (os, refused) = obligations(&m, f).expect("ensures 1 in the fragment");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].scope, Scope::Ensures(1));
+    assert_eq!(&src[refused[0].span.start..refused[0].span.end], "/");
+    // No O3 or O4 of ensures 2; ensures 1 is proved from `inc`'s body.
+    assert!(os.iter().all(|o| !matches!(
+        o.kind,
+        Kind::Ensures(1)
+            | Kind::ClauseStop {
+                requires: false,
+                index: 1
+            }
+    )));
+    let e1 = os.iter().find(|o| o.kind == Kind::Ensures(0)).expect("ensures 1");
+    answer(e1, "unsat");
+    assert!(!e1.query.contains("div"), "{}", e1.query);
+
+    // The `/` in a `requires`: every obligation unknown.
+    let req = "#[requires(x / 2 >= 0)]\n#[ensures(result == x)]\nfn f(x: Int) -> Int { x }\n";
+    let (m, f) = module(req, "f");
+    let rs: Vec<Refusal> = obligations(&m, f).expect_err("refused");
+    assert_eq!(rs[0].scope, Scope::Requires(0));
+}
+
+#[test]
+fn a_requires_contradicting_an_unfolded_result_is_caught() {
+    // `lim` unfolds through `base` (an uncontracted callee of a clause helper, H93).
+    let src = "fn base() -> Int { 10 }
+fn lim() -> Int { base() }
+
+#[requires(lim() > 20)]
+#[ensures(result == 0)]
+fn f(x: Int) -> Int { 1 }
+";
+    let os = obs(src, "f");
+    assert_eq!(os[0].kind, Kind::Vacuity);
+    assert_eq!(os[0].assumes, [unfold("lim"), unfold("base")]);
+    answer(&os[0], "unsat");
+}
+
+#[test]
+fn a_chain_past_the_budget_turns_opaque_with_the_budgets_reason() {
+    let mut src = String::from("#[ensures(result == x)]\nfn f(x: Int) -> Int { h1(x) }\n");
+    for i in 1..70 {
+        src.push_str(&format!("fn h{i}(x: Int) -> Int {{ h{}(x) }}\n", i + 1));
+    }
+    src.push_str("fn h70(x: Int) -> Int { x }\n");
+    let os = obs(&src, "f");
+    let e = &os[0];
+    let unfolded: Vec<String> = (1..=64).map(|i| format!("h{i}")).collect();
+    let mut want: Vec<Assumption> = vec![Assumption::Opaque { call: "h65".into() }];
+    want.extend(unfolded.iter().map(|g| unfold(g)));
+    assert_eq!(e.assumes, want);
+    let (g, r) = &e.why[0];
+    assert_eq!((g.as_str(), r.why.as_str()), ("h65", prove::SPENT));
+    assert_eq!(&src[r.span.start..r.span.end], "h65(x)");
+    answer(e, "sat");
+}
+
+#[test]
+fn an_edit_of_an_unfolded_body_changes_the_hash_and_moving_it_does_not() {
+    let ok = "fn inc(x: Int) -> Int { x + 1 }\n\n#[requires(x < 100)]\n#[ensures(result == x + 1)]\nfn f(x: Int) -> Int { inc(x) }\n";
+    let a = obs(ok, "f");
+    // An edit that leaves the query as it was (a local introduced and returned) still changes
+    // the identity: the proof depends on `inc`'s body. Moving `inc` in its file does not.
+    let edited = ok.replace("{ x + 1 }", "{ let y = x + 1; y }");
+    let b = obs(&edited, "f");
+    let moved = format!("// moved\n\n{ok}");
+    let c = obs(&moved, "f");
+    assert_eq!(a.len(), b.len());
+    for ((x, y), z) in a.iter().zip(&b).zip(&c) {
+        assert_eq!(x.query, y.query, "{:?}", x.kind);
+        assert_ne!(x.hash, y.hash, "{:?}: an edit of `inc`", x.kind);
+        assert_eq!((&x.query, x.hash), (&z.query, z.hash), "{:?}: moved", x.kind);
+    }
+}

@@ -17,7 +17,9 @@ fn module(files: &[(&str, &str)], name: &str) -> (Module, FuncId) {
 
 fn obs(files: &[(&str, &str)], name: &str) -> Vec<Obligation> {
     let (m, f) = module(files, name);
-    obligations(&m, f).unwrap_or_else(|r| panic!("{name}: {r:?}"))
+    let (os, refused) = obligations(&m, f).unwrap_or_else(|r| panic!("{name}: {r:?}"));
+    assert_eq!(refused, [], "{name}");
+    os
 }
 
 fn refused(src: &str, name: &str) -> Vec<Refusal> {
@@ -128,10 +130,13 @@ fn after_failure_is_proved_through_backoffs_contract() {
         ]
     );
     // O1 rests on `after_failure`'s `requires` alone (`limits_ok` unfolded, nothing opaque since
-    // H84); everything after the call on `backoff`'s contract.
-    assert!(got[0].2.is_empty(), "{:?}", got[0].2);
+    // H84); everything after the call on `backoff`'s contract. Each names `limits_ok`'s body (H93).
+    let limits_ok = Assumption::Unfold {
+        function: "limits_ok".into(),
+    };
+    assert_eq!(got[0].2, std::slice::from_ref(&limits_ok));
     for (k, _, a) in &got[1..] {
-        assert_eq!(a, std::slice::from_ref(&contract), "{k:?}");
+        assert_eq!(a, &[contract.clone(), limits_ok.clone()], "{k:?}");
     }
     // The query states `backoff`'s clauses, never its body: no loop, no doubling.
     assert!(os.iter().all(|o| !o.query.contains("(* ")), "{}", os[1].query);
@@ -223,18 +228,19 @@ fn a_callees_clauses_unfold_their_helpers_and_a_clause_call_is_the_same_term() {
 }
 
 #[test]
-fn a_call_to_an_uncontracted_function_makes_every_obligation_unknown() {
+fn a_call_to_an_uncontracted_function_is_unfolded_and_named() {
     let src = "#[ensures(result >= 0)]
 fn f(n: Int) -> Int { g(n).abs() }
 
 fn g(n: Int) -> Int { n }
 ";
-    let rs = refused(src, "f");
-    assert_eq!(rs.len(), 1, "{rs:?}");
-    assert_eq!(line_col(src, rs[0].span.start), (2, 23));
-    assert_eq!(&src[rs[0].span.start..rs[0].span.end], "g(n)");
-    assert_eq!(rs[0].why, "calls `g`, which has no contract");
-    assert_eq!(rs[0].hint, "add `#[ensures]` to `g` stating what `f` needs");
+    let os = obs(&[("main", src)], "f");
+    let unfold = Assumption::Unfold { function: "g".into() };
+    assert_eq!(os.len(), 2, "{os:?}");
+    assert!(os.iter().all(|o| o.assumes == [unfold.clone()]), "{os:?}");
+    // `g`'s body is read at the call: the query holds no function symbol.
+    assert!(os.iter().all(|o| !o.query.contains("declare-fun")), "{os:?}");
+    assert_eq!(line_col(src, os[0].span.start), (2, 23));
 }
 
 #[test]

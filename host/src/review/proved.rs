@@ -271,7 +271,8 @@ pub(super) fn compare(
         let n_all = n.map_or(&[][..], |n| n.as_slice());
         let o_all = o.map_or(&[][..], |o| o.as_slice());
         let mut seen = BTreeSet::new();
-        for x in proved(n_all) {
+        // An unfolded body is read, not trusted: its edits show as changed obligations instead.
+        for x in proved(n_all).filter(|x| x.kind != "unfold") {
             if !seen.insert((x.kind, &x.name)) {
                 continue;
             }

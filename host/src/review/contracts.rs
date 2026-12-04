@@ -181,7 +181,7 @@ pub(super) fn section(
                             w.word()
                         )
                     }
-                    _ => format!("`{}(..)` returns", x.name),
+                    _ => crate::proofs::uncontracted(x),
                 })
                 .collect();
             (!a.is_empty()).then(|| ("", format!("      assumes {}", a.join(", "))))

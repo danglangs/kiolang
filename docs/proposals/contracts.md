@@ -497,7 +497,7 @@ An obligation's identity hashes the verification semantics' version, `f`'s lower
 | a callee's body changed, its contract and the caller's obligations not | `proved  kept: after_failure (backoff's body changed, its contract did not)` | unchanged |
 | newly `proved` | `proved  + ...` | unchanged |
 
-`--json`: `contracts[].clauses[].status` gains `"proved"`, `"refuted"` and `"contradictory"` (`"tested"`, `"not checked"` as H73); a new `proof` object per clause and per O1/O2/O4 obligation: `{status: "proved"|"unknown"|"refuted"|"vacuous", reason, span, hint, assumes: [{kind: "contract"|"opaque", name, status}], obligation: "<sha256>", solver, rlimit, values, test}`; `contracts[].kept[]`. The gate (stage 2's CT rules) reads them: CT3 accepts `proved`; a requirement block may say `proof: required` for a function, escalating unless every obligation is `proved` and no assumed callee is below `tested`; a lost proof (exit 3 above) escalates as CT4 does. Those gate rules are pinned with stage 2's gate work, not here ("Stage 2 plan": CT4, CT7).
+`--json`: `contracts[].clauses[].status` gains `"proved"`, `"refuted"` and `"contradictory"` (`"tested"`, `"not checked"` as H73); a new `proof` object per clause and per O1/O2/O4 obligation: `{status: "proved"|"unknown"|"refuted"|"vacuous", reason, span, hint, assumes: [{kind: "contract"|"opaque"|"unfold", name, status, why}], obligation: "<sha256>", solver, rlimit, values, test}`; `contracts[].kept[]`. The gate (stage 2's CT rules) reads them: CT3 accepts `proved`; a requirement block may say `proof: required` for a function, escalating unless every obligation is `proved` and no assumed callee is below `tested`; a lost proof (exit 3 above) escalates as CT4 does. Those gate rules are pinned with stage 2's gate work, not here ("Stage 2 plan": CT4, CT7).
 
 ### 3.6 Milestone
 
@@ -792,6 +792,8 @@ R1 predicted, cumulative; libs stays 3 of 4 `ensures` (1 of 2 contracts) through
 | W4 | 17 | 34 | 10 | 1 |
 | W5 | 19 | 35 | 11 | 1 |
 | W6 | 21 | 35 | 11 | 1 |
+
+Measured after H93 (z3 4.15.3): 5 in the fragment, 8 `ensures` proved, 4 contracts wholly proved, 0 refuted, as predicted; largest `rlimit` 2,283.
 
 W1 first: it is the reason in the most contracts and alone unblocks five, needs no new theory, and every later step leans on unfolding. W2 before W3, as greedy says (LIST is the next step), and because W3's gain shows only once `Str` content exists (`settings`' prefix, `served_type`'s `contains`). W4-W6 wait for the measured result of H95.
 

@@ -1,6 +1,6 @@
 ; Vacuity 15:1 `#[requires(limits_ok(q) && attempts >= 1 && now >= 0 && now <= 1000000 && q.max_backoff_ms <= 1000000)]
 #[ensures(result >= now && result == now + wait(q, attempts))]
-fn due(q: Queue, attempts: Int, now: Int) -> Int { now + wait(q, attempts) }` [Contract { function: "wait" }]
+fn due(q: Queue, attempts: Int, now: Int) -> Int { now + wait(q, attempts) }` [Contract { function: "wait" }, Unfold { function: "limits_ok" }]
 (set-logic QF_UFDTLIA)
 (set-option :produce-unsat-cores true)
 (declare-sort T0 0)
@@ -48,7 +48,7 @@ fn due(q: Queue, attempts: Int, now: Int) -> Int { now + wait(q, attempts) }` [C
 (assert (<= (- 9223372036854775808) v22 9223372036854775807))
 (check-sat)
 
-; CallRequires { callee: "wait", index: 0 } 17:58 `wait(q, attempts)` []
+; CallRequires { callee: "wait", index: 0 } 17:58 `wait(q, attempts)` [Unfold { function: "limits_ok" }]
 (set-logic QF_UFDTLIA)
 (declare-sort T0 0)
 (declare-datatypes ((T1 0)) (((c0 (s0 Int) (s1 Int) (s2 Int) (s3 Int) (s4 T0)))))
@@ -92,7 +92,7 @@ fn due(q: Queue, attempts: Int, now: Int) -> Int { now + wait(q, attempts) }` [C
 (assert (not v23))
 (check-sat)
 
-; NoStop 17:56 `+` [Contract { function: "wait" }]
+; NoStop 17:56 `+` [Contract { function: "wait" }, Unfold { function: "limits_ok" }]
 (set-logic QF_UFDTLIA)
 (declare-sort T0 0)
 (declare-datatypes ((T1 0)) (((c0 (s0 Int) (s1 Int) (s2 Int) (s3 Int) (s4 T0)))))
@@ -147,7 +147,7 @@ fn due(q: Queue, attempts: Int, now: Int) -> Int { now + wait(q, attempts) }` [C
 (assert (not (<= (- 9223372036854775808) v28 9223372036854775807)))
 (check-sat)
 
-; ClauseStop { requires: false, index: 0 } 16:42 `+` [Contract { function: "wait" }]
+; ClauseStop { requires: false, index: 0 } 16:42 `+` [Contract { function: "wait" }, Unfold { function: "limits_ok" }]
 (set-logic QF_UFDTLIA)
 (declare-sort T0 0)
 (declare-datatypes ((T1 0)) (((c0 (s0 Int) (s1 Int) (s2 Int) (s3 Int) (s4 T0)))))
@@ -205,7 +205,7 @@ fn due(q: Queue, attempts: Int, now: Int) -> Int { now + wait(q, attempts) }` [C
 (assert (not (<= (- 9223372036854775808) v28 9223372036854775807)))
 (check-sat)
 
-; Ensures(0) 16:1 `#[ensures(result >= now && result == now + wait(q, attempts))]` [Contract { function: "wait" }]
+; Ensures(0) 16:1 `#[ensures(result >= now && result == now + wait(q, attempts))]` [Contract { function: "wait" }, Unfold { function: "limits_ok" }]
 (set-logic QF_UFDTLIA)
 (declare-sort T0 0)
 (declare-datatypes ((T1 0)) (((c0 (s0 Int) (s1 Int) (s2 Int) (s3 Int) (s4 T0)))))

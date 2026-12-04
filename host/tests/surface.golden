@@ -404,6 +404,7 @@ json check-prove proofs.functions[].obligations[].assumes[].kind string
 json check-prove proofs.functions[].obligations[].assumes[].name string
 json check-prove proofs.functions[].obligations[].assumes[].rests_on array
 json check-prove proofs.functions[].obligations[].assumes[].status string
+json check-prove proofs.functions[].obligations[].assumes[].why null
 json check-prove proofs.functions[].obligations[].callee null|string
 json check-prove proofs.functions[].obligations[].clause null|number
 json check-prove proofs.functions[].obligations[].hint null|string

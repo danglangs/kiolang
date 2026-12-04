@@ -22,7 +22,9 @@ fn module(src: &str, name: &str) -> (Module, FuncId) {
 
 fn obs(src: &str, name: &str) -> Vec<Obligation> {
     let (m, f) = module(src, name);
-    obligations(&m, f).unwrap_or_else(|r| panic!("{name}: {r:?}"))
+    let (os, refused) = obligations(&m, f).unwrap_or_else(|r| panic!("{name}: {r:?}"));
+    assert_eq!(refused, [], "{name}");
+    os
 }
 
 /// The obligation of `kind` at the source text `at`.
@@ -160,7 +162,9 @@ fn helper_contra(x: Int) -> Int { 0 }
     assert_eq!(at, ["-", "+", "+"]);
     open(&os[3]);
     open(&os[4]);
-    assert!(os.iter().all(|o| o.assumes.is_empty()), "{os:#?}");
+    // Nothing trusted: `big`'s body is read, and named (H93).
+    let big = Assumption::Unfold { function: "big".into() };
+    assert!(os.iter().all(|o| o.assumes == [big.clone()]), "{os:#?}");
 }
 
 #[test]

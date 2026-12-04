@@ -4,7 +4,7 @@ fn retry(j: Job) -> Job {
     let mut k = j;
     k.tries += 1;
     k
-}` []
+}` [Unfold { function: "ok" }]
 (set-logic QF_UFDTLIA)
 (set-option :produce-unsat-cores true)
 (declare-sort T0 0)
@@ -18,7 +18,7 @@ fn retry(j: Job) -> Job {
 (assert (! v4 :named n0))
 (check-sat)
 
-; NoStop 34:5 `k.tries += 1;` []
+; NoStop 34:5 `k.tries += 1;` [Unfold { function: "ok" }]
 (set-logic QF_UFDTLIA)
 (declare-sort T0 0)
 (declare-datatypes ((T1 0)) (((c0 (s0 Int) (s1 T0) (s2 Int)))))
@@ -33,7 +33,7 @@ fn retry(j: Job) -> Job {
 (assert (not (<= (- 9223372036854775808) v5 9223372036854775807)))
 (check-sat)
 
-; ClauseStop { requires: false, index: 0 } 31:56 `+` []
+; ClauseStop { requires: false, index: 0 } 31:56 `+` [Unfold { function: "ok" }]
 (set-logic QF_UFDTLIA)
 (declare-sort T0 0)
 (declare-datatypes ((T1 0)) (((c0 (s0 Int) (s1 T0) (s2 Int)))))
@@ -59,7 +59,7 @@ fn retry(j: Job) -> Job {
 (assert (not (<= (- 9223372036854775808) v5 9223372036854775807)))
 (check-sat)
 
-; Ensures(0) 31:1 `#[ensures(result.id == j.id && result.tries == j.tries + 1)]` []
+; Ensures(0) 31:1 `#[ensures(result.id == j.id && result.tries == j.tries + 1)]` [Unfold { function: "ok" }]
 (set-logic QF_UFDTLIA)
 (declare-sort T0 0)
 (declare-datatypes ((T1 0)) (((c0 (s0 Int) (s1 T0) (s2 Int)))))

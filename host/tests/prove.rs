@@ -307,7 +307,7 @@ fn jobqueue_after_failure_is_proved_through_backoff() {
     let words: Vec<&str> = status.iter().map(|l| l.split_whitespace().next().unwrap()).collect();
     assert_eq!(words, ["proved"; 6], "{out}");
     assert!(
-        b.contains(&"                assumes `backoff`'s contract (unknown)"),
+        b.contains(&"                assumes `backoff`'s contract (unknown), `limits_ok`'s body (unfolded)"),
         "{out}"
     );
     assert!(!out.contains("`check(..)` returns"), "{out}");
@@ -344,7 +344,7 @@ fn the_json_carries_each_obligation() {
     assert_eq!(o["hint"], "strengthen `half`'s `ensures`");
     assert_eq!(
         o["assumes"],
-        serde_json::json!([{"kind": "contract", "name": "half", "status": "unknown", "rests_on": []}])
+        serde_json::json!([{"kind": "contract", "name": "half", "status": "unknown", "rests_on": [], "why": null}])
     );
     assert!(o["values"].is_null() && o["test"].is_null(), "{o}");
     let keys: Vec<&str> = o.as_object().unwrap().keys().map(String::as_str).collect();
@@ -845,4 +845,138 @@ fn a_z3_that_is_not_the_pinned_build_is_refused_unrun() {
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["errors"][0]["kind"], "solver");
     assert!(v["errors"][0]["message"].as_str().unwrap().contains(&sha), "{v}");
+}
+
+/// H93: `inc` has no contract and is unfolded at each call; its `+` is the caller's O2.
+const UNFOLDED: &str = "fn inc(x: Int) -> Int { x + 1 }
+
+#[ensures(result == x + 2)]
+fn f(x: Int) -> Int { inc(x) }
+
+#[requires(x < 100)]
+#[ensures(result == x + 1)]
+fn g(x: Int) -> Int { inc(x) }
+
+#[ensures(result == x + 1)]
+fn h(x: Int) -> Int { inc(x) }
+
+fn main() -> Int { f(1) + g(1) + h(1) }
+";
+
+#[test]
+fn an_uncontracted_callee_is_unfolded_and_its_overflow_refuted_under_the_caller() {
+    let Some(z3) = z3() else { return };
+    let (code, out, t) = prove(UNFOLDED, &z3);
+    assert_eq!(code, 1, "{out}");
+    let unfolded = "                assumes `inc`'s body (unfolded)";
+    // `f`'s clause is false: refuted with a replayed `x`, the pasted test failing on it.
+    let b = block(&out, "f");
+    let e = b
+        .iter()
+        .position(|l| l.starts_with("  refuted       ensures 1 `result == x + 2` at prog.kio:3:1"))
+        .expect(&out);
+    assert!(b[e + 4].starts_with("                values: x = "), "{out}");
+    // `g`: bounded, so proved through `inc`'s body.
+    let (_, words): (Vec<&str>, Vec<&str>) = (block(&out, "g").into_iter())
+        .skip(1)
+        .partition(|l| l.starts_with("   "));
+    assert_eq!(
+        words
+            .iter()
+            .map(|l| l.split_whitespace().next().unwrap())
+            .collect::<Vec<_>>(),
+        ["proved"; 3],
+        "{out}"
+    );
+    assert_eq!(block(&out, "g").iter().filter(|l| **l == unfolded).count(), 3, "{out}");
+    // `h`: its clause holds, but `inc`'s `+` overflows at `MAX`: refuted at `inc`'s operator,
+    // under `h`, and the pasted test stops there.
+    let b = block(&out, "h");
+    assert_eq!(b[1], "  refuted       no overflow at prog.kio:1:27", "{out}");
+    assert_eq!(b[5], "                values: x = 9223372036854775807", "{out}");
+    assert_eq!(
+        b[9], "                  fn h_refuted_overflow_line_1_col_27() {",
+        "{out}"
+    );
+    assert_eq!(b[12], unfolded, "{out}");
+    assert!(
+        b[13].starts_with("  proved        no overflow in ensures 1 at prog.kio:10:23"),
+        "{out}"
+    );
+    assert!(
+        b.iter()
+            .any(|l| l.starts_with("  proved        ensures 1 `result == x + 1` at prog.kio:10:1")),
+        "{out}"
+    );
+    let test: Vec<&str> = b[8..12].iter().map(|l| l.trim_start()).collect();
+    let src = format!("{UNFOLDED}\n{}\n", test.join("\n"));
+    std::fs::write(t.path().join("prog.kio"), src).unwrap();
+    let (code, out, err) = kio(t.path(), &["test", "prog.kio"], None);
+    assert_ne!(code, 0, "{out}{err}");
+    assert!(format!("{out}{err}").contains("Int overflow"), "{out}{err}");
+}
+
+/// H93: `g`'s loop keeps it opaque: the proof knows only that it returns.
+const OPAQUE: &str = "fn g(x: Int) -> Int {
+    let mut s = 0;
+    for i in 0..3 { s = s + 0; }
+    s
+}
+
+#[ensures(result == 0)]
+#[ensures(result == g(x))]
+fn f(x: Int) -> Int { g(x) }
+
+#[ensures(result == x)]
+#[ensures(result / 2 == x / 2)]
+fn k(x: Int) -> Int { x }
+
+fn main() -> Int { f(1) + k(1) }
+";
+
+#[test]
+fn an_opaque_callee_is_named_with_its_reason_and_a_refused_ensures_blocks_only_itself() {
+    let Some(z3) = z3() else { return };
+    let (code, out, _t) = prove(OPAQUE, &z3);
+    assert_eq!(code, 0, "{out}");
+    let opaque = "                assumes `g(..)` returns (opaque: a `for` loop at prog.kio:3:5)";
+    let b = block(&out, "f");
+    assert!(
+        b[1].starts_with("  unknown       ensures 1 `result == 0` at prog.kio:7:1: counterexample did not replay: it needs `g` to return "),
+        "{out}"
+    );
+    assert!(b.contains(&opaque), "{out}");
+    let p = b
+        .iter()
+        .position(|l| l.starts_with("  proved        ensures 2 `result == g(x)` at prog.kio:8:1"))
+        .expect(&out);
+    assert_eq!(b[p + 1], opaque, "{out}");
+    // `k`: ensures 1 proved beside ensures 2, whose `/` is outside the fragment.
+    let b = block(&out, "k");
+    assert!(
+        b[1].starts_with("  proved        ensures 1 `result == x` at prog.kio:11:1"),
+        "{out}"
+    );
+    assert_eq!(
+        b[2],
+        "  unknown       ensures 2 `result / 2 == x / 2` at prog.kio:12:18: not in fragment: `/`: not encoded yet (truncating division and its zero divisor; shifts)",
+        "{out}"
+    );
+    let (_, j) = proofs(OPAQUE, &z3);
+    let fs = j["functions"].as_array().unwrap();
+    let a = &fs[0]["obligations"][1]["assumes"];
+    assert_eq!(
+        a,
+        &serde_json::json!([{"kind": "opaque", "name": "g", "status": null, "rests_on": [], "why": "a `for` loop at prog.kio:3:5"}])
+    );
+    let k = fs[1]["obligations"].as_array().unwrap();
+    let st: Vec<(&str, &str)> = k
+        .iter()
+        .map(|o| (o["kind"].as_str().unwrap(), o["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        st,
+        [("ensures", "proved"), ("ensures", "unknown"), ("ensures", "unknown")]
+    );
+    assert_eq!(k[1]["clause"], 2);
 }

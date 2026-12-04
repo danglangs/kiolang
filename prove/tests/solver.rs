@@ -21,7 +21,9 @@ fn module(src: &str, name: &str) -> (Module, FuncId) {
 
 fn obs(src: &str, name: &str) -> Vec<Obligation> {
     let (m, f) = module(src, name);
-    obligations(&m, f).unwrap_or_else(|r| panic!("{name}: {r:?}"))
+    let (os, refused) = obligations(&m, f).unwrap_or_else(|r| panic!("{name}: {r:?}"));
+    assert_eq!(refused, [], "{name}");
+    os
 }
 
 const SRC: &str = "struct Job { id: Int, tries: Int }

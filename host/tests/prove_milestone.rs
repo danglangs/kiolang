@@ -80,8 +80,8 @@ fn block<'a>(out: &'a str, f: &str) -> (Vec<&'a str>, Vec<&'a str>) {
 }
 
 /// `after_failure`'s proofs rest on `backoff`'s contract, which is not proved (its loop): the line
-/// names it, not plain `proved`.
-const ASSUMES: &str = "                assumes `schema::queue`'s contract (proved), `jobqueue::after_failure`'s contract (proved; rests on `jobqueue::backoff`'s contract: unknown)";
+/// names it, not plain `proved`. `limits_ok`, in `after_failure`'s `requires`, is unfolded (H93).
+const ASSUMES: &str = "                assumes `schema::queue`'s contract (proved), `jobqueue::after_failure`'s contract (proved; rests on `jobqueue::backoff`'s contract: unknown), `jobqueue::limits_ok`'s body (unfolded)";
 
 #[test]
 fn retry_at_queue_and_after_failure_are_proved_backoff_is_not() {
@@ -335,7 +335,7 @@ fn replacements_under_the_same_contract_keep_retry_at() {
         assert_eq!(code, 0, "{out}");
         assert!(out.lines().any(|l| l == kept), "{kept}\n{out}");
         // `after_failure`'s proofs rest on `backoff`'s contract: not proved, tested.
-        let rests = "                     assumes `schema::queue`'s contract (proved), `jobqueue::after_failure`'s contract (proved; rests on `jobqueue::backoff`'s contract: unknown, tested)";
+        let rests = "                     assumes `schema::queue`'s contract (proved), `jobqueue::after_failure`'s contract (proved; rests on `jobqueue::backoff`'s contract: unknown, tested), `jobqueue::limits_ok`'s body (unfolded)";
         assert_eq!(out.lines().filter(|l| *l == rests).count(), 2, "{out}");
         assert!(!out.contains("no longer proved") && !out.contains("refuted"), "{out}");
     }

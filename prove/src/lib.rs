@@ -1,8 +1,9 @@
 //! Proofs of contracts (contracts.md, stages 3-4). This module decides the fragment (3.1, H78):
 //! whether one contracted function of the lowered IR, its body and its clauses, uses only forms a
-//! proof can state. Every form outside it is a `Refusal` with its span, why and the fix. A call in
-//! the body is used through its callee's contract (3.4, H82): the callee's clauses must be in the
-//! fragment, its body is never read.
+//! proof can state. Every form outside it is a `Refusal` with its span, why, fix and scope. A call
+//! in the body to a contracted function is used through its contract (3.4, H82): the callee's
+//! clauses must be in the fragment, its body is never read. A call to an uncontracted function
+//! (H93) is unfolded when its body is in the fragment and it does not recurse, else opaque.
 
 use lang::ir::BinOp::*;
 use lang::ir::{Block, Builtin, Expr, ExprKind, FuncId, Module, PlaceStep, Stmt, StmtKind, Ty, UnOp};
@@ -15,23 +16,42 @@ pub use solver::{
 };
 pub use vc::{identity, obligations, Assumption, Kind, Name, Obligation, Source};
 
-/// A form outside the fragment: where, why (the form, then the reason), and the fix.
+/// A form outside the fragment: where, why (the form, then the reason), the fix, and the part of
+/// the function it is in, which decides what it blocks (open_questions 972).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     pub span: Span,
     pub why: String,
     pub hint: String,
+    pub scope: Scope,
 }
 
-/// The program functions `f`'s clauses (and its callees' clauses) call, in first-use order: those
-/// whose body is in the fragment, which a proof unfolds, and the rest, which it treats as opaque
-/// functions; and the contracted functions `f`'s body calls, used through their contracts. A
-/// callee a clause also calls is the same opaque term there, never unfolded.
+/// Where a refusal is: the body (a called contract's clauses included) or a `requires` makes every
+/// obligation of the function unknown; an `ensures` (0-based) only its own O3 and O4s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Body,
+    Requires(u32),
+    Ensures(u32),
+}
+
+/// The program functions a proof of `f` reads. A clause call (in `f`'s clauses, its callees'
+/// clauses, or a helper they unfold) is to a helper unfolded when its body is in the fragment and
+/// calls no contracted function (its own uncontracted calls unfolded or opaque by the same rule),
+/// else opaque; a contracted function the body calls is opaque in a clause, the same term. A body
+/// call is through the callee's contract (`callees`), or to an uncontracted function unfolded
+/// (`inline`: its body in the fragment, its contracted calls through their contracts, its other
+/// calls by this rule) or opaque (`opaque_body`). Each opaque function with the first refusal that
+/// kept it so. Every list in first-use order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Helpers {
     pub unfold: Vec<FuncId>,
     pub opaque: Vec<FuncId>,
+    /// Why each of `opaque` that is not in `callees` is opaque.
+    pub opaque_why: Vec<(FuncId, Refusal)>,
     pub callees: Vec<FuncId>,
+    pub inline: Vec<FuncId>,
+    pub opaque_body: Vec<(FuncId, Refusal)>,
 }
 
 // 3.1's refusal table: each row's reason and hint, as written there.
@@ -63,6 +83,17 @@ const OTHER: (&str, &str) = (
     "not in the first fragment",
     "keep the function `tested`, or do this in a helper whose `ensures` states what the function needs",
 );
+/// Why a clause helper calling a contracted function stays opaque (open_questions 850).
+const THROUGH: (&str, &str) = (
+    "a clause unfolds only a helper that calls no contracted function",
+    "state what the clause needs in a helper that calls no contracted function, or in the callee's `ensures`",
+);
+/// Unfolded calls per function, chains and repeats counted (open_questions 973).
+pub const BUDGET: u32 = 64;
+/// Why a call past the budget is opaque.
+pub const SPENT: &str = "the unfold budget of 64 calls is spent";
+pub(crate) const SPENT_HINT: &str =
+    "give a helper on the chain an `ensures` stating what the caller needs, so the proof stops there";
 
 /// Whether function `f`, its body, its clauses and the helpers its clauses call, is in the
 /// fragment: `Err` holds every refusal, in source order.
@@ -70,46 +101,53 @@ pub fn fragment(m: &Module, f: FuncId) -> Result<(), Vec<Refusal>> {
     helpers(m, f).map(|_| ())
 }
 
-/// `fragment`, and on success the helpers `f`'s clauses call, to unfold or to treat as opaque.
+/// `fragment`, and on success the functions a proof of `f` reads.
 pub fn helpers(m: &Module, f: FuncId) -> Result<Helpers, Vec<Refusal>> {
+    let (h, rs) = walk(m, f);
+    if rs.is_empty() {
+        Ok(h)
+    } else {
+        Err(rs)
+    }
+}
+
+/// The functions a proof of `f` reads, and every refusal in source order.
+pub(crate) fn walk(m: &Module, f: FuncId) -> (Helpers, Vec<Refusal>) {
     let func = &m.funcs[f.0 as usize];
-    let mut w = Walk::new(m, f, false);
+    let mut c = Classify {
+        m,
+        out: Helpers::default(),
+        body: Vec::new(),
+        clause: Vec::new(),
+        contracts: Vec::new(),
+        theirs: Vec::new(),
+    };
+    let mut w = Walk::new(m, f, false, Scope::Body);
     w.locals(f);
     w.block(&func.body);
-    if let Some(c) = &func.contract {
-        w.clause = true;
-        for cl in c.requires.iter().chain(&c.ensures) {
-            w.expr(&cl.cond);
-        }
-    }
-    let mut out = Helpers {
-        callees: std::mem::take(&mut w.callees),
-        ..Helpers::default()
-    };
-    let mut calls = std::mem::take(&mut w.calls);
+    let mut out = std::mem::take(&mut w.out);
     // Each callee's clauses, which the proof states of its arguments: in the fragment, and their
     // helpers unfolded or opaque as `f`'s own.
-    let mut theirs = Vec::new();
-    for &g in &out.callees {
-        let mut c = Walk::new(m, g, true);
-        c.locals(g);
-        if let Some(k) = &m.funcs[g.0 as usize].contract {
-            for cl in k.requires.iter().chain(&k.ensures) {
-                c.expr(&cl.cond);
-            }
-        }
-        w.out.append(&mut c.out);
-        theirs.append(&mut c.calls);
+    for (g, _) in &w.callees {
+        out.extend(c.contracted(*g));
     }
-    let mine = calls.len();
-    calls.append(&mut theirs);
-    for (i, (g, span)) in calls.into_iter().enumerate() {
+    for (g, _) in &w.plain {
+        c.body(*g);
+    }
+    let mut calls = Vec::new();
+    if let Some(k) = &func.contract {
+        let clauses = (k.requires.iter().enumerate()).map(|(i, cl)| (Scope::Requires(i as u32), cl));
+        let clauses = clauses.chain((k.ensures.iter().enumerate()).map(|(i, cl)| (Scope::Ensures(i as u32), cl)));
+        for (scope, cl) in clauses {
+            let mut w = Walk::new(m, f, true, scope);
+            w.expr(&cl.cond);
+            out.append(&mut w.out);
+            calls.extend(w.calls.into_iter().map(|(g, span)| (g, span, scope)));
+        }
+    }
+    for (g, span, scope) in calls {
         let name = &m.funcs[g.0 as usize].name;
-        if out.callees.contains(&g) {
-            if !out.opaque.contains(&g) {
-                out.opaque.push(g);
-            }
-        } else if i < mine && (g == f || reaches(m, g, f)) {
+        if !c.out.callees.contains(&g) && (g == f || reaches(m, g, f)) {
             let form = if g == f {
                 format!("a call to `{name}` in its own clause")
             } else {
@@ -119,29 +157,142 @@ pub fn helpers(m: &Module, f: FuncId) -> Result<Helpers, Vec<Refusal>> {
                 "state the math in the clause, or in a helper that does not call `{}`",
                 func.name
             );
-            w.out.push(Refusal {
+            out.push(Refusal {
                 span,
                 why: format!("{form}: {SELF_CLAUSE}"),
                 hint,
+                scope,
             });
-        } else if !out.unfold.contains(&g) && !out.opaque.contains(&g) {
-            let mut h = Walk::new(m, g, false);
-            h.locals(g);
-            h.block(&m.funcs[g.0 as usize].body);
-            if h.out.is_empty() && h.callees.is_empty() {
-                &mut out.unfold
-            } else {
-                &mut out.opaque
-            }
-            .push(g);
+        } else {
+            c.clause(g);
         }
     }
-    if w.out.is_empty() {
-        return Ok(out);
+    // The helpers of the callees' clauses (a callee's own proof checks they do not call it back).
+    let mut i = 0;
+    while i < c.theirs.len() {
+        c.clause(c.theirs[i]);
+        i += 1;
     }
+    out.sort_by_key(|r| (r.span.file, r.span.start, r.span.end));
+    out.dedup();
+    (c.out, out)
+}
+
+/// Decides, once per function, whether a proof unfolds it or treats it as opaque.
+struct Classify<'a> {
+    m: &'a Module,
+    out: Helpers,
+    /// Each uncontracted function a body reaches: why it is opaque, `None` when unfolded.
+    body: Vec<(FuncId, Option<Refusal>)>,
+    /// Each function a clause reaches, likewise.
+    clause: Vec<(FuncId, Option<Refusal>)>,
+    /// Each contracted function's clause refusals and clause calls.
+    contracts: Vec<(FuncId, Vec<Refusal>, Vec<FuncId>)>,
+    /// The functions the callees' clauses call.
+    theirs: Vec<FuncId>,
+}
+
+impl Classify<'_> {
+    /// The refusals in contracted `g`'s clauses, and its clause calls, walked once.
+    fn clauses(&mut self, g: FuncId) -> (Vec<Refusal>, Vec<FuncId>) {
+        if let Some((_, rs, calls)) = self.contracts.iter().find(|(h, ..)| *h == g) {
+            return (rs.clone(), calls.clone());
+        }
+        let mut w = Walk::new(self.m, g, true, Scope::Body);
+        w.locals(g);
+        if let Some(k) = &self.m.funcs[g.0 as usize].contract {
+            for cl in k.requires.iter().chain(&k.ensures) {
+                w.expr(&cl.cond);
+            }
+        }
+        let calls: Vec<FuncId> = w.calls.iter().map(|(h, _)| *h).collect();
+        self.contracts.push((g, w.out.clone(), calls.clone()));
+        (w.out, calls)
+    }
+
+    /// Contracted `g`, called from a body the proof reads: one of `callees`; its clause refusals.
+    fn contracted(&mut self, g: FuncId) -> Vec<Refusal> {
+        let (rs, calls) = self.clauses(g);
+        if !self.out.callees.contains(&g) {
+            self.out.callees.push(g);
+            self.theirs.extend(calls);
+        }
+        rs
+    }
+
+    /// Uncontracted `g`, called from a body: unfolded, or opaque with the first refusal in its
+    /// body (or in the clauses of a contracted function it calls).
+    fn body(&mut self, g: FuncId) {
+        if self.body.iter().any(|(h, _)| *h == g) {
+            return;
+        }
+        let w = walk_body(self.m, g);
+        let mut why = w.out.first().cloned();
+        for (c, _) in &w.callees {
+            if why.is_none() {
+                why = self.clauses(*c).0.into_iter().next();
+            }
+        }
+        self.body.push((g, why.clone()));
+        match why {
+            Some(r) => self.out.opaque_body.push((g, r)),
+            None => {
+                self.out.inline.push(g);
+                for (c, _) in &w.callees {
+                    self.contracted(*c);
+                }
+                for (h, _) in &w.plain {
+                    self.body(*h);
+                }
+            }
+        }
+    }
+
+    /// `g`, called from a clause: opaque when the body calls it through its contract; else
+    /// unfolded, or opaque with the first refusal in its body or its first contracted call.
+    fn clause(&mut self, g: FuncId) {
+        if self.clause.iter().any(|(h, _)| *h == g) {
+            return;
+        }
+        if self.out.callees.contains(&g) {
+            self.clause.push((g, None));
+            self.out.opaque.push(g);
+            return;
+        }
+        let w = walk_body(self.m, g);
+        let through = w.callees.first().map(|(c, span)| Refusal {
+            span: *span,
+            why: format!(
+                "calls `{}` through its contract: {}",
+                self.m.funcs[c.0 as usize].name, THROUGH.0
+            ),
+            hint: THROUGH.1.to_string(),
+            scope: Scope::Body,
+        });
+        let why = w.out.first().cloned().or(through);
+        self.clause.push((g, why.clone()));
+        match why {
+            Some(r) => {
+                self.out.opaque.push(g);
+                self.out.opaque_why.push((g, r));
+            }
+            None => {
+                self.out.unfold.push(g);
+                for (h, _) in &w.plain {
+                    self.clause(*h);
+                }
+            }
+        }
+    }
+}
+
+/// `g`'s body walked by the body rules, its refusals in source order.
+fn walk_body(m: &Module, g: FuncId) -> Walk<'_> {
+    let mut w = Walk::new(m, g, false, Scope::Body);
+    w.locals(g);
+    w.block(&m.funcs[g.0 as usize].body);
     w.out.sort_by_key(|r| (r.span.file, r.span.start, r.span.end));
-    w.out.dedup();
-    Err(w.out)
+    w
 }
 
 struct Walk<'a> {
@@ -149,30 +300,37 @@ struct Walk<'a> {
     f: FuncId,
     /// Walking a clause: calls are collected in `calls` (unfolded or opaque), not refused.
     clause: bool,
+    /// Where the refusals are.
+    scope: Scope,
     calls: Vec<(FuncId, Span)>,
-    /// The contracted functions the body calls, each once.
-    callees: Vec<FuncId>,
+    /// The contracted functions the body calls, each once, at its first call.
+    callees: Vec<(FuncId, Span)>,
+    /// The uncontracted functions the body calls (unfolded or opaque), at each call.
+    plain: Vec<(FuncId, Span)>,
     out: Vec<Refusal>,
 }
 
 impl<'a> Walk<'a> {
-    fn new(m: &'a Module, f: FuncId, clause: bool) -> Self {
+    fn new(m: &'a Module, f: FuncId, clause: bool, scope: Scope) -> Self {
         Walk {
             m,
             f,
             clause,
+            scope,
             calls: Vec::new(),
             callees: Vec::new(),
+            plain: Vec::new(),
             out: Vec::new(),
         }
     }
 
+    fn push(&mut self, span: Span, why: String, hint: String) {
+        let scope = self.scope;
+        self.out.push(Refusal { span, why, hint, scope });
+    }
+
     fn refuse(&mut self, span: Span, form: impl std::fmt::Display, (why, hint): (&str, &str)) {
-        self.out.push(Refusal {
-            span,
-            why: format!("{form}: {why}"),
-            hint: hint.to_string(),
-        });
+        self.push(span, format!("{form}: {why}"), hint.to_string());
     }
 
     /// `g`'s locals (its parameters first) and return type, each refused when it holds a type
@@ -194,11 +352,8 @@ impl<'a> Walk<'a> {
             } else {
                 format!("`{ty}`, which holds `{held}`")
             };
-            self.out.push(Refusal {
-                span,
-                why: format!("{form}: {EMPTY}"),
-                hint: format!("give `{held}` a variant, or keep the function `tested`"),
-            });
+            let hint = format!("give `{held}` a variant, or keep the function `tested`");
+            self.push(span, format!("{form}: {EMPTY}"), hint);
         }
     }
 
@@ -229,11 +384,8 @@ impl<'a> Walk<'a> {
                     Some(FAdd | FSub | FMul | FDiv | FRem) => self.refuse(s.span, "a `Float` operation", FLOAT_EQ),
                     Some(o) => {
                         let op = op_text(*o);
-                        self.out.push(Refusal {
-                            span: s.span,
-                            why: format!("`{op}=`: only `+=` and `-=` are encoded"),
-                            hint: format!("write it out: `x = x {op} e`"),
-                        });
+                        let why = format!("`{op}=`: only `+=` and `-=` are encoded");
+                        self.push(s.span, why, format!("write it out: `x = x {op} e`"));
                     }
                 }
                 self.expr(e);
@@ -399,8 +551,8 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// A call to program function `g`: in a clause, kept for unfolding (`helpers`); in a body,
-    /// used through `g`'s contract, refused when `g` has none or calls back.
+    /// A call to program function `g`: in a clause, kept for unfolding (`walk`); in a body,
+    /// through `g`'s contract, or unfolded or opaque when it has none; refused when it calls back.
     fn call(&mut self, g: FuncId, span: Span) {
         let callee = &self.m.funcs[g.0 as usize];
         for l in &callee.locals[..callee.params as usize] {
@@ -418,13 +570,9 @@ impl<'a> Walk<'a> {
         } else if reaches(self.m, g, self.f) {
             self.refuse(span, format!("a call to `{name}`, which calls `{me}`"), RECURSION);
         } else if self.m.funcs[g.0 as usize].contract.is_none() {
-            self.out.push(Refusal {
-                span,
-                why: format!("calls `{name}`, which has no contract"),
-                hint: format!("add `#[ensures]` to `{name}` stating what `{me}` needs"),
-            });
-        } else if !self.callees.contains(&g) {
-            self.callees.push(g);
+            self.plain.push((g, span));
+        } else if !self.callees.iter().any(|(h, _)| *h == g) {
+            self.callees.push((g, span));
         }
     }
 
