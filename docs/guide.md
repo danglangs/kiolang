@@ -606,6 +606,19 @@ The report names each field by its path, and a function's line is still per capa
 
 A capability struct is also a parameter type a `fn` parameter may take (`op: fn(Env, Request) -> Response`, [language.md](language.md#rules-the-checker-enforces) rule 1): the library passes the struct whole, `op(env, r)`, its line says `env.db via op, env.admin via op`, and the caller's line has the handler's calls on each field. Group what travels together: a service's environment, a job's clock and log. A specialized helper takes the leaves it uses (`fn save(audit: Dir, now: Clock, ..)`) or a narrow group (`Writer { db, audit, now }`), so its report line is its own authority. One program-wide `Env` passed to every function is not the default library interface: each such function's line becomes the whole program's authority, and the report tells a reviewer nothing about what it does. A function's line is what it may call, not what it holds: `handle : env.db exec` says nothing about `env.admin` until something reached through `handle` calls it, and then the use appears as `+` in `kio check --base`.
 
+A library that runs a guard over whatever capabilities the app has declares the type `C: Cap` (L57): the app picks a single capability or a capability struct, written as the argument.
+
+```
+// router
+pub fn dispatch_as<A, C: Cap>(routes: List<Route<A>>, r: Request, caps: C, authorize: fn(C, Request) -> Result<(), Response>) -> Result<Matched<A>, Response>
+// app
+struct Csrf { key: Hmac, clock: Clock }
+router::dispatch_as(table, r, Csrf { key: env.csrf, clock: env.clock }, |g: Csrf, q: router::Request| post_guard(g, q))
+router::dispatch_as(table, r, tokens, check_token)                  // `C` = `Kv`
+```
+
+The router's line is the same for both (`router::dispatch_as : caps via authorize`): it can call nothing on `caps`, only hand it to `authorize`. The app's line has the guard's calls on each field (`site::matched : c.key verify, c.clock now_ms`).
+
 ## Grants file
 
 `--grants app.grants` reads flags from a file, kept and reviewed beside the code. One flag per line, as on the command line, split at the first space with no quoting (the value is the rest of the line, spaces and quotes included); blank lines and lines starting with `#` are skipped. Any `kio run` flag but `--grants` may appear.

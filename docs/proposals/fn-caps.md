@@ -172,7 +172,7 @@ It keeps rule 1's shape (what carries authority is a parameter, received, passed
 
 ## Guards whose capabilities the caller chooses (rows 221, 222; 2026-12-04)
 
-Option (c) below taken on recommendation (open_questions 900); pinned as L57 ([lang-todo.md](../lang-todo.md)), LIB67 and LIB68 ([product-todo.md](../product-todo.md)).
+Option (c) below taken on recommendation (open_questions 900); landed as L57 ([lang-todo.md](../lang-todo.md); rows 909-912 record where it departs from the tables below); LIB67 and LIB68 ([product-todo.md](../product-todo.md)) pending.
 
 ### Where it stands
 

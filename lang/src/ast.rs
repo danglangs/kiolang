@@ -84,19 +84,33 @@ pub struct Enum {
     pub span: Span,
 }
 
-/// A type parameter `T`, `T: Eq` or `T: Ord`.
+/// A type parameter `T`, `T: Eq`, `T: Ord` or `C: Cap`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TParam {
     pub name: String,
-    /// The strongest bound written: `T: Eq + Ord` is `Ord`, which implies `Eq`.
+    /// The strongest bound written: `T: Eq + Ord` is `Ord`, which implies `Eq`. `Cap` stands
+    /// alone (L57).
     pub bound: Option<TBound>,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TBound {
     Eq,
     Ord,
+    /// L57: the type parameter is a capability type or a capability struct.
+    Cap,
+}
+
+impl TBound {
+    /// Whether a type parameter bounded `self` meets bound `want`: `Ord` implies `Eq`; `Cap`
+    /// neither implies nor is implied by them.
+    pub fn satisfies(self, want: TBound) -> bool {
+        matches!(
+            (self, want),
+            (TBound::Eq, TBound::Eq) | (TBound::Ord, TBound::Eq | TBound::Ord) | (TBound::Cap, TBound::Cap)
+        )
+    }
 }
 
 impl std::fmt::Display for TBound {
@@ -104,6 +118,7 @@ impl std::fmt::Display for TBound {
         f.write_str(match self {
             TBound::Eq => "Eq",
             TBound::Ord => "Ord",
+            TBound::Cap => "Cap",
         })
     }
 }

@@ -179,7 +179,9 @@ fn edges(p: &Program) -> Edges {
                         }
                         for (j, (arg, ty)) in args.iter().zip(tys).enumerate() {
                             let bound = match ty {
-                                Ty::Cap(_) => leaf_of(p, arg).map(|d| (j.to_string(), d)).into_iter().collect(),
+                                Ty::Cap(_) | Ty::CapParam(_) => {
+                                    leaf_of(p, arg).map(|d| (j.to_string(), d)).into_iter().collect()
+                                }
                                 Ty::Group(k) => group_arg(p, k, &j.to_string(), arg),
                                 _ => Vec::new(),
                             };
@@ -195,16 +197,24 @@ fn edges(p: &Program) -> Edges {
                         return;
                     }
                     // `Some(x)` and the like are calls on names that are not functions. A
-                    // generic function's capability parameters are concrete, so every instance
-                    // is charged the same.
+                    // generic function's parameter `c: C` with `C: Cap` (L57) is what the
+                    // argument is in this instance: a capability leaf, or a capability struct
+                    // whose fields bind `c.key` to the caller's leaves (`uses_at` reads `c`'s
+                    // uses for them).
                     let Some(g) = callee_key(name, callee) else { return };
                     let (Some(g_fn), Some(sig)) = (p.funcs.get(&g), p.sigs.get(&g)) else {
                         return;
                     };
                     let (mut map, mut verbs, mut fns) = (Vec::new(), Vec::new(), Vec::new());
                     for ((arg, param), ty) in args.iter().zip(&g_fn.params).zip(&sig.params) {
+                        let ty = match ty {
+                            Ty::CapParam(_) => p.types.get(&arg.span).unwrap_or(ty),
+                            _ => ty,
+                        };
                         match ty {
-                            Ty::Cap(_) => map.extend(leaf_of(p, arg).map(|d| (param.name.clone(), d))),
+                            Ty::Cap(_) | Ty::CapParam(_) => {
+                                map.extend(leaf_of(p, arg).map(|d| (param.name.clone(), d)))
+                            }
                             Ty::Group(k) => map.extend(group_arg(p, k, &param.name, arg)),
                             Ty::Str => verbs.push((param.name.clone(), verb(p, &fixed, arg))),
                             _ if fn_cap(ty) => fns.extend(fn_arg(p, name, arg).map(|a| (param.name.clone(), a))),
@@ -1132,8 +1142,13 @@ fn passed_in(p: &Program, e: &Edges, uses: &Uses, grant: &str) -> BTreeSet<(Stri
         }
         for c in e.calls.iter().filter(|c| c.from == fd.0) {
             for (to, _) in c.map.iter().filter(|(_, from)| *from == fd.1) {
-                todo.push((c.to.clone(), to.clone()));
-                for u in uses.get(&(c.to.clone(), to.clone())).into_iter().flatten() {
+                let leaf = match uses.contains_key(&(c.to.clone(), to.clone())) {
+                    true => to.clone(),
+                    // `c.key` of a `c: C` fixed to a capability struct (L57) reaches `c`.
+                    false => to.rsplit_once('.').map_or(to.as_str(), |(c, _)| c).to_string(),
+                };
+                todo.push((c.to.clone(), leaf));
+                for u in uses_at(uses, &c.to, to).iter().flatten() {
                     let Use::Via { op, pos, .. } = u else { continue };
                     let Some((_, FnArg::Named(h) | FnArg::Closure(h))) = c.fns.iter().find(|(n, _)| n == op) else {
                         continue;
@@ -1311,7 +1326,7 @@ fn uses(p: &Program, e: &Edges) -> Uses {
         grown = false;
         for c in &e.calls {
             for (to, from) in &c.map {
-                let Some(ms) = uses.get(&(c.to.clone(), to.clone())).cloned() else {
+                let Some(ms) = uses_at(&uses, &c.to, to) else {
                     continue;
                 };
                 let mut found = Vec::new();
@@ -1334,6 +1349,27 @@ fn uses(p: &Program, e: &Edges) -> Uses {
         }
     }
     uses
+}
+
+/// The uses of leaf `leaf` of function (or closure) `f`. A leaf `c.key` that `f` does not have
+/// is a field of a parameter `c: C`, `C: Cap`, that a call fixes to a capability struct (L57):
+/// `c` is one leaf whose uses are each `via op` at a position of `op`'s type, so the field's
+/// uses are `c`'s at that position's field (`0` becomes `0.key`).
+fn uses_at(uses: &Uses, f: &str, leaf: &str) -> Option<BTreeSet<Use>> {
+    if let Some(ms) = uses.get(&(f.to_string(), leaf.to_string())) {
+        return Some(ms.clone());
+    }
+    let (c, field) = leaf.rsplit_once('.')?;
+    let ms = uses.get(&(f.to_string(), c.to_string()))?;
+    let at = |u: &Use| match u {
+        Use::Via { op, pos, verbs } => Use::Via {
+            op: op.clone(),
+            pos: format!("{pos}.{field}"),
+            verbs: verbs.clone(),
+        },
+        m => m.clone(),
+    };
+    Some(ms.iter().map(at).collect())
 }
 
 /// The uses a caller's leaf gains from being passed, through call `c`, to the callee's
@@ -1369,7 +1405,7 @@ fn resolve_via(
     let named: Vec<(String, String)> = (verbs.iter())
         .filter_map(|(j, v)| names.get(*j).map(|n| (n.clone(), v.clone())))
         .collect();
-    (uses.get(&(h.clone(), leaf)).into_iter().flatten())
+    (uses_at(uses, h, &leaf).iter().flatten())
         .map(|u| match u {
             Use::Method(m) => Use::Method(subst_verb(m, &named, keep)),
             via => via.clone(),
@@ -1895,7 +1931,7 @@ fn walk<'a>(e: &'a Expr, visit: &mut dyn FnMut(Node<'a>)) {
 /// to it (P5).
 pub(crate) fn leaf_of(p: &Program, e: &Expr) -> Option<String> {
     match (&e.kind, p.types.get(&e.span)?) {
-        (ExprKind::Name(d), Ty::Cap(_)) => Some(d.clone()),
+        (ExprKind::Name(d), Ty::Cap(_) | Ty::CapParam(_)) => Some(d.clone()),
         (ExprKind::Field(base, f), Ty::Cap(_)) => match (&base.kind, p.types.get(&base.span)?) {
             (ExprKind::Name(g), Ty::Group(_)) => Some(format!("{g}.{f}")),
             _ => None,

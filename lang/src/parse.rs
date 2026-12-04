@@ -25,7 +25,7 @@ fn err(span: Span, msg: &str, hint: Option<&str>) -> Diag {
     }
 }
 
-/// Bound `b`, written on type parameter `t` at `span`, is neither `Eq` nor `Ord`.
+/// Bound `b`, written on type parameter `t` at `span`, is not `Eq`, `Ord` or `Cap`.
 fn unknown_bound(span: Span, t: &str, b: &str) -> Diag {
     let hint = match b {
         "PartialEq" => format!("write `{t}: Eq`"),
@@ -35,7 +35,7 @@ fn unknown_bound(span: Span, t: &str, b: &str) -> Diag {
         }
         _ => format!("write `{t}: Eq` or `{t}: Ord`, or remove the bound"),
     };
-    err(span, "only `Eq` and `Ord` bounds exist", Some(&hint))
+    err(span, "only `Eq`, `Ord` and `Cap` bounds exist", Some(&hint))
 }
 
 /// `t` as written, for hints and `kio review`'s dependency API (H71).
@@ -649,21 +649,30 @@ impl Parser {
         self.list(">", Self::tparam)
     }
 
-    /// A type parameter `T`, with bounds `T: Eq`, `T: Ord` or `T: Eq + Ord`; its span is the name's.
+    /// A type parameter `T`, with bounds `T: Eq`, `T: Ord`, `T: Eq + Ord` or `C: Cap` alone; its
+    /// span is the name's.
     fn tparam(&mut self) -> Result<TParam, Diag> {
         let start = self.span().start;
         let name = self.ident()?;
         let span = self.since(start);
-        let mut bound = None;
+        let mut bound: Option<TBound> = None;
         if self.eat(":") {
             loop {
                 let at = self.span();
                 let b = match self.ident()?.as_str() {
                     "Eq" => TBound::Eq,
                     "Ord" => TBound::Ord,
+                    "Cap" => TBound::Cap,
                     other => return Err(unknown_bound(at, &name, other)),
                 };
-                bound = bound.max(Some(b));
+                if bound.is_some() && (b == TBound::Cap || bound == Some(TBound::Cap)) {
+                    let msg = "a `Cap` type parameter takes no other bound";
+                    return Err(err(at, msg, Some("capabilities have no equality or order")));
+                }
+                bound = match bound {
+                    Some(TBound::Ord) => Some(TBound::Ord),
+                    _ => Some(b),
+                };
                 if !self.eat("+") {
                     break;
                 }

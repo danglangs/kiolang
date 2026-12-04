@@ -113,7 +113,7 @@ fn rule3_a_group_is_a_capability_everywhere() {
             "fn id<T>(x: T) -> T { x } fn f(env: Env) { id::<Env>(env); } fn main() {}",
             (
                 "`T` cannot be `Env`: capabilities are parameters only",
-                "pass the Env to a function whose parameter has type `Env`",
+                "pass the Env to a function whose parameter has type `Env`; or declare `T: Cap` on `id` if it only passes `T` on",
                 "Env",
             ),
         ),

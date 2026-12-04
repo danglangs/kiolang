@@ -882,7 +882,7 @@ fn type_parameter_bounds() {
     );
     assert_eq!(bounds("struct S<T: Eq + Ord> { a: T }"), [t(Some(TBound::Ord))]);
     assert_eq!(bounds("enum E<T: Ord + Eq> { A(T) }"), [t(Some(TBound::Ord))]);
-    let only = "only `Eq` and `Ord` bounds exist";
+    let only = "only `Eq`, `Ord` and `Cap` bounds exist";
     let copied = Some("remove `Clone`: kio values are always copied and displayable");
     rejected_with("fn f<T: Clone>() {}", "Clone", only, copied);
     let shown = Some("remove `Debug`: kio values are always copied and displayable");

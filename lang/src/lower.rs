@@ -216,7 +216,7 @@ impl Ids {
             check::Ty::Cap(c) => Ty::Cap(CapId(self.caps[c])),
             check::Ty::Fn(ps, r) => Ty::Fn(ps.iter().flat_map(|t| self.flat(t)).collect(), inner(r)),
             check::Ty::Never => Ty::Never,
-            check::Ty::Param(t) => unreachable!("type parameter `{t}` outside an instance"),
+            check::Ty::Param(t) | check::Ty::CapParam(t) => unreachable!("type parameter `{t}` outside an instance"),
             check::Ty::Group(g) => unreachable!("capability struct `{g}` is flattened to its fields"),
         }
     }
@@ -264,8 +264,10 @@ impl Ids {
         // A capability struct parameter is one parameter per field, in field order (L32): a
         // test's by the field's short name, which `kio test` grants; any other's by its path.
         for (param, ty) in f.params.iter().zip(&sig.params) {
-            let check::Ty::Group(g) = ty else {
-                l.bind(&param.name, &l.subst(ty), param.span);
+            // An instance's `C: Cap` may be a capability struct (L57): flattened as one.
+            let ty = l.subst(ty);
+            let check::Ty::Group(g) = &ty else {
+                l.bind(&param.name, &ty, param.span);
                 continue;
             };
             let leaves = (p.fields[g].iter())

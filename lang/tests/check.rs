@@ -1530,7 +1530,7 @@ fn rust_isms_are_rejected_with_the_kio_way() {
         ),
         (
             "fn f<T: Clone>(x: T) -> T { x } fn main() {}",
-            "only `Eq` and `Ord` bounds exist",
+            "only `Eq`, `Ord` and `Cap` bounds exist",
             "remove `Clone`: kio values are always copied and displayable",
         ),
         (

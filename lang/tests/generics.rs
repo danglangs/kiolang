@@ -252,7 +252,8 @@ fn turbofish_errors() {
     );
 }
 
-/// Rule 1: a type parameter is never a capability, however it would be fixed.
+/// Rule 1: a type parameter is never a capability, however it would be fixed, unless declared
+/// `Cap` (L57, lang/tests/cap_bound.rs).
 #[test]
 fn type_parameters_are_never_capabilities() {
     let id = "fn id<T>(x: T) -> T { x }";
@@ -286,8 +287,15 @@ fn type_parameters_are_never_capabilities() {
     for (src, msg, at) in cases {
         let (m, a, hint) = reject(&src);
         assert_eq!((m.as_str(), a.as_str()), (msg, at), "{src}");
+        // L57: a whole capability given as a function's type argument could be its `T: Cap`.
+        let declare = match (at, src.contains("wrap")) {
+            ("d" | "Dir", false) => "; or declare `T: Cap` on `id` if it only passes `T` on",
+            ("d", true) => "; or declare `T: Cap` on `wrap` if it only passes `T` on",
+            _ => "",
+        };
         assert_eq!(
-            hint, "pass the Dir to a function whose parameter has type `Dir`",
+            hint,
+            format!("pass the Dir to a function whose parameter has type `Dir`{declare}"),
             "{src}"
         );
     }
