@@ -98,8 +98,8 @@ pub(super) fn section(
             );
         }
         let Some(p) = &changes[i].new else { continue };
-        // Both sides proved, when there is a contract to prove (an invariant alone is not
-        // proved until H102).
+        // Both sides proved, when there is a contract to prove (an invariant is proved only in a
+        // contracted function, open_questions 1060).
         let contracted = |cs: &[lang::ContractClause]| cs.iter().any(|c| c.kind != lang::ClauseKind::Invariant);
         let sides = match &solver {
             Ok(solver) if contracted(&old_clauses) || contracted(&new_clauses) => {
@@ -288,10 +288,21 @@ pub(super) fn section(
                 // An `ensures`' proof (a `requires` is what callers establish); a function outside
                 // the fragment, its refusal.
                 let proof = match c.kind {
-                    lang::ClauseKind::Requires | lang::ClauseKind::Invariant => None,
+                    lang::ClauseKind::Requires => None,
                     lang::ClauseKind::Ensures => (lines.iter())
                         .find(|l| l.kind == "ensures" && l.clause == Some(c.index as u32))
                         .or(refusal),
+                    // H102: an invariant's O5 and O6, its first line not proved, else its O6.
+                    lang::ClauseKind::Invariant => {
+                        let own: Vec<&Line> = (lines.iter())
+                            .filter(|l| l.invariant == Some((c.loop_index as u32, c.index as u32)))
+                            .filter(|l| l.kind == "invariant_entry" || l.kind == "invariant_kept")
+                            .collect();
+                        (own.iter().copied())
+                            .find(|l| l.status != Status::Proved)
+                            .or(own.last().copied())
+                            .or(refusal)
+                    }
                 };
                 let mut status = if why.is_none() { "tested" } else { "not checked" };
                 let mut tag = status;
@@ -347,8 +358,11 @@ pub(super) fn section(
             // a contradiction, a refusal.
             let mut obligations = json!(null);
             if let Some((solver, n)) = &sides {
-                let others: Vec<&Line> = lines.iter().filter(|l| l.kind != "ensures").collect();
-                let overflow = |l: &&Line| l.kind == "no_overflow" || l.kind == "clause_overflow";
+                // An invariant's O5 and O6 are on its own row (H102); its stops are counted here.
+                let others: Vec<&Line> = (lines.iter())
+                    .filter(|l| !matches!(l.kind, "ensures" | "invariant_entry" | "invariant_kept"))
+                    .collect();
+                let overflow = |l: &&Line| matches!(l.kind, "no_overflow" | "clause_overflow" | "invariant_stop");
                 // Proved O2s and O4s counted per stop: `no overflow`, `index in bounds`, ...
                 let mut stops: Vec<(&str, usize)> = Vec::new();
                 for l in others.iter().filter(|l| overflow(l) && l.status == Status::Proved) {

@@ -17,7 +17,7 @@ pub use solver::{
     find, pinned_sha256, rlimit, run, run_capped, solve, unpinned, version, Answer, Run, Solver, Strategy, FIND_HINT,
     OUT_OF_MEMORY, WALL,
 };
-pub use vc::{identity, obligations, Assumption, Kind, Name, Obligation, Source, Stop};
+pub use vc::{identity, loops, obligations, Assumption, Kind, Loop, Name, Obligation, Source, Stop};
 
 /// A form outside the fragment: where, why (the form, then the reason), the fix, and the part of
 /// the function it is in, which decides what it blocks (open_questions 972).
@@ -64,11 +64,25 @@ pub struct Helpers {
 }
 
 // 3.1's refusal table: each row's reason and hint, as written there.
+/// A loop in a helper a body or clause unfolds (H102): the proved function's own loops are encoded.
 const LOOP: (&str, &str) = (
-    "a loop needs an invariant, which kio cannot state yet",
+    "a loop in a function the proof unfolds: its invariant would be proved at every call",
+    "give the function a contract, so callers read that, or keep it tested",
+);
+/// A loop written in a contract clause or an invariant (H102).
+const CLAUSE_LOOP: (&str, &str) = (
+    "a loop inside a contract clause",
+    "move it into a function the clause calls",
+);
+/// A loop in a closure the body applies (H102, open_questions): inlined where it is applied.
+const CLOSURE_LOOP: (&str, &str) = (
+    "a loop in a closure: the proof reads a closure's body where it is applied",
+    "move the loop into the function's body, or into a helper with a contract",
+);
+const RECURSION: (&str, &str) = (
+    "the proof would assume what it proves",
     "keep the function `tested`; give it an `ensures` its callers can use (stage 4), or move the loop into a contracted helper",
 );
-const RECURSION: (&str, &str) = ("the proof would assume what it proves", LOOP.1);
 const ARITH: (&str, &str) = (
     "not encoded yet (powers, shifts, bitwise and checked operations)",
     "rewrite with `+ - * / %` and comparisons, or keep the function tested",
@@ -139,6 +153,7 @@ pub(crate) fn walk(m: &Module, f: FuncId) -> (Helpers, Vec<Refusal>) {
         theirs: Vec::new(),
     };
     let mut w = Walk::new(m, f, false, Scope::Body);
+    w.top = true;
     w.locals(f);
     w.block(&func.body);
     let mut out = std::mem::take(&mut w.out);
@@ -149,6 +164,29 @@ pub(crate) fn walk(m: &Module, f: FuncId) -> (Helpers, Vec<Refusal>) {
     }
     for (g, _) in &w.plain {
         c.body(*g);
+    }
+    // A call in an invariant (H102) is a clause's: unfolded or opaque, never `f` or a function
+    // that reaches it.
+    for (g, span) in std::mem::take(&mut w.inv_calls) {
+        if g == f || reaches(m, g, f) {
+            let name = &m.funcs[g.0 as usize].name;
+            let form = match g == f {
+                true => format!("a call to `{name}` in its own invariant"),
+                false => format!("a call to `{name}` in an invariant, which calls `{}`", func.name),
+            };
+            out.push(Refusal {
+                span,
+                why: format!("{form}: {}", RECURSION.0),
+                hint: format!(
+                    "state the math in the invariant, or in a helper that does not call `{}`",
+                    func.name
+                ),
+                scope: Scope::Body,
+                inner: None,
+            });
+        } else {
+            c.clause(g);
+        }
     }
     let mut calls = Vec::new();
     let mut selfs = Vec::new();
@@ -377,6 +415,10 @@ struct Walk<'a> {
     f: FuncId,
     /// Walking a clause: calls are collected in `calls` (unfolded or opaque), not refused.
     clause: bool,
+    /// Walking the proved function's own body (H102): its loops are encoded, a helper's refused.
+    top: bool,
+    /// The calls in the body's invariants, each a clause call (H102).
+    inv_calls: Vec<(FuncId, Span)>,
     /// The expressions walked read `f`'s own locals (not a closure's).
     own: bool,
     /// Each call to `f` in its own clause at exactly its parameters, in order (H98): refused.
@@ -400,6 +442,8 @@ impl<'a> Walk<'a> {
             m,
             f,
             clause,
+            top: false,
+            inv_calls: Vec::new(),
             own: true,
             selfs: Vec::new(),
             scope,
@@ -492,26 +536,44 @@ impl<'a> Walk<'a> {
                 }
                 self.expr(e);
             }
-            StmtKind::While(c, b, _) => {
-                self.refuse(s.span, "a `while` loop", LOOP);
+            StmtKind::While(c, b, invs) => {
+                self.looped(s.span, "a `while` loop", invs);
                 self.expr(c);
                 self.block(b);
             }
             StmtKind::Loop(b) => {
-                self.refuse(s.span, "a `loop`", LOOP);
+                self.looped(s.span, "a `loop`", &[]);
                 self.block(b);
             }
             StmtKind::ForList(_, xs, b) => {
-                self.refuse(s.span, "a `for` loop", LOOP);
+                self.looped(s.span, "a `for` loop", &[]);
                 self.expr(xs);
                 self.block(b);
             }
-            StmtKind::ForRange(_, a, z, b, _) => {
-                self.refuse(s.span, "a `for` loop", LOOP);
+            StmtKind::ForRange(_, a, z, b, invs) => {
+                self.looped(s.span, "a `for` loop", invs);
                 self.expr(a);
                 self.expr(z);
                 self.block(b);
             }
+        }
+    }
+
+    /// A loop (H102): encoded in the proved function's body, its invariants walked as clauses;
+    /// refused in a clause, a helper or a closure.
+    fn looped(&mut self, span: Span, form: &str, invs: &[lang::ir::Clause]) {
+        if self.clause {
+            return self.refuse(span, form, CLAUSE_LOOP);
+        }
+        if !self.top {
+            let row = if self.own { LOOP } else { CLOSURE_LOOP };
+            return self.refuse(span, form, row);
+        }
+        for inv in invs {
+            let mut w = Walk::new(self.m, self.f, true, Scope::Body);
+            w.expr(&inv.cond);
+            self.out.append(&mut w.out);
+            self.inv_calls.append(&mut w.calls);
         }
     }
 

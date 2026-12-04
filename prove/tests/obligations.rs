@@ -351,10 +351,10 @@ fn first(q: Queue, n: Int) -> Int { if n > 0 { q.backoff_ms + 1 } else { q.backo
 #[test]
 fn refusals_pass_through() {
     let src = "#[ensures(result >= 0)]
-fn f(n: Int) -> Int { let mut i = 0; while i < n { i = i + 1; } i }
+fn f(n: Int) -> Int { let mut i = 0; while i < n { i = i + n.pow(2); } i }
 ";
     let (m, f) = module(src, "f");
-    let rs = obligations(&m, f).expect_err("a loop");
+    let rs = obligations(&m, f).expect_err("a power");
     assert_eq!(rs, prove::fragment(&m, f).unwrap_err());
 }
 

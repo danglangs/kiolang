@@ -47,9 +47,13 @@ fn claims(lines: &[Line]) -> BTreeMap<String, Vec<&Line>> {
     out.insert("no overflow".into(), Vec::new());
     for l in lines {
         let text = token_text(l.text.as_deref().unwrap_or(""));
-        let key = match l.kind {
-            "ensures" => format!("ensures {text}"),
-            "call_requires" => format!("call {} {text}", l.callee.as_deref().unwrap_or("")),
+        let key = match (l.kind, l.invariant) {
+            ("ensures", _) => format!("ensures {text}"),
+            ("call_requires", _) => format!("call {} {text}", l.callee.as_deref().unwrap_or("")),
+            // H102: by `L.K` and kind; an invariant's stops together.
+            ("invariant_entry", Some((lp, k))) => format!("invariant {lp}.{k} on entry"),
+            ("invariant_kept", Some((lp, k))) => format!("invariant {lp}.{k} preserved"),
+            ("invariant_stop", Some((lp, k))) => format!("invariant {lp}.{k} stops"),
             _ => l.stop.unwrap_or("no overflow").into(),
         };
         out.entry(key).or_default().push(l);
@@ -92,6 +96,7 @@ fn hashes(ls: &[&Line]) -> Vec<String> {
 fn what(key: &str, ls: &[&Line]) -> String {
     match ls.first() {
         Some(l) if key.starts_with("ensures ") || key.starts_with("call ") => l.what.clone(),
+        Some(l) if l.kind == "invariant_entry" || l.kind == "invariant_kept" => l.what.clone(),
         _ => key.into(),
     }
 }
@@ -264,8 +269,10 @@ pub(super) fn compare(
         let n_all = n.map_or(&[][..], |n| n.as_slice());
         let o_all = o.map_or(&[][..], |o| o.as_slice());
         let mut seen = BTreeSet::new();
-        // An unfolded body is read, not trusted: its edits show as changed obligations instead.
-        for x in proved(n_all).filter(|x| x.kind != "unfold") {
+        // An unfolded body is read, not trusted: its edits show as changed obligations instead. An
+        // invariant is never a new assumption: a loop not proved makes what rests on it `unknown`,
+        // a lost proof (open_questions 1069).
+        for x in proved(n_all).filter(|x| x.kind != "unfold" && x.kind != "invariant") {
             if !seen.insert((x.kind, &x.name)) {
                 continue;
             }

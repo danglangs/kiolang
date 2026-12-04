@@ -30,7 +30,8 @@
 use crate::{show, walk, Helpers, Refusal, Scope, BUDGET, QUANT, SPENT};
 use lang::digest::sha256;
 use lang::ir::{
-    BinOp, Block, Builtin, Expr, ExprKind, FuncId, Module, Pat, Place, PlaceStep, Stmt, StmtKind, Ty, UnOp,
+    BinOp, Block, Builtin, Clause, Expr, ExprKind, FuncId, LocalId, Module, Pat, Place, PlaceStep, Stmt, StmtKind, Ty,
+    UnOp,
 };
 use lang::Span;
 use std::collections::{HashMap, HashSet};
@@ -55,6 +56,15 @@ pub enum Kind {
         requires: bool,
         clause: u32,
     },
+    /// O5 (H102): invariant `index` (0-based) of loop `loop` (1-based, `L` of `L.K`) holds when the
+    /// loop is entered.
+    InvariantEntry { r#loop: u32, index: u32 },
+    /// O6 (H102): it holds again at the head after one iteration, from any head state where the
+    /// loop's invariants and its condition hold: at the body's end and at each `continue`.
+    InvariantKept { r#loop: u32, index: u32 },
+    /// An operator in the invariant, or in a helper it unfolds, does not stop, at entry or at a
+    /// back edge (`Obligation::stop` says how it would).
+    InvariantStop { r#loop: u32, index: u32 },
     /// The function's assumptions (`requires`, callees' contracts, opaque results, background
     /// facts) are satisfiable: here `sat` is the good answer. On `unsat` every other obligation of
     /// the function is `vacuous`, never `proved`; the query names each clause's assertion, so an
@@ -130,6 +140,15 @@ pub enum Assumption {
     /// The proof read this function's body, unfolded at a call: not trusted, but an edit of the
     /// body changes the obligation (its identity holds the body's hash).
     Unfold { function: String },
+    /// Invariant `index` (0-based) of `function`'s loop `loop` (1-based) holds at every head of
+    /// it (H102): proved only when that loop's O5, O6 and invariant stops are (open_questions
+    /// 1067), which the caller decides.
+    Invariant {
+        function: String,
+        r#loop: u32,
+        index: u32,
+        text: String,
+    },
 }
 
 /// What a `Vacuity` query's named assertion `n<k>` states: `Obligation::blame[k]`.
@@ -143,6 +162,8 @@ pub enum Source {
     /// or `iso_utc` stop) on its path: a `requires` that stops on every input admits none
     /// (open_questions 999).
     Stops(u32, Stop),
+    /// Invariant `index` (0-based) of loop `loop` holds at its head (H102), the attribute at `span`.
+    Invariant { r#loop: u32, index: u32, span: Span },
 }
 
 /// What a generated name in a query stands for, so a model reads in the program's terms.
@@ -157,6 +178,10 @@ pub enum Name {
     /// The result of a call to the named function: a value the model chooses, within the
     /// callee's contract (or anything, for an opaque call), which a replay cannot force.
     Call(String),
+    /// A local's value at a head of the loop at `at` (H102): any value its invariants allow.
+    Head { local: String, at: Span },
+    /// That local's value when one iteration from that head ends (an O6's next state).
+    Next { local: String, at: Span },
 }
 
 #[derive(Debug, Clone)]
@@ -208,6 +233,7 @@ pub fn obligations(m: &Module, f: FuncId) -> Result<(Vec<Obligation>, Vec<Refusa
     }
     let func = &m.funcs[f.0 as usize];
     let mut e = Enc::new(m, h);
+    e.loops = loops(m, f);
     let mut env = vec![None; func.locals.len()];
     for (p, slot) in env.iter_mut().enumerate().take(func.params as usize) {
         let v = e.declare(&func.locals[p].ty);
@@ -352,8 +378,12 @@ enum Mode {
     /// A clause: `requires` or not, its index.
     Clause(bool, u32),
     /// A callee's clause, stated of a body call's arguments: its arithmetic is the callee's own
-    /// (its O4s), and the caller reads it over the mathematical integers.
+    /// (its O4s), and the caller reads it over the mathematical integers. Also an invariant read
+    /// at a loop's head (H102), where it is assumed, not checked.
     Callee,
+    /// An invariant checked (H102): loop `L` (1-based), invariant `index` (0-based); its stops are
+    /// `InvariantStop` obligations, never facts.
+    Invariant(u32, u32),
 }
 
 struct Frame {
@@ -364,6 +394,21 @@ struct Frame {
     pc: String,
     /// Each return so far: its path and value.
     rets: Vec<(String, String)>,
+    /// Paths that left so far by `return`, `?`, `break` or `continue`: a join after one takes
+    /// its branches' own paths.
+    left: usize,
+    /// The loops being encoded (H102), innermost last: each one's `break` and `continue` states.
+    exits: Vec<Exits>,
+}
+
+/// A path and its locals.
+type State = (String, Vec<Option<String>>);
+
+/// The states a loop's body left by `break` and by `continue` (H102).
+#[derive(Default)]
+struct Exits {
+    breaks: Vec<State>,
+    conts: Vec<State>,
 }
 
 impl Frame {
@@ -374,6 +419,8 @@ impl Frame {
             mode,
             pc,
             rets: Vec::new(),
+            left: 0,
+            exits: Vec::new(),
         }
     }
 
@@ -455,6 +502,10 @@ struct Enc<'a> {
     /// Each contracted call's result term the body made on every path (H101): a clause call that is
     /// the same term reads nothing more, the body's O1s and contract fact already cover it.
     made: HashSet<String>,
+    /// The proved function's loops (H102), by the loop statement's span.
+    loops: Vec<Loop>,
+    /// How many loops' bodies are being encoded.
+    depth: u32,
 }
 
 impl<'a> Enc<'a> {
@@ -486,6 +537,8 @@ impl<'a> Enc<'a> {
             sort_of: HashMap::new(),
             bound: HashSet::new(),
             made: HashSet::new(),
+            loops: Vec::new(),
+            depth: 0,
         }
     }
 
@@ -859,6 +912,7 @@ impl<'a> Enc<'a> {
         let kind = match fr.mode {
             Mode::Body => Kind::NoStop,
             Mode::Clause(requires, index) => Kind::ClauseStop { requires, index },
+            Mode::Invariant(l, index) => Kind::InvariantStop { r#loop: l, index },
             Mode::Callee => return,
         };
         self.obligation((kind, stop), spans, path.to_string(), goal.clone());
@@ -966,6 +1020,7 @@ impl<'a> Enc<'a> {
                 if let Some(v) = v {
                     fr.rets.push((fr.pc.clone(), v));
                     fr.pc = "false".into();
+                    fr.left += 1;
                 }
             }
             StmtKind::Assign(place, op, e) => {
@@ -988,13 +1043,209 @@ impl<'a> Enc<'a> {
                 };
                 self.assign(fr, place, new);
             }
-            StmtKind::While(..)
-            | StmtKind::Loop(_)
-            | StmtKind::ForList(..)
-            | StmtKind::ForRange(..)
-            | StmtKind::Break
-            | StmtKind::Continue => unreachable!("refused by the fragment"),
+            StmtKind::While(..) | StmtKind::Loop(_) | StmtKind::ForList(..) | StmtKind::ForRange(..) => {
+                self.looped(fr, s)
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                let state = (fr.pc.clone(), fr.env.clone());
+                let ex = fr.exits.last_mut().expect("the checker puts `break` in a loop");
+                match s.kind {
+                    StmtKind::Break => ex.breaks.push(state),
+                    _ => ex.conts.push(state),
+                }
+                fr.pc = "false".into();
+                fr.left += 1;
+            }
         }
+    }
+
+    /// A loop of the proved function's body (H102, contracts.md B.5): its invariants checked on
+    /// entry (O5) on the path into it; every local it assigns, and a range loop's counter, a fresh
+    /// value `h` (havoc), the other locals unchanged; the invariants assumed at `h` (the head fact,
+    /// which every obligation after it rests on); one iteration run from `h` where the condition
+    /// holds, the invariants checked again where it ends and at each `continue` (O6); after it,
+    /// the normal exit (the condition false at `h`) joined with each `break`'s state. A loop with
+    /// no invariant is the same with none: havoc.
+    fn looped(&mut self, fr: &mut Frame, s: &Stmt) {
+        debug_assert!(
+            fr.mode == Mode::Body,
+            "the fragment encodes the proved function's loops only"
+        );
+        let m = self.m;
+        let locals = &m.funcs[fr.f.0 as usize].locals;
+        let none: &[Clause] = &[];
+        let (body, invs) = match &s.kind {
+            StmtKind::While(_, b, invs) | StmtKind::ForRange(.., b, invs) => (b, invs.as_slice()),
+            StmtKind::ForList(_, _, b) | StmtKind::Loop(b) => (b, none),
+            _ => unreachable!("a loop"),
+        };
+        // Evaluated once, on the path into the loop.
+        let (mut range, mut list) = (None, None);
+        match &s.kind {
+            StmtKind::ForRange(i, a, z, ..) => {
+                let Some(a) = self.expr(fr, a) else { return };
+                let Some(z) = self.expr(fr, z) else { return };
+                range = Some((*i, a, z));
+            }
+            StmtKind::ForList(x, xs, _) => {
+                if self.expr(fr, xs).is_none() {
+                    return;
+                }
+                list = Some(*x);
+            }
+            _ => {}
+        }
+        let l = (self.loops.iter())
+            .find(|x| x.span == s.span)
+            .and_then(|x| x.number)
+            .unwrap_or(0);
+        let pc0 = fr.pc.clone();
+        let mut entry = fr.env.clone();
+        if let Some((i, a, _)) = &range {
+            entry[i.0 as usize] = Some(a.clone());
+        }
+        // O5, and the invariants' own stops on entry.
+        self.check(fr.f, l, invs, &entry, &pc0, true);
+        // The head: havoc.
+        let mut head = fr.env.clone();
+        let mut fresh = Vec::new();
+        for x in assigned(s) {
+            if head[x.0 as usize].is_some() {
+                let v = self.declare(&locals[x.0 as usize].ty);
+                self.meaning
+                    .insert(v.clone(), head_name(&locals[x.0 as usize].name, s.span));
+                head[x.0 as usize] = Some(v);
+                fresh.push(x);
+            }
+        }
+        let mut counter = None;
+        if let Some((i, a, z)) = &range {
+            // kio's counter: `a` at the first head, `max(a, b)` at the last (open_questions 1070).
+            let n = self.declare(&Ty::Int);
+            self.meaning
+                .insert(n.clone(), head_name(&locals[i.0 as usize].name, s.span));
+            let lo = self.def("Bool", format!("(<= {a} {n})"));
+            let hi = self.def("Bool", format!("(<= {n} {z})"));
+            let first = self.def("Bool", format!("(= {n} {a})"));
+            let hi = self.or(&[hi, first]);
+            let fact = self.and(&lo, &hi);
+            self.fact(implies(&pc0, &fact), None);
+            head[i.0 as usize] = Some(n.clone());
+            counter = Some((*i, n));
+        }
+        // The head fact: each invariant at `h`, read as a clause (over the integers, no stop).
+        let function = m.funcs[fr.f.0 as usize].name.clone();
+        for (k, inv) in invs.iter().enumerate() {
+            let mut fi = Frame::new(fr.f, head.clone(), Mode::Callee, pc0.clone());
+            let t = self.expr(&mut fi, &inv.cond).expect("an invariant has a value");
+            let tag = Assumption::Invariant {
+                function: function.clone(),
+                r#loop: l,
+                index: k as u32,
+                text: inv.text.clone(),
+            };
+            let source = Source::Invariant {
+                r#loop: l,
+                index: k as u32,
+                span: inv.span,
+            };
+            self.fact_from(implies(&pc0, &t), Some(tag), Some(source));
+        }
+        // The condition at `h`, once: its O2s on the head's path.
+        fr.env = head;
+        let cond = match (&s.kind, &range) {
+            (StmtKind::While(c, ..), _) => match self.expr(fr, c) {
+                Some(c) => c,
+                None => return,
+            },
+            (_, Some((_, _, z))) => {
+                let n = &counter.as_ref().expect("a range loop's counter").1;
+                self.def("Bool", format!("(< {n} {z})"))
+            }
+            // Another element, or not: `for x in xs` knows nothing of its count.
+            _ if list.is_some() => self.declare(&Ty::Bool),
+            _ => "true".into(),
+        };
+        let (pc_head, env_head) = (fr.pc.clone(), fr.env.clone());
+        if let Some(x) = list {
+            let v = self.declare(&locals[x.0 as usize].ty);
+            fr.env[x.0 as usize] = Some(v);
+        }
+        // One iteration.
+        fr.pc = self.and(&pc_head, &cond);
+        fr.exits.push(Exits::default());
+        self.depth += 1;
+        self.block(fr, body);
+        self.depth -= 1;
+        let ex = fr.exits.pop().expect("pushed above");
+        let mut backs = ex.conts;
+        if !fr.dead() {
+            backs.push((fr.pc.clone(), fr.env.clone()));
+        }
+        if !invs.is_empty() && !backs.is_empty() {
+            let (path, mut env) = self.join_states(fr.f, &backs);
+            if let Some((i, n)) = &counter {
+                env[i.0 as usize] = Some(self.def("Int", format!("(+ {n} 1)")));
+            }
+            for x in fresh.iter().chain(counter.iter().map(|(i, _)| i)) {
+                if let Some(v) = env[x.0 as usize].clone().filter(|v| v.starts_with('@')) {
+                    let at = s.span;
+                    let local = locals[x.0 as usize].name.clone();
+                    self.meaning.entry(v).or_insert(Name::Next { local, at });
+                }
+            }
+            // O6, and the invariants' stops at the head the iteration reaches.
+            self.check(fr.f, l, invs, &env, &path, false);
+        }
+        // After the loop: the normal exit (none for `loop`) or a `break`.
+        let mut outs = Vec::new();
+        if !matches!(s.kind, StmtKind::Loop(_)) {
+            let nc = self.not(&cond);
+            outs.push((self.and(&pc_head, &nc), env_head));
+        }
+        outs.extend(ex.breaks);
+        outs.retain(|(pc, _)| pc != "false");
+        if outs.is_empty() {
+            fr.pc = "false".into();
+            return;
+        }
+        (fr.pc, fr.env) = self.join_states(fr.f, &outs);
+    }
+
+    /// The invariants `invs` of loop `l` checked at state `env` on `path`: on entry (O5) or where
+    /// an iteration ends (O6). Each is evaluated only where the earlier ones held, as the
+    /// interpreter checks them in order; its stops are `InvariantStop` obligations.
+    fn check(&mut self, f: FuncId, l: u32, invs: &[Clause], env: &[Option<String>], path: &str, entry: bool) {
+        let mut path = path.to_string();
+        for (k, inv) in invs.iter().enumerate() {
+            let k = k as u32;
+            let mut fi = Frame::new(f, env.to_vec(), Mode::Invariant(l, k), path.clone());
+            let t = self.expr(&mut fi, &inv.cond).expect("an invariant has a value");
+            let kind = match entry {
+                true => Kind::InvariantEntry { r#loop: l, index: k },
+                false => Kind::InvariantKept { r#loop: l, index: k },
+            };
+            self.obligation((kind, Stop::Overflow), (inv.span, inv.span), path.clone(), t.clone());
+            path = self.and(&path, &t);
+        }
+    }
+
+    /// The states `outs` joined: either path, and each local the `ite` of its values by path
+    /// (the paths exclude each other); a local some state lacks is gone.
+    fn join_states(&mut self, f: FuncId, outs: &[State]) -> State {
+        let m = self.m;
+        let locals = &m.funcs[f.0 as usize].locals;
+        let conds: Vec<String> = outs.iter().map(|(pc, _)| pc.clone()).collect();
+        let pc = self.or(&conds);
+        let mut env = vec![None; outs[0].1.len()];
+        for (k, slot) in env.iter_mut().enumerate() {
+            let vals: Option<Vec<String>> = outs.iter().map(|(_, e)| e[k].clone()).collect();
+            if let Some(vals) = vals {
+                let sort = self.sort(&locals[k].ty);
+                *slot = Some(self.chain(&conds, &vals, &sort));
+            }
+        }
+        (pc, env)
     }
 
     /// `place = new`: the root local holds its old value with that part replaced.
@@ -1144,7 +1395,7 @@ impl<'a> Enc<'a> {
             ExprKind::If(c, then, els) => {
                 let x = self.expr(fr, c)?;
                 let nx = self.not(&x);
-                let (pc0, env0, n0) = (fr.pc.clone(), fr.env.clone(), fr.rets.len());
+                let (pc0, env0, n0) = (fr.pc.clone(), fr.env.clone(), fr.left);
                 fr.pc = self.and(&pc0, &x);
                 let v = self.block(fr, then);
                 let first = (std::mem::replace(&mut fr.pc, self.and(&pc0, &nx)), fr.env.clone(), v);
@@ -1322,7 +1573,7 @@ impl<'a> Enc<'a> {
             }
             ExprKind::Match(s, arms) => {
                 let t = self.expr(fr, s)?;
-                let (pc0, env0, n0) = (fr.pc.clone(), fr.env.clone(), fr.rets.len());
+                let (pc0, env0, n0) = (fr.pc.clone(), fr.env.clone(), fr.left);
                 let mut rest = "true".to_string();
                 let (mut guards, mut outs) = (Vec::new(), Vec::new());
                 for arm in arms {
@@ -1361,6 +1612,7 @@ impl<'a> Enc<'a> {
                 };
                 let at = self.and(&fr.pc, &not_ok);
                 fr.rets.push((at, back));
+                fr.left += 1;
                 fr.pc = self.and(&fr.pc.clone(), &is_ok);
                 let (p, ty) = self.sel(&x.ty, ok, 0, &v);
                 self.part(fr, &v, &p, &ty);
@@ -1968,7 +2220,8 @@ impl<'a> Enc<'a> {
             .as_ref()
             .expect("the fragment admits contracted callees only");
         let result = self.apply(g, tys, vals.clone(), ty);
-        if fr.pc == "true" {
+        // Inside a loop a call is made from a head state, not from the parameters (H102).
+        if fr.pc == "true" && self.depth == 0 {
             self.made.insert(result.clone());
         }
         let mut env = vec![None; callee.locals.len()];
@@ -2097,7 +2350,7 @@ impl<'a> Enc<'a> {
     fn short(&mut self, fr: &mut Frame, a: &Expr, b: &Expr, and: bool) -> Option<String> {
         let x = self.expr(fr, a)?;
         let nx = self.not(&x);
-        let (pc0, env0, n0) = (fr.pc.clone(), fr.env.clone(), fr.rets.len());
+        let (pc0, env0, n0) = (fr.pc.clone(), fr.env.clone(), fr.left);
         let (run, skip) = if and { (&x, &nx) } else { (&nx, &x) };
         let skipped = (self.and(&pc0, skip), env0, Some((!and).to_string()));
         fr.pc = self.and(&pc0, run);
@@ -2127,7 +2380,7 @@ impl<'a> Enc<'a> {
             fr.pc = "false".into();
             return None;
         }
-        let returned = fr.rets.len() > n0;
+        let returned = fr.left > n0;
         let conds: Vec<String> = if returned {
             live.iter().map(|&i| outs[i].0.clone()).collect()
         } else {
@@ -2431,6 +2684,12 @@ pub fn identity(m: &Module, a: &Assumption) -> String {
     let (what, name) = match a {
         Assumption::Contract { function } => ("contract", function),
         Assumption::Opaque { call } => ("opaque", call),
+        Assumption::Invariant {
+            function,
+            r#loop,
+            index,
+            text,
+        } => return format!("invariant {function} {}.{} {text}\n", r#loop, index + 1),
         Assumption::Unfold { function } => {
             let body = (m.funcs.iter())
                 .find(|g| g.name == *function)
@@ -2606,4 +2865,186 @@ fn rename(text: &str) -> (String, Vec<(String, String)>) {
     }
     out.push_str(rest);
     (out, order)
+}
+
+/// A loop of a function's body (H102): the statement's span, its number `L` when it carries an
+/// invariant (1-based in source order of the keyword, an outer loop before its inner ones, as
+/// L58 names it), and each invariant's text and attribute span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loop {
+    pub span: Span,
+    pub number: Option<u32>,
+    pub invariants: Vec<(String, Span)>,
+}
+
+/// Every loop in `f`'s own body (not a closure's), in source order, outer before inner.
+pub fn loops(m: &Module, f: FuncId) -> Vec<Loop> {
+    let mut out: Vec<Loop> = Vec::new();
+    let mut n = 0;
+    visit_block(&m.funcs[f.0 as usize].body, &mut |x| {
+        let Node::Stmt(s) = x else { return };
+        let invs: &[Clause] = match &s.kind {
+            StmtKind::While(.., invs) | StmtKind::ForRange(.., invs) => invs,
+            StmtKind::Loop(_) | StmtKind::ForList(..) => &[],
+            _ => return,
+        };
+        let number = (!invs.is_empty()).then(|| {
+            n += 1;
+            n
+        });
+        let invariants = invs.iter().map(|c| (c.text.clone(), c.span)).collect();
+        out.push(Loop {
+            span: s.span,
+            number,
+            invariants,
+        });
+    });
+    out
+}
+
+/// A local's value at a loop's head.
+fn head_name(local: &str, at: Span) -> Name {
+    Name::Head {
+        local: local.to_string(),
+        at,
+    }
+}
+
+/// The locals loop `s` assigns (open_questions 1076): the root of each assignment and of each
+/// mutating method's receiver, in its condition and body, nested loops included, closures (other
+/// functions) not; those declared inside it left out (each iteration sets them first). Sorted.
+fn assigned(s: &Stmt) -> Vec<LocalId> {
+    let (mut set, mut inside) = (Vec::new(), Vec::new());
+    let mut note = |x: Node| match x {
+        Node::Stmt(st) => match &st.kind {
+            StmtKind::Assign(p, ..) => set.push(p.root),
+            StmtKind::Let(l, _) | StmtKind::ForRange(l, ..) | StmtKind::ForList(l, ..) => inside.push(*l),
+            _ => {}
+        },
+        Node::Expr(e) => match &e.kind {
+            ExprKind::Mutate(p, ..) => set.push(p.root),
+            ExprKind::Match(_, arms) => {
+                for a in arms {
+                    pat_locals(&a.pat, &mut inside);
+                }
+            }
+            _ => {}
+        },
+    };
+    match &s.kind {
+        StmtKind::While(c, b, _) => {
+            visit_expr(c, &mut note);
+            visit_block(b, &mut note);
+        }
+        StmtKind::ForRange(_, _, _, b, _) | StmtKind::ForList(_, _, b) | StmtKind::Loop(b) => visit_block(b, &mut note),
+        _ => unreachable!("a loop"),
+    }
+    set.retain(|l| !inside.contains(l));
+    set.sort_by_key(|l| l.0);
+    set.dedup();
+    set
+}
+
+fn pat_locals(p: &Pat, out: &mut Vec<LocalId>) {
+    match p {
+        Pat::Bind(l) => out.push(*l),
+        Pat::Variant(_, ps) | Pat::Or(ps) => ps.iter().for_each(|q| pat_locals(q, out)),
+        _ => {}
+    }
+}
+
+/// What `visit_block` visits.
+enum Node<'a> {
+    Stmt(&'a Stmt),
+    Expr(&'a Expr),
+}
+
+/// Calls `visit` on each statement and expression of `b`, outer before inner, in source order;
+/// a closure's body is another function's, not visited. A loop's invariants are visited before
+/// its body.
+fn visit_block<'a>(b: &'a Block, visit: &mut dyn FnMut(Node<'a>)) {
+    for s in &b.stmts {
+        visit(Node::Stmt(s));
+        match &s.kind {
+            StmtKind::Let(_, e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => visit_expr(e, visit),
+            StmtKind::Assign(p, _, e) => {
+                for step in &p.steps {
+                    if let PlaceStep::Index(i, _) = step {
+                        visit_expr(i, visit);
+                    }
+                }
+                visit_expr(e, visit);
+            }
+            StmtKind::While(c, body, invs) => {
+                invs.iter().for_each(|v| visit_expr(&v.cond, visit));
+                visit_expr(c, visit);
+                visit_block(body, visit);
+            }
+            StmtKind::ForRange(_, a, z, body, invs) => {
+                visit_expr(a, visit);
+                visit_expr(z, visit);
+                invs.iter().for_each(|v| visit_expr(&v.cond, visit));
+                visit_block(body, visit);
+            }
+            StmtKind::ForList(_, xs, body) => {
+                visit_expr(xs, visit);
+                visit_block(body, visit);
+            }
+            StmtKind::Loop(body) => visit_block(body, visit),
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
+    if let Some(t) = &b.tail {
+        visit_expr(t, visit);
+    }
+}
+
+fn visit_expr<'a>(e: &'a Expr, visit: &mut dyn FnMut(Node<'a>)) {
+    visit(Node::Expr(e));
+    let all = |xs: &'a [Expr], visit: &mut dyn FnMut(Node<'a>)| xs.iter().for_each(|x| visit_expr(x, visit));
+    match &e.kind {
+        ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Assume(x) => visit_expr(x, visit),
+        ExprKind::Binary(_, a, b, _) | ExprKind::Index(a, b) | ExprKind::Assert(a, b) | ExprKind::AssertEq(a, b) => {
+            visit_expr(a, visit);
+            visit_expr(b, visit);
+        }
+        ExprKind::If(c, then, els) => {
+            visit_expr(c, visit);
+            visit_block(then, visit);
+            if let Some(x) = els {
+                visit_expr(x, visit);
+            }
+        }
+        ExprKind::Block(b) => visit_block(b, visit),
+        ExprKind::Call(_, xs) | ExprKind::CapCall(_, _, xs) | ExprKind::List(xs) | ExprKind::Variant(_, _, xs) => {
+            all(xs, visit)
+        }
+        ExprKind::CallValue(c, xs) | ExprKind::Builtin(_, c, xs) => {
+            visit_expr(c, visit);
+            all(xs, visit);
+        }
+        ExprKind::Mutate(p, _, xs) => {
+            for step in &p.steps {
+                if let PlaceStep::Index(i, _) = step {
+                    visit_expr(i, visit);
+                }
+            }
+            all(xs, visit);
+        }
+        ExprKind::StructLit(_, fs) => fs.iter().for_each(|(_, x)| visit_expr(x, visit)),
+        ExprKind::Match(x, arms) => {
+            visit_expr(x, visit);
+            arms.iter().for_each(|a| visit_expr(&a.body, visit));
+        }
+        ExprKind::Contract(c) => visit_expr(&c.cond, visit),
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Unit
+        | ExprKind::Local(_)
+        | ExprKind::FnRef(_)
+        | ExprKind::Closure(..)
+        | ExprKind::MapNew => {}
+    }
 }

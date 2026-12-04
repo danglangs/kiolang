@@ -11,7 +11,7 @@ use lang::eval::{run_module, Caps, RunErr, Value, CLAUSE_STOPPED, CONTRACT_VIOLA
 use lang::ir::{EnumRef, FuncId, Module, Ty};
 use lang::prop::{case_entry, debug_literal, generate, size_of_case, Rng};
 use lang::Span;
-use prove::{Answer, Assumption, Kind, Obligation, Solver, Source, Stop};
+use prove::{Answer, Assumption, Kind, Name, Obligation, Solver, Source, Stop};
 use std::collections::{HashMap, HashSet};
 
 /// The seed and the number of draws for the parts of a model a replay cannot take from it.
@@ -87,6 +87,8 @@ pub struct Line {
     /// What showed the function's assumptions hold together (H100); `None` when nothing did or
     /// it has none.
     pub vacuity: Option<Vacuity>,
+    /// For an invariant's line (H102): its loop `L` and its index `K`, both 1-based.
+    pub invariant: Option<(u32, u32)>,
 }
 
 /// What showed a function's assumptions satisfiable: its vacuity query's `sat`, or a run.
@@ -100,11 +102,12 @@ pub enum Vacuity {
     },
 }
 
-/// What an obligation takes on trust (a callee's contract, an opaque call's result) or depends on
-/// (a function's body, unfolded).
+/// What an obligation takes on trust (a callee's contract, an opaque call's result, a loop's
+/// invariant) or depends on (a function's body, unfolded).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assumed {
-    /// `contract`, `opaque` or `unfold`.
+    /// `contract`, `opaque`, `unfold` or `invariant` (H102: `name` is `L.K`, `why` its text and
+    /// place, `status` whether its loop is proved).
     pub kind: &'static str,
     pub name: String,
     /// Why an opaque callee is: the form that kept it so and where (`a \`for\` loop at f.kio:3:5`).
@@ -154,6 +157,7 @@ impl Line {
             no_test: None,
             wall: false,
             vacuity: None,
+            invariant: None,
         }
     }
 }
@@ -179,6 +183,17 @@ pub struct Prover<'a> {
     solver: &'a Solver,
     src: &'a [(String, String)],
     done: HashMap<String, Vec<Line>>,
+    /// Each proved function's loops (H102).
+    loops: HashMap<String, Vec<LoopRow>>,
+}
+
+/// A loop of a proved function (H102): where, its invariants' texts, and whether every one of
+/// its O5, O6 and invariant stops is proved with what it rests on (`None`: it has none).
+#[derive(Debug, Clone)]
+pub struct LoopRow {
+    pub span: Span,
+    pub invariants: Vec<String>,
+    pub proved: Option<bool>,
 }
 
 /// Every contracted function, by key, with its first clause's span, in key order.
@@ -231,7 +246,13 @@ impl<'a> Prover<'a> {
             solver,
             src,
             done: HashMap::new(),
+            loops: HashMap::new(),
         })
+    }
+
+    /// The loops of function `name`, once proved (`function`).
+    pub fn loops(&self, name: &str) -> Vec<LoopRow> {
+        self.loops.get(name).cloned().unwrap_or_default()
     }
 
     fn m(&self) -> &Module {
@@ -369,7 +390,7 @@ impl<'a> Prover<'a> {
                     l.reason = Some(because(&why));
                     l.wall = why == WALL_CAP;
                 }
-                Answer::Sat(model) => self.replay(f, o, &model, &r.calls, &mut l),
+                Answer::Sat(ref model) => self.replay(f, o, model, &r, &mut l),
             }
             out.push(l);
         }
@@ -409,8 +430,109 @@ impl<'a> Prover<'a> {
             l.hint = Some(r.hint);
             out.push(l);
         }
+        self.rests(f, &mut out);
         distinct_tests(&mut out);
         out
+    }
+
+    /// H102 (open_questions 1067): the loops proved are the greatest set whose O5, O6 and
+    /// invariant stops are all `proved` and rest only on loops in the set (induction over the
+    /// run: no head is the first to break one). A `proved` line resting on a loop outside it is
+    /// `unknown`, naming the invariant, as is an `unknown` one beside the loop's own; each
+    /// invariant assumption shows its loop's status.
+    fn rests(&mut self, f: FuncId, out: &mut [Line]) {
+        let loops = prove::loops(self.m(), f);
+        let numbered: Vec<&prove::Loop> = loops.iter().filter(|l| l.number.is_some()).collect();
+        let on = |l: &Line| -> Vec<u32> {
+            let mut ls: Vec<u32> = (l.assumes.iter())
+                .filter(|a| a.kind == "invariant")
+                .filter_map(|a| a.name.split('.').next()?.parse().ok())
+                .collect();
+            ls.dedup();
+            ls
+        };
+        let mut set: Vec<u32> = numbered.iter().filter_map(|l| l.number).collect();
+        loop {
+            let keep: Vec<u32> = (set.iter().copied())
+                .filter(|&n| {
+                    (out.iter().filter(|l| l.invariant.map(|i| i.0) == Some(n)))
+                        .all(|l| l.status == Status::Proved && on(l).iter().all(|m| set.contains(m)))
+                })
+                .collect();
+            if keep.len() == set.len() {
+                break;
+            }
+            set = keep;
+        }
+        // Why loop `n` is not proved: its first own line not proved, or the loop that line rests on.
+        let why = |n: u32, out: &[Line]| -> String {
+            let own = out.iter().filter(|l| l.invariant.map(|i| i.0) == Some(n));
+            match own.clone().find(|l| l.status != Status::Proved) {
+                Some(l) => {
+                    let what = match l.kind {
+                        "invariant_entry" => "on entry",
+                        "invariant_kept" => "preserved",
+                        _ => l.stop.unwrap_or("no overflow"),
+                    };
+                    format!("{what}: {}", l.status.word())
+                }
+                None => {
+                    let l = own.clone().find(|l| on(l).iter().any(|m| !set.contains(m)));
+                    let m = l.map_or(0, |l| on(l).into_iter().find(|m| !set.contains(m)).unwrap_or(0));
+                    format!("it rests on loop {m}, which is not established")
+                }
+            }
+        };
+        let reasons: Vec<(u32, String)> = numbered
+            .iter()
+            .filter_map(|l| l.number)
+            .filter(|n| !set.contains(n))
+            .map(|n| (n, why(n, out)))
+            .collect();
+        for l in out.iter_mut() {
+            for a in l.assumes.iter_mut().filter(|a| a.kind == "invariant") {
+                let n: u32 = a.name.split('.').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                a.status = Some(if set.contains(&n) {
+                    Status::Proved
+                } else {
+                    Status::Unknown
+                });
+            }
+            // An `unknown` whose model may be a state no run reaches says why as well: the loop.
+            let open = l.status == Status::Unknown && l.invariant.is_none() && !l.wall;
+            if l.status != Status::Proved && !open {
+                continue;
+            }
+            let Some(a) = (l.assumes.iter()).find(|a| a.kind == "invariant" && a.status != Some(Status::Proved)) else {
+                continue;
+            };
+            let n: u32 = a.name.split('.').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let own = reasons.iter().find(|(m, _)| *m == n).map_or("", |(_, w)| w.as_str());
+            l.status = Status::Unknown;
+            l.reason = Some(format!(
+                "rests on invariant {} {}, which is not established ({own})",
+                a.name,
+                a.why.as_deref().unwrap_or("")
+            ));
+            l.hint = Some("fix that invariant first: its lines are above".into());
+        }
+        let rows = (loops.iter())
+            .map(|l| LoopRow {
+                span: l.span,
+                invariants: l.invariants.iter().map(|(t, _)| t.clone()).collect(),
+                proved: l.number.map(|n| set.contains(&n)),
+            })
+            .collect();
+        let name = self.m().funcs[f.0 as usize].name.clone();
+        self.loops.insert(name, rows);
+    }
+
+    /// Invariant `index` (0-based) of loop `l` of `f`: its text and attribute span.
+    fn invariant(&self, f: FuncId, l: u32, index: u32) -> (String, Span) {
+        (prove::loops(self.m(), f).into_iter())
+            .find(|x| x.number == Some(l))
+            .and_then(|x| x.invariants.get(index as usize).cloned())
+            .expect("an obligation's invariant is in its function")
     }
 
     /// The line for `o` before it is answered: what it shows and where.
@@ -470,12 +592,37 @@ impl<'a> Prover<'a> {
                     None,
                 )
             }
+            Kind::InvariantEntry { r#loop, index } | Kind::InvariantKept { r#loop, index } => {
+                let (t, _) = self.invariant(f, *r#loop, *index);
+                let (kind, when) = match o.kind {
+                    Kind::InvariantEntry { .. } => ("invariant_entry", "on entry"),
+                    _ => ("invariant_kept", "preserved"),
+                };
+                let what = format!("invariant {}.{} `{}` {when}", r#loop, index + 1, shown(&t));
+                text = Some(t);
+                (kind, what, None, None)
+            }
+            Kind::InvariantStop { r#loop, index } => (
+                "invariant_stop",
+                format!("{} in invariant {}.{}", o.stop.what(), r#loop, index + 1),
+                None,
+                None,
+            ),
             Kind::Vacuity => unreachable!("answered apart"),
         };
         let mut l = Line::new(kind, what, o.span, Status::Unknown);
         (l.clause, l.callee, l.text) = (clause, callee, text);
-        if matches!(o.kind, Kind::NoStop | Kind::ClauseStop { .. }) {
+        if matches!(
+            o.kind,
+            Kind::NoStop | Kind::ClauseStop { .. } | Kind::InvariantStop { .. }
+        ) {
             l.stop = Some(o.stop.what());
+        }
+        if let Kind::InvariantEntry { r#loop, index }
+        | Kind::InvariantKept { r#loop, index }
+        | Kind::InvariantStop { r#loop, index } = o.kind
+        {
+            l.invariant = Some((r#loop, index + 1));
         }
         l
     }
@@ -519,6 +666,28 @@ impl<'a> Prover<'a> {
                     status: None,
                     rests: Vec::new(),
                 },
+                // Its status is its loop's, set once every line is answered (`rests`).
+                Assumption::Invariant {
+                    function,
+                    r#loop,
+                    index,
+                    text,
+                } => {
+                    let f = self
+                        .m()
+                        .funcs
+                        .iter()
+                        .position(|g| g.name == *function)
+                        .expect("its function");
+                    let (_, span) = self.invariant(FuncId(f as u32), *r#loop, *index);
+                    Assumed {
+                        kind: "invariant",
+                        name: format!("{}.{}", r#loop, index + 1),
+                        why: Some(format!("`{}` at {}", shown(text), loc(self.src, span))),
+                        status: None,
+                        rests: Vec::new(),
+                    }
+                }
             })
             .collect()
     }
@@ -532,6 +701,9 @@ impl<'a> Prover<'a> {
                 Source::Contract { callee, span } => format!("`{callee}`'s contract at {}", loc(self.src, *span)),
                 // The stop's own name: `requires 1's split separator not empty`.
                 Source::Stops(i, stop) => format!("requires {}'s {}", i + 1, stop.what()),
+                Source::Invariant { r#loop, index, span } => {
+                    format!("invariant {}.{} at {}", r#loop, index + 1, loc(self.src, *span))
+                }
             };
             if !parts.contains(&part) {
                 parts.push(part);
@@ -546,7 +718,8 @@ impl<'a> Prover<'a> {
 
     /// `l` from a `sat` answer: `refuted` when a call with the model's values, run in the
     /// interpreter with contracts on, shows the violation or stop `o` is about; else `unknown`.
-    fn replay(&self, f: FuncId, o: &Obligation, model: &[(String, String)], calls: &[(String, String)], l: &mut Line) {
+    fn replay(&self, f: FuncId, o: &Obligation, model: &[(String, String)], run: &prove::Run, l: &mut Line) {
+        let calls = &run.calls;
         let func = &self.m().funcs[f.0 as usize];
         let params: Vec<(String, Ty)> = (func.locals[..func.params as usize].iter())
             .map(|p| (p.name.clone(), p.ty.clone()))
@@ -601,15 +774,7 @@ impl<'a> Prover<'a> {
                     break;
                 }
                 Err(e) if self.shows(f, o, &e) => {
-                    l.status = Status::Refuted;
-                    l.values = values();
-                    l.hint = Some(refuted_hint(self.m(), f, o, self.src));
-                    match self.callable.contains(&func.name) {
-                        // `kio test` checks no call's contract inside a clause: a test would pass.
-                        _ if deep => l.no_test = Some(CLAUSE_CALL_NO_TEST.into()),
-                        true => l.test = Some(test_text(self.m(), f, o, &args, self.src)),
-                        false => l.no_test = Some(self.no_test(&func.name)),
-                    }
+                    self.refute(f, o, &args, values(), &e, l);
                     return;
                 }
                 Err(e) if self.own_requires(f, &e) => {}
@@ -626,7 +791,67 @@ impl<'a> Prover<'a> {
         }
         l.status = Status::Unknown;
         let tested = "keep the function `tested`; its tests show what the proof could not";
-        if let Some((msg, vs)) = stopped {
+        let contracts: Vec<&(String, String)> = (calls.iter())
+            .filter(|(g, _)| o.assumes.contains(&Assumption::Contract { function: g.clone() }))
+            .collect();
+        let opaque: Vec<&(String, String)> = (calls.iter())
+            .filter(|(g, _)| o.assumes.contains(&Assumption::Opaque { call: g.clone() }))
+            .collect();
+        let base = "counterexample did not replay";
+        // H102: the values the model chose at a loop's head, which a run may never reach.
+        // An O6's own loop: its heads and next state only.
+        let own = match o.kind {
+            Kind::InvariantKept { r#loop, .. } => (prove::loops(self.m(), f).into_iter())
+                .find(|x| x.number == Some(r#loop))
+                .map(|x| x.span),
+            _ => None,
+        };
+        let shown_state = |next: bool| -> Vec<String> {
+            (run.state.iter())
+                .filter_map(|(n, v)| match n {
+                    Name::Head { local, at } if !next && own.is_none_or(|s| s == *at) => Some(format!("{local} = {v}")),
+                    Name::Next { local, at } if next && own.is_none_or(|s| s == *at) => Some(format!("{local} = {v}")),
+                    _ => None,
+                })
+                .collect()
+        };
+        // H102: a model that needs a loop head no run may reach.
+        let looped = match run.state.first() {
+            Some((Name::Head { at, .. }, _)) => {
+                let invariants = prove::loops(self.m(), f)
+                    .iter()
+                    .any(|x| x.span == *at && x.number.is_some());
+                let (line, col) = lang::line_col(&self.src[(at.file as usize).min(self.src.len() - 1)].1, at.start);
+                let after = match o.kind {
+                    Kind::Ensures(_) => "after",
+                    _ if o.span.start >= at.end => "after",
+                    _ => "in",
+                };
+                let heads: Vec<String> = (run.state.iter())
+                    .filter_map(|(n, v)| match n {
+                        Name::Head { local, at: a } if a == at => Some(format!("`{local} = {v}`")),
+                        _ => None,
+                    })
+                    .collect();
+                let whose = match invariants {
+                    true => "which its invariants allow",
+                    false => "which the loop, with no invariant, allows",
+                };
+                let hint = match invariants {
+                    true => "strengthen the invariant or add one",
+                    false => "add an `#[invariant]` stating what the loop keeps",
+                };
+                Some((
+                    format!(
+                        "{base}: it needs {} {after} the loop at {line}:{col}, {whose}",
+                        heads.join(", ")
+                    ),
+                    hint.to_string(),
+                ))
+            }
+            _ => None,
+        };
+        if let Some((msg, vs)) = stopped.filter(|_| looped.is_none() || matches!(o.kind, Kind::InvariantKept { .. })) {
             let vs: Vec<String> = vs.iter().map(|(p, v)| format!("{p} = {v}")).collect();
             l.reason = Some(format!(
                 "counterexample did not replay: the replay stopped at a limit ({msg}) on {}",
@@ -635,13 +860,21 @@ impl<'a> Prover<'a> {
             l.hint = Some(tested.into());
             return;
         }
-        let contracts: Vec<&(String, String)> = (calls.iter())
-            .filter(|(g, _)| o.assumes.contains(&Assumption::Contract { function: g.clone() }))
-            .collect();
-        let opaque: Vec<&(String, String)> = (calls.iter())
-            .filter(|(g, _)| o.assumes.contains(&Assumption::Opaque { call: g.clone() }))
-            .collect();
-        let base = "counterexample did not replay";
+        if matches!(o.kind, Kind::InvariantKept { .. }) {
+            if self.kept_by_draws(f, o, l) {
+                return;
+            }
+            let mut from = shown_state(false);
+            from.extend(model.iter().map(|(p, v)| format!("{p} = {v}")));
+            let next = shown_state(true);
+            l.reason = Some(format!(
+                "is not preserved from a state the loop may never reach: from {} one iteration ends at {}",
+                from.join(", "),
+                next.join(", ")
+            ));
+            l.hint = Some("strengthen the invariant or add one, so it rules out that state".into());
+            return;
+        }
         if !opaque.is_empty() && (!met || contracts.is_empty()) {
             // The model chose what an opaque clause call returns; the real call may not.
             let (text, names) = needs(&opaque);
@@ -665,6 +898,9 @@ impl<'a> Prover<'a> {
             l.reason = Some(format!("{base}: it needs {text}, which {whose}"));
             let names: Vec<String> = names.iter().map(|g| format!("`{g}`'s")).collect();
             l.hint = Some(format!("strengthen {} `ensures`", names.join(" and ")));
+        } else if let (Some((reason, hint)), None) = (&looped, &other) {
+            l.reason = Some(reason.clone());
+            l.hint = Some(hint.clone());
         } else if !o.builtins.is_empty() && other.is_none() {
             // The model chose what a built-in returns; the real one may not (H95).
             let names: Vec<String> = o.builtins.iter().map(|b| format!("`{b}`")).collect();
@@ -733,6 +969,85 @@ impl<'a> Prover<'a> {
         None
     }
 
+    /// `l` refuted by the run of `f` on `args`, which stopped with `e`, the violation or stop `o`
+    /// is about; `values` as the line shows them.
+    fn refute(
+        &self,
+        f: FuncId,
+        o: &Obligation,
+        args: &[Value],
+        values: Vec<(String, String)>,
+        e: &RunErr,
+        l: &mut Line,
+    ) {
+        let func = &self.m().funcs[f.0 as usize];
+        let deep = matches!(o.kind, Kind::ClauseCallRequires { .. });
+        l.status = Status::Refuted;
+        l.values = values;
+        // H102: where the invariant broke, as the run's violation says.
+        let vs: Vec<String> = l.values.iter().map(|(p, v)| format!("{p} = {v}")).collect();
+        let at = match vs.is_empty() {
+            true => String::new(),
+            false => format!("at {}", vs.join(", ")),
+        };
+        match o.kind {
+            Kind::InvariantEntry { .. } if at.is_empty() => l.reason = Some("does not hold on entry".into()),
+            Kind::InvariantEntry { .. } => l.reason = Some(format!("does not hold on entry: {at}")),
+            Kind::InvariantKept { .. } => {
+                let k = (e.msg.lines().next().unwrap_or(""))
+                    .rsplit_once(", after iteration ")
+                    .map_or("", |(_, k)| k);
+                let at = if at.is_empty() { at } else { format!("{at} ") };
+                l.reason = Some(format!("is not preserved: {at}it fails after iteration {k}"));
+            }
+            _ => {}
+        }
+        l.hint = Some(refuted_hint(self.m(), f, o, self.src));
+        match self.callable.contains(&func.name) {
+            // `kio test` checks no call's contract inside a clause: a test would pass.
+            _ if deep => l.no_test = Some(CLAUSE_CALL_NO_TEST.into()),
+            true => l.test = Some(test_text(self.m(), f, o, args, self.src)),
+            false => l.no_test = Some(self.no_test(&func.name)),
+        }
+    }
+
+    /// H102: an O6 the model's values do not break, run on the replay's draws (every parameter
+    /// drawn): a draw that breaks the invariant after an iteration is a real run that refutes it.
+    fn kept_by_draws(&self, f: FuncId, o: &Obligation, l: &mut Line) -> bool {
+        let func = &self.m().funcs[f.0 as usize];
+        let params: Vec<(String, Ty)> = (func.locals[..func.params as usize].iter())
+            .map(|p| (p.name.clone(), p.ty.clone()))
+            .collect();
+        let mut entry = self.m().clone();
+        entry.main = f;
+        for i in 0..TRIES {
+            let mut rng = Rng::for_case(SEED, i);
+            let size = size_of_case(i as usize);
+            let args: Vec<Value> = (params.iter())
+                .map(|(_, t)| generate(self.m(), t, &mut rng, size))
+                .collect();
+            case_entry(&mut entry, &args);
+            let main = entry.main.0 as usize;
+            entry.funcs[main].name = format!("{}#replay", func.name);
+            let r = run_module(&entry, &mut NoCaps(0, false));
+            entry.funcs.pop();
+            entry.main = f;
+            if let Err(e) = r {
+                if self.shows(f, o, &e) {
+                    let values = (params.iter().zip(&args))
+                        .map(|((n, _), v)| (n.clone(), debug_literal(self.m(), v)))
+                        .collect();
+                    self.refute(f, o, &args, values, &e, l);
+                    return true;
+                }
+            }
+            if params.is_empty() {
+                break;
+            }
+        }
+        false
+    }
+
     /// Whether the run's error `e` is the violation or stop `o` is about.
     fn shows(&self, f: FuncId, o: &Obligation, e: &RunErr) -> bool {
         let func = &self.m().funcs[f.0 as usize];
@@ -775,6 +1090,24 @@ impl<'a> Prover<'a> {
             Kind::ClauseStop { requires, index } => {
                 let cl = if *requires { &c.requires } else { &c.ensures };
                 e.span == cl[*index as usize].span
+                    && e.stopped_at.as_deref() == Some(&o.at)
+                    && (e.msg.strip_prefix(CLAUSE_STOPPED)).is_some_and(|m| o.stop.shows(m))
+            }
+            // H102: L58's violation names where it broke, `, on entry` or `, after iteration K`.
+            Kind::InvariantEntry { r#loop, index } | Kind::InvariantKept { r#loop, index } => {
+                let (text, span) = self.invariant(f, *r#loop, *index);
+                let h = lang::eval::violation_header(&func.name, "invariant", &text);
+                let first = e.msg.lines().next().unwrap_or("");
+                let when = match o.kind {
+                    Kind::InvariantEntry { .. } => first == format!("{h}, on entry"),
+                    _ => (first.strip_prefix(&format!("{h}, after iteration ")))
+                        .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit())),
+                };
+                e.span == span && when
+            }
+            Kind::InvariantStop { r#loop, index } => {
+                let (_, span) = self.invariant(f, *r#loop, *index);
+                e.span == span
                     && e.stopped_at.as_deref() == Some(&o.at)
                     && (e.msg.strip_prefix(CLAUSE_STOPPED)).is_some_and(|m| o.stop.shows(m))
             }
@@ -887,30 +1220,30 @@ fn limit_hint(why: &str, query: &str) -> String {
 fn refuted_hint(m: &Module, f: FuncId, o: &Obligation, src: &[(String, String)]) -> String {
     let name = &m.funcs[f.0 as usize].name;
     match &o.kind {
-        Kind::NoStop | Kind::ClauseStop { .. } if o.stop == Stop::Index => {
+        Kind::NoStop | Kind::ClauseStop { .. } | Kind::InvariantStop { .. } if o.stop == Stop::Index => {
             "add a `requires` that the index is at least 0 and below `len()`, or check it before indexing".into()
         }
-        Kind::NoStop | Kind::ClauseStop { .. } if o.stop == Stop::Slice => {
+        Kind::NoStop | Kind::ClauseStop { .. } | Kind::InvariantStop { .. } if o.stop == Stop::Slice => {
             "add a `requires` that `0 <= a <= b <= len()` for `slice(a, b)`, or check it before slicing".into()
         }
-        Kind::NoStop | Kind::ClauseStop { .. } if o.stop == Stop::Boundary => {
+        Kind::NoStop | Kind::ClauseStop { .. } | Kind::InvariantStop { .. } if o.stop == Stop::Boundary => {
             "slice a `Str` only where a character starts (an offset from `find`, or the length of a prefix `starts_with` matched), or slice its `to_bytes()`".into()
         }
-        Kind::NoStop | Kind::ClauseStop { .. } if matches!(o.stop, Stop::Unwrap | Stop::Expect) => {
+        Kind::NoStop | Kind::ClauseStop { .. } | Kind::InvariantStop { .. } if matches!(o.stop, Stop::Unwrap | Stop::Expect) => {
             "use `match`, `?` or `unwrap_or`, or add a `requires` that the value is the variant unwrapped".into()
         }
-        Kind::NoStop | Kind::ClauseStop { .. } if o.stop == Stop::Separator => {
+        Kind::NoStop | Kind::ClauseStop { .. } | Kind::InvariantStop { .. } if o.stop == Stop::Separator => {
             "split on a separator that is never `\"\"` (to split into characters, use `chars()`), or check it before splitting".into()
         }
-        Kind::NoStop | Kind::ClauseStop { .. } if o.stop == Stop::IsoRange => format!(
+        Kind::NoStop | Kind::ClauseStop { .. } | Kind::InvariantStop { .. } if o.stop == Stop::IsoRange => format!(
             "add a `requires` that the time is within years 0000 to 9999 (`{} <= ms && ms <= {}`), or check it first",
             lang::conv::ISO_MIN_MS,
             lang::conv::ISO_MAX_MS
         ),
-        Kind::NoStop | Kind::ClauseStop { .. } if o.stop == Stop::Divisor => {
+        Kind::NoStop | Kind::ClauseStop { .. } | Kind::InvariantStop { .. } if o.stop == Stop::Divisor => {
             "add a `requires` that the divisor is not 0, or check it before dividing".into()
         }
-        Kind::NoStop | Kind::ClauseStop { .. } => {
+        Kind::NoStop | Kind::ClauseStop { .. } | Kind::InvariantStop { .. } => {
             let (_, text) = &src[(o.span.file as usize).min(src.len() - 1)];
             let op = text.get(o.span.start..o.span.end).unwrap_or("");
             let checked = match op.trim_start().chars().next() {
@@ -928,6 +1261,10 @@ fn refuted_hint(m: &Module, f: FuncId, o: &Obligation, src: &[(String, String)])
             }
         }
         Kind::Ensures(_) => format!("`{name}` breaks this `ensures` on these values: fix the body, or the clause"),
+        Kind::InvariantEntry { .. } => {
+            "the invariant must hold before the loop's first test: fix it, or the values the loop starts from".into()
+        }
+        Kind::InvariantKept { .. } => "an iteration breaks the invariant: fix the invariant, or the body".into(),
         Kind::CallRequires { callee, .. } | Kind::ClauseCallRequires { callee, .. } => {
             format!("establish `{callee}`'s `requires` before the call, or add it to `{name}`'s `requires`")
         }
@@ -966,7 +1303,9 @@ fn test_text(m: &Module, f: FuncId, o: &Obligation, args: &[Value], src: &[(Stri
                 place(src, o.span)
             )
         }
-        Kind::NoStop | Kind::ClauseStop { .. } => {
+        Kind::InvariantEntry { r#loop, index } => format!("invariant_{}_{}_on_entry", r#loop, index + 1),
+        Kind::InvariantKept { r#loop, index } => format!("invariant_{}_{}_preserved", r#loop, index + 1),
+        Kind::NoStop | Kind::ClauseStop { .. } | Kind::InvariantStop { .. } => {
             let stop = match o.stop {
                 Stop::Overflow => "overflow",
                 Stop::Index => "index",
@@ -1273,6 +1612,15 @@ fn assumed(l: &Line) -> Vec<String> {
 pub fn uncontracted(a: &Assumed) -> String {
     match (a.kind, &a.why) {
         ("unfold", _) => format!("`{}`'s body (unfolded)", a.name),
+        ("invariant", w) => format!(
+            "invariant {} {} ({})",
+            a.name,
+            w.as_deref().unwrap_or(""),
+            match a.status {
+                Some(Status::Proved) => "proved",
+                _ => "not established",
+            }
+        ),
         (_, Some(w)) => format!("`{}(..)` returns (opaque: {w})", a.name),
         _ => format!("`{}(..)` returns", a.name),
     }
@@ -1311,8 +1659,7 @@ pub fn human(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<S
             Status::Proved => {
                 head.push_str(&format!("  {}", solver_note(solver, l)));
             }
-            Status::Refuted => {}
-            Status::Unknown | Status::Contradictory => {
+            Status::Refuted | Status::Unknown | Status::Contradictory => {
                 if let Some(r) = &l.reason {
                     head.push_str(&format!(": {r}"));
                 }
@@ -1342,6 +1689,41 @@ pub fn human(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<S
         }
     }
     out
+}
+
+/// H102 (open_questions 1069): under a function with loops, one line saying termination is not
+/// proved: each `proved` holds whenever the function returns.
+pub fn termination(src: &[(String, String)], f: &str, loops: &[LoopRow]) -> Vec<String> {
+    if loops.is_empty() {
+        return Vec::new();
+    }
+    let at: Vec<String> = (loops.iter())
+        .map(|l| {
+            let (line, col) = lang::line_col(&src[(l.span.file as usize).min(src.len() - 1)].1, l.span.start);
+            format!("{line}:{col}")
+        })
+        .collect();
+    let (what, them) = match at.len() {
+        1 => (format!("the loop at {} is", at[0]), "it"),
+        _ => (format!("loops at {} are", at.join(", ")), "them"),
+    };
+    let name = f.rsplit("::").next().unwrap_or(f);
+    vec![format!(
+        "  {what} not proved to end (fuel bounds {them}): each `proved` holds whenever `{name}` returns"
+    )]
+}
+
+/// A function's loops in `--json` (H102): `[{span, invariants, proved}]`, `proved` null for a
+/// loop with no invariant.
+pub fn loops_json(src: &[(String, String)], loops: &[LoopRow]) -> serde_json::Value {
+    use serde_json::json;
+    (loops.iter())
+        .map(|l| {
+            let (name, text) = &src[(l.span.file as usize).min(src.len() - 1)];
+            let (line, col) = lang::line_col(text, l.span.start);
+            json!({"span": {"file": name, "line": line, "col": col}, "invariants": l.invariants, "proved": l.proved})
+        })
+        .collect()
 }
 
 /// The source line `span` starts on, numbered, and a caret under the span (its first line).
@@ -1382,7 +1764,7 @@ pub fn json(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<se
                 .collect();
             let values: serde_json::Map<String, serde_json::Value> =
                 (l.values.iter()).map(|(p, v)| (p.clone(), json!(v))).collect();
-            json!({
+            let mut o = json!({
                 "kind": l.kind,
                 "what": l.what,
                 "clause": l.clause,
@@ -1409,7 +1791,12 @@ pub fn json(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<se
                         json!({"by": "run", "values": vs, "draw": draw})
                     }
                 },
-            })
+            });
+            if let Some((lp, k)) = l.invariant {
+                o["loop"] = json!(lp);
+                o["index"] = json!(k);
+            }
+            o
         })
         .collect()
 }

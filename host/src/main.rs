@@ -379,6 +379,8 @@ fn print_report(prog: &Program, p: &lang::Program, text: &str, all: bool, prove:
         .collect();
     // Each function proved, with the function whose proof assumed it (`None`: a root).
     let mut funcs: Vec<(String, Option<String>, Vec<proofs::Line>)> = Vec::new();
+    // Each function's loops (H102), in `funcs` order.
+    let mut loops: Vec<Vec<proofs::LoopRow>> = Vec::new();
     if let Some(mut pr) = proofs::Prover::new(p, solver, &src) {
         let proved: Vec<bool> = (0..prog.files.len()).map(|i| all || !prog.dep(i)).collect();
         let roots: Vec<String> = proofs::roots(p, &proved).into_iter().map(|(f, _)| f).collect();
@@ -389,12 +391,13 @@ fn print_report(prog: &Program, p: &lang::Program, text: &str, all: bool, prove:
             let lines = pr.function(&g);
             funcs.push((g, Some(by), lines));
         }
+        loops = funcs.iter().map(|(f, ..)| pr.loops(f)).collect();
     }
     let refuted = (funcs.iter()).any(|(_, _, ls)| ls.iter().any(|l| l.status == proofs::Status::Refuted));
     if json_out() {
-        let fs: Vec<_> = (funcs.iter())
-            .map(|(f, by, ls)| {
-                json!({"function": f, "assumed_by": by, "status": proofs::summary(ls).word(), "obligations": proofs::json(&src, solver, ls)})
+        let fs: Vec<_> = (funcs.iter().zip(&loops))
+            .map(|((f, by, ls), lp)| {
+                json!({"function": f, "assumed_by": by, "status": proofs::summary(ls).word(), "obligations": proofs::json(&src, solver, ls), "loops": proofs::loops_json(&src, lp)})
             })
             .collect();
         let j = json!({"solver": {"version": solver.version, "path": solver.path.display().to_string(), "sha256": solver.binary_sha256}, "functions": fs});
@@ -411,16 +414,19 @@ fn print_report(prog: &Program, p: &lang::Program, text: &str, all: bool, prove:
         {
             proofs::human(&src, solver, &funcs[i].2)
                 .iter()
+                .chain(&proofs::termination(&src, &funcs[i].0, &loops[i]))
                 .for_each(|l| println!("{l}"));
             shown[i] = true;
         }
     }
-    for ((f, by, ls), _) in funcs.iter().zip(&shown).filter(|(_, s)| !**s) {
+    for (((f, by, ls), _), lp) in funcs.iter().zip(&shown).zip(&loops).filter(|((_, s), _)| !**s) {
         match by {
             None => println!("{f} : not reached from `main` or a test"),
             Some(by) => println!("{f} : its contract is assumed by `{by}`'s proof"),
         }
-        proofs::human(&src, solver, ls).iter().for_each(|l| println!("{l}"));
+        (proofs::human(&src, solver, ls).iter())
+            .chain(&proofs::termination(&src, f, lp))
+            .for_each(|l| println!("{l}"));
     }
     match (funcs.is_empty(), proofs::contracted(p).is_empty()) {
         (true, true) => println!("no contracted function to prove"),

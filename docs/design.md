@@ -44,7 +44,7 @@ The native parser, checker and compiler process untrusted source inside the host
 - `runtime`: compiled kio's runtime library, `no_std`, built to one core module (`compiled` world).
 - `codegen`: IR to Wasm, appended to the runtime and wrapped as a component.
 - `host`: the `kio` binary. Wasmtime, grants, limits, host functions, the audit log, `--listen`, `kio mcp` and its tools.
-- `prove`: contract proofs over `lang`'s IR (depends on `lang` only): the loop-free fragment, each obligation as an SMT-LIB query, run by z3 for `kio check --prove` and `kio review`.
+- `prove`: contract proofs over `lang`'s IR (depends on `lang` only): the fragment (loops through their invariants since H102), each obligation as an SMT-LIB query, run by z3 for `kio check --prove` and `kio review`.
 - `tools/capgen` generates the checker's capability table from `caps.wit`; `tools/kiogen` generates programs for differential tests; `bench/` holds the benchmarks.
 
 ## Files and who owns them

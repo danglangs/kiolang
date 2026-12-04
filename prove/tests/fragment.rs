@@ -6,8 +6,9 @@ use lang::lower::lower_entry;
 use lang::{check_files_for_tests, line_col, CapTable};
 use prove::{fragment, helpers, Refusal};
 
-const LOOP: &str = "a loop needs an invariant, which kio cannot state yet";
-const LOOP_HINT: &str =
+const LOOP: &str = "a loop in a function the proof unfolds: its invariant would be proved at every call";
+const LOOP_HINT: &str = "give the function a contract, so callers read that, or keep it tested";
+const REC_HINT: &str =
     "keep the function `tested`; give it an `ensures` its callers can use (stage 4), or move the loop into a contracted helper";
 const ARITH: &str = "not encoded yet (powers, shifts, bitwise and checked operations)";
 const ARITH_HINT: &str = "rewrite with `+ - * / %` and comparisons, or keep the function tested";
@@ -54,26 +55,66 @@ fn row(
 }
 
 #[test]
-fn loops_are_refused_at_their_keyword() {
-    let src = "#[ensures(result >= 0)]
+fn loops_are_encoded_in_the_body_and_refused_elsewhere() {
+    // H102: the proved function's own loops (nested, `break`, `loop`) are in the fragment.
+    let body = "#[ensures(result >= 0)]
 fn f(n: Int) -> Int {
     let mut i = 0;
-    while i < n { i = i + 1; }
+    while i < n { i = i + 1; for j in 0..3 { if j == 1 { break; } } }
     loop { break; }
     i
 }
 ";
-    let rs = refused(src, "f");
-    assert_eq!(rs.len(), 2, "{rs:?}");
-    assert_eq!((rs[0].0, rs[0].1), (4, 5));
-    assert!(rs[0].2.starts_with("while"));
+    let (m, f) = module(&[("main", body)], "f");
+    assert_eq!(fragment(&m, f), Ok(()));
+    // In a helper a clause unfolds: opaque, with the reason.
+    let helper = "fn g(n: Int) -> Int {
+    let mut i = 0;
+    while i < n { i = i + 1; }
+    i
+}
+#[ensures(result == g(n))]
+fn f(n: Int) -> Int { n }
+";
+    let (m, f) = module(&[("main", helper)], "f");
+    let h = helpers(&m, f).expect("in the fragment");
+    let (_, r) = &h.opaque_why[0];
+    let r = show(helper, r.clone());
+    assert_eq!((r.0, r.1), (3, 5));
+    assert!(r.2.starts_with("while"));
     assert_eq!(
-        (rs[0].3.as_str(), rs[0].4.as_str()),
+        (r.3.as_str(), r.4.as_str()),
         (format!("a `while` loop: {LOOP}").as_str(), LOOP_HINT)
     );
-    assert_eq!((rs[1].0, rs[1].1), (5, 5));
-    assert_eq!(rs[1].3, format!("a `loop`: {LOOP}"));
-    assert_eq!(rs[1].4, LOOP_HINT);
+    // In a clause, and in a closure the body applies.
+    let clause = "#[ensures({ let mut i = 0; loop { break; } result == i })]
+fn f(n: Int) -> Int { 0 }
+";
+    assert_eq!(
+        refused(clause, "f"),
+        [row(
+            1,
+            28,
+            "loop { break; }",
+            "a `loop`",
+            "a loop inside a contract clause",
+            "move it into a function the clause calls"
+        )]
+    );
+    let closure = "#[ensures(result >= 0)]
+fn f(x: Option<Int>) -> Int {
+    x.map(|v| { let mut i = v; while i > 0 { i = i - 1; } i }).unwrap_or(0)
+}
+";
+    let rs = refused(closure, "f");
+    assert_eq!(rs.len(), 1, "{rs:?}");
+    assert_eq!(
+        (rs[0].3.as_str(), rs[0].4.as_str()),
+        (
+            "a `while` loop: a loop in a closure: the proof reads a closure's body where it is applied",
+            "move the loop into the function's body, or into a helper with a contract"
+        )
+    );
 }
 
 #[test]
@@ -89,11 +130,11 @@ fn h(n: Int) -> Int { if n > 0 { g(n - 1) } else { 0 } }
     let why = "the proof would assume what it proves";
     assert_eq!(
         refused(src, "f"),
-        [row(2, 46, "f(n - 1)", "a recursive call to `f`", why, LOOP_HINT)]
+        [row(2, 46, "f(n - 1)", "a recursive call to `f`", why, REC_HINT)]
     );
     assert_eq!(
         refused(src, "g"),
-        [row(5, 23, "h(n)", "a call to `h`, which calls `g`", why, LOOP_HINT)]
+        [row(5, 23, "h(n)", "a call to `h`, which calls `g`", why, REC_HINT)]
     );
 }
 
@@ -256,13 +297,13 @@ fn f(n: Int) -> Int {
 fn two_refusals_in_one_function_are_both_reported() {
     let src = "#[requires(b != 0)]
 fn f(a: Int, b: Int) -> Int {
-    for i in 0..b { }
-    a.pow(2)
+    let x = a.shl(b);
+    a.pow(2) + x
 }
 ";
     let rs = refused(src, "f");
-    assert_eq!(rs.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(3, 5), (4, 5)]);
-    assert_eq!(rs[0].3, format!("a `for` loop: {LOOP}"));
+    assert_eq!(rs.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(3, 13), (4, 5)]);
+    assert_eq!(rs[0].3, format!("`.shl()`: {ARITH}"));
     assert_eq!(rs[1].3, format!("`.pow()`: {ARITH}"));
 }
 
@@ -342,7 +383,7 @@ fn jobqueue() -> (String, Vec<(&'static str, String)>) {
 }
 
 #[test]
-fn jobqueues_backoff_is_refused_at_its_for() {
+fn jobqueues_backoff_is_refused_at_its_own_call() {
     let (src, files) = jobqueue();
     let refs: Vec<(&str, &str)> = files.iter().map(|(n, s)| (*n, s.as_str())).collect();
     let (m, f) = module(&refs, "backoff");
@@ -351,17 +392,19 @@ fn jobqueues_backoff_is_refused_at_its_for() {
         .into_iter()
         .map(|r| show(&src, r))
         .collect();
-    // LIB69's clause naming `backoff` at `attempts - 1` is refused first (W5: its body loops).
-    assert_eq!(rs.len(), 2, "{rs:?}");
+    // LIB69's clause naming `backoff` at `attempts - 1` (W5: its body loops, so it cannot unfold
+    // there); the loop itself is encoded since H102.
+    assert_eq!(rs.len(), 1, "{rs:?}");
     assert_eq!(
         (rs[0].0, rs[0].1, rs[0].2.as_str()),
         (119, 72, "backoff(q, attempts - 1)")
     );
-    assert_eq!((rs[1].0, rs[1].1), (122, 5));
-    assert!(rs[1].2.starts_with("for _i in 1..attempts"));
-    assert_eq!(
-        (rs[1].3.as_str(), rs[1].4.as_str()),
-        (format!("a `for` loop: {LOOP}").as_str(), LOOP_HINT)
+    assert!(
+        rs[0]
+            .3
+            .starts_with("a call to `backoff` in its own clause (its body has a `for` loop)"),
+        "{}",
+        rs[0].3
     );
 }
 

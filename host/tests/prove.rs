@@ -207,20 +207,23 @@ fn main() { let x = total([1]); }
 ";
 
 #[test]
-fn a_loop_is_unknown_with_its_hint() {
+fn a_loop_without_an_invariant_is_havoc() {
+    // H102: `for x in xs` is encoded, each element a fresh value: the sum's overflows are real
+    // (refuted, replayed); `result >= 0` needs what the loop keeps, so it is never proved.
     let Some(z3) = z3() else { return };
     let (code, out, _t) = prove(LOOP, &z3);
-    assert_eq!(code, 0, "{out}");
+    assert_eq!(code, 1, "{out}");
     let b = block(&out, "total");
+    assert!(!out.contains("not in fragment"), "{out}");
+    assert!(b.contains(&"  refuted       no overflow at prog.kio:4:19"), "{out}");
+    assert!(
+        b.iter()
+            .any(|l| l.starts_with("  unknown       ensures 1 `result >= 0`")),
+        "{out}"
+    );
     assert_eq!(
-        b[1..],
-        [
-            "  unknown       not in fragment at prog.kio:4:5: a `for` loop: a loop needs an invariant, which kio cannot state yet",
-            "                  |",
-            "                4 |     for x in xs { t += x.abs(); }",
-            "                  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
-            "                hint: keep the function `tested`; give it an `ensures` its callers can use (stage 4), or move the loop into a contracted helper",
-        ],
+        b.last().copied(),
+        Some("  the loop at 4:5 is not proved to end (fuel bounds it): each `proved` holds whenever `total` returns"),
         "{out}"
     );
 }
@@ -311,17 +314,15 @@ fn jobqueue_after_failure_is_proved_through_backoff() {
         "{out}"
     );
     assert!(!out.contains("`check(..)` returns"), "{out}");
-    // LIB69's clause naming `backoff` at `attempts - 1` is refused first, then the loop.
+    // H102: `backoff`'s loop is havoc (no invariant): its obligations are posed and `unknown`,
+    // never `proved`; LIB69's clause naming `backoff` at `attempts - 1` stays refused (W5).
     let b = block(&out, "backoff");
-    assert!(
-        b[1].starts_with(
-            "  unknown       not in fragment at jobqueue.kio:119:72: a call to `backoff` in its own clause"
-        ),
-        "{out}"
-    );
+    let ensures3 = "  unknown       ensures 3 `attempts <= 1 || result == q.max_backoff_ms || result == 2 * backoff(q, attempts - 1)` at jobqueue.kio:119:72: not in fragment: a call to `backoff` in its own clause (its body has a `for` loop)";
+    assert!(b.iter().any(|l| l.starts_with(ensures3)), "{out}");
+    assert!(!b.iter().any(|l| l.starts_with("  proved")), "{out}");
     assert!(
         b.iter()
-            .any(|l| l.starts_with("  unknown       not in fragment at jobqueue.kio:122:5: a `for` loop")),
+            .any(|l| l.contains("after the loop at 122:5, which the loop, with no invariant, allows")),
         "{out}"
     );
 }
@@ -2019,4 +2020,280 @@ fn main() { let y = f(1); }
         "{out}{err}"
     );
     assert!(!out.contains("kept: f"), "{out}");
+}
+
+/// H102: host/tests/fixtures/loops.kio proved: each function's lines as `(status, start of the
+/// rest)`, in order, its termination line left out.
+fn loop_lines(out: &str, f: &str) -> Vec<(String, String)> {
+    (block(out, f)[1..].iter())
+        .filter(|l| !l.starts_with("   ") && !l.contains(" not proved to end "))
+        .map(|l| {
+            let (s, rest) = l.trim_start().split_once(' ').unwrap();
+            (s.to_string(), rest.trim_start().to_string())
+        })
+        .collect()
+}
+
+/// H102's soundness tests 1-16 (guest-host-todo.md): no false property is `proved`; each
+/// counterexample a run shows is `refuted`, with where the invariant broke.
+#[test]
+fn loops_are_proved_by_their_invariants() {
+    let Some(z3) = z3() else { return };
+    let src = include_str!("fixtures/loops.kio");
+    let (code, out, _t) = prove(src, &z3);
+    assert_eq!(code, 1, "{out}");
+    let all = |f: &str| loop_lines(&out, f);
+    let statuses = |f: &str| all(f).into_iter().map(|(s, _)| s).collect::<Vec<_>>();
+    let line = |f: &str, start: &str| -> (String, String) {
+        (all(f).into_iter())
+            .find(|(_, r)| r.starts_with(start))
+            .unwrap_or_else(|| panic!("no `{start}` under {f}:\n{out}"))
+    };
+    let has = |f: &str, status: &str, start: &str, contains: &str| {
+        let (s, r) = line(f, start);
+        assert_eq!(s, status, "{f}: {r}\n{out}");
+        assert!(r.contains(contains), "{f}: {r} lacks {contains:?}\n{out}");
+    };
+    // (1) a counter.
+    assert_eq!(statuses("count"), ["proved"; 4], "{out}");
+    has("count", "proved", "ensures 1", "");
+    let b = block(&out, "count");
+    assert!(
+        b.contains(&"                assumes invariant 1.1 `c == i` at prog.kio:8:5 (proved)"),
+        "{out}"
+    );
+    assert_eq!(
+        b.last().copied(),
+        Some("  the loop at 8:5 is not proved to end (fuel bounds it): each `proved` holds whenever `count` returns")
+    );
+    // (2) false on entry: refuted, replayed with its test; what rests on it is `unknown`.
+    has(
+        "wrong",
+        "refuted",
+        "invariant 1.1 `c == 1` on entry",
+        "does not hold on entry: at n = 0",
+    );
+    let rests = "rests on invariant 1.1 `c == 1` at prog.kio:20:5, which is not established (on entry: refuted)";
+    has("wrong", "unknown", "ensures 1 `result == n`", rests);
+    assert!(
+        out.contains("fn wrong_refuted_invariant_1_1_on_entry() {\n                      wrong(0);"),
+        "{out}"
+    );
+    // (3) not preserved: refuted after iteration 4.
+    has(
+        "kept",
+        "refuted",
+        "invariant 1.1 `c <= 3` preserved",
+        "it fails after iteration 4",
+    );
+    has(
+        "kept",
+        "unknown",
+        "ensures 1",
+        "which is not established (preserved: refuted)",
+    );
+    // (4) true, not inductive: `unknown`, from a state the loop may never reach.
+    has(
+        "weak",
+        "unknown",
+        "invariant 1.1 `c <= n` preserved",
+        "is not preserved from a state the loop may never reach: from c = ",
+    );
+    has(
+        "weak",
+        "unknown",
+        "ensures 1",
+        "which is not established (preserved: unknown)",
+    );
+    // (5) inductive and too weak.
+    has("weakish", "proved", "invariant 1.1 `c >= 0` on entry", "");
+    has("weakish", "proved", "invariant 1.1 `c >= 0` preserved", "");
+    has(
+        "weakish",
+        "unknown",
+        "ensures 1",
+        "after the loop at 56:5, which its invariants allow",
+    );
+    let b = block(&out, "weakish");
+    assert!(
+        b.contains(&"                hint: strengthen the invariant or add one"),
+        "{out}"
+    );
+    // (6) havoc: the assigned local unknown, the other kept.
+    has(
+        "nohav",
+        "unknown",
+        "ensures 1",
+        "after the loop at 75:5, which the loop, with no invariant, allows",
+    );
+    has("nohav", "proved", "ensures 2", "");
+    assert!(block(&out, "nohav").contains(&"                hint: add an `#[invariant]` stating what the loop keeps"));
+    // (7) nested.
+    assert!(statuses("nested").iter().all(|s| s == "proved"), "{out}");
+    assert!(block(&out, "nested")
+        .last()
+        .unwrap()
+        .starts_with("  loops at 86:5, 88:9 are not proved to end"));
+    has(
+        "nested_bad",
+        "refuted",
+        "invariant 2.1 `c == 3 * i + j + 1` on entry",
+        "",
+    );
+    has("nested_bad", "unknown", "invariant 1.1 `c == 3 * i` preserved", "");
+    has("nested_bad", "unknown", "ensures 1", "rests on invariant 1.1");
+    assert!(!statuses("nested_bad")[3..].contains(&"proved".to_string()), "{out}");
+    // (8) two loops: what rests on the first only is proved.
+    has("seq", "refuted", "invariant 2.1 `k == i` preserved", "");
+    has("seq", "proved", "no overflow at prog.kio:281:15", "");
+    has("seq", "unknown", "ensures 2", "rests on invariant 2.1");
+    // (9) `break`: an exit of its own; a search.
+    has("brk", "refuted", "ensures 1 `result == 10`", "");
+    assert!(block(&out, "brk").contains(&"                      brk();"), "{out}");
+    assert!(statuses("search").iter().all(|s| s == "proved"), "{out}");
+    has("search", "proved", "index in bounds at prog.kio:131:12", "");
+    // (10) `continue` is a back edge.
+    has(
+        "cont",
+        "refuted",
+        "invariant 1.1 `c <= 2` preserved",
+        "it fails after iteration 4",
+    );
+    // (11) `return` in the body.
+    assert!(statuses("search_ret").iter().all(|s| s == "proved"), "{out}");
+    has("search_wrong", "refuted", "ensures 1", "");
+    // (12) `loop` without an invariant: havoc.
+    has("lp", "proved", "ensures 1 `result == 0`", "");
+    has(
+        "lp2",
+        "unknown",
+        "ensures 1 `result == n + 1`",
+        "which the loop, with no invariant, allows",
+    );
+    // (13) an empty range: `i` is `a` at its only head.
+    assert_eq!(statuses("empty_range"), ["proved"; 4], "{out}");
+    // (14) `false`: refuted on entry, everything after it contradictory, never proved.
+    has(
+        "never",
+        "contradictory",
+        "the assumptions",
+        "invariant 1.1 at prog.kio:218:5 can never hold",
+    );
+    has(
+        "never",
+        "refuted",
+        "invariant 1.1 `false` on entry",
+        "does not hold on entry",
+    );
+    assert!(!statuses("never").contains(&"proved".to_string()), "{out}");
+    // (15) the invariant's own stop at the final head; no operator of it a range fact.
+    has("final_head", "refuted", "index in bounds in invariant 1.1", "");
+    assert!(!statuses("final_head").contains(&"proved".to_string()), "{out}");
+    has("norange", "unknown", "ensures 1", "");
+    // (16) the `+=` proved by the invariant; without it `unknown`, never refuted.
+    assert!(statuses("tens").iter().all(|s| s == "proved"), "{out}");
+    has("tens_bare", "unknown", "no overflow at prog.kio:266:9", "");
+    assert!(!statuses("tens_bare").contains(&"refuted".to_string()), "{out}");
+}
+
+/// H102 (17): the witness run checks invariants, so a draw on which one breaks is never a
+/// witness (L58 checks them in any run outside a clause).
+#[cfg(debug_assertions)]
+#[test]
+fn a_draw_breaking_an_invariant_is_no_witness() {
+    let Some(z3) = z3() else { return };
+    let src = |inv: &str| {
+        format!(
+            "#[requires(n >= 1 && n <= 5)]
+#[ensures(result >= 0)]
+fn w(n: Int) -> Int {{
+    let mut c = 0;
+    #[invariant({inv})]
+    for i in 0..n {{
+        c += 1;
+    }}
+    c
+}}
+fn main() {{}}
+"
+        )
+    };
+    let t = tempfile::tempdir().unwrap();
+    let args = ["check", "prog.kio", "--prove", "--solver", &z3];
+    // True: the first draw meeting the `requires` returns and witnesses.
+    std::fs::write(t.path().join("prog.kio"), src("c >= 0")).unwrap();
+    let (_, out, _) = kio_unsure(t.path(), &args);
+    assert!(
+        block(&out, "w")[1].starts_with("  assumptions hold together: witnessed by a run at n = "),
+        "{out}"
+    );
+    // False after the first iteration on every input: no draw returns, nothing is proved.
+    std::fs::write(t.path().join("prog.kio"), src("c == 0")).unwrap();
+    let (_, out, _) = kio_unsure(t.path(), &args);
+    let b = block(&out, "w");
+    assert!(
+        !b.iter().any(|l| l.contains("witnessed") || l.starts_with("  proved")),
+        "{out}"
+    );
+    assert!(
+        b.iter()
+            .any(|l| l.starts_with("  unknown       invariant 1.1 `c == 0` on entry")
+                && l.ends_with("(no run of 100 drawn inputs returned)")),
+        "{out}"
+    );
+}
+
+/// H102 (18): obligation identity with loops. Two runs agree; an invariant's text is in the
+/// hash of what rests on it, even where the query is the same (`(i <= n)` lowers as `i <= n`);
+/// a body edit that leaves the query equal keeps it; `--json` carries the kinds and `loops`.
+#[test]
+fn an_invariants_text_is_in_the_hash_of_what_rests_on_it() {
+    let Some(z3) = z3() else { return };
+    let src = |inv: &str, step: &str| {
+        format!(
+            "#[requires(0 <= n && n <= 100)]
+#[ensures(result <= n)]
+fn f(n: Int) -> Int {{
+    let mut c = 0;
+    #[invariant({inv})]
+    for i in 0..n {{
+        {step};
+    }}
+    c
+}}
+fn main() {{}}
+"
+        )
+    };
+    let ensures = |s: &str| -> (String, Value) {
+        let (_, j) = proofs(s, &z3);
+        let f = &j["functions"][0];
+        let o = (f["obligations"].as_array().unwrap().iter())
+            .find(|o| o["kind"] == "ensures")
+            .unwrap()
+            .clone();
+        (o["obligation"].as_str().unwrap().to_string(), f.clone())
+    };
+    let (a, f) = ensures(&src("c == i && i <= n + 1", "c += 1"));
+    assert_eq!(a, ensures(&src("c == i && i <= n + 1", "c += 1")).0);
+    assert_ne!(a, ensures(&src("c == i && n + 1 >= i", "c += 1")).0);
+    assert_ne!(a, ensures(&src("c == i && (i <= n + 1)", "c += 1")).0);
+    assert_eq!(a, ensures(&src("c == i && i <= n + 1", "c = c + 1")).0);
+    // `--json`: the invariant lines' kinds, `loop` and `index`; the assumption; the loops.
+    let os = f["obligations"].as_array().unwrap();
+    let kinds: Vec<&str> = os.iter().map(|o| o["kind"].as_str().unwrap()).collect();
+    for k in ["invariant_entry", "invariant_kept", "invariant_stop"] {
+        assert!(kinds.contains(&k), "{kinds:?}");
+    }
+    let entry = os.iter().find(|o| o["kind"] == "invariant_entry").unwrap();
+    assert_eq!((entry["loop"].clone(), entry["index"].clone()), (1.into(), 1.into()));
+    let e = os.iter().find(|o| o["kind"] == "ensures").unwrap();
+    assert_eq!(e["status"], "proved");
+    assert_eq!(e["assumes"][0]["kind"], "invariant");
+    assert_eq!(e["assumes"][0]["name"], "1.1");
+    assert_eq!(e["assumes"][0]["status"], "proved");
+    assert_eq!(
+        f["loops"],
+        serde_json::json!([{"span": {"file": "prog.kio", "line": 5, "col": 5}, "invariants": ["c == i && i <= n + 1"], "proved": true}])
+    );
 }

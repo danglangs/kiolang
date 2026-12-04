@@ -396,6 +396,7 @@ json check-prove proofs.functions array
 json check-prove proofs.functions[] object
 json check-prove proofs.functions[].assumed_by null
 json check-prove proofs.functions[].function string
+json check-prove proofs.functions[].loops array
 json check-prove proofs.functions[].obligations array
 json check-prove proofs.functions[].obligations[] object
 json check-prove proofs.functions[].obligations[].assumes array

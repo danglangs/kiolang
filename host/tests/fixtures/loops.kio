@@ -1,0 +1,291 @@
+// H102's soundness programs (host/tests/prove.rs): each function's statuses are asserted there.
+
+// (1) proved: O5, O6, the ensures.
+#[requires(0 <= n)]
+#[ensures(result == n)]
+fn count(n: Int) -> Int {
+    let mut c = 0;
+    #[invariant(c == i)]
+    for i in 0..n {
+        c += 1;
+    }
+    c
+}
+
+// (2) O5 refuted on entry at n = 0; the ensures rests on it.
+#[requires(0 <= n)]
+#[ensures(result == n)]
+fn wrong(n: Int) -> Int {
+    let mut c = 0;
+    #[invariant(c == 1)]
+    for i in 0..n {
+        c += 1;
+    }
+    c
+}
+
+// (3) O6 refuted after iteration 4 (a drawn n, as the model's head is unreachable).
+#[requires(0 <= n && n <= 10)]
+#[ensures(result == n)]
+fn kept(n: Int) -> Int {
+    let mut c = 0;
+    #[invariant(c <= 3)]
+    for i in 0..n {
+        c += 1;
+    }
+    c
+}
+
+// (4) true but not inductive: O6 unknown, the ensures unknown.
+#[requires(0 <= n)]
+#[ensures(result == n)]
+fn weak(n: Int) -> Int {
+    let mut c = 0;
+    #[invariant(c <= n)]
+    for i in 0..n {
+        c += 1;
+    }
+    c
+}
+
+// (5) inductive, too weak: O5, O6 proved; the ensures unknown, naming the loop.
+#[requires(0 <= n)]
+#[ensures(result == n)]
+fn weakish(n: Int) -> Int {
+    let mut c = 0;
+    #[invariant(c >= 0)]
+    for i in 0..n {
+        c += 1;
+    }
+    c
+}
+
+struct P {
+    c: Int,
+    k: Int,
+}
+
+// (6) no invariant: havoc; `k`, which the loop never assigns, keeps its value.
+#[requires(0 <= n && n < 100)]
+#[ensures(result.c == n)]
+#[ensures(result.k == n + 1)]
+fn nohav(n: Int) -> P {
+    let mut c = 0;
+    let k = n + 1;
+    for i in 0..n {
+        c += 1;
+    }
+    P { c: c, k: k }
+}
+
+// (7) nested: proved.
+#[requires(0 <= n && n <= 1000)]
+#[ensures(result == 3 * n)]
+fn nested(n: Int) -> Int {
+    let mut c = 0;
+    #[invariant(c == 3 * i)]
+    for i in 0..n {
+        #[invariant(c == 3 * i + j)]
+        for j in 0..3 {
+            c += 1;
+        }
+    }
+    c
+}
+
+// (7) the inner invariant false on entry: both loops fall out of the greatest set.
+#[requires(0 <= n && n <= 1000)]
+#[ensures(result == 3 * n)]
+fn nested_bad(n: Int) -> Int {
+    let mut c = 0;
+    #[invariant(c == 3 * i)]
+    for i in 0..n {
+        #[invariant(c == 3 * i + j + 1)]
+        for j in 0..3 {
+            c += 1;
+        }
+    }
+    c
+}
+
+// (9) a `break` is an exit of its own: refuted at result 5.
+#[ensures(result == 10)]
+fn brk() -> Int {
+    let mut i = 0;
+    #[invariant(i <= 10)]
+    while i < 10 {
+        if i == 5 {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+// (9) a search with `break`: proved; `xs[i]` in bounds from the counter alone.
+#[ensures(result == -1 || xs[result] == k)]
+fn search(xs: List<Int>, k: Int) -> Int {
+    let mut found = -1;
+    #[invariant(found == -1)]
+    for i in 0..xs.len() {
+        if xs[i] == k {
+            found = i;
+            break;
+        }
+    }
+    found
+}
+
+// (11) `return` in the body: proved.
+#[ensures(result == -1 || xs[result] == k)]
+fn search_ret(xs: List<Int>, k: Int) -> Int {
+    for i in 0..xs.len() {
+        if xs[i] == k {
+            return i;
+        }
+    }
+    -1
+}
+
+// (11) refuted.
+#[ensures(result == -1 || xs[result] != k)]
+fn search_wrong(xs: List<Int>, k: Int) -> Int {
+    for i in 0..xs.len() {
+        if xs[i] == k {
+            return i;
+        }
+    }
+    -1
+}
+
+// (10) false only after a `continue`: refuted after an iteration.
+#[requires(0 <= n && n <= 10)]
+#[ensures(result >= 0)]
+fn cont(n: Int) -> Int {
+    let mut c = 0;
+    #[invariant(c <= 2)]
+    for i in 0..n {
+        if i == 3 {
+            c += 5;
+            continue;
+        }
+    }
+    c
+}
+
+// (12) `loop` with `break`, no invariant: what it never assigns is kept.
+#[ensures(result == 0)]
+fn lp(n: Int) -> Int {
+    let mut c = 0;
+    let mut d = 0;
+    loop {
+        c += 1;
+        if c > n {
+            break;
+        }
+    }
+    c - c + d
+}
+
+// (12) nothing about what it assigns.
+#[ensures(result == n + 1)]
+fn lp2(n: Int) -> Int {
+    let mut c = 0;
+    loop {
+        c += 1;
+        if c > n {
+            break;
+        }
+    }
+    c
+}
+
+// (13) `i` is `a` at the only head of an empty range.
+#[ensures(result == 5)]
+fn empty_range() -> Int {
+    let mut r = 0;
+    #[invariant(i == 5 && r == 0)]
+    for i in 5..3 {
+        r = 1;
+    }
+    5 + r
+}
+
+// (14) `false`: refuted on entry, the vacuity names it.
+#[ensures(result == 1)]
+fn never(n: Int) -> Int {
+    let mut c = 0;
+    #[invariant(false)]
+    for i in 0..n {
+        c += 1;
+    }
+    c
+}
+
+// (15) the invariant's own stop at the final head: refuted, replayed.
+#[ensures(result >= 0)]
+fn final_head(xs: List<Int>) -> Int {
+    let mut c = 0;
+    #[invariant(xs[i] >= 0)]
+    for i in 0..xs.len() {
+        c += 1;
+    }
+    c
+}
+
+// (15) no operator of an invariant is a range fact.
+#[requires(c0 >= 0)]
+#[ensures(result < 9223372036854775807)]
+fn norange(c0: Int, n: Int) -> Int {
+    let mut c = c0;
+    #[invariant(c + 1 > c)]
+    for i in 0..n {
+        c = c;
+    }
+    c
+}
+
+// (16) the `+=` proved under the invariant,
+#[requires(0 <= n && n <= 1000)]
+#[ensures(result == 10 * n)]
+fn tens(n: Int) -> Int {
+    let mut c = 0;
+    #[invariant(c == 10 * i)]
+    for i in 0..n {
+        c += 10;
+    }
+    c
+}
+
+// (16) unknown without it, never refuted.
+#[requires(0 <= n && n <= 1000)]
+#[ensures(result == 10 * n)]
+fn tens_bare(n: Int) -> Int {
+    let mut c = 0;
+    for i in 0..n {
+        c += 10;
+    }
+    c
+}
+
+// (8) two loops: the second not preserved; what rests on the first only is proved.
+#[requires(0 <= n && n <= 100)]
+#[ensures(result.c == n)]
+#[ensures(result.k == 2 * n)]
+fn seq(n: Int) -> P {
+    let mut c = 0;
+    #[invariant(c == i)]
+    for i in 0..n {
+        c += 1;
+    }
+    let d = c + 1;
+    let mut k = 0;
+    #[invariant(k == i)]
+    for i in 0..n {
+        k += 2;
+    }
+    P { c: d - 1, k: k }
+}
+
+
+fn main() {}

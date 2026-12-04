@@ -165,16 +165,16 @@ fn a_callee_rewritten_under_its_contract_keeps_the_callers_proofs() {
 #[test]
 fn a_lost_proof_exits_3_with_the_reason_and_its_hint() {
     let Some(z3) = z3() else { return };
-    let looped = "fn grow(n: Int) -> Int { let mut r = n; for i in [1] { r += i; } r }";
+    let looped = "fn grow(n: Int) -> Int { let r = n.pow(1); r + 1 }";
     let s = Sides::new(OLD, &OLD.replace(GROW, looped));
     let (code, lines, out) = s.contracts(&z3);
     assert_eq!(code, 3, "{out}");
-    has(&lines, "  not checked  ~ grow: ensures 1 `result >= n` no longer proved: unknown: a `for` loop: a loop needs an invariant, which kio cannot state yet", &out);
+    has(&lines, "  not checked  ~ grow: ensures 1 `result >= n` no longer proved: unknown: `.pow()`: not encoded yet (powers, shifts, bitwise and checked operations)", &out);
     let at = lines.iter().position(|l| l.contains("~ grow: ensures 1")).unwrap();
     assert!(
         lines[at + 1]
             .trim_start()
-            .starts_with("hint: keep the function `tested`"),
+            .starts_with("hint: rewrite with `+ - * / %` and comparisons"),
         "{out}"
     );
     // `twice` stays proved, but rests on a callee no longer proved.
@@ -280,7 +280,7 @@ fn a_refuted_obligation_exits_1_with_its_values_and_test() {
 #[test]
 fn a_newly_proved_function_does_not_change_the_exit() {
     let Some(z3) = z3() else { return };
-    let looped = "fn grow(n: Int) -> Int { let mut r = n; for i in [1] { r += i; } r }";
+    let looped = "fn grow(n: Int) -> Int { let r = n.pow(1); r + 1 }";
     let s = Sides::new(&OLD.replace(GROW, looped), OLD);
     let (code, lines, out) = s.contracts(&z3);
     assert_eq!(code, 0, "{out}");
@@ -566,11 +566,11 @@ fn h88_proof_reasons() {
     let Some(z3) = z3() else { return };
     let own = |k: &str, f: &str, w: &str| (k.to_string(), f.to_string(), w.to_string());
     // Two lost claims and the caller resting on them: three causes.
-    let looped = "fn grow(n: Int) -> Int { let mut r = n; for i in [1] { r += i; } r }";
+    let looped = "fn grow(n: Int) -> Int { let r = n.pow(1); r + 1 }";
     let v = exit(&Sides::new(OLD, &OLD.replace(GROW, looped)), &z3);
     assert_eq!(v["exit"]["code"], 3);
     assert_eq!(v["exit"]["reasons"].as_array().unwrap().len(), 3);
-    let lost = "~ grow: ensures 1 `result >= n` no longer proved: unknown: a `for` loop: a loop needs an invariant, which kio cannot state yet";
+    let lost = "~ grow: ensures 1 `result >= n` no longer proved: unknown: `.pow()`: not encoded yet (powers, shifts, bitwise and checked operations)";
     let weaker = "~ twice assumes `grow`'s contract, now unknown (was proved)";
     assert_eq!(
         reasons(&v),
@@ -764,13 +764,63 @@ fn t() { assert(at([1, 2], 1) == 2, \"ok\"); }
         &out,
     );
     assert!(!out.contains("no overflow:"), "{out}");
-    let new = old.replace("{ xs[i] }", "{ let mut r = 0; for x in [1] { r += x; } xs[i] + r - 1 }");
+    let new = old.replace("{ xs[i] }", "{ let r = i.pow(1) - i; xs[i] + r }");
     let (code, lines, out) = Sides::new(old, &new).contracts(&z3);
     assert_eq!(code, 3, "{out}");
     assert!(
         lines
             .iter()
             .any(|l| l.starts_with("  not checked  ~ at: index in bounds no longer proved: ")),
+        "{out}"
+    );
+}
+
+/// H102 (19): an invariant's proof in review. `count`'s `ensures` rests on its loop's invariant.
+const COUNT: &str = "#[requires(0 <= n && n <= 100)]
+#[ensures(result == n)]
+fn count(n: Int) -> Int {
+    let mut c = 0;
+    #[invariant(c == i)]
+    for i in 0..n {
+        c += 1;
+    }
+    c
+}
+
+fn main() -> Int { count(3) }
+
+#[test]
+fn t() { assert(count(3) == 3, \"ok\"); }
+";
+
+#[test]
+fn an_invariant_weakened_or_edited_shows_in_review() {
+    let Some(z3) = z3() else { return };
+    // Weakened: the `ensures` it carried is lost (exit 3), and the invariant is no new assumption.
+    let s = Sides::new(COUNT, &COUNT.replace("c == i)]", "c >= 0)]"));
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 3, "{out}");
+    assert!(
+        (lines.iter()).any(|l| l.starts_with("  not checked  ~ count: ensures 1 `result == n` no longer proved: ")),
+        "{out}"
+    );
+    assert!(!out.contains("count assumes invariant"), "{out}");
+    // Edited and still proved: proved again, never kept (the hash holds its text).
+    let s = Sides::new(COUNT, &COUNT.replace("c == i)]", "i == c)]"));
+    let (_, lines, out) = s.contracts(&z3);
+    has(
+        &lines,
+        "  proved       ~ count: ensures 1 `result == n` proved again: its obligation changed",
+        &out,
+    );
+    assert!(!out.contains("kept: count"), "{out}");
+    // The invariant's row carries its proof, O5 and O6 proved.
+    let s = Sides::new(COUNT, COUNT);
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        (lines.iter())
+            .any(|l| l.contains("invariant 1.1 `c == i` at new/app.kio:5:5: ") && l.contains("; proved (z3 4.15.3")),
         "{out}"
     );
 }

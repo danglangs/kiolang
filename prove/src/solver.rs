@@ -112,6 +112,9 @@ pub struct Run {
     /// On `Sat`: the value the model gives each call result the query names (`Name::Call`), as
     /// `(callee, value)` in `Obligation::names` order, in kio's spelling.
     pub calls: Vec<(String, String)>,
+    /// On `Sat`: the value the model gives each loop head or next-state value the query names
+    /// (`Name::Head`, `Name::Next`, H102), in `Obligation::names` order, in kio's spelling.
+    pub state: Vec<(Name, String)>,
 }
 
 fn pinned(key: &str) -> &'static str {
@@ -251,6 +254,7 @@ fn attempt(s: &Solver, o: &Obligation, query: &str, rlimit: u64, wall: Duration)
         strategy: Strategy::Plain,
         simplify_rlimit: None,
         calls: Vec::new(),
+        state: Vec::new(),
     };
     let child = Command::new(&s.exe.path)
         .env_clear()
@@ -304,7 +308,7 @@ fn attempt(s: &Solver, o: &Obligation, query: &str, rlimit: u64, wall: Duration)
     let first = first.unwrap_or_default();
     let vacuity = o.kind == Kind::Vacuity;
     let results: Vec<&str> = (o.names.iter())
-        .filter(|(_, n)| matches!(n, Name::Call(_)))
+        .filter(|(_, n)| matches!(n, Name::Call(_) | Name::Head { .. } | Name::Next { .. }))
         .map(|(g, _)| g.as_str())
         .collect();
     let ask = match first.as_str() {
@@ -360,6 +364,7 @@ fn attempt(s: &Solver, o: &Obligation, query: &str, rlimit: u64, wall: Duration)
     });
     let mut core = Vec::new();
     let mut calls = Vec::new();
+    let mut state = Vec::new();
     let answer = match first.as_str() {
         "unsat" => {
             if vacuity {
@@ -378,6 +383,7 @@ fn attempt(s: &Solver, o: &Obligation, query: &str, rlimit: u64, wall: Duration)
         "sat" if vacuity => Answer::Sat(Vec::new()),
         "sat" => {
             calls = call_values(o, &replies);
+            state = state_values(o, &replies);
             Answer::Sat(model(o, replies.first()))
         }
         "unknown" => {
@@ -402,6 +408,7 @@ fn attempt(s: &Solver, o: &Obligation, query: &str, rlimit: u64, wall: Duration)
         strategy: Strategy::Plain,
         simplify_rlimit: None,
         calls,
+        state,
     }
 }
 
@@ -419,6 +426,27 @@ fn call_values(o: &Obligation, replies: &[Sx]) -> Vec<(String, String)> {
         });
         if let Some(v) = v {
             out.push((callee.clone(), value(o, v)));
+        }
+    }
+    out
+}
+
+/// The `(get-value ..)` reply's value of each loop head and next-state value (H102).
+fn state_values(o: &Obligation, replies: &[Sx]) -> Vec<(Name, String)> {
+    let mut out = Vec::new();
+    for (gen, name) in &o.names {
+        if !matches!(name, Name::Head { .. } | Name::Next { .. }) {
+            continue;
+        }
+        let v = replies.iter().find_map(|r| match r {
+            Sx::List(pairs) => pairs.iter().find_map(|p| match p {
+                Sx::List(xs) if xs.len() == 2 && xs[0] == Sx::Atom(gen.clone()) => Some(&xs[1]),
+                _ => None,
+            }),
+            _ => None,
+        });
+        if let Some(v) = v {
+            out.push((name.clone(), value(o, v)));
         }
     }
     out
