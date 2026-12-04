@@ -24,6 +24,8 @@ pub struct Refusal {
     pub why: String,
     pub hint: String,
     pub scope: Scope,
+    /// Where the form is, when it is in a called function's clause: the refusal sits at the call.
+    pub inner: Option<Span>,
 }
 
 /// Where a refusal is: the body (a called contract's clauses included) or a `requires` makes every
@@ -162,6 +164,7 @@ pub(crate) fn walk(m: &Module, f: FuncId) -> (Helpers, Vec<Refusal>) {
                 why: format!("{form}: {SELF_CLAUSE}"),
                 hint,
                 scope,
+                inner: None,
             });
         } else {
             c.clause(g);
@@ -228,9 +231,20 @@ impl Classify<'_> {
         }
         let w = walk_body(self.m, g);
         let mut why = w.out.first().cloned();
-        for (c, _) in &w.callees {
+        for (c, span) in &w.callees {
             if why.is_none() {
-                why = self.clauses(*c).0.into_iter().next();
+                // At the call, naming the callee and the form in its clause.
+                why = self.clauses(*c).0.into_iter().next().map(|r| {
+                    let form = r.why.split_once(": ").map_or(r.why.as_str(), |(f, _)| f);
+                    let name = &self.m.funcs[c.0 as usize].name;
+                    Refusal {
+                        span: *span,
+                        why: format!("calls `{name}`, whose clause has {form}: {}", r.why),
+                        hint: format!("keep `{name}`'s clauses in the fragment, or give the caller a contract"),
+                        scope: Scope::Body,
+                        inner: Some(r.inner.unwrap_or(r.span)),
+                    }
+                });
             }
         }
         self.body.push((g, why.clone()));
@@ -268,6 +282,7 @@ impl Classify<'_> {
             ),
             hint: THROUGH.1.to_string(),
             scope: Scope::Body,
+            inner: None,
         });
         let why = w.out.first().cloned().or(through);
         self.clause.push((g, why.clone()));
@@ -326,7 +341,14 @@ impl<'a> Walk<'a> {
 
     fn push(&mut self, span: Span, why: String, hint: String) {
         let scope = self.scope;
-        self.out.push(Refusal { span, why, hint, scope });
+        let inner = None;
+        self.out.push(Refusal {
+            span,
+            why,
+            hint,
+            scope,
+            inner,
+        });
     }
 
     fn refuse(&mut self, span: Span, form: impl std::fmt::Display, (why, hint): (&str, &str)) {

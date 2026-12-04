@@ -980,3 +980,43 @@ fn an_opaque_callee_is_named_with_its_reason_and_a_refused_ensures_blocks_only_i
     );
     assert_eq!(k[1]["clause"], 2);
 }
+
+/// Review of H93: an opaque call whose result decides nothing still runs; a contracted callee's
+/// unused result still rests on its contract.
+const UNUSED: &str = "fn g(x: Int) -> Int { let mut s = x; for i in 0..1 { s = s + 1; } s }
+
+#[ensures(result == x)]
+fn f(x: Int) -> Int { let y = g(x); if y > 0 { x } else { x } }
+
+#[requires(x > 0)]
+fn c(x: Int) -> Int { x + 1 }
+
+#[requires(x > 0)]
+#[ensures(result == x)]
+fn u(x: Int) -> Int { let y = c(x); x }
+
+fn main() -> Int { f(1) + u(1) }
+";
+
+#[test]
+fn a_body_calls_assumption_shows_though_its_result_is_unused() {
+    let Some(z3) = z3() else { return };
+    let (code, out, _t) = prove(UNUSED, &z3);
+    // `c`'s `+` overflows at `MAX`: refuted, and `u`'s proof rests on it.
+    assert_eq!(code, 1, "{out}");
+    let b = block(&out, "f");
+    assert!(
+        b[1].starts_with("  proved        ensures 1 `result == x` at prog.kio:3:1"),
+        "{out}"
+    );
+    assert_eq!(
+        b[2], "                assumes `g(..)` returns (opaque: a `for` loop at prog.kio:1:38)",
+        "{out}"
+    );
+    let b = block(&out, "u");
+    let e = b
+        .iter()
+        .position(|l| l.starts_with("  proved        ensures 1 `result == x`"))
+        .expect(&out);
+    assert_eq!(b[e + 1], "                assumes `c`'s contract (refuted)", "{out}");
+}

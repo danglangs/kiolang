@@ -230,3 +230,86 @@ fn an_edit_of_an_unfolded_body_changes_the_hash_and_moving_it_does_not() {
         assert_eq!((&x.query, x.hash), (&z.query, z.hash), "{:?}: moved", x.kind);
     }
 }
+
+/// Review of H93: `g`'s result decides nothing, but the call runs (and may stop).
+const UNUSED: &str = "fn g(x: Int) -> Int { let mut s = x; for i in 0..1 { s = s + 1; } s }
+
+fn w(x: Int) -> Int { let y = g(x); x }
+
+#[ensures(result == x)]
+fn f(x: Int) -> Int { let y = g(x); if y > 0 { x } else { x } }
+
+#[ensures(result == x)]
+fn v(x: Int) -> Int { w(x) }
+
+#[requires(x > 0)]
+fn c(x: Int) -> Int { x + 1 }
+
+#[requires(x > 0)]
+#[ensures(result == x)]
+fn u(x: Int) -> Int { let y = c(x); x }
+";
+
+#[test]
+fn every_body_call_is_an_assumption_of_what_follows_used_or_not() {
+    let opaque = Assumption::Opaque { call: "g".into() };
+    // The query never names `g`; the line still rests on its returning.
+    for o in &obs(UNUSED, "f") {
+        assert!(!o.query.contains("declare-fun"), "{}", o.query);
+        assert_eq!(o.assumes, std::slice::from_ref(&opaque), "{:?}", o.kind);
+        assert_eq!(o.why[0].0, "g");
+    }
+    // Inside an unfolded body too.
+    for o in &obs(UNUSED, "v") {
+        assert_eq!(o.assumes, [unfold("w"), opaque.clone()], "{:?}", o.kind);
+    }
+    // A contracted callee whose result is unused (only a `requires`): its O1 does not rest on its
+    // contract, the `ensures` after the call does.
+    let os = obs(UNUSED, "u");
+    let contract = Assumption::Contract { function: "c".into() };
+    let o1 = os
+        .iter()
+        .find(|o| matches!(o.kind, Kind::CallRequires { .. }))
+        .expect("O1");
+    assert_eq!(o1.assumes, []);
+    let e = os.iter().find(|o| o.kind == Kind::Ensures(0)).expect("ensures");
+    assert_eq!(e.assumes, [contract]);
+}
+
+#[test]
+fn an_opaque_callees_reason_in_another_clause_names_the_callee_at_the_call() {
+    let src = "#[ensures(result == x)]
+#[ensures(result / 2 == x / 2)]
+fn k(x: Int) -> Int { x }
+
+fn w(x: Int) -> Int { k(x) }
+
+#[ensures(result == x)]
+fn h(x: Int) -> Int { w(x) }
+";
+    let (m, h) = module(src, "h");
+    let hs = helpers(&m, h).expect("in the fragment");
+    let (_, r) = &hs.opaque_body[0];
+    assert_eq!(&src[r.span.start..r.span.end], "k(x)");
+    assert!(r.why.starts_with("calls `k`, whose clause has `/`: "), "{}", r.why);
+    let inner = r.inner.expect("the form's place");
+    assert_eq!(line_col(src, inner.start), (2, 18));
+}
+
+#[test]
+fn a_type_added_elsewhere_leaves_an_unfolded_bodys_identity() {
+    let src = "struct P { a: Int, b: Int }
+
+fn sum(p: P) -> Int { p.a + p.b }
+
+#[requires(p.a < 100 && p.a > 0 && p.b < 100 && p.b > 0)]
+#[ensures(result > 0)]
+fn f(p: P) -> Int { sum(p) }
+";
+    let a = obs(src, "f");
+    let b = obs(&format!("struct Q {{ z: Int }}\nenum E {{ X, Y }}\n\n{src}"), "f");
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(&b) {
+        assert_eq!((&x.query, x.hash), (&y.query, y.hash), "{:?}", x.kind);
+    }
+}

@@ -427,7 +427,7 @@ impl<'a> Prover<'a> {
                     name: call.clone(),
                     why: (o.why.iter().find(|(n, _)| n == call)).map(|(_, r)| {
                         let form = r.why.split_once(": ").map_or(r.why.as_str(), |(f, _)| f);
-                        format!("{form} at {}", loc(self.src, r.span))
+                        format!("{form} at {}", loc(self.src, r.inner.unwrap_or(r.span)))
                     }),
                     status: None,
                     rests: Vec::new(),
@@ -538,8 +538,8 @@ impl<'a> Prover<'a> {
             let (text, names) = needs(&opaque);
             l.reason = Some(format!("{base}: it needs {text}, which the proof cannot rule out"));
             l.hint = Some(format!(
-                "the proof knows nothing of `{}`'s result: state what the clause needs in a loop-free helper, or keep the function `tested`",
-                names[0]
+                "the proof knows nothing of `{}`'s result: give `{}` an `ensures` stating what the clause needs, or keep the function `tested`",
+                names[0], names[0]
             ));
         } else if !met {
             l.reason = Some(format!(

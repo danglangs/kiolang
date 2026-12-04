@@ -284,8 +284,10 @@ struct Enc<'a> {
     h: Helpers,
     /// Calls unfolded so far, against `BUDGET`.
     spent: u32,
-    /// Each unfolding: where it began (its group and the sequence number it took) and the function.
-    unfolds: Vec<(Group, u32, FuncId)>,
+    /// What each body call rests on, where it was made (its group and the sequence number it took):
+    /// a contract, an opaque function's return, an unfolded body. Every obligation checked after it
+    /// names it, whether or not the call's result reaches its query (a call may stop the run).
+    events: Vec<(Group, u32, Assumption)>,
     /// Why each opaque function a query may call is opaque, the first reason met.
     why: Vec<(String, Refusal)>,
     items: Vec<Item>,
@@ -314,7 +316,7 @@ impl<'a> Enc<'a> {
             m,
             h,
             spent: 0,
-            unfolds: Vec::new(),
+            events: Vec::new(),
             why: Vec::new(),
             items: Vec::new(),
             defs: HashMap::new(),
@@ -854,10 +856,17 @@ impl<'a> Enc<'a> {
                         why: SPENT.to_string(),
                         hint: crate::SPENT_HINT.to_string(),
                         scope: Scope::Body,
+                        inner: None,
                     });
                 }
                 if let Some(r) = why.filter(|_| !self.why.iter().any(|(n, _)| *n == callee.name)) {
                     self.why.push((callee.name.clone(), r));
+                }
+                // A body call runs: every later obligation rests on its returning, its result
+                // used or not.
+                if body {
+                    let call = callee.name.clone();
+                    self.event(Assumption::Opaque { call });
                 }
                 self.apply(*g, args, vals, &e.ty)
             }
@@ -962,8 +971,8 @@ impl<'a> Enc<'a> {
     /// recorded, so every obligation after it names `g`'s body.
     fn unfold(&mut self, fr: &Frame, g: FuncId, vals: Vec<String>) -> String {
         self.spent += 1;
-        self.unfolds.push((self.group, self.seq, g));
-        self.seq += 1;
+        let function = self.m.funcs[g.0 as usize].name.clone();
+        self.event(Assumption::Unfold { function });
         let m = self.m;
         let callee = &m.funcs[g.0 as usize];
         let mut env = vec![None; callee.locals.len()];
@@ -975,6 +984,12 @@ impl<'a> Enc<'a> {
             h.rets.push((h.pc.clone(), v));
         }
         self.merge(h.rets, &callee.ret).1
+    }
+
+    /// A body call resting on `a`, recorded for every obligation after it.
+    fn event(&mut self, a: Assumption) {
+        self.events.push((self.group, self.seq, a));
+        self.seq += 1;
     }
 
     /// What a proof assumes of contracted function `g`.
@@ -1041,6 +1056,9 @@ impl<'a> Enc<'a> {
             self.obligation(kind, (span, span), fr.pc.clone(), goal.clone());
             given = self.and(&given, &goal);
         }
+        // After the O1s, which do not rest on it: every later obligation does, its result used or
+        // not (H87's status of `g`, refuted included, then shows on them).
+        self.event(self.contract(g));
         let mut holds = "true".to_string();
         for cl in &c.ensures {
             let mut cf = Frame::new(g, env.clone(), Mode::Callee, fr.pc.clone());
@@ -1194,16 +1212,16 @@ impl<'a> Enc<'a> {
             tail.push(p.path.clone());
         }
         tail.push(format!("(not {})", p.goal));
-        let unfolds: Vec<FuncId> = (self.unfolds.iter())
+        let events: Vec<Assumption> = (self.events.iter())
             .filter(|(g, seq, _)| before((*g, *seq), (p.group, p.point)))
-            .map(|u| u.2)
+            .map(|u| u.2.clone())
             .collect();
-        let mut o = self.assemble(function, p.kind.clone(), p.span, facts, tail, false, &unfolds);
+        let mut o = self.assemble(function, p.kind.clone(), p.span, facts, tail, false, &events);
         let facts = (self.facts.iter())
             .filter(|f| f.group != Group::Always && before((f.group, f.seq), (p.group, p.point)))
             .collect();
         o.facts = self
-            .assemble(function, p.kind.clone(), p.span, facts, Vec::new(), false, &unfolds)
+            .assemble(function, p.kind.clone(), p.span, facts, Vec::new(), false, &events)
             .query;
         o.at = p.at;
         o
@@ -1219,16 +1237,16 @@ impl<'a> Enc<'a> {
         let facts = (self.facts.iter())
             .filter(|f| matches!(f.group, Group::Requires(_)) || f.source.is_some())
             .collect();
-        let unfolds: Vec<FuncId> = (self.unfolds.iter())
+        let events: Vec<Assumption> = (self.events.iter())
             .filter(|u| !matches!(u.0, Group::Ensures(_)))
-            .map(|u| u.2)
+            .map(|u| u.2.clone())
             .collect();
-        Some(self.assemble(function, Kind::Vacuity, span, facts, Vec::new(), true, &unfolds))
+        Some(self.assemble(function, Kind::Vacuity, span, facts, Vec::new(), true, &events))
     }
 
     /// The query asserting `facts`, the `Always` facts on the names they reach, then `tail`; with
-    /// `named`, each fact with a source as `n<k>` for an unsat core. `unfolds`: the functions whose
-    /// bodies ran before it.
+    /// `named`, each fact with a source as `n<k>` for an unsat core. `events`: what the body calls
+    /// made before it rest on.
     #[allow(clippy::too_many_arguments)]
     fn assemble(
         &self,
@@ -1238,7 +1256,7 @@ impl<'a> Enc<'a> {
         facts: Vec<&Fact>,
         tail: Vec<String>,
         named: bool,
-        unfolds: &[FuncId],
+        events: &[Assumption],
     ) -> Obligation {
         let mut asserts: Vec<&Fact> = facts;
         let mut tags = Vec::new();
@@ -1340,10 +1358,12 @@ impl<'a> Enc<'a> {
             .collect();
 
         let mut assumes = Vec::new();
-        let unfolded = (unfolds.iter()).map(|g| Assumption::Unfold {
-            function: self.m.funcs[g.0 as usize].name.clone(),
-        });
-        for t in kept.iter().filter_map(|it| it.tag.clone()).chain(tags).chain(unfolded) {
+        for t in kept
+            .iter()
+            .filter_map(|it| it.tag.clone())
+            .chain(tags)
+            .chain(events.iter().cloned())
+        {
             if !assumes.contains(&t) {
                 assumes.push(t);
             }
@@ -1404,29 +1424,40 @@ pub fn identity(m: &Module, a: &Assumption) -> String {
 }
 
 /// A lowered body's debug text, without its spans (moving a function in its file is no edit of
-/// it) and with each called function's id replaced by its name (ids shift as functions are
-/// added).
+/// it) and with each function, struct, enum and capability id replaced by its name (ids shift as
+/// declarations are added). A `LocalId` stays: it is the body's own, and names repeat under
+/// shadowing.
 fn body_text(m: &Module, b: &Block) -> String {
     let text = format!("{b:?}");
+    let name = |kind: &str, n: usize| -> Option<String> {
+        match kind {
+            "FuncId(" => m.funcs.get(n).map(|g| g.name.clone()),
+            "StructId(" => m.structs.get(n).map(|d| d.name.clone()),
+            "EnumId(" => m.enums.get(n).map(|d| d.name.clone()),
+            _ => m.caps.get(n).map(|d| d.name.clone()),
+        }
+    };
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
     loop {
-        let span = rest.find("Span {");
-        let id = rest.find("FuncId(");
-        let Some(i) = [span, id].into_iter().flatten().min() else {
+        let found = ["Span {", "FuncId(", "StructId(", "EnumId(", "CapId("]
+            .into_iter()
+            .filter_map(|k| rest.find(k).map(|i| (i, k)))
+            .min();
+        let Some((i, kind)) = found else {
             break;
         };
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        if Some(i) == span {
+        if kind == "Span {" {
             let end = rest.find('}').map_or(rest.len(), |j| j + 1);
             out.push_str("Span");
             rest = &rest[end..];
         } else {
             let end = rest.find(')').map_or(rest.len(), |j| j + 1);
-            let n: Option<usize> = rest["FuncId(".len()..end - 1].parse().ok();
-            match n.and_then(|n| m.funcs.get(n)) {
-                Some(g) => out.push_str(&format!("Func({})", g.name)),
+            let n: Option<usize> = rest[kind.len()..end - 1].parse().ok();
+            match n.and_then(|n| name(kind, n)) {
+                Some(x) => out.push_str(&format!("{kind}{x})")),
                 None => out.push_str(&rest[..end]),
             }
             rest = &rest[end..];

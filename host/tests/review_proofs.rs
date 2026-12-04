@@ -714,3 +714,27 @@ fn an_edit_of_an_unfolded_callee_is_proved_again_never_kept() {
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("~ g") && !out.contains("+ g"), "{out}");
 }
+
+#[test]
+fn an_unfolded_callee_turned_opaque_is_a_new_assumption() {
+    let Some(z3) = z3() else { return };
+    // OLD: `g` unfolded (its `+` refuted under `f`); NEW: a loop, so opaque, its result unused.
+    let old = "fn g(x: Int) -> Int { x + 1 }
+
+#[ensures(result == x)]
+fn f(x: Int) -> Int {
+    let y = g(x);
+    if y > 0 { x } else { x }
+}
+
+fn main() -> Int { f(1) }
+";
+    let new = old.replace(
+        "fn g(x: Int) -> Int { x + 1 }",
+        "fn g(x: Int) -> Int {\n    let mut s = x;\n    for i in 0..1 { s = s + 1; }\n    s\n}",
+    );
+    let s = Sides::new(old, &new);
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 3, "{out}");
+    has(&lines, "  not checked  + f assumes `g(..)` returns", &out);
+}
