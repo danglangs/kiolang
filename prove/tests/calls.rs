@@ -84,7 +84,6 @@ fn after_failure_is_proved_through_backoffs_contract() {
     let contract = Assumption::Contract {
         function: "backoff".into(),
     };
-    let check = Assumption::Opaque { call: "check".into() };
     let got: Vec<(Kind, String, Vec<Assumption>)> = os
         .iter()
         .map(|o| {
@@ -128,11 +127,11 @@ fn after_failure_is_proved_through_backoffs_contract() {
             ),
         ]
     );
-    // O1 rests on `after_failure`'s `requires` alone; everything after the call on `backoff`'s
-    // contract; `check(q)` is the same opaque term in both functions' `requires`.
-    assert_eq!(got[0].2, std::slice::from_ref(&check));
+    // O1 rests on `after_failure`'s `requires` alone (`limits_ok` unfolded, nothing opaque since
+    // H84); everything after the call on `backoff`'s contract.
+    assert!(got[0].2.is_empty(), "{:?}", got[0].2);
     for (k, _, a) in &got[1..] {
-        assert!(a.contains(&contract) && a.contains(&check), "{k:?}: {a:?}");
+        assert_eq!(a, std::slice::from_ref(&contract), "{k:?}");
     }
     // The query states `backoff`'s clauses, never its body: no loop, no doubling.
     assert!(os.iter().all(|o| !o.query.contains("(* ")), "{}", os[1].query);
@@ -175,9 +174,9 @@ fn a_callee_rewritten_under_its_contract_keeps_every_query_and_hash() {
         }
     }
     // Its `requires` changed: O1 changes.
-    let requires = "#[requires(check(q).is_none() && attempts >= 0)]";
+    let requires = "#[requires(limits_ok(q) && attempts >= 0)]";
     assert!(src.contains(requires));
-    let stricter = src.replace(requires, "#[requires(check(q).is_none() && attempts >= 2)]");
+    let stricter = src.replace(requires, "#[requires(limits_ok(q) && attempts >= 2)]");
     assert_ne!(before[1].hash, after_failure(&stricter, &sql)[1].hash);
 }
 
@@ -278,14 +277,15 @@ fn f(n: Int) -> Int { g(n + n) }
 
 #[test]
 fn golden_answers() {
-    // `after_failure`: O1 and the first two `ensures` proved; the `+` (O2), the third `ensures`'
-    // `+` (O4) and the third `ensures` itself `sat` until H84 bounds `now` and `max_backoff_ms`.
+    // `after_failure` (H84's `requires`: `limits_ok`, `now` and `max_backoff_ms` bounded): every
+    // obligation proved; before H84 (`check(q)` opaque) the `+` (O2), the third `ensures`' `+`
+    // (O4) and the third `ensures` itself were `sat`.
     // `due` (its callee's `limits_ok` unfolded): every obligation proved.
     let (src, sql) = jobqueue();
     let cases = [
         (
             after_failure(&src, &sql),
-            &["sat", "unsat", "sat", "unsat", "unsat", "sat", "sat"][..],
+            &["sat", "unsat", "unsat", "unsat", "unsat", "unsat", "unsat"][..],
         ),
         (
             obs(&[("main", DUE)], "due"),

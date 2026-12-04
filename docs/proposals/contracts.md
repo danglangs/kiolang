@@ -514,3 +514,31 @@ Recorded: obligations and their solver time and `rlimit`, lines of spec and of h
 | D3 model functions | none in stages 3-4, spec helpers unfolded; later `#[spec] fn` (an attribute, parses as Rust, erased from runs, not callable from bodies); later a `model fn` keyword | no syntax until recursion needs it; an attribute keeps every program Rust-parsable | **none now; `#[spec]` when recursion enters the fragment** |
 | D4 jobqueue's contracts change | `requires limits_ok(q)` and bounds on `now`/`max_backoff_ms` replace `check(q).is_none()` (published library, callers outside the repo may break their `requires`); or keep `check(q)` and prove less | the proof needs facts `check`'s loop hides; a stated bound on time is the honest contract | **change them**, in a release noted in upgrading.md |
 | D5 labels and exits | `proved`/`refuted` as review labels and JSON statuses, a lost proof or new assumption exit 3, `refuted` exit 1; or proof only in a separate section with its own exit | one status per clause is what a gate and a reader compare; exit 3 matches every other lost evidence | **as 3.5** |
+
+## Stages 3-4 result (H84, 2026-12-03)
+
+3.6 on libs/jobqueue and kio-web flow, z3 4.15.3, `rlimit` 5000000 per obligation (the most any used: 3,733). Tests: host/tests/prove_milestone.rs on tests/fixtures/milestone (flow's `retry_at` and `schema::queue` beside libs/jobqueue).
+
+**First finding.** With `requires limits_ok(q) && attempts >= 1` alone, the prover refuted ensures 3's own `now + q.max_backoff_ms` (O4) at `q.max_backoff_ms = 9223372036854764010, now = 11798`, a queue `check` accepted: under `--contracts` the clause stops. The body's `now + backoff(q, attempts)` (O2) overflows too (`now = 2^63 - 1` and the default queue), but its model chose a `backoff` result the loop never returns, so it was `unknown  did not replay`, not `refuted`. No test reached either (the property draws `now < 10^12`). The fix: `pub const MAX_MS = 2^62 - 1`; `limits_ok` bounds `max_backoff_ms <= MAX_MS` (and `check` refuses more, so the two agree), `after_failure` requires `now <= MAX_MS`. The bound sits in `limits_ok` rather than `after_failure` so that a caller proves it from a queue's `ensures limits_ok(result)` (open_questions 902).
+
+| Function | Obligations | Status | `rlimit` (sum) | `kio check --prove` |
+|---|---|---|---|---|
+| jobqueue `after_failure` | O1 `backoff`'s `requires`, O2, ensures 1-3, O4 | 6 proved, assuming `backoff`'s contract | 9,450 | 0.09 s (whole file) |
+| jobqueue `backoff` | | `unknown` (its `for`); `tested` in review (2 properties, 1 example) | | |
+| flow `schema::queue` | ensures 1 (`limits_ok` unfolded on the literal) | proved | 152 | 0.06 s |
+| flow `retry_at` | O1 `after_failure`'s `requires`, ensures 1-2, O4 | 4 proved, assuming `queue`'s and `after_failure`'s contracts (both proved) | 10,951 | 0.13 s |
+
+Planted on scratch copies (`kio check ROOT --prove`, exit 1 for each bug):
+
+| Bug | Result | Replayed values |
+|---|---|---|
+| B1 `>` for `>=` in `after_failure` | refuted ensures 2 | `max_attempts = 1, attempts = 1` |
+| B4 `\|\| attempts >= 5` | refuted ensures 2 | `max_attempts = 6, attempts = 5` |
+| `retry_at` returns `Some` for a dead job | refuted ensures 1 | `attempts = 1, limit = 1` |
+| `retry_at` calls `after_failure(.., attempts - 1, ..)` | refuted O1 (`attempts >= 1`) | `attempts = 1, limit = 1` |
+| the first finding again: `now <= MAX_MS` dropped | refuted O4 in ensures 3 | `max_backoff_ms = 4611686018427376106, now = 4611686018427399702` |
+| control: `after_failure`'s ensures 3 dropped | `unknown` ensures 2 of `retry_at`: "did not replay: it needs `jobqueue::after_failure` to return .. `next_ms: -1`, which their contracts allow"; exit 0 | |
+
+Replacements (`kio review new/flow.kio --base old/flow.kio`, exit 0, nothing lost): `backoff` as a `while` loop: every `after_failure` and `retry_at` obligation byte-identical, the page `proved  kept: jobqueue::after_failure (`jobqueue::backoff`'s body changed, its contract did not)`; `after_failure` as a `match`: its 6 obligations changed and proved again (`proved  ~ .. proved again: its obligation changed`), `retry_at`'s byte-identical, `proved  kept: retry_at (`jobqueue::after_failure`'s body changed, its contract did not)`.
+
+Spec added: jobqueue 4 lines (`limits_ok`, `MAX_MS`) and two `requires` edited; flow 4 clauses and the queue as a literal (3 lines for 1); no proof lines (TR1's Truss version: 21). Effort: jobqueue 2 runs (the finding, then the bound), `retry_at` proved on its first run, against TR1's ~38 calls for Truss v1 (with TR1's familiarity bias). Stays `tested` only: anything inside `backoff` (TR1's B2, over the cap, and B4, a wrong delay under it) and a value bug inside a proved bound: `after_failure` with `backoff(q, attempts - 1)` keeps all 6 proofs and fails 3 tests and the model property. A proof discharges the clause, not the requirement.

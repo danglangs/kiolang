@@ -24,6 +24,10 @@ pub enum QErr { Invalid(Str), Db(DbErr) }
 // One statement and its parameters, for a caller's own `db.transaction`.
 pub struct Stmt { sql: Str, params: List<SqlValue> }
 
+// The latest `now` and the longest `max_backoff_ms` the contracts allow, 2^62 - 1 ms (146 million
+// years): `now + max_backoff_ms` fits in an Int, so a due time never overflows.
+pub const MAX_MS: Int = 4611686018427387903;
+
 const LOST: Str = "lease expired";
 const CANDIDATES: Int = 5;
 
@@ -46,7 +50,14 @@ pub fn check(q: Queue) -> Option<Str> {
     if q.lease_ms < 1 { return Some("lease_ms must be at least 1"); }
     if q.max_attempts < 1 { return Some("max_attempts must be at least 1"); }
     if q.backoff_ms < 0 || q.max_backoff_ms < q.backoff_ms { return Some("backoff must satisfy 0 <= backoff_ms <= max_backoff_ms"); }
+    if q.max_backoff_ms > MAX_MS { return Some("max_backoff_ms must be at most 4611686018427387903 (MAX_MS)"); }
     None
+}
+
+// The numbers `check` checks, without the table name: loop-free, so a proof can use it, and what
+// `backoff` and `after_failure` require (the name matters only at the database, where `check` runs).
+pub fn limits_ok(q: Queue) -> Bool {
+    q.lease_ms >= 1 && q.max_attempts >= 1 && q.backoff_ms >= 0 && q.backoff_ms <= q.max_backoff_ms && q.max_backoff_ms <= MAX_MS
 }
 
 pub fn states() -> List<State> { [State::Pending, State::Claimed, State::Retry, State::Done, State::Dead] }
@@ -100,7 +111,7 @@ fn valid(q: Queue) -> Result<Str, QErr> {
 fn db_err(e: DbErr) -> QErr { QErr::Db(e) }
 
 // The wait before attempt `attempts + 1`: backoff_ms doubled per earlier attempt, at most max_backoff_ms.
-#[requires(check(q).is_none() && attempts >= 0)]
+#[requires(limits_ok(q) && attempts >= 0)]
 #[ensures(result >= q.backoff_ms && result <= q.max_backoff_ms)]
 pub fn backoff(q: Queue, attempts: Int) -> Int {
     let mut d = q.backoff_ms;
@@ -163,7 +174,7 @@ pub fn done(db: Db, q: Queue, job: Job) -> Result<Bool, QErr> {
 
 // After attempt `attempts` of a job in `q` failed at `now`: dead at max_attempts, else retry
 // after `backoff`. The decision `fail` records, on its own so that it can be stated and tested.
-#[requires(check(q).is_none() && attempts >= 1)]
+#[requires(limits_ok(q) && attempts >= 1 && now <= MAX_MS)]
 #[ensures(result.state == State::Dead || result.state == State::Retry)]
 #[ensures((result.state == State::Dead) == (attempts >= q.max_attempts))]
 #[ensures(result.next_ms >= now && result.next_ms <= now + q.max_backoff_ms)]

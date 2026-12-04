@@ -1,4 +1,4 @@
 # jobqueue from this repository, and libs/sqlmigrate for its schema; re-pin after either changes:
 # kio deps pin work.kio
-jobqueue  ../jobqueue.kio  sha256:5d7cf4d8e56cd15c3f41848ca6a49fcb92e4d4ff7ae1aa33e0cc798223f340bd
+jobqueue  ../jobqueue.kio  sha256:d8e2145213e5f12f398b36342f1f8098c139eaf317e39a85960cebab43319933
 sqlmigrate  ../../sqlmigrate/sqlmigrate.kio  sha256:f7d9507045c555ce35f2d026988859e2c8a18e95153fb7241e49b878bf2e4987

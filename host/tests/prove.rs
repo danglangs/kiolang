@@ -291,7 +291,9 @@ fn contradictory_requires_are_contradictory_naming_both() {
 }
 
 #[test]
-fn jobqueue_after_failure_is_proved_through_backoff_and_unknown_through_check() {
+fn jobqueue_after_failure_is_proved_through_backoff() {
+    // Before H84 its `requires` was the opaque `check(q).is_none()`: the O2, the O4 and ensures 3
+    // were `unknown` ("it needs `check` to return None"). Now every obligation is proved.
     let Some(z3) = z3() else { return };
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../libs/jobqueue");
     let (code, out, err) = kio(&dir, &["check", "jobqueue.kio", "--prove", "--solver", &z3], None);
@@ -303,21 +305,15 @@ fn jobqueue_after_failure_is_proved_through_backoff_and_unknown_through_check() 
         .copied()
         .collect();
     let words: Vec<&str> = status.iter().map(|l| l.split_whitespace().next().unwrap()).collect();
-    assert_eq!(
-        words,
-        ["proved", "unknown", "proved", "proved", "unknown", "unknown"],
-        "{out}"
-    );
-    assert!(status[1].ends_with(
-        "no overflow at jobqueue.kio:172:42: counterexample did not replay: it needs `check` to return None, which the proof cannot rule out"
-    ));
+    assert_eq!(words, ["proved"; 6], "{out}");
     assert!(
-        b.contains(&"                assumes `check(..)` returns, `backoff`'s contract (unknown)"),
+        b.contains(&"                assumes `backoff`'s contract (unknown)"),
         "{out}"
     );
+    assert!(!out.contains("`check(..)` returns"), "{out}");
     let b = block(&out, "backoff");
     assert!(
-        b[1].starts_with("  unknown       not in fragment at jobqueue.kio:107:5: a `for` loop"),
+        b[1].starts_with("  unknown       not in fragment at jobqueue.kio:118:5: a `for` loop"),
         "{out}"
     );
 }

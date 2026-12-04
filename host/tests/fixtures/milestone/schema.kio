@@ -1,0 +1,6 @@
+mod jobqueue;
+
+#[ensures(jobqueue::limits_ok(result))]
+pub fn queue() -> jobqueue::Queue {
+    jobqueue::Queue { table: "jobs", lease_ms: 30000, max_attempts: 5, backoff_ms: 1000, max_backoff_ms: 3600000 }
+}

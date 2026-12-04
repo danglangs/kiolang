@@ -96,3 +96,7 @@ jobqueue::migrations: step 2 is not numbered after `first`, so a program's own v
 jobqueue::migrations: step 2's name is the table's, so two queues' steps read alike
 - name: t + "_last_error"
 + name: t
+---
+jobqueue::limits_ok: no bound on max_backoff_ms, so `now + backoff` can overflow under a satisfied contract
+- && q.max_backoff_ms <= MAX_MS
++

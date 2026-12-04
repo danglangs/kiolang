@@ -106,6 +106,21 @@ fn check_names_what_is_wrong() {
     assert_eq(jobqueue::check(jobqueue::Queue { max_attempts: 0, ..d }), Some("max_attempts must be at least 1"));
     assert_eq(jobqueue::check(jobqueue::Queue { backoff_ms: -1, ..d }), Some("backoff must satisfy 0 <= backoff_ms <= max_backoff_ms"));
     assert_eq(jobqueue::check(jobqueue::Queue { max_backoff_ms: 999, ..d }), Some("backoff must satisfy 0 <= backoff_ms <= max_backoff_ms"));
+    assert_eq(jobqueue::check(jobqueue::Queue { max_backoff_ms: jobqueue::MAX_MS, ..d }), None);
+    assert_eq(jobqueue::check(jobqueue::Queue { max_backoff_ms: jobqueue::MAX_MS + 1, ..d }), Some("max_backoff_ms must be at most 4611686018427387903 (MAX_MS)"));
+}
+
+// `limits_ok` is `check` without the table name: the numbers the contracts require.
+#[test]
+fn limits_ok_is_check_on_the_numbers() {
+    let d = jobqueue::queue("jobs");
+    let qs = [d, jobqueue::queue("2q"), jobqueue::Queue { lease_ms: 0, ..d }, jobqueue::Queue { max_attempts: 0, ..d },
+        jobqueue::Queue { backoff_ms: -1, ..d }, jobqueue::Queue { max_backoff_ms: 999, ..d }, jobqueue::Queue { backoff_ms: 0, max_backoff_ms: 0, ..d },
+        jobqueue::Queue { max_backoff_ms: jobqueue::MAX_MS, ..d }, jobqueue::Queue { max_backoff_ms: jobqueue::MAX_MS + 1, ..d }];
+    assert_eq(qs.map(|q| jobqueue::limits_ok(q)), [true, true, false, false, false, false, true, true, false]);
+    for q in qs {
+        if q.table == "jobs" { assert_eq(jobqueue::limits_ok(q), jobqueue::check(q).is_none()); }
+    }
 }
 
 // An invalid queue reaches no SQL: every function refuses it with check's text.
@@ -153,6 +168,9 @@ fn after_failure_is_dead_at_the_limit() {
     assert_eq(jobqueue::after_failure(q3, 3, 100), jobqueue::Outcome { state: jobqueue::State::Dead, next_ms: 4100 });
     assert_eq(jobqueue::after_failure(q3, 2, 100), jobqueue::Outcome { state: jobqueue::State::Retry, next_ms: 2100 });
     assert_eq(jobqueue::after_failure(jobqueue::Queue { max_attempts: 1, ..d }, 1, 0).state, jobqueue::State::Dead);
+    // At the contract's bounds the due time still fits in an Int.
+    let far = jobqueue::Queue { backoff_ms: jobqueue::MAX_MS, max_backoff_ms: jobqueue::MAX_MS, ..d };
+    assert_eq(jobqueue::after_failure(far, 1, jobqueue::MAX_MS).next_ms, 9223372036854775806);
 }
 
 // L54: the contract on `after_failure` is this property's oracle; it asserts nothing. The

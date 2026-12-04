@@ -536,6 +536,7 @@ fn jobqueues_pure_suite_passes_in_the_interpreter() {
             "backoff_doubles_to_its_cap",
             "backoff_is_bounded_and_monotone",
             "check_names_what_is_wrong",
+            "limits_ok_is_check_on_the_numbers",
             "states_round_trip",
             "steps_are_flows_schema_for_jobs",
         ]

@@ -233,7 +233,7 @@ fn sort_keeps_length(xs: List<Int>, n: Int) {
 A **contract** states on a function what its callers must establish and what it promises back, where a reviewer reads the signature; tests then check it on every call. `#[requires(e)]` and `#[ensures(e)]`, any number, directly before a top-level `fn` (root or module file):
 
 ```
-#[requires(check(q).is_none() && attempts >= 1)]
+#[requires(limits_ok(q) && attempts >= 1 && now <= MAX_MS)]
 #[ensures(result.state == State::Dead || result.state == State::Retry)]
 #[ensures((result.state == State::Dead) == (attempts >= q.max_attempts))]
 #[ensures(result.next_ms >= now && result.next_ms <= now + q.max_backoff_ms)]
@@ -258,7 +258,7 @@ requires ensures result old invariant
 **What runs when.** Each `requires` is checked before the body, each `ensures` after it returns normally (every exit: the tail, `return`, `?`), with `result` bound; a body that stops evaluates no `ensures`, so a stop is never confused with a broken promise. A false clause is a runtime error at the clause, naming the function, the clause as written and the value of each parameter path and `result` it names, as `assert_eq` prints values:
 
 ```
-jobqueue.kio:168:1: contract violated: `ensures (result.state == State::Dead) == (attempts >= q.max_attempts)` of after_failure
+jobqueue.kio:179:1: contract violated: `ensures (result.state == State::Dead) == (attempts >= q.max_attempts)` of after_failure
   result.state = State::Retry
   attempts = 3
   q.max_attempts = 3

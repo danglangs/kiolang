@@ -1,0 +1,22 @@
+// kio-web examples/flow's `retry_at` (flow.kio) and `queue` (schema.kio), for H84's milestone
+// (host/tests/prove_milestone.rs): libs/jobqueue and libs/sqlmigrate are copied beside them.
+mod jobqueue;
+mod schema;
+
+#[requires(attempts >= 1 && limit >= 1 && now <= jobqueue::MAX_MS)]
+#[ensures(result.is_none() == (attempts >= limit))]
+#[ensures(match result { Some(t) => t >= now && t <= now + schema::queue().max_backoff_ms, None => true })]
+pub fn retry_at(attempts: Int, now: Int, limit: Int) -> Option<Int> {
+    let o = jobqueue::after_failure(jobqueue::Queue { max_attempts: limit, ..schema::queue() }, attempts, now);
+    match o.state {
+        jobqueue::State::Dead => None,
+        _ => Some(o.next_ms),
+    }
+}
+
+fn main() -> Int { retry_at(1, 100, 3).unwrap_or(0) }
+
+#[test]
+fn retry_at_holds(attempts: Int, now: Int, limit: Int) {
+    retry_at(attempts.within(1, 20), now.within(0, 1000000000000), limit.within(1, 10));
+}

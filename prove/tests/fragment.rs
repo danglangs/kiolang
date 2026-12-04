@@ -329,7 +329,7 @@ fn jobqueues_backoff_is_refused_at_its_for() {
         .map(|r| show(&src, r))
         .collect();
     assert_eq!(rs.len(), 1, "{rs:?}");
-    assert_eq!((rs[0].0, rs[0].1), (107, 5));
+    assert_eq!((rs[0].0, rs[0].1), (118, 5));
     assert!(rs[0].2.starts_with("for _i in 1..attempts"));
     assert_eq!(
         (rs[0].3.as_str(), rs[0].4.as_str()),
