@@ -45,6 +45,8 @@ pub struct Line {
     pub what: String,
     /// The clause, 1-based, for `ensures`, `call_requires` and `clause_overflow`.
     pub clause: Option<u32>,
+    /// The clause's text, for `ensures` and `call_requires`.
+    pub text: Option<String>,
     pub callee: Option<String>,
     pub span: Span,
     pub status: Status,
@@ -64,6 +66,7 @@ impl Line {
             kind,
             what,
             clause: None,
+            text: None,
             callee: None,
             span,
             status,
@@ -91,29 +94,37 @@ pub fn summary(lines: &[Line]) -> Status {
 pub struct Prover<'a> {
     /// The program lowered; `None` when every contracted function is generic.
     lowered: Option<Module>,
-    /// The root's generic contracted functions, refused whole.
+    /// The generic contracted functions, refused whole.
     generic: Vec<(String, Span)>,
     solver: &'a Solver,
     src: &'a [(String, String)],
     done: HashMap<String, Vec<Line>>,
 }
 
-/// The root's contracted functions, by key, in source order.
-pub fn roots(p: &lang::Program) -> Vec<(String, Span)> {
+/// Every contracted function, by key, with its first clause's span, in key order.
+pub fn contracted(p: &lang::Program) -> Vec<(String, Span)> {
     let mut out: Vec<(String, Span)> = Vec::new();
     for c in lang::contract_clauses(p) {
-        if c.span.file == 0 && !c.function.contains("::") && !out.iter().any(|(f, _)| *f == c.function) {
+        if !out.iter().any(|(f, _)| *f == c.function) {
             out.push((c.function, c.span));
         }
     }
+    out
+}
+
+/// The root's contracted functions, by key, in source order.
+pub fn roots(p: &lang::Program) -> Vec<(String, Span)> {
+    let mut out: Vec<(String, Span)> = (contracted(p).into_iter())
+        .filter(|(f, s)| s.file == 0 && !f.contains("::"))
+        .collect();
     out.sort_by_key(|(_, s)| s.start);
     out
 }
 
 impl<'a> Prover<'a> {
-    /// `None` when there is no contracted function in the root.
+    /// `None` when there is no contracted function.
     pub fn new(p: &lang::Program, solver: &'a Solver, src: &'a [(String, String)]) -> Option<Prover<'a>> {
-        let (generic, plain): (Vec<_>, Vec<_>) = roots(p).into_iter().partition(|(f, _)| p.generic(f));
+        let (generic, plain): (Vec<_>, Vec<_>) = contracted(p).into_iter().partition(|(f, _)| p.generic(f));
         // Every non-generic function is lowered whichever is the entry.
         let entry = plain.first().map_or("", |(f, _)| f.as_str());
         let lowered = (!plain.is_empty()).then(|| lang::lower::lower_entry(p, &lang::CapTable::v0(), entry));
@@ -232,21 +243,24 @@ impl<'a> Prover<'a> {
     fn line(&self, f: FuncId, o: &Obligation) -> Line {
         let func = &self.m().funcs[f.0 as usize];
         let c = func.contract.as_ref().expect("a contracted function");
+        let mut text = None;
         let (kind, what, clause, callee) = match &o.kind {
-            Kind::Ensures(i) => (
-                "ensures",
-                format!("ensures {} `{}`", i + 1, c.ensures[*i as usize].text),
-                Some(i + 1),
-                None,
-            ),
+            Kind::Ensures(i) => {
+                text = Some(c.ensures[*i as usize].text.clone());
+                (
+                    "ensures",
+                    format!("ensures {} `{}`", i + 1, c.ensures[*i as usize].text),
+                    Some(i + 1),
+                    None,
+                )
+            }
             Kind::CallRequires { callee, index } => {
                 let g = self.m().funcs.iter().find(|g| g.name == *callee);
-                let text = g
-                    .and_then(|g| g.contract.as_ref())
-                    .map_or(String::new(), |k| format!(" `{}`", k.requires[*index as usize].text));
+                text = (g.and_then(|g| g.contract.as_ref())).map(|k| k.requires[*index as usize].text.clone());
+                let shown = text.as_ref().map_or(String::new(), |t| format!(" `{t}`"));
                 (
                     "call_requires",
-                    format!("call to `{callee}`: requires {}{text}", index + 1),
+                    format!("call to `{callee}`: requires {}{shown}", index + 1),
                     Some(index + 1),
                     Some(callee.clone()),
                 )
@@ -264,7 +278,7 @@ impl<'a> Prover<'a> {
             Kind::Vacuity => unreachable!("answered apart"),
         };
         let mut l = Line::new(kind, what, o.span, Status::Unknown);
-        (l.clause, l.callee) = (clause, callee);
+        (l.clause, l.callee, l.text) = (clause, callee, text);
         l
     }
 

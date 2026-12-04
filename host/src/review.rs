@@ -7,9 +7,10 @@ use std::path::Path;
 mod api;
 mod contracts;
 mod mutants;
+mod proved;
 
 const USAGE: &str =
-    "usage: kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--json]";
+    "usage: kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--solver PATH] [--json]";
 
 /// The largest requirements file diffed, and the most line pairs the diff compares.
 const REQUIREMENTS_MAX: u64 = 1 << 20;
@@ -105,6 +106,8 @@ struct Inputs {
     /// Each side's `kio.deps` files (`[old, new]`, each once): its path and sha256, read with
     /// the programs (R1f).
     deps_files: [Vec<(String, String)>; 2],
+    /// The solver `--solver` names (H83); without it, the pinned z3 on `PATH` if there is one.
+    solver: Option<prove::Solver>,
 }
 
 /// `--requirements`' path as given, and on each side the file's path and text (`None`: absent).
@@ -235,9 +238,10 @@ fn beside_old(old: &str, new: &str, g: &str) -> Beside {
 }
 
 /// `kio review`: exit 1 if a side or entry does not check, a grants file does not bind, a NEW test
-/// fails, the mutant runs do not finish or an entry of the mutations file cannot run; else 3 if
-/// authority was added, a dependency added or changed, a test removed, or a mutant of the
-/// mutations file survived; else 0. 2 for usage.
+/// fails, the mutant runs do not finish, an entry of the mutations file cannot run or a NEW
+/// obligation is refuted; else 3 if authority was added, a dependency added or changed, a test
+/// removed, a mutant of the mutations file survived, a contract clause changed, a proof was lost
+/// or a proof rests on a new assumption; else 0. 2 for usage.
 pub(crate) fn review(path: &str, flags: &[&str], json: bool) -> i32 {
     let (inputs, out) = captured(json, || inputs(path, flags));
     let inputs = match inputs {
@@ -263,7 +267,7 @@ pub(crate) fn review(path: &str, flags: &[&str], json: bool) -> i32 {
     not_checked(&inputs, &mut page);
     // Every file was read before the runs; one that changed since does not match its hash.
     let identity = identity(&inputs, &mut page);
-    let code = if !checks || !binds || failed || !page.changed.is_empty() {
+    let code = if !checks || !binds || failed || page.refuted || !page.changed.is_empty() {
         1
     } else if page.added || removed || page.contracts_changed {
         3
@@ -327,8 +331,13 @@ struct Page {
     /// The Contracts section (H73), empty when neither side has a contract.
     contracts: Vec<Row>,
     contracts_json: serde_json::Value,
-    /// A contract clause was added, removed or changed: exit 3.
+    /// A contract clause was added, removed or changed, a proof lost, or a proof rests on a new
+    /// assumption: exit 3.
     contracts_changed: bool,
+    /// An obligation of NEW is `refuted`: exit 1.
+    refuted: bool,
+    /// The solver that proved the contracts (H83), named in Identity.
+    solver: Option<prove::Solver>,
     resources: Vec<String>,
     resources_json: serde_json::Value,
     not_checked: Vec<Row>,
@@ -360,7 +369,7 @@ fn labelled(label: &'static str, lines: &[String]) -> Vec<Row> {
 /// The flags parsed and every file they name read, or the exit code once the error is reported.
 fn inputs(path: &str, flags: &[&str]) -> Result<Inputs, i32> {
     let (mut base, mut grants, mut test_grants, mut requirements) = (None, None, None, None);
-    let (mut seed, mut mutants, mut mutations) = (None, None, None);
+    let (mut seed, mut mutants, mut mutations, mut solver) = (None, None, None, None);
     let mut extra: Vec<String> = Vec::new();
     let mut entries: Vec<Given> = Vec::new();
     // Where a grant flag goes while grant flags follow `--grants` (false) or an
@@ -423,6 +432,7 @@ fn inputs(path: &str, flags: &[&str]) -> Result<Inputs, i32> {
             "--seed" => &mut seed,
             "--mutants" => &mut mutants,
             "--mutations" => &mut mutations,
+            "--solver" => &mut solver,
             _ => return Err(fail(USAGE.into())),
         };
         if slot.replace(pair[1]).is_some() {
@@ -454,6 +464,12 @@ fn inputs(path: &str, flags: &[&str]) -> Result<Inputs, i32> {
                 kio_host::escape_line(mutants.unwrap_or_default())
             )))
         }
+    };
+    // A solver asked for must be the pinned one (exit 2), as `kio check --prove` requires.
+    let solver = match solver.map(|p| prove::find(Some(Path::new(p)))) {
+        None => None,
+        Some(Ok(s)) => Some(s),
+        Some(Err(e)) => return Err(error("solver", &format!("{e}\n  hint: {}", prove::FIND_HINT))),
     };
     let new = (path.to_string(), read_program(path)?);
     let (old_prog, old_absent) = read_old(base, &new.1)?;
@@ -521,6 +537,7 @@ fn inputs(path: &str, flags: &[&str]) -> Result<Inputs, i32> {
         mutants,
         mutations,
         deps_files: Default::default(),
+        solver,
     };
     for (i, new) in [false, true].into_iter().enumerate() {
         inputs.deps_files[i] = deps_files(&inputs, new)?;
@@ -1930,8 +1947,9 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
         Some(r) if r.suite == 0 => mutants::run(inputs, &suites, &changes, &runs, &mut page.tests),
         _ => (json!(null), false, false),
     };
-    (page.contracts, page.contracts_json, page.contracts_changed) =
-        contracts::section(&suites, &changes, &new, &mutants);
+    let c = contracts::section(&suites, &changes, &new, &mutants, inputs.solver.as_ref());
+    (page.contracts, page.contracts_json, page.contracts_changed) = (c.rows, c.value, c.escalate);
+    (page.refuted, page.solver) = (c.refuted, c.solver);
     let down: Vec<String> = (old_down.iter()).map(|&i| suites[i].prefix()).collect();
     resources(&old_r, &new_r, &changed, &down, page);
     let failed = new.iter().any(|r| r.is_err()) || !failures.is_empty() || unfinished;
@@ -2591,11 +2609,17 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
             .push(format!("new unseen: over {UNSEEN_MAX} files; the rest not listed"));
     }
     page.identity.push(format!("test seed {}", inputs.seed));
+    let solver = page.solver.as_ref().map(|s| {
+        let path = kio_host::escape_line(&s.path.display().to_string());
+        page.identity
+            .push(format!("solver z3 {} {path} sha256:{}", s.version, s.binary_sha256));
+        json!({"version": s.version, "path": s.path.display().to_string(), "sha256": s.binary_sha256})
+    });
     page.changed = changed(&shown);
     json!({
         "kio": version, "commit": commit, "fuel_model": fuel_model, "wasmtime": wasmtime, "engine": engine, "old": sides["old"], "new": sides["new"], "deps": deps,
         "kio_deps": kio_deps, "unseen": unseen, "unseen_complete": unseen_complete,
-        "grants": grants, "test_grants": test_grants, "test_fakes": test_fakes, "entry_test_grants": entry_test_grants, "old_test_fakes": old_test_fakes, "entry_grants": entry_grants, "old_grants": old_grants, "old_entry_grants": old_entry_grants, "requirements": requirements, "mutations": mutations, "seed": inputs.seed,
+        "grants": grants, "test_grants": test_grants, "test_fakes": test_fakes, "entry_test_grants": entry_test_grants, "old_test_fakes": old_test_fakes, "entry_grants": entry_grants, "old_grants": old_grants, "old_entry_grants": old_entry_grants, "requirements": requirements, "mutations": mutations, "seed": inputs.seed, "solver": solver,
         "changed": page.changed,
     })
 }

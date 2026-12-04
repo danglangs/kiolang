@@ -3,11 +3,13 @@
 use std::path::Path;
 use std::process::Command;
 
-/// `(exit code, stdout, stderr)` of `kio args..`, with `tmp` as the system's temporary directory.
+/// `(exit code, stdout, stderr)` of `kio args..`, with `tmp` as the system's temporary directory
+/// and no z3 on `PATH`, so no proof runs (host/tests/review_proofs.rs runs them).
 fn kio(tmp: &Path, args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_kio"))
         .args(args)
         .env("TMPDIR", tmp)
+        .env("PATH", tmp)
         .output()
         .unwrap();
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
@@ -4206,6 +4208,8 @@ fn contracts_section() {
             "  not checked  ~ after_failure: ensures 2 changed: `result == State::Dead || result == State::Retry` -> `true`",
             "  not checked  + after_failure: requires 2 added: q.max_attempts >= 1",
             "  not checked  - spare: ensures 1 removed: result >= 0",
+            "  not checked  no solver: proofs not run (z3 4.15.3 on PATH, or --solver)",
+            "                 hint: tools/install-z3.sh, or --solver PATH",
         ],
         "{out}"
     );

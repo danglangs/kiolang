@@ -1,0 +1,397 @@
+//! H83: proofs in `kio review` (contracts.md 3.5). Each row of the change table with its exit: a
+//! lost proof and a new assumption 3, a `refuted` obligation 1, `kept` (a callee rewritten under
+//! its contract) and newly proved unchanged; the no-solver line; the `--json` fields. The solver
+//! is the pinned z3 `KIO_Z3` names (tools/install-z3.sh): without it these are skipped with a
+//! note, and under CI they fail.
+
+use serde_json::Value;
+use std::io::Write;
+use std::path::Path;
+use std::process::Command;
+
+/// The pinned z3's path, or `None` (with a note) when `KIO_Z3` is not set.
+fn z3() -> Option<String> {
+    match std::env::var("KIO_Z3") {
+        Ok(p) => Some(p),
+        Err(_) => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI installs z3: KIO_Z3=$(tools/install-z3.sh)"
+            );
+            let note = "note: KIO_Z3 is not set, so `kio review`'s proofs are not run (tools/install-z3.sh)\n";
+            let _ = std::io::stderr().write_all(note.as_bytes());
+            None
+        }
+    }
+}
+
+/// `old/app.kio` and `new/app.kio` in a directory of their own.
+struct Sides {
+    dir: tempfile::TempDir,
+}
+
+impl Sides {
+    fn new(old: &str, new: &str) -> Sides {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["old", "new", "tmp"] {
+            std::fs::create_dir(dir.path().join(d)).unwrap();
+        }
+        std::fs::write(dir.path().join("old/app.kio"), old).unwrap();
+        std::fs::write(dir.path().join("new/app.kio"), new).unwrap();
+        Sides { dir }
+    }
+
+    /// `kio review new/app.kio --base old/app.kio --mutants 0 ARGS`, with no z3 on `PATH`.
+    fn review(&self, args: &[&str]) -> (i32, String, String) {
+        let tmp = self.dir.path().join("tmp");
+        let mut all = vec!["review", "new/app.kio", "--base", "old/app.kio", "--mutants", "0"];
+        all.extend(args);
+        let out = Command::new(env!("CARGO_BIN_EXE_kio"))
+            .args(&all)
+            .current_dir(self.dir.path())
+            .env("TMPDIR", &tmp)
+            .env("PATH", &tmp)
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.code().unwrap(), text(&out.stdout), text(&out.stderr))
+    }
+
+    /// The Contracts section's lines, after checking its first line is H73's.
+    fn contracts(&self, z3: &str) -> (i32, Vec<String>, String) {
+        let (code, out, err) = self.review(&["--solver", z3]);
+        assert!(err.is_empty(), "{err}");
+        let lines = section(&out, "Contracts");
+        assert_eq!(
+            lines[0],
+            "  tested       contracts are checked in kio test and in this review; kio run does not check them",
+            "{out}"
+        );
+        (code, lines, out)
+    }
+
+    fn json(&self, z3: &str) -> (i32, Value) {
+        let (code, out, err) = self.review(&["--solver", z3, "--json"]);
+        let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+        (code, v)
+    }
+}
+
+/// The lines of section `title`, up to the next title.
+fn section(out: &str, title: &str) -> Vec<String> {
+    let mut lines = out.lines().skip_while(|l| *l != title);
+    assert!(lines.next().is_some(), "no section {title}:\n{out}");
+    lines.take_while(|l| l.starts_with(' ')).map(String::from).collect()
+}
+
+fn has(lines: &[String], want: &str, out: &str) {
+    assert!(lines.iter().any(|l| l == want), "no line {want:?} in\n{out}");
+}
+
+/// `twice` proved through `grow`'s contract.
+const OLD: &str = "#[requires(n >= 0 && n <= 1000)]
+#[ensures(result >= n)]
+fn grow(n: Int) -> Int { n + 1 }
+
+#[requires(n >= 0 && n <= 100)]
+#[ensures(result >= n)]
+fn twice(n: Int) -> Int { grow(n) }
+
+fn main() -> Int { twice(3) }
+
+#[test]
+fn t() { assert(twice(3) >= 3, \"ok\"); }
+";
+
+const GROW: &str = "fn grow(n: Int) -> Int { n + 1 }";
+
+#[test]
+fn a_callee_rewritten_under_its_contract_keeps_the_callers_proofs() {
+    let Some(z3) = z3() else { return };
+    let s = Sides::new(OLD, &OLD.replace(GROW, "fn grow(n: Int) -> Int { 1 + n + 0 }"));
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 0, "{out}");
+    has(
+        &lines,
+        "  proved       kept: twice (`grow`'s body changed, its contract did not)",
+        &out,
+    );
+    // `grow`'s own obligation changed with its body: proved again, not kept.
+    has(
+        &lines,
+        "  proved       ~ grow: ensures 1 `result >= n` proved again: its obligation changed",
+        &out,
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("  proved         ensures 1: result >= n: tested by ")
+                && l.contains("; proved (z3 4.15.3, rlimit ")),
+        "{out}"
+    );
+    has(&lines, "                     assumes `grow`'s contract (proved)", &out);
+    let identity = section(&out, "Identity");
+    assert!(
+        identity
+            .iter()
+            .any(|l| l.starts_with("  solver z3 4.15.3 ") && l.contains(" sha256:")),
+        "{out}"
+    );
+    let (code, v) = s.json(&z3);
+    assert_eq!(code, 0);
+    let kept: Vec<(&str, &str)> = (v["contracts"]["kept"].as_array().unwrap().iter())
+        .map(|k| (k["function"].as_str().unwrap(), k["what"].as_str().unwrap()))
+        .collect();
+    assert!(kept.contains(&("twice", "ensures 1 `result >= n`")), "{kept:?}");
+    let k = (v["contracts"]["kept"].as_array().unwrap().iter())
+        .find(|k| k["what"] == "ensures 1 `result >= n`")
+        .unwrap();
+    assert_eq!(k["callees_changed"], serde_json::json!(["grow"]));
+}
+
+#[test]
+fn a_lost_proof_exits_3_with_the_reason_and_its_hint() {
+    let Some(z3) = z3() else { return };
+    let looped = "fn grow(n: Int) -> Int { let mut r = n; for i in [1] { r += i; } r }";
+    let s = Sides::new(OLD, &OLD.replace(GROW, looped));
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 3, "{out}");
+    has(&lines, "  not checked  ~ grow: ensures 1 `result >= n` no longer proved: unknown: a `for` loop: a loop needs an invariant, which kio cannot state yet", &out);
+    let at = lines.iter().position(|l| l.contains("~ grow: ensures 1")).unwrap();
+    assert!(
+        lines[at + 1]
+            .trim_start()
+            .starts_with("hint: keep the function `tested`"),
+        "{out}"
+    );
+    // `twice` stays proved, but rests on a callee no longer proved.
+    has(
+        &lines,
+        "  not checked  ~ twice assumes `grow`'s contract, now unknown (was proved)",
+        &out,
+    );
+    // A removed `ensures` is a lost proof too.
+    let s = Sides::new(OLD, &OLD.replacen("#[ensures(result >= n)]\n", "", 1));
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 3, "{out}");
+    has(
+        &lines,
+        "  not checked  ~ grow: ensures 1 `result >= n` no longer proved: the clause is gone from NEW",
+        &out,
+    );
+}
+
+#[test]
+fn a_contradictory_requires_loses_the_proof() {
+    let Some(z3) = z3() else { return };
+    // No caller and no test, so only the proof says anything.
+    let old = "#[requires(n >= 0 && n <= 10)]\n#[ensures(result >= n)]\nfn inc(n: Int) -> Int { n + 1 }\nfn main() -> Int { 0 }\n";
+    let s = Sides::new(old, &old.replace("n <= 10", "n < 0"));
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 3, "{out}");
+    has(
+        &lines,
+        "  not checked  ~ inc: ensures 1 `result >= n` no longer proved: contradictory: its assumptions contradict (above)",
+        &out,
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("contradictory") && l.contains("proved (")),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_new_assumption_exits_3() {
+    let Some(z3) = z3() else { return };
+    let old = OLD.replace(
+        "fn twice(n: Int) -> Int { grow(n) }",
+        "fn twice(n: Int) -> Int { n + 1 }",
+    );
+    let s = Sides::new(&old, OLD);
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 3, "{out}");
+    has(&lines, "  not checked  + twice assumes `grow`'s contract", &out);
+    has(
+        &lines,
+        "  proved       + twice: call to `grow`: requires 1 `n >= 0 && n <= 1000` proved",
+        &out,
+    );
+    let (_, v) = s.json(&z3);
+    let c = (v["contracts"]["proof_changes"].as_array().unwrap().iter())
+        .find(|c| c["change"] == "assumes")
+        .unwrap();
+    assert_eq!(
+        (c["function"].as_str(), c["kind"].as_str(), c["name"].as_str()),
+        (Some("twice"), Some("contract"), Some("grow"))
+    );
+}
+
+#[test]
+fn a_refuted_obligation_exits_1_with_its_values_and_test() {
+    let Some(z3) = z3() else { return };
+    let s = Sides::new(OLD, &OLD.replace(GROW, "fn grow(n: Int) -> Int { n - 1 }"));
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 1, "{out}");
+    let at = (lines.iter())
+        .position(|l| {
+            l.starts_with("  error        grow: ensures 1 `result >= n` refuted at new/app.kio:2:1: values n = ")
+        })
+        .unwrap_or_else(|| panic!("{out}"));
+    assert_eq!(
+        lines[at + 1].trim_start(),
+        "hint: `grow` breaks this `ensures` on these values: fix the body, or the clause"
+    );
+    assert_eq!(lines[at + 2].trim_start(), "test (paste it; `kio test` fails on it):");
+    assert_eq!(lines[at + 3].trim_start(), "#[test]");
+    assert_eq!(lines[at + 4].trim_start(), "fn grow_refuted_ensures_1() {");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("  error          ensures 1: result >= n: ")
+                && l.ends_with("; refuted at new/app.kio:2:1 (below)")),
+        "{out}"
+    );
+    let (code, v) = s.json(&z3);
+    assert_eq!(code, 1);
+    let grow = (v["contracts"]["functions"].as_array().unwrap().iter())
+        .find(|f| f["function"] == "grow")
+        .unwrap();
+    let clause = &grow["clauses"][1];
+    assert_eq!(clause["status"], "refuted");
+    assert_eq!(clause["proof"]["status"], "refuted");
+    assert!(clause["proof"]["values"]["n"].is_string(), "{clause}");
+}
+
+#[test]
+fn a_newly_proved_function_does_not_change_the_exit() {
+    let Some(z3) = z3() else { return };
+    let looped = "fn grow(n: Int) -> Int { let mut r = n; for i in [1] { r += i; } r }";
+    let s = Sides::new(&OLD.replace(GROW, looped), OLD);
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 0, "{out}");
+    has(&lines, "  proved       + grow: ensures 1 `result >= n` proved", &out);
+}
+
+#[test]
+fn without_a_solver_the_section_says_so_and_the_exit_is_unchanged() {
+    let s = Sides::new(OLD, &OLD.replace("twice(3) }", "twice(4) }"));
+    let (code, out, err) = s.review(&[]);
+    assert_eq!(code, 0, "{out}{err}");
+    let lines = section(&out, "Contracts");
+    let at = (lines.iter())
+        .position(|l| l == "  not checked  no solver: proofs not run (z3 4.15.3 on PATH, or --solver)")
+        .unwrap_or_else(|| panic!("{out}"));
+    assert_eq!(
+        lines[at + 1].trim_start(),
+        "hint: tools/install-z3.sh, or --solver PATH"
+    );
+    assert!(!out.contains("solver z3"), "{out}");
+    let (_, out, _) = s.review(&["--json"]);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["contracts"]["solver"], Value::Null);
+    assert_eq!(
+        v["contracts"]["not_run"]["hint"],
+        "tools/install-z3.sh, or --solver PATH"
+    );
+    assert_eq!(v["contracts"]["functions"][0]["clauses"][1]["proof"], Value::Null);
+    assert_eq!(v["identity"]["solver"], Value::Null);
+    // A solver asked for must be there: exit 2, with the fix.
+    let (code, _, err) = s.review(&["--solver", "no-such-z3"]);
+    assert_eq!(code, 2);
+    assert_eq!(
+        err,
+        "kio: no solver: z3 4.15.3 not found at no-such-z3\n  hint: tools/install-z3.sh, or --solver PATH\n"
+    );
+}
+
+/// The `--json` fields H83 adds, by name, against the schema contracts.md 3.5 pins.
+#[test]
+fn the_json_fields() {
+    let Some(z3) = z3() else { return };
+    let s = Sides::new(OLD, &OLD.replace(GROW, "fn grow(n: Int) -> Int { 1 + n + 0 }"));
+    let (_, v) = s.json(&z3);
+    let keys = |v: &Value| -> Vec<String> {
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    let c = &v["contracts"];
+    assert_eq!(
+        keys(c),
+        [
+            "changes",
+            "functions",
+            "kept",
+            "mutants",
+            "not_run",
+            "note",
+            "proof_changes",
+            "solver"
+        ]
+    );
+    assert_eq!(keys(&c["solver"]), ["path", "sha256", "version"]);
+    assert_eq!(c["solver"]["version"], "4.15.3");
+    assert_eq!(keys(&v["identity"]["solver"]), ["path", "sha256", "version"]);
+    let proof = [
+        "assumes",
+        "callee",
+        "clause",
+        "hint",
+        "kind",
+        "obligation",
+        "reason",
+        "rlimit",
+        "solver",
+        "span",
+        "status",
+        "test",
+        "values",
+        "what",
+    ];
+    let twice = (c["functions"].as_array().unwrap().iter())
+        .find(|f| f["function"] == "twice")
+        .unwrap();
+    assert!(keys(twice).contains(&"obligations".to_string()));
+    let requires = &twice["clauses"][0];
+    assert_eq!(
+        (requires["kind"].as_str(), &requires["proof"]),
+        (Some("requires"), &Value::Null)
+    );
+    let ensures = &twice["clauses"][1];
+    assert_eq!(ensures["status"], "proved");
+    assert_eq!(keys(&ensures["proof"]), proof);
+    assert_eq!(ensures["proof"]["obligation"].as_str().unwrap().len(), 64);
+    assert_eq!(
+        ensures["proof"]["assumes"],
+        serde_json::json!([{"kind": "contract", "name": "grow", "status": "proved"}])
+    );
+    let o = &twice["obligations"][0];
+    assert_eq!(keys(o), proof);
+    assert_eq!(
+        (o["kind"].as_str(), o["callee"].as_str()),
+        (Some("call_requires"), Some("grow"))
+    );
+    for k in c["kept"].as_array().unwrap() {
+        assert_eq!(
+            keys(k),
+            ["callees_changed", "function", "obligations", "program", "what"]
+        );
+    }
+    for p in c["proof_changes"].as_array().unwrap() {
+        assert_eq!(
+            keys(p),
+            [
+                "change",
+                "function",
+                "obligations",
+                "program",
+                "reason",
+                "status",
+                "what"
+            ]
+        );
+    }
+    assert!(Path::new(c["solver"]["path"].as_str().unwrap()).is_file());
+}

@@ -1,9 +1,12 @@
 //! H73: the Contracts section. Each contracted function `main` or a test reaches in NEW, with
-//! each clause's status from the tests that ran (`tested by N cases`, or `not checked` and why;
-//! never `enforced` or `proved`), its fuel per call and, for a `requires`, the cases properties
-//! discarded at it; then every clause added, removed or changed against OLD, each escalated
-//! (exit 3) as a removed test is: kio does not judge whether a change weakens a contract.
+//! each clause's status from the tests that ran (`tested by N cases`, or `not checked` and why)
+//! and, with a solver (H83), its proof; its fuel per call and, for a `requires`, the cases
+//! properties discarded at it; then every clause added, removed or changed against OLD, each
+//! escalated (exit 3) as a removed test is: kio does not judge whether a change weakens a
+//! contract; then the proofs compared (proved.rs).
+use super::proved::{self, Compared};
 use super::*;
+use crate::proofs::{Line, Status};
 
 /// The section's first line: where a clause is evaluated.
 const MODE: &str = "contracts are checked in kio test and in this review; kio run does not check them";
@@ -11,23 +14,55 @@ const MODE: &str = "contracts are checked in kio test and in this review; kio ru
 /// A suite's NEW tests: their results as set up, or why they did not run.
 type NewRun = Result<(Vec<TestResult>, Tests), Vec<serde_json::Value>>;
 
-/// The section's rows, `--json`'s value (`null` when neither side has a contract) and whether a
-/// clause was added, removed or changed.
+/// The section's rows, `--json`'s value (`null` when neither side has a contract), whether to
+/// escalate (a clause added, removed or changed, a proof lost, a new assumption: 3) or fail (an
+/// obligation refuted: 1), and the solver that proved them.
+pub(super) struct Section {
+    pub rows: Vec<Row>,
+    pub value: serde_json::Value,
+    pub escalate: bool,
+    pub refuted: bool,
+    pub solver: Option<prove::Solver>,
+}
+
 pub(super) fn section(
     suites: &[Suite],
     changes: &[Changes],
     new: &[NewRun],
     mutants: &serde_json::Value,
-) -> (Vec<Row>, serde_json::Value, bool) {
+    given: Option<&prove::Solver>,
+) -> Section {
     let (mut rows, mut functions, mut changed) = (Vec::new(), Vec::new(), Vec::new());
     let mut change_rows = Vec::new();
-    let mut any = false;
+    let olds: Vec<Option<lang::Program>> = (suites.iter())
+        .map(|s| s.old.and_then(|o| kio_host::check_for_tests(&o.1.files).ok()))
+        .collect();
+    let any = (olds.iter().zip(changes)).any(|(o, c)| {
+        [o, &c.new]
+            .iter()
+            .any(|p| p.as_ref().is_some_and(|p| !lang::contract_clauses(p).is_empty()))
+    });
+    if !any {
+        return Section {
+            rows: Vec::new(),
+            value: json!(null),
+            escalate: false,
+            refuted: false,
+            solver: None,
+        };
+    }
+    // The solver `--solver` names, else the pinned z3 on `PATH`; without one, proofs do not run
+    // and nothing else changes.
+    let solver = match given {
+        Some(s) => Ok(s.clone()),
+        None => prove::find(None),
+    };
+    let mut compared = Compared::default();
     for (i, s) in suites.iter().enumerate() {
         let prefix = s.prefix();
-        let old = s.old.and_then(|o| kio_host::check_for_tests(&o.1.files).ok());
+        let old = &olds[i];
         let old_clauses = old.as_ref().map_or_else(Vec::new, lang::contract_clauses);
         let new_clauses = changes[i].new.as_ref().map_or_else(Vec::new, lang::contract_clauses);
-        any |= !old_clauses.is_empty() || !new_clauses.is_empty();
         let prog = &s.new.1;
         let span = |c: &lang::ContractClause| {
             let file = c.span.file as usize;
@@ -56,6 +91,16 @@ pub(super) fn section(
             );
         }
         let Some(p) = &changes[i].new else { continue };
+        // Both sides proved, when there is a contract to prove.
+        let sides = match &solver {
+            Ok(solver) if !old_clauses.is_empty() || !new_clauses.is_empty() => {
+                let o = (old.as_ref().zip(s.old)).map(|(q, (_, prog))| proved::prove(q, prog, solver));
+                let n = proved::prove(p, prog, solver);
+                proved::compare(&prefix, s.entry, o.as_ref(), &n, &changes[i].changed, &mut compared);
+                Some((solver, n))
+            }
+            _ => None,
+        };
         if new_clauses.is_empty() {
             continue;
         }
@@ -79,24 +124,56 @@ pub(super) fn section(
             _ => BTreeMap::new(),
         };
         let (seed, cases) = run.map_or((0, 0), |(_, t)| (t.seed, t.cases));
-        for k in keys {
-            let f = format!("{prefix}{k}");
-            let clauses: Vec<&lang::ContractClause> = new_clauses.iter().filter(|c| c.function == *k).collect();
+        // Why each function's clauses are not `tested` (`None`: they are).
+        let why_of = |k: &String| -> Option<String> {
             let by: Vec<&TestResult> = reach.iter().filter(|(_, fs)| fs.contains(k)).map(|(r, _)| *r).collect();
             let failed: Vec<&str> = by
                 .iter()
                 .filter(|r| r.error.is_some())
                 .map(|r| r.name.as_str())
                 .collect();
-            let examples = by.iter().filter(|r| r.prop.is_none()).count();
-            let props: Vec<&PropInfo> = by.iter().filter_map(|r| r.prop.as_ref()).collect();
-            let ran = examples + props.iter().map(|p| p.compiled - p.discarded).sum::<usize>();
-            let why = match () {
+            match () {
                 _ if run.is_none() => Some("the tests do not run".to_string()),
                 _ if by.is_empty() => Some("reached by no test".to_string()),
                 _ if !failed.is_empty() => Some(format!("a test that reaches it failed: {}", failed.join(", "))),
                 _ => None,
-            };
+            }
+        };
+        // A callee's best evidence, as an assumption names it: its proof when `proved` or
+        // `refuted`, else `tested` when its tests reached it, else its proof's status.
+        let evidence = |g: &str, s: Option<Status>| -> &'static str {
+            match s {
+                Some(st @ (Status::Proved | Status::Refuted)) => st.word(),
+                _ if keys.iter().any(|k| *k == g) && why_of(&g.to_string()).is_none() => "tested",
+                _ => s.map_or("unknown", Status::word),
+            }
+        };
+        let assumes_row = |l: &Line| -> Option<Row> {
+            let a: Vec<String> = (l.assumes.iter())
+                .map(|(kind, g, st)| match *kind {
+                    "contract" => format!("`{g}`'s contract ({})", evidence(g, *st)),
+                    _ => format!("`{g}(..)` returns"),
+                })
+                .collect();
+            (!a.is_empty()).then(|| ("", format!("      assumes {}", a.join(", "))))
+        };
+        let proof_json = |l: &Line, src: &[(String, String)], solver: &prove::Solver| {
+            let mut v = crate::proofs::json(src, solver, std::slice::from_ref(l)).remove(0);
+            for (j, (_, g, st)) in v["assumes"].as_array_mut().into_iter().flatten().zip(&l.assumes) {
+                if j["kind"] == "contract" {
+                    j["status"] = json!(evidence(g, *st));
+                }
+            }
+            v
+        };
+        for k in keys.iter().copied() {
+            let f = format!("{prefix}{k}");
+            let clauses: Vec<&lang::ContractClause> = new_clauses.iter().filter(|c| c.function == *k).collect();
+            let by: Vec<&TestResult> = reach.iter().filter(|(_, fs)| fs.contains(k)).map(|(r, _)| *r).collect();
+            let examples = by.iter().filter(|r| r.prop.is_none()).count();
+            let props: Vec<&PropInfo> = by.iter().filter_map(|r| r.prop.as_ref()).collect();
+            let ran = examples + props.iter().map(|p| p.compiled - p.discarded).sum::<usize>();
+            let why = why_of(k);
             let n = clauses.len();
             let head = format!("{f}: {n} {}", if n == 1 { "clause" } else { "clauses" });
             let line = match &why {
@@ -109,6 +186,10 @@ pub(super) fn section(
                 Some(w) => format!("{head}; {w}"),
             };
             rows.push((if why.is_none() { "tested" } else { "not checked" }, line));
+            let lines: &[Line] = (sides.as_ref())
+                .and_then(|(_, n)| n.lines.get(k))
+                .map_or(&[], Vec::as_slice);
+            let refusal = lines.iter().find(|l| l.kind == "fragment");
             let (mut clause_json, mut discarded) = (Vec::new(), Vec::new());
             for c in clauses {
                 let label = format!("{} {}", c.kind(), c.index);
@@ -132,29 +213,121 @@ pub(super) fn section(
                     discarded.push(json!({"clause": label, "cases": n, "of": total}));
                     of = Some((n, total));
                 }
-                rows.push((if why.is_none() { "tested" } else { "not checked" }, line));
+                // An `ensures`' proof (a `requires` is what callers establish); a function outside
+                // the fragment, its refusal.
+                let proof = match c.requires {
+                    true => None,
+                    false => (lines.iter())
+                        .find(|l| l.kind == "ensures" && l.clause == Some(c.index as u32))
+                        .or(refusal),
+                };
+                let mut status = if why.is_none() { "tested" } else { "not checked" };
+                let mut tag = status;
+                let mut extra = None;
+                if let (Some(l), Some((solver, n))) = (proof, &sides) {
+                    // A vacuous clause stays `not checked`: its proof says nothing of the call.
+                    match l.status {
+                        _ if c.vacuous => line += "; its proof says nothing (vacuous)",
+                        Status::Proved => {
+                            (status, tag) = ("proved", "proved");
+                            line += &format!("; proved ({})", proved::solver_note(solver, l));
+                        }
+                        Status::Refuted => {
+                            (status, tag) = ("refuted", "error");
+                            line += &format!("; refuted at {} (below)", crate::proofs::loc(&n.src, l.span));
+                        }
+                        Status::Contradictory => {
+                            status = if why.is_none() { status } else { "contradictory" };
+                            line += "; proof contradictory: its assumptions contradict";
+                        }
+                        Status::Unknown if l.kind == "fragment" => line += "; proof unknown: not in fragment (below)",
+                        Status::Unknown => {
+                            line += &format!("; proof unknown: {}", l.reason.as_deref().unwrap_or(""));
+                            extra = l.hint.as_ref().map(|h| ("", format!("      hint: {h}")));
+                        }
+                    }
+                }
+                rows.push((tag, line));
+                rows.extend(extra);
+                if let Some(l) = proof.filter(|l| l.kind != "fragment") {
+                    rows.extend(assumes_row(l));
+                }
                 let d = diffs
                     .iter()
                     .find(|d| d.function == *k && d.change != "removed" && d.kind == c.kind() && d.index == c.index);
+                let proof_value = match (proof, &sides) {
+                    (Some(l), Some((solver, n))) => proof_json(l, &n.src, solver),
+                    _ => json!(null),
+                };
                 clause_json.push(json!({
                     "kind": c.kind(), "index": c.index, "text": c.text, "span": span(c),
-                    "status": if why.is_none() { "tested" } else { "not checked" }, "why": why,
+                    "status": status, "why": why,
                     "tests": examples + props.len(), "cases": ran, "seed": seed, "cases_per_property": cases,
                     "fuel_per_call": per_call, "discarded": of.map(|o| o.0),
                     "change": d.map(|d| d.change), "old_text": d.and_then(|d| d.old.clone()),
+                    "proof": proof_value,
                 }));
+            }
+            // The function's other obligations: O1 at its calls, O2 and O4 (proved ones counted),
+            // a contradiction, a refusal.
+            let mut obligations = json!(null);
+            if let Some((solver, n)) = &sides {
+                let others: Vec<&Line> = lines.iter().filter(|l| l.kind != "ensures").collect();
+                let overflow = |l: &&Line| l.kind == "no_overflow" || l.kind == "clause_overflow";
+                let ok = (others.iter())
+                    .filter(|l| overflow(l) && l.status == Status::Proved)
+                    .count();
+                if ok > 0 {
+                    let s = if ok == 1 { "" } else { "s" };
+                    rows.push((
+                        "proved",
+                        format!("  no overflow: {ok} obligation{s} proved (z3 {})", solver.version),
+                    ));
+                }
+                for l in others.iter().filter(|l| !(overflow(l) && l.status == Status::Proved)) {
+                    let at = crate::proofs::loc(&n.src, l.span);
+                    let (tag, said) = match l.status {
+                        Status::Proved => ("proved", format!("proved ({})", proved::solver_note(solver, l))),
+                        Status::Refuted => ("error", "refuted (below)".to_string()),
+                        st => (
+                            "not checked",
+                            format!("proof {}: {}", st.word(), l.reason.as_deref().unwrap_or("")),
+                        ),
+                    };
+                    rows.push((tag, format!("  {} at {at}: {said}", l.what)));
+                    if let (Some(h), false) = (&l.hint, l.status == Status::Refuted) {
+                        rows.push(("", format!("      hint: {h}")));
+                    }
+                    rows.extend(assumes_row(l));
+                }
+                obligations = json!(others.iter().map(|l| proof_json(l, &n.src, solver)).collect::<Vec<_>>());
             }
             functions.push(
                 json!({"function": f, "program": s.entry, "clauses": clause_json, "discarded": discarded,
-                "status": if why.is_none() { "tested" } else { "not checked" }, "why": why}),
+                "status": if why.is_none() { "tested" } else { "not checked" }, "why": why,
+                "obligations": obligations}),
             );
         }
     }
-    if !any {
-        return (Vec::new(), json!(null), false);
-    }
     rows.insert(0, ("tested", MODE.to_string()));
     rows.extend(change_rows);
+    let (not_run, found) = match &solver {
+        Ok(s) => (json!(null), Some(s.clone())),
+        Err(e) => {
+            let mut line = format!(
+                "no solver: proofs not run (z3 {} on PATH, or --solver)",
+                prove::version()
+            );
+            // Found, but not the pinned release: say which.
+            if !e.starts_with("no solver: ") {
+                line += &format!(": {e}");
+            }
+            rows.push(("not checked", line.clone()));
+            rows.push(("", format!("  hint: {}", prove::FIND_HINT)));
+            (json!({"why": line, "hint": prove::FIND_HINT}), None)
+        }
+    };
+    rows.extend(std::mem::take(&mut compared.rows));
     // The mutants of `ensures` clauses: a survivor is a boundary no test evaluates.
     let clause_mutants: Vec<&serde_json::Value> = (mutants["rows"].as_array().into_iter().flatten())
         .filter(|m| !m["clause"].is_null())
@@ -167,12 +340,23 @@ pub(super) fn section(
         );
         rows.push(("tested", line));
     }
+    let solver_json = found
+        .as_ref()
+        .map(|s| json!({"version": s.version, "path": s.path.display().to_string(), "sha256": s.binary_sha256}));
     let value = json!({
         "note": MODE, "functions": functions, "changes": changed,
         "mutants": {"killed": killed, "total": clause_mutants.len()},
+        "solver": solver_json, "not_run": not_run,
+        "proof_changes": compared.changes, "kept": compared.kept,
     });
-    let escalate = !value["changes"].as_array().is_none_or(Vec::is_empty);
-    (rows, value, escalate)
+    let escalate = !value["changes"].as_array().is_none_or(Vec::is_empty) || compared.escalate;
+    Section {
+        rows,
+        value,
+        escalate,
+        refuted: compared.refuted,
+        solver: found,
+    }
 }
 
 /// A clause added, removed or changed: its function, kind, index (OLD's for a removed one), text
