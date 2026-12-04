@@ -1,3 +1,19 @@
+; Vacuity 38:1 `#[requires(j.name.len() > 0)]
+#[ensures(result.name == j.name && result.name.len() > 0)]
+fn reset(j: Job) -> Job { Job { id: j.id, name: j.name, tries: 0 } }` []
+(set-logic QF_UFDTLIA)
+(set-option :produce-unsat-cores true)
+(declare-sort T0 0)
+(declare-datatypes ((T1 0)) (((c0 (s0 Int) (s1 T0) (s2 Int)))))
+(declare-fun f0 (T0) Int)
+(declare-const v0 T1)
+(define-fun v1 () T0 (s1 v0))
+(define-fun v2 () Int (f0 v1))
+(define-fun v3 () Bool (> v2 0))
+(assert (<= 0 v2 9223372036854775807))
+(assert (! v3 :named n0))
+(check-sat)
+
 ; Ensures(0) 39:1 `#[ensures(result.name == j.name && result.name.len() > 0)]` []
 (set-logic QF_UFDTLIA)
 (declare-sort T0 0)

@@ -3,16 +3,19 @@
 //!
 //! The function is executed symbolically, without forking: each value is a term, each branch
 //! runs under its path condition and the branches join with `ite`. `Int` is the mathematical
-//! integers; each `+ - * -x abs` adds an obligation that its result is in i64's range, and once
-//! passed a fact that it is, guarded by its path (kio stops on overflow, so a value that exists is
-//! in range). Names are generated: `@v3` while encoding, renamed `v0 v1 ..` (`T` sorts, `c`
-//! constructors, `s` selectors, `f` functions) in the order each query first uses them.
+//! integers; each `+ - * -x abs` adds an obligation that its result is in i64's range. In the
+//! body, once passed, it is also a fact, guarded by its path (kio stops on overflow, so a value
+//! the body computed is in range). A clause is read over the mathematical integers and its
+//! operators' ranges are never facts: `kio run` does not evaluate clauses unless `--contracts`,
+//! so nothing stops at them. Names are generated: `@v3` while encoding, renamed `v0 v1 ..` (`T`
+//! sorts, `c` constructors, `s` selectors, `f` functions) in the order each query first uses them.
 //!
 //! A call in the body (stage 4, H82) is an uninterpreted function of its arguments, the same term
-//! a clause call denotes: an O1 per callee `requires` at the call, then the callee's `ensures`
-//! assumed of it. Only the callee's clauses are read, so its body never reaches a query.
+//! a clause call denotes: an O1 per callee `requires` at the call, and the fact that the callee's
+//! `requires` imply its `ensures` of it. Only the callee's clauses are read, so its body never
+//! reaches a query.
 
-use crate::{helpers, Refusal};
+use crate::{helpers, show, Refusal};
 use lang::digest::sha256;
 use lang::ir::{
     BinOp, Block, Builtin, Expr, ExprKind, FuncId, Module, Pat, Place, PlaceStep, Stmt, StmtKind, Ty, UnOp,
@@ -30,8 +33,14 @@ pub enum Kind {
     NoStop,
     /// O3: `ensures` number `index` holds whenever the function returns.
     Ensures(u32),
-    /// O4: an operator in a clause stays in range.
+    /// O4: an operator in a clause, or in a helper the clause unfolds (the span is then in the
+    /// helper), stays in range.
     ClauseStop { requires: bool, index: u32 },
+    /// The function's assumptions (`requires`, callees' contracts, opaque results, background
+    /// facts) are satisfiable: here `sat` is the good answer. On `unsat` every other obligation of
+    /// the function is `vacuous`, never `proved`; the query names each clause's assertion, so an
+    /// unsat core (`Obligation::blame`) says which ones contradict.
+    Vacuity,
 }
 
 /// What a proof of an obligation takes on trust, beside `requires` and `Int`'s stops.
@@ -41,8 +50,15 @@ pub enum Assumption {
     Contract { function: String },
     /// An opaque call in a clause returns: `call` is the callee.
     Opaque { call: String },
-    /// A helper unfolded in a clause returns: its own arithmetic does not stop.
-    Partial,
+}
+
+/// What a `Vacuity` query's named assertion `n<k>` states: `Obligation::blame[k]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// The function's `requires` number `index`.
+    Requires(u32),
+    /// `callee`'s `requires` imply its `ensures`, at the call at `span`.
+    Contract { callee: String, span: Span },
 }
 
 #[derive(Debug, Clone)]
@@ -51,8 +67,11 @@ pub struct Obligation {
     pub kind: Kind,
     pub span: Span,
     pub assumes: Vec<Assumption>,
+    /// For a `Vacuity` query, what each named assertion states; empty for the others.
+    pub blame: Vec<Source>,
     pub query: String,
-    /// sha256 of `"kio-vc 1\n"` and `query`: the obligation's identity.
+    /// sha256 of `"kio-vc 2\n"`, one line per assumption naming the function it trusts and its
+    /// signature (`identity`), an empty line, and `query`: the obligation's identity.
     pub hash: [u8; 32],
 }
 
@@ -60,7 +79,8 @@ const HEADER: &str = "(set-logic QF_UFDTLIA)\n";
 const MIN: &str = "(- 9223372036854775808)";
 const MAX: &str = "9223372036854775807";
 
-/// Every obligation of `f`, in evaluation order: each `requires`' O4s, the body's O2s, then per
+/// Every obligation of `f`: its `Vacuity` query (when it assumes a `requires` or a callee's
+/// contract), then in evaluation order each `requires`' O4s, the body's O1s and O2s, then per
 /// `ensures` its O4s and its O3. `Err` is `fragment`'s refusals.
 pub fn obligations(m: &Module, f: FuncId) -> Result<Vec<Obligation>, Vec<Refusal>> {
     let h = helpers(m, f)?;
@@ -76,7 +96,7 @@ pub fn obligations(m: &Module, f: FuncId) -> Result<Vec<Obligation>, Vec<Refusal
         e.group = Group::Requires(i as u32);
         let mut fr = Frame::new(f, env.clone(), Mode::Clause(true, i as u32), "true".into());
         let v = e.expr(&mut fr, &cl.cond).expect("a clause has a value");
-        e.fact(v, None);
+        e.fact_from(v, None, Some(Source::Requires(i as u32)));
     }
     e.group = Group::Body;
     let mut fr = Frame::new(f, env.clone(), Mode::Body, "true".into());
@@ -85,6 +105,7 @@ pub fn obligations(m: &Module, f: FuncId) -> Result<Vec<Obligation>, Vec<Refusal
     }
     if let Some(c) = func.contract.as_ref().filter(|c| !c.ensures.is_empty()) {
         let (returned, result) = e.merge(fr.rets, &func.ret);
+        e.real.insert(result.clone());
         env[c.result.0 as usize] = Some(result);
         for (i, cl) in ensures.iter().enumerate() {
             let group = Group::Ensures(i as u32);
@@ -101,7 +122,11 @@ pub fn obligations(m: &Module, f: FuncId) -> Result<Vec<Obligation>, Vec<Refusal
             });
         }
     }
-    Ok(e.pending.iter().map(|p| e.query(&func.name, p)).collect())
+    let vacuity = e.vacuity(&func.name, func.span);
+    Ok(vacuity
+        .into_iter()
+        .chain(e.pending.iter().map(|p| e.query(&func.name, p)))
+        .collect())
 }
 
 /// Where a fact or obligation arises, which decides the facts an obligation assumes.
@@ -134,6 +159,8 @@ struct Fact {
     seq: u32,
     text: String,
     tag: Option<Assumption>,
+    /// The clause it states, for a `Vacuity` query's blame.
+    source: Option<Source>,
 }
 
 struct Pending {
@@ -162,14 +189,14 @@ struct Item {
     tag: Option<Assumption>,
 }
 
+/// What is being evaluated; an unfolded helper's body takes the mode of the clause that calls it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Body,
     /// A clause: `requires` or not, its index.
     Clause(bool, u32),
-    /// An unfolded helper's body.
-    Helper,
-    /// A callee's clause, stated of a body call's arguments: its arithmetic is the callee's own.
+    /// A callee's clause, stated of a body call's arguments: its arithmetic is the callee's own
+    /// (its O4s), and the caller reads it over the mathematical integers.
     Callee,
 }
 
@@ -221,6 +248,9 @@ struct Enc<'a> {
     ctors: Vec<(Ty, Vec<Ctor>)>,
     funs: Vec<(FunKey, String)>,
     lits: Vec<(Rc<str>, String)>,
+    /// Terms of values that exist wherever their names do (parameters, call results, `result`
+    /// once returned, their parts): an `Int` part of one is in range, in a clause too.
+    real: HashSet<String>,
     n: u32,
     seq: u32,
     group: Group,
@@ -240,6 +270,7 @@ impl<'a> Enc<'a> {
             ctors: Vec::new(),
             funs: Vec::new(),
             lits: Vec::new(),
+            real: HashSet::new(),
             n: 0,
             seq: 0,
             group: Group::Always,
@@ -254,10 +285,18 @@ impl<'a> Enc<'a> {
     }
 
     fn fact(&mut self, text: String, tag: Option<Assumption>) {
-        self.fact_in(self.group, text, tag);
+        self.fact_from(text, tag, None);
+    }
+
+    fn fact_from(&mut self, text: String, tag: Option<Assumption>, source: Option<Source>) {
+        self.push_fact(self.group, text, tag, source);
     }
 
     fn fact_in(&mut self, group: Group, text: String, tag: Option<Assumption>) {
+        self.push_fact(group, text, tag, None);
+    }
+
+    fn push_fact(&mut self, group: Group, text: String, tag: Option<Assumption>, source: Option<Source>) {
         if text == "true" {
             return;
         }
@@ -266,8 +305,26 @@ impl<'a> Enc<'a> {
             seq: self.seq,
             text,
             tag,
+            source,
         });
         self.seq += 1;
+    }
+
+    /// An obligation `goal` on path `path`, unless the same one is already pending (a helper
+    /// unfolded twice with the same arguments in one clause).
+    fn obligation(&mut self, kind: Kind, span: Span, path: String, goal: String) {
+        let same = |p: &Pending| p.kind == kind && p.span == span && p.path == path && p.goal == goal;
+        if self.pending.iter().any(same) {
+            return;
+        }
+        self.pending.push(Pending {
+            kind,
+            span,
+            group: self.group,
+            point: self.seq,
+            path,
+            goal,
+        });
     }
 
     // ---- sorts
@@ -276,7 +333,7 @@ impl<'a> Enc<'a> {
         match t {
             Ty::Int => return "Int".into(),
             Ty::Bool => return "Bool".into(),
-            Ty::Never => unreachable!("no value has type `!`"),
+            Ty::Never => unreachable!("refused by the fragment: no value has type `!`"),
             _ => {}
         }
         if let Some((_, s)) = self.sorts.iter().find(|(x, _)| x == t) {
@@ -392,6 +449,7 @@ impl<'a> Enc<'a> {
         if *t == Ty::Int {
             self.fact_in(Group::Always, range(&v), None);
         }
+        self.real.insert(v.clone());
         v
     }
 
@@ -452,41 +510,38 @@ impl<'a> Enc<'a> {
         (self.or(&pcs), self.chain(&pcs, &vals, &sort))
     }
 
-    /// An operator's result, `term`: an obligation that it is in range (outside a helper or a
-    /// callee's clause), then the fact that it is.
+    /// An operator's result, `term`, over the mathematical integers: an obligation that it is in
+    /// range (O2 in the body, O4 in a clause or a helper it unfolds; none in a callee's clause,
+    /// whose O4s are the callee's), and in the body only, the fact that it is. A clause's
+    /// operator is not evaluated without `--contracts`, so its range is never a fact.
     fn op(&mut self, fr: &Frame, term: String, span: Span) -> String {
         let v = self.def("Int", term);
         let goal = range(&v);
         let kind = match fr.mode {
-            Mode::Body => Some(Kind::NoStop),
-            Mode::Clause(requires, index) => Some(Kind::ClauseStop { requires, index }),
-            Mode::Helper | Mode::Callee => None,
+            Mode::Body => Kind::NoStop,
+            Mode::Clause(requires, index) => Kind::ClauseStop { requires, index },
+            Mode::Callee => return v,
         };
-        if let Some(kind) = kind {
-            self.pending.push(Pending {
-                kind,
-                span,
-                group: self.group,
-                point: self.seq,
-                path: fr.pc.clone(),
-                goal: goal.clone(),
-            });
+        self.obligation(kind, span, fr.pc.clone(), goal.clone());
+        if fr.mode == Mode::Body {
+            self.fact(implies(&fr.pc, &goal), None);
         }
-        let tag = match fr.mode {
-            Mode::Helper => Some(Assumption::Partial),
-            Mode::Callee => Some(self.contract(fr.f)),
-            _ => None,
-        };
-        self.fact(implies(&fr.pc, &goal), tag);
         v
     }
 
-    /// A part of a value that exists on path `pc`: an `Int` part is in range there. Skipped
-    /// when an earlier fact every later obligation assumes already says so on every path.
-    fn part(&mut self, pc: &str, v: &str, ty: &Ty) {
+    /// Part `v` of value `of`, on `fr`'s path: when `of` exists (any value in the body, a `real`
+    /// term in a clause), so does `v`, and an `Int` part is in range there. Skipped when an
+    /// earlier fact every later obligation assumes already says so on every path.
+    fn part(&mut self, fr: &Frame, of: &str, v: &str, ty: &Ty) {
+        if self.real.contains(of) {
+            self.real.insert(v.to_string());
+        } else if fr.mode != Mode::Body {
+            return;
+        }
         if *ty != Ty::Int {
             return;
         }
+        let pc = fr.pc.as_str();
         let r = range(v);
         let known = self
             .facts
@@ -579,7 +634,7 @@ impl<'a> Enc<'a> {
                         let sym = match o {
                             BinOp::Add => "+",
                             BinOp::Sub => "-",
-                            _ => unreachable!("refused by the fragment"),
+                            _ => unreachable!("refused by the fragment: only `+=` and `-=`"),
                         };
                         self.op(fr, format!("({sym} {old} {v})"), s.span)
                     }
@@ -711,7 +766,7 @@ impl<'a> Enc<'a> {
                     for (slot, v) in env.iter_mut().zip(vals) {
                         *slot = Some(v);
                     }
-                    let mut h = Frame::new(*g, env, Mode::Helper, fr.pc.clone());
+                    let mut h = Frame::new(*g, env, fr.mode, fr.pc.clone());
                     if let Some(v) = self.block(&mut h, &callee.body) {
                         h.rets.push((h.pc.clone(), v));
                     }
@@ -763,7 +818,7 @@ impl<'a> Enc<'a> {
             ExprKind::Field(x, i) => {
                 let v = self.expr(fr, x)?;
                 let (p, ty) = self.sel(&x.ty, 0, *i as usize, &v);
-                self.part(&fr.pc, &p, &ty);
+                self.part(fr, &v, &p, &ty);
                 p
             }
             ExprKind::Match(s, arms) => {
@@ -780,7 +835,7 @@ impl<'a> Enc<'a> {
                     fr.env = env0.clone();
                     for (l, v) in binds {
                         let ty = self.m.funcs[fr.f.0 as usize].locals[l.0 as usize].ty.clone();
-                        self.part(&fr.pc.clone(), &v, &ty);
+                        self.part(fr, &t, &v, &ty);
                         fr.env[l.0 as usize] = Some(v);
                     }
                     let v = self.expr(fr, &arm.body);
@@ -810,7 +865,7 @@ impl<'a> Enc<'a> {
                 fr.rets.push((at, back));
                 fr.pc = self.and(&fr.pc.clone(), &is_ok);
                 let (p, ty) = self.sel(&x.ty, ok, 0, &v);
-                self.part(&fr.pc.clone(), &p, &ty);
+                self.part(fr, &v, &p, &ty);
                 p
             }
             _ => unreachable!("refused by the fragment: {:?}", e.kind),
@@ -845,13 +900,16 @@ impl<'a> Enc<'a> {
         if *ty == Ty::Int {
             self.fact_in(Group::Always, range(&v), None);
         }
+        self.real.insert(v.clone());
         v
     }
 
-    /// A body call to contracted `g` (3.4): per `requires` an O1 at the call, then the fact that
-    /// it holds; then each `ensures` assumed of the result, on the call's path. `g`'s body is not
-    /// read. The checker puts contracts on pure functions only, so `g(vals)` is a function of
-    /// its arguments.
+    /// A body call to contracted `g` (3.4): per `requires` an O1 at the call; then the fact that,
+    /// on the call's path, `g`'s `requires` imply its `ensures` of the result. The `requires` are
+    /// not facts: without `--contracts` nothing stops a call whose O1 fails, so a later
+    /// obligation may use `g`'s `ensures` only where it shows the `requires` itself. `g`'s body is
+    /// not read. The checker puts contracts on pure functions only, so `g(vals)` is a function
+    /// of its arguments.
     fn call(&mut self, fr: &Frame, g: FuncId, args: &[Expr], vals: Vec<String>, ty: &Ty, span: Span) -> String {
         let m = self.m;
         let callee = &m.funcs[g.0 as usize];
@@ -865,27 +923,30 @@ impl<'a> Enc<'a> {
             *slot = Some(v);
         }
         env[c.result.0 as usize] = Some(result.clone());
+        let mut given = fr.pc.clone();
         for (i, cl) in c.requires.iter().enumerate() {
             let mut cf = Frame::new(g, env.clone(), Mode::Callee, fr.pc.clone());
             let goal = self.expr(&mut cf, &cl.cond).expect("a clause has a value");
-            self.pending.push(Pending {
-                kind: Kind::CallRequires {
-                    callee: callee.name.clone(),
-                    index: i as u32,
-                },
-                span,
-                group: self.group,
-                point: self.seq,
-                path: fr.pc.clone(),
-                goal: goal.clone(),
-            });
-            self.fact(implies(&fr.pc, &goal), None);
+            let kind = Kind::CallRequires {
+                callee: callee.name.clone(),
+                index: i as u32,
+            };
+            self.obligation(kind, span, fr.pc.clone(), goal.clone());
+            given = self.and(&given, &goal);
         }
+        let mut holds = "true".to_string();
         for cl in &c.ensures {
             let mut cf = Frame::new(g, env.clone(), Mode::Callee, fr.pc.clone());
-            let holds = self.expr(&mut cf, &cl.cond).expect("a clause has a value");
+            let e = self.expr(&mut cf, &cl.cond).expect("a clause has a value");
+            holds = self.and(&holds, &e);
+        }
+        if holds != "true" {
             let tag = self.contract(g);
-            self.fact(implies(&fr.pc, &holds), Some(tag));
+            let source = Source::Contract {
+                callee: callee.name.clone(),
+                span,
+            };
+            self.fact_from(implies(&given, &holds), Some(tag), Some(source));
         }
         result
     }
@@ -1018,25 +1079,49 @@ impl<'a> Enc<'a> {
     // ---- queries
 
     fn query(&self, function: &str, p: &Pending) -> Obligation {
-        let mut asserts = Vec::new();
-        let mut tags = Vec::new();
-        let mut always = Vec::new();
-        for f in &self.facts {
-            if f.group == Group::Always {
-                always.push(f);
-            } else if before((f.group, f.seq), (p.group, p.point)) {
-                asserts.push((f.seq, f.text.clone()));
-                tags.extend(f.tag.clone());
-            }
-        }
+        let facts = (self.facts.iter())
+            .filter(|f| f.group != Group::Always && before((f.group, f.seq), (p.group, p.point)))
+            .collect();
         let mut tail = Vec::new();
         if p.path != "true" {
             tail.push(p.path.clone());
         }
         tail.push(format!("(not {})", p.goal));
+        self.assemble(function, p.kind.clone(), p.span, facts, tail, false)
+    }
+
+    /// `Kind::Vacuity` (contracts.md 3.3): every fact an obligation may take on trust, the
+    /// `requires` and callees' contracts named, and no goal. `None` when there is no such clause,
+    /// as the background facts are satisfiable together.
+    fn vacuity(&self, function: &str, span: Span) -> Option<Obligation> {
+        if self.facts.iter().all(|f| f.source.is_none()) {
+            return None;
+        }
+        let facts = (self.facts.iter())
+            .filter(|f| matches!(f.group, Group::Requires(_)) || f.source.is_some())
+            .collect();
+        Some(self.assemble(function, Kind::Vacuity, span, facts, Vec::new(), true))
+    }
+
+    /// The query asserting `facts`, the `Always` facts on the names they reach, then `tail`; with
+    /// `named`, each fact with a source as `n<k>` for an unsat core.
+    fn assemble(
+        &self,
+        function: &str,
+        kind: Kind,
+        span: Span,
+        facts: Vec<&Fact>,
+        tail: Vec<String>,
+        named: bool,
+    ) -> Obligation {
+        let mut asserts: Vec<&Fact> = facts;
+        let mut tags = Vec::new();
+        for f in &asserts {
+            tags.extend(f.tag.clone());
+        }
         let mut needed: HashSet<String> = HashSet::new();
-        for (_, t) in &asserts {
-            needed.extend(symbols(t).map(String::from));
+        for f in &asserts {
+            needed.extend(symbols(&f.text).map(String::from));
         }
         for t in &tail {
             needed.extend(symbols(t).map(String::from));
@@ -1058,14 +1143,17 @@ impl<'a> Enc<'a> {
             }
         }
         // A fact true wherever its names exist, when they are in the query.
-        for f in always {
+        for f in self.facts.iter().filter(|f| f.group == Group::Always) {
             if symbols(&f.text).all(|s| needed.contains(s)) {
-                asserts.push((f.seq, f.text.clone()));
+                asserts.push(f);
             }
         }
-        asserts.sort_by_key(|(seq, _)| *seq);
+        asserts.sort_by_key(|f| f.seq);
 
         let mut text = String::from(HEADER);
+        if named {
+            text.push_str("(set-option :produce-unsat-cores true)\n");
+        }
         let kept: Vec<&Item> = self
             .items
             .iter()
@@ -1106,7 +1194,17 @@ impl<'a> Enc<'a> {
                 text.push('\n');
             }
         }
-        for t in asserts.iter().map(|(_, t)| t).chain(&tail) {
+        let mut blame = Vec::new();
+        for f in &asserts {
+            match &f.source {
+                Some(src) if named => {
+                    text.push_str(&format!("(assert (! {} :named n{}))\n", f.text, blame.len()));
+                    blame.push(src.clone());
+                }
+                _ => text.push_str(&format!("(assert {})\n", f.text)),
+            }
+        }
+        for t in &tail {
             text.push_str(&format!("(assert {t})\n"));
         }
         text.push_str("(check-sat)\n");
@@ -1118,17 +1216,40 @@ impl<'a> Enc<'a> {
                 assumes.push(t);
             }
         }
-        let mut bytes = b"kio-vc 1\n".to_vec();
+        let mut bytes = b"kio-vc 2\n".to_vec();
+        for a in &assumes {
+            bytes.extend_from_slice(identity(self.m, a).as_bytes());
+        }
+        bytes.push(b'\n');
         bytes.extend_from_slice(query.as_bytes());
         Obligation {
             function: function.to_string(),
-            kind: p.kind.clone(),
-            span: p.span,
+            kind,
+            span,
             assumes,
+            blame,
             hash: sha256(&bytes),
             query,
         }
     }
+}
+
+/// An assumption's line in the hash: what it trusts, the function's name and signature. The
+/// query states a callee's contract and an opaque call's arguments, never which function they
+/// belong to, so swapping one opaque helper for another of the same shape changes only this.
+pub fn identity(m: &Module, a: &Assumption) -> String {
+    let (what, name) = match a {
+        Assumption::Contract { function } => ("contract", function),
+        Assumption::Opaque { call } => ("opaque", call),
+    };
+    let sig = match m.funcs.iter().find(|g| g.name == *name) {
+        Some(g) => {
+            let ps: Vec<String> = g.locals[..g.params as usize].iter().map(|l| show(m, &l.ty)).collect();
+            format!("({}) -> {}", ps.join(", "), show(m, &g.ret))
+        }
+        None => String::new(),
+    };
+    format!("{what} {name}{sig}\n")
 }
 
 fn int(i: i64) -> String {

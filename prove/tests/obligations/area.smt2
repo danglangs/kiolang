@@ -1,3 +1,21 @@
+; Vacuity 13:1 `#[requires(s != Shape::Dot)]
+#[ensures(result >= 0)]
+fn area(s: Shape) -> Int {
+    match s {
+        Shape::Dot => 0,
+        Shape::Square(n) => if n < 0 { 0 } else { n },
+        Shape::Rect(w, h) => { if w < 0 || h < 0 { return 0; } w.min(h) }
+    }
+}` []
+(set-logic QF_UFDTLIA)
+(set-option :produce-unsat-cores true)
+(declare-datatypes ((T0 0)) (((c0) (c1 (s0 Int)) (c2 (s1 Int) (s2 Int)))))
+(declare-const v0 T0)
+(define-fun v1 () Bool (= v0 c0))
+(define-fun v2 () Bool (not v1))
+(assert (! v2 :named n0))
+(check-sat)
+
 ; Ensures(0) 14:1 `#[ensures(result >= 0)]` []
 (set-logic QF_UFDTLIA)
 (declare-datatypes ((T0 0)) (((c0) (c1 (s0 Int)) (c2 (s1 Int) (s2 Int)))))

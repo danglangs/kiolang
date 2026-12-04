@@ -101,10 +101,18 @@ fn kinds_and_assumptions() {
             .map(|o| (o.kind, o.assumes))
             .collect::<Vec<_>>()
     };
-    assert_eq!(kinds("add"), [(Kind::NoStop, vec![]), (Kind::Ensures(0), vec![])]);
+    assert_eq!(
+        kinds("add"),
+        [
+            (Kind::Vacuity, vec![]),
+            (Kind::NoStop, vec![]),
+            (Kind::Ensures(0), vec![])
+        ]
+    );
     assert_eq!(
         kinds("retry"),
         [
+            (Kind::Vacuity, vec![]),
             (Kind::NoStop, vec![]),
             (
                 Kind::ClauseStop {
@@ -116,14 +124,22 @@ fn kinds_and_assumptions() {
             (Kind::Ensures(0), vec![]),
         ]
     );
-    // `double`'s `*` is unfolded, not checked: the proof assumes it does not stop.
+    // `double`'s `*` is unfolded and checked as an O4 of the `requires`, at its span in `double`.
+    let r0 = Kind::ClauseStop {
+        requires: true,
+        index: 0,
+    };
     assert_eq!(
         kinds("twice"),
         [
-            (Kind::NoStop, vec![Assumption::Partial]),
-            (Kind::Ensures(0), vec![Assumption::Partial])
+            (Kind::Vacuity, vec![]),
+            (r0.clone(), vec![]),
+            (Kind::NoStop, vec![]),
+            (Kind::Ensures(0), vec![])
         ]
     );
+    let o4 = &obs(SRC, "twice")[1];
+    assert_eq!(line_col(SRC, o4.span.start), (7, 30));
 }
 
 /// The words a query may hold beside generated names and numerals.
@@ -137,6 +153,10 @@ const WORDS: &[&str] = &[
     "define-fun",
     "assert",
     "check-sat",
+    "set-option",
+    ":produce-unsat-cores",
+    "!",
+    ":named",
     "Int",
     "Bool",
     "true",
@@ -165,7 +185,7 @@ fn only_generated(q: &str) -> Result<(), String> {
         .split(|c: char| c == '(' || c == ')' || c.is_whitespace())
         .filter(|t| !t.is_empty())
     {
-        let generated = t.len() > 1 && "vfTcs".contains(&t[..1]) && t[1..].bytes().all(|b| b.is_ascii_digit());
+        let generated = t.len() > 1 && "vfTcsn".contains(&t[..1]) && t[1..].bytes().all(|b| b.is_ascii_digit());
         if !(generated || WORDS.contains(&t) || t.bytes().all(|b| b.is_ascii_digit())) {
             return Err(format!("`{t}` in\n{q}"));
         }
@@ -190,8 +210,9 @@ fn is_a(j: Job) -> Bool {
 }
 ";
     let os = obs(src, "is_a");
-    assert_eq!(os.len(), 2, "{}", dump(src, &os));
-    assert_eq!(os[1].assumes, [Assumption::Opaque { call: "named".into() }]);
+    assert_eq!(os.len(), 3, "{}", dump(src, &os));
+    assert_eq!(os[0].kind, Kind::Vacuity);
+    assert_eq!(os[2].assumes, [Assumption::Opaque { call: "named".into() }]);
     for o in &os {
         assert!(
             !o.query.contains('"') && !o.query.contains("assert false"),
@@ -234,7 +255,8 @@ fn renaming_keeps_every_query_and_hash_and_two_runs_agree() {
             assert_eq!((&x.query, x.hash), (&z.query, z.hash), "{name}: renamed");
         }
     }
-    let mut bytes = b"kio-vc 1\n".to_vec();
+    // No assumption: the version line, an empty line, the query.
+    let mut bytes = b"kio-vc 2\n\n".to_vec();
     let o = &obs(SRC, "add")[0];
     bytes.extend_from_slice(o.query.as_bytes());
     assert_eq!(o.hash, lang::digest::sha256(&bytes));
@@ -256,6 +278,8 @@ fn first(q: Queue, n: Int) -> Int { if n > 0 { q.backoff_ms + 1 } else { q.backo
     // Comparisons and `&&` add no obligation; only `+ - * -x abs` and clauses do.
     assert_eq!(obs(src, "limits_ok").len(), 0);
     let os = obs(src, "first");
+    assert_eq!(os[0].kind, Kind::Vacuity);
+    let os = &os[1..];
     let got: Vec<(Kind, String)> = os
         .iter()
         .map(|o| (o.kind.clone(), src[o.span.start..o.span.end].to_string()))

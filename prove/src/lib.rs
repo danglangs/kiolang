@@ -9,7 +9,7 @@ use lang::ir::{Block, Builtin, Expr, ExprKind, FuncId, Module, PlaceStep, Stmt, 
 use lang::Span;
 
 mod vc;
-pub use vc::{obligations, Assumption, Kind, Obligation};
+pub use vc::{identity, obligations, Assumption, Kind, Obligation, Source};
 
 /// A form outside the fragment: where, why (the form, then the reason), and the fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +53,7 @@ const FIRST: (&str, &str) = (
     "`match` instead of `unwrap`; keep closures in tested helpers",
 );
 const SELF_CLAUSE: &str = "the clause restates the function it specifies";
+const EMPTY: &str = "a type with no values is not a solver sort, and a proof over it says nothing";
 /// A form neither table names (a capability call, `assert`, a conversion such as `to_str`).
 const OTHER: (&str, &str) = (
     "not in the first fragment",
@@ -69,6 +70,7 @@ pub fn fragment(m: &Module, f: FuncId) -> Result<(), Vec<Refusal>> {
 pub fn helpers(m: &Module, f: FuncId) -> Result<Helpers, Vec<Refusal>> {
     let func = &m.funcs[f.0 as usize];
     let mut w = Walk::new(m, f, false);
+    w.locals(f);
     w.block(&func.body);
     if let Some(c) = &func.contract {
         w.clause = true;
@@ -86,6 +88,7 @@ pub fn helpers(m: &Module, f: FuncId) -> Result<Helpers, Vec<Refusal>> {
     let mut theirs = Vec::new();
     for &g in &out.callees {
         let mut c = Walk::new(m, g, true);
+        c.locals(g);
         if let Some(k) = &m.funcs[g.0 as usize].contract {
             for cl in k.requires.iter().chain(&k.ensures) {
                 c.expr(&cl.cond);
@@ -119,6 +122,7 @@ pub fn helpers(m: &Module, f: FuncId) -> Result<Helpers, Vec<Refusal>> {
             });
         } else if !out.unfold.contains(&g) && !out.opaque.contains(&g) {
             let mut h = Walk::new(m, g, false);
+            h.locals(g);
             h.block(&m.funcs[g.0 as usize].body);
             if h.out.is_empty() && h.callees.is_empty() {
                 &mut out.unfold
@@ -132,6 +136,7 @@ pub fn helpers(m: &Module, f: FuncId) -> Result<Helpers, Vec<Refusal>> {
         return Ok(out);
     }
     w.out.sort_by_key(|r| (r.span.file, r.span.start, r.span.end));
+    w.out.dedup();
     Err(w.out)
 }
 
@@ -166,6 +171,33 @@ impl<'a> Walk<'a> {
         });
     }
 
+    /// `g`'s locals (its parameters first) and return type, each refused when it holds a type
+    /// with no values.
+    fn locals(&mut self, g: FuncId) {
+        let func = &self.m.funcs[g.0 as usize];
+        for l in &func.locals {
+            self.empty(&l.ty, l.span);
+        }
+        self.empty(&func.ret, func.span);
+    }
+
+    /// Refuses `t` at `span` when it holds `!` or an enum with no variants (contracts.md 3.1).
+    fn empty(&mut self, t: &Ty, span: Span) {
+        if let Some(held) = void(self.m, t, &mut Vec::new()) {
+            let ty = show(self.m, t);
+            let form = if held == ty {
+                format!("`{ty}`")
+            } else {
+                format!("`{ty}`, which holds `{held}`")
+            };
+            self.out.push(Refusal {
+                span,
+                why: format!("{form}: {EMPTY}"),
+                hint: format!("give `{held}` a variant, or keep the function `tested`"),
+            });
+        }
+    }
+
     fn block(&mut self, b: &Block) {
         for s in &b.stmts {
             self.stmt(s);
@@ -186,10 +218,19 @@ impl<'a> Walk<'a> {
                         self.expr(i);
                     }
                 }
+                // Only `+=` and `-=` on `Int` are encoded; every other operator is refused here.
                 match op {
+                    None | Some(Add | Sub) => {}
                     Some(Concat) => self.refuse(s.span, "`+=` on `Str`", CONTENTS),
-                    Some(FAdd | FSub) => self.refuse(s.span, "a `Float` operation", FLOAT_EQ),
-                    _ => {}
+                    Some(FAdd | FSub | FMul | FDiv | FRem) => self.refuse(s.span, "a `Float` operation", FLOAT_EQ),
+                    Some(o) => {
+                        let op = op_text(*o);
+                        self.out.push(Refusal {
+                            span: s.span,
+                            why: format!("`{op}=`: only `+=` and `-=` are encoded"),
+                            hint: format!("write it out: `x = x {op} e`"),
+                        });
+                    }
                 }
                 self.expr(e);
             }
@@ -305,6 +346,7 @@ impl<'a> Walk<'a> {
             }
             ExprKind::MapNew => self.refuse(e.span, "a new `Map`", CONTENTS),
             ExprKind::StructLit(_, fields) => {
+                self.empty(&e.ty, e.span);
                 for (_, x) in fields {
                     self.expr(x);
                 }
@@ -319,7 +361,10 @@ impl<'a> Walk<'a> {
                 self.expr(x);
                 self.expr(i);
             }
-            ExprKind::Variant(_, _, xs) => self.exprs(xs),
+            ExprKind::Variant(_, _, xs) => {
+                self.empty(&e.ty, e.span);
+                self.exprs(xs);
+            }
             ExprKind::Match(s, arms) => {
                 self.expr(s);
                 for a in arms {
@@ -353,6 +398,11 @@ impl<'a> Walk<'a> {
     /// A call to program function `g`: in a clause, kept for unfolding (`helpers`); in a body,
     /// used through `g`'s contract, refused when `g` has none or calls back.
     fn call(&mut self, g: FuncId, span: Span) {
+        let callee = &self.m.funcs[g.0 as usize];
+        for l in &callee.locals[..callee.params as usize] {
+            self.empty(&l.ty, span);
+        }
+        self.empty(&callee.ret, span);
         if self.clause {
             self.calls.push((g, span));
             return;
@@ -544,8 +594,52 @@ fn unequal(m: &Module, t: &Ty, seen: &mut Vec<Ty>) -> Option<String> {
     }
 }
 
+/// The type in `t` (itself or a part a solver sort is built from) with no values: `!`, or an
+/// enum with no variants. `List`, `Map` and the other opaque sorts are not looked into.
+fn void(m: &Module, t: &Ty, seen: &mut Vec<Ty>) -> Option<String> {
+    match t {
+        Ty::Never => Some("!".into()),
+        Ty::Option(x) => void(m, x, seen),
+        Ty::Result(a, b) => void(m, a, seen).or_else(|| void(m, b, seen)),
+        Ty::Struct(_) | Ty::Enum(_) if seen.contains(t) => None,
+        Ty::Struct(s) => {
+            seen.push(t.clone());
+            let fields = &m.structs[s.0 as usize].fields;
+            fields.iter().find_map(|(_, x)| void(m, x, seen))
+        }
+        Ty::Enum(e) => {
+            seen.push(t.clone());
+            let variants = &m.enums[e.0 as usize].variants;
+            if variants.is_empty() {
+                return Some(show(m, t));
+            }
+            variants.iter().flat_map(|(_, xs)| xs).find_map(|x| void(m, x, seen))
+        }
+        _ => None,
+    }
+}
+
+/// A binary operator as written, for a compound assignment's refusal.
+fn op_text(op: lang::ir::BinOp) -> &'static str {
+    match op {
+        Add | Concat | FAdd => "+",
+        Sub | FSub => "-",
+        Mul | FMul => "*",
+        Div | FDiv => "/",
+        Rem | FRem => "%",
+        And => "&&",
+        Or => "||",
+        Lt | FLt => "<",
+        Le | FLe => "<=",
+        Gt | FGt => ">",
+        Ge | FGe => ">=",
+        Eq => "==",
+        Ne => "!=",
+    }
+}
+
 /// `t` as a program writes it.
-fn show(m: &Module, t: &Ty) -> String {
+pub(crate) fn show(m: &Module, t: &Ty) -> String {
     match t {
         Ty::Int => "Int".into(),
         Ty::Float => "Float".into(),

@@ -1,3 +1,18 @@
+; Vacuity 9:1 `#[requires(a >= 0 && b >= 0)]
+#[ensures(result >= a)]
+fn add(a: Int, b: Int) -> Int { a + b }` []
+(set-logic QF_UFDTLIA)
+(set-option :produce-unsat-cores true)
+(declare-const v0 Int)
+(declare-const v1 Int)
+(define-fun v2 () Bool (>= v0 0))
+(define-fun v3 () Bool (>= v1 0))
+(define-fun v4 () Bool (and v2 v3))
+(assert (<= (- 9223372036854775808) v0 9223372036854775807))
+(assert (<= (- 9223372036854775808) v1 9223372036854775807))
+(assert (! v4 :named n0))
+(check-sat)
+
 ; NoStop 11:35 `+` []
 (set-logic QF_UFDTLIA)
 (declare-const v0 Int)

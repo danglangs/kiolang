@@ -1,3 +1,23 @@
+; Vacuity 30:1 `#[requires(ok(j))]
+#[ensures(result.id == j.id && result.tries == j.tries + 1)]
+fn retry(j: Job) -> Job {
+    let mut k = j;
+    k.tries += 1;
+    k
+}` []
+(set-logic QF_UFDTLIA)
+(set-option :produce-unsat-cores true)
+(declare-sort T0 0)
+(declare-datatypes ((T1 0)) (((c0 (s0 Int) (s1 T0) (s2 Int)))))
+(declare-const v0 T1)
+(define-fun v1 () Int (s2 v0))
+(define-fun v2 () Bool (>= v1 0))
+(define-fun v3 () Bool (<= v1 10))
+(define-fun v4 () Bool (and v2 v3))
+(assert (<= (- 9223372036854775808) v1 9223372036854775807))
+(assert (! v4 :named n0))
+(check-sat)
+
 ; NoStop 34:5 `k.tries += 1;` []
 (set-logic QF_UFDTLIA)
 (declare-sort T0 0)
@@ -63,7 +83,6 @@
 (assert (<= (- 9223372036854775808) v9 9223372036854775807))
 (assert (<= (- 9223372036854775808) v6 9223372036854775807))
 (assert (=> v10 (<= (- 9223372036854775808) v11 9223372036854775807)))
-(assert (=> v10 (<= (- 9223372036854775808) v5 9223372036854775807)))
 (assert (not v13))
 (check-sat)
 

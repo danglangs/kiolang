@@ -75,6 +75,10 @@ fn after_failure_is_proved_through_backoffs_contract() {
     let (src, sql) = jobqueue();
     let os = after_failure(&src, &sql);
     golden("after_failure", &dump(&src, &os));
+    // First the check that `after_failure`'s `requires` and `backoff`'s contract can hold at all.
+    assert_eq!(os[0].kind, Kind::Vacuity);
+    assert_eq!(os[0].blame.len(), 2, "{:?}", os[0].blame);
+    let os = &os[1..];
     let contract = Assumption::Contract {
         function: "backoff".into(),
     };
@@ -155,20 +159,24 @@ fn a_callee_rewritten_under_its_contract_keeps_every_query_and_hash() {
         assert_eq!((&x.kind, &x.query, x.hash), (&y.kind, &y.query, y.hash));
     }
 
-    // One `ensures` of `backoff` changed: every obligation after the call changes, O1 does not.
+    // One `ensures` of `backoff` changed: every obligation that assumes its contract changes (the
+    // vacuity check and everything after the call), O1 does not.
     let ensures = "#[ensures(result >= q.backoff_ms && result <= q.max_backoff_ms)]";
     assert!(src.contains(ensures));
     let weaker = src.replace(ensures, "#[ensures(result >= 0 && result <= q.max_backoff_ms)]");
     let changed = after_failure(&weaker, &sql);
-    assert_eq!(before[0].hash, changed[0].hash);
-    for (x, y) in before.iter().zip(&changed).skip(1) {
-        assert_ne!(x.hash, y.hash, "{:?}", x.kind);
+    assert!(matches!(before[1].kind, Kind::CallRequires { .. }));
+    assert_eq!(before[1].hash, changed[1].hash);
+    for (i, (x, y)) in before.iter().zip(&changed).enumerate() {
+        if i != 1 {
+            assert_ne!(x.hash, y.hash, "{:?}", x.kind);
+        }
     }
     // Its `requires` changed: O1 changes.
     let requires = "#[requires(check(q).is_none() && attempts >= 0)]";
     assert!(src.contains(requires));
     let stricter = src.replace(requires, "#[requires(check(q).is_none() && attempts >= 2)]");
-    assert_ne!(before[0].hash, after_failure(&stricter, &sql)[0].hash);
+    assert_ne!(before[1].hash, after_failure(&stricter, &sql)[1].hash);
 }
 
 const DUE: &str = "struct Queue { lease_ms: Int, max_attempts: Int, backoff_ms: Int, max_backoff_ms: Int, table: Str }
@@ -203,12 +211,12 @@ fn a_callees_clauses_unfold_their_helpers_and_a_clause_call_is_the_same_term() {
         requires: false,
         index: 0,
     };
-    assert_eq!(kinds, [&o1, &Kind::NoStop, &e0, &Kind::Ensures(0)]);
+    assert_eq!(kinds, [&Kind::Vacuity, &o1, &Kind::NoStop, &e0, &Kind::Ensures(0)]);
     // `wait`'s `limits_ok(q)` is unfolded, not a function; `wait(q, attempts)` in the body and in
     // the `ensures` is one function symbol.
-    let ens = &os[3].query;
+    let ens = &os[4].query;
     assert_eq!(ens.matches("(declare-fun ").count(), 1, "{ens}");
-    assert!(os[3].assumes.contains(&Assumption::Contract {
+    assert!(os[4].assumes.contains(&Assumption::Contract {
         function: "wait".into()
     }));
 }
