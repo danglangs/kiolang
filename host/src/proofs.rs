@@ -453,13 +453,18 @@ impl<'a> Prover<'a> {
 
     /// Which clauses an unsat core names: `requires 1 and requires 3 contradict`.
     fn contradiction(&self, core: &[Source]) -> String {
-        let parts: Vec<String> = (core.iter())
-            .map(|s| match s {
+        let mut parts: Vec<String> = Vec::new();
+        for s in core {
+            let part = match s {
                 Source::Requires(i) => format!("requires {}", i + 1),
                 Source::Contract { callee, span } => format!("`{callee}`'s contract at {}", loc(self.src, *span)),
-                Source::Stops(i) => format!("requires {}'s indexes and slices in bounds", i + 1),
-            })
-            .collect();
+                // The stop's own name: `requires 1's split separator not empty`.
+                Source::Stops(i, stop) => format!("requires {}'s {}", i + 1, stop.what()),
+            };
+            if !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
         match parts.as_slice() {
             [] => "the `requires` and the contracts it assumes contradict".into(),
             [one] => format!("{one} can never hold"),

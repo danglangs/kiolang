@@ -340,3 +340,52 @@ fn f(s: Str, x: Option<Int>, g: fn(Int) -> Int, xs: List<Int>) -> Int {
         "keep it in a tested helper whose `ensures` states what the function needs; the built-ins a proof reads are W3's list in contracts.md \"Widening the fragment\" W.2"
     );
 }
+
+#[test]
+fn a_function_argument_that_is_not_a_closure_or_function_is_refused() {
+    // H95 review M1: which function a field, a call or a branch holds is not known; a `let`
+    // local reassigned no longer holds the closure bound. Each is refused, never encoded.
+    let hint = "pass a closure or function only to `map`, `and_then`, `map_err` or `unwrap_or_else` on an `Option` or `Result`; keep other uses in tested helpers";
+    let src = "struct Cfg { f: fn(Int) -> Int }
+
+fn make() -> fn(Int) -> Int { |v: Int| v + 1 }
+
+fn pick(c: Bool) -> fn(Int) -> Int { if c { |v: Int| v } else { |v: Int| v + 1 } }
+
+#[ensures(true)]
+fn viafield(x: Option<Int>, c: Cfg) -> Option<Int> { x.map(c.f) }
+
+#[ensures(true)]
+fn viacall(x: Option<Int>) -> Option<Int> { x.map(make()) }
+
+#[ensures(true)]
+fn re(x: Option<Int>) -> Option<Int> {
+    let mut f = |v: Int| v;
+    f = make();
+    x.map(f)
+}
+
+#[ensures(true)]
+fn m(c: Bool, x: Result<Int, Int>) -> Result<Int, Int> {
+    x.map_err(match c { true => pick(c), false => pick(false) })
+}
+";
+    let first = "not in the first fragment";
+    for (f, at, why) in [
+        ("viafield", "c.f", format!("a function value: {first}")),
+        ("viacall", "make()", format!("a function value: {first}")),
+        ("re", "f = make();", format!("assigning a function value: {first}")),
+        (
+            "m",
+            "match c { true => pick(c), false => pick(false) }",
+            format!("a function value: {first}"),
+        ),
+    ] {
+        let (m, g) = module(src, f);
+        let rs = fragment(&m, g).expect_err(f);
+        assert_eq!(&src[rs[0].span.start..rs[0].span.end], at, "{f}: {rs:?}");
+        assert_eq!(rs[0].why, why, "{f}");
+        assert_eq!(rs[0].hint, hint, "{f}");
+        assert!(obligations(&m, g).is_err(), "{f}");
+    }
+}

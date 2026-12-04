@@ -1197,7 +1197,7 @@ fn reviewed_lengths_clause_stops_and_a_requires_that_always_stops() {
     assert!(b[0].starts_with("never : "), "{out}");
     assert_eq!(
         b[1],
-        "  contradictory the assumptions at prog.kio:16:1: requires 1's indexes and slices in bounds and requires 1 contradict",
+        "  contradictory the assumptions at prog.kio:16:1: requires 1's index in bounds and requires 1 contradict",
         "{out}"
     );
 }
@@ -1315,4 +1315,32 @@ fn combinators_and_built_ins_refute_by_kios_semantics() {
     ] {
         assert!(out.contains(want) || err.contains(want), "{want}\n{out}{err}");
     }
+}
+
+/// H95 review L1: a `requires` that always stops names its stop.
+const ALWAYS_STOPS: &str = "#[requires(s.split(\"\").len() > 0)]
+#[ensures(result == 1)]
+fn sp(s: Str) -> Int { 2 }
+
+#[requires(ms > 400000000000000 && ms.iso_utc().len() > 0)]
+#[ensures(result == 1)]
+fn iso(ms: Int) -> Int { 2 }
+
+fn main() {}
+";
+
+#[test]
+fn a_requires_that_always_stops_names_its_stop() {
+    let Some(z3) = z3() else { return };
+    let (_, out, _t) = prove(ALWAYS_STOPS, &z3);
+    assert_eq!(
+        block(&out, "sp")[1],
+        "  contradictory the assumptions at prog.kio:1:1: requires 1's split separator not empty can never hold",
+        "{out}"
+    );
+    assert_eq!(
+        block(&out, "iso")[1],
+        "  contradictory the assumptions at prog.kio:5:1: requires 1's iso_utc in range and requires 1 contradict",
+        "{out}"
+    );
 }

@@ -405,6 +405,10 @@ impl<'a> Walk<'a> {
             }
             StmtKind::Let(_, e) | StmtKind::Return(Some(e)) | StmtKind::Expr(e) => self.expr(e),
             StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            // A `let` local bound to a closure keeps it: a combinator reads the closure bound.
+            StmtKind::Assign(_, _, e) if matches!(e.ty, Ty::Fn(..)) => {
+                self.refuse(s.span, "assigning a function value", FIRST);
+            }
             StmtKind::Assign(place, op, e) => {
                 for step in &place.steps {
                     if let PlaceStep::Index(i, span) = step {
@@ -624,6 +628,8 @@ impl<'a> Walk<'a> {
         let (g, captured) = match bound.map(|b| b.kind) {
             Some(ExprKind::Closure(g, caps)) => (g, caps.len()),
             Some(ExprKind::FnRef(g)) if self.m.funcs[g.0 as usize].params as usize == n => return self.call(g, a.span),
+            // A field, a call, a branch's value: which function runs is not known here.
+            _ if matches!(a.ty, Ty::Fn(..)) => return self.refuse(a.span, "a function value", FIRST),
             _ => return self.expr(a),
         };
         if self.m.funcs[g.0 as usize].params as usize != captured + n {

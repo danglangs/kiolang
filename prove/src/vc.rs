@@ -123,9 +123,10 @@ pub enum Source {
     Requires(u32),
     /// `callee`'s `requires` imply its `ensures`, at the call at `span`.
     Contract { callee: String, span: Span },
-    /// The function's `requires` number `index` runs without an index or slice stop: a
-    /// `requires` that stops on every input admits none (open_questions 999).
-    Stops(u32),
+    /// The function's `requires` number `index` passes `stop` (an index, slice, unwrap, `split`
+    /// or `iso_utc` stop) on its path: a `requires` that stops on every input admits none
+    /// (open_questions 999).
+    Stops(u32, Stop),
 }
 
 /// What a generated name in a query stands for, so a model reads in the program's terms.
@@ -781,7 +782,7 @@ impl<'a> Enc<'a> {
             self.fact(implies(&fr.pc, &goal), None);
         }
         if let (Mode::Clause(true, i), false) = (fr.mode, stop == Stop::Overflow) {
-            self.push_fact(Group::Stops, implies(path, &goal), None, Some(Source::Stops(i)));
+            self.push_fact(Group::Stops, implies(path, &goal), None, Some(Source::Stops(i, stop)));
         }
     }
 
@@ -1310,10 +1311,9 @@ impl<'a> Enc<'a> {
     #[allow(clippy::too_many_arguments)]
     fn combinator(&mut self, fr: &Frame, b: Builtin, ty: &Ty, r: &str, f: &str, out: &Ty, span: Span) -> String {
         use Builtin as B;
-        let k: usize = f
-            .strip_prefix("#k")
-            .and_then(|n| n.parse().ok())
-            .expect("a function value");
+        let k: usize = f.strip_prefix("#k").and_then(|n| n.parse().ok()).unwrap_or_else(|| {
+            unreachable!("refused by the fragment: a function argument that is not a closure or function")
+        });
         let fv = self.fnvals[k].clone();
         // The variant `f` runs on: `Some`, `Ok`, `Err`, `None`.
         let run = match b {
