@@ -2085,14 +2085,26 @@ fn spools_released() {
     }
 }
 
-/// H75 review H1: a response past the responses' budget (one worker, no queue, 1 MB bodies: 1
+/// H75 review H1: a response past the responses' budget (one worker, one queued, 1 MB bodies: 2
 /// MB) is 503 with `retry-after`, the run stopped, nothing held after; one that fits in memory
-/// is sent.
+/// is sent. The 503 goes out before the stopped run frees its worker, so the next request waits
+/// in the queue for it rather than being refused as busy.
 #[test]
 fn a_response_spool_past_its_budget_is_503() {
     let _spools = SPOOLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let port = serve_gen(1 << 20, ListenLimits::default());
-    let (status, head, got) = fetch(port, "POST", "/", b"xx");
+    let limits = kio_host::Limits {
+        body: 1 << 20,
+        fuel: 3_000_000_000,
+        ..kio_host::Limits::web()
+    };
+    let listen = ListenLimits {
+        workers: 1,
+        queued: 1,
+        ..ListenLimits::default()
+    };
+    assert_eq!(listen.spool_budget(limits.body), 2 << 20);
+    let port = serve_src_with(GEN, limits, listen);
+    let (status, head, got) = fetch(port, "POST", "/", b"xxx");
     assert_eq!((status, got.len()), (503, 0), "{head}");
     assert!(head.contains("retry-after: 1\r\n"), "{head}");
     spools_released();
@@ -2101,18 +2113,23 @@ fn a_response_spool_past_its_budget_is_503() {
     assert_eq!(spool_entries(), Vec::<String>::new());
 }
 
-/// H75 review H1: a client reading about 10 KB/s takes a piece more often than `DRAIN_IDLE`, but
-/// the drain ends at hand-off + `drain_idle` + bytes / `drain_rate` however steadily it reads:
-/// here 10 s + 40 MB at 8 MB/s, so 15 s (`MIN_DRAIN_RATE`, 256 KB/s, allows 170 s); its spool is
-/// then released. While it drains, a 10 MB upload is admitted: the response holds 40 MB of its
-/// own 48 MB budget and none of the bodies' (with one budget for both, the upload was 503).
+/// H75 review H1: a client that keeps reading, about 1 MB/s, takes pieces far more often than
+/// `drain_idle`, but the drain ends at hand-off + `drain_idle` + bytes / `drain_rate` however
+/// steadily it reads: here 10 s + 40 MB at 4 MB/s, so 20 s (`MIN_DRAIN_RATE`, 256 KB/s, allows
+/// 170 s); its spool is then released. Only the rate rule can cut it before 20 s minus the longest
+/// gap between pieces, which at 1 MB/s is the server's buffers' worth, well under the 8 s margin.
+/// While it drains, a 10 MB upload is admitted: the response holds 40 MB of its own 48 MB budget
+/// and none of the bodies' (with one budget for both, the upload was 503).
 #[test]
 fn a_slow_reader_is_cut_at_the_minimum_rate_and_uploads_still_fit() {
     let _spools = SPOOLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (idle, rate, len) = (std::time::Duration::from_secs(10), 4u64 << 20, 40u64 << 20);
+    let deadline = idle + std::time::Duration::from_secs(len / rate);
     let port = serve_gen(
         48 << 20,
         ListenLimits {
-            drain_rate: 8 << 20,
+            drain_idle: idle,
+            drain_rate: rate,
             ..ListenLimits::default()
         },
     );
@@ -2131,13 +2148,17 @@ fn a_slow_reader_is_cut_at_the_minimum_rate_and_uploads_still_fit() {
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reading = stop.clone();
     let reader = std::thread::spawn(move || {
-        let (mut got, mut buf) = (12usize, [0u8; 8 << 10]);
+        // At most 1 MB/s: a quarter of `drain_rate`, and never a pause near `drain_idle`.
+        let (mut got, mut buf) = (12usize, vec![0u8; 64 << 10]);
         while !reading.load(std::sync::atomic::Ordering::Relaxed) {
             match s.read(&mut buf) {
                 Ok(0) | Err(_) => return got,
                 Ok(n) => got += n,
             }
-            std::thread::sleep(std::time::Duration::from_millis(800));
+            let due = std::time::Duration::from_micros(got as u64);
+            if let Some(wait) = due.checked_sub(handed.elapsed()) {
+                std::thread::sleep(wait);
+            }
         }
         // What the kernel still buffers, at full speed: the server has cut the connection.
         let mut rest = Vec::new();
@@ -2156,14 +2177,19 @@ fn a_slow_reader_is_cut_at_the_minimum_rate_and_uploads_still_fit() {
     // The server cuts the drain and releases the spool at its deadline, while the client still
     // reads what the kernel buffered.
     while kio_host::spooled_response_bytes() != 0 {
-        assert!(handed.elapsed() < std::time::Duration::from_secs(25), "never cut");
+        assert!(handed.elapsed() < deadline + idle, "never cut");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let took = handed.elapsed();
-    assert!(took > std::time::Duration::from_secs(13), "{took:?}");
+    // `handed` is a little after the hand-off, so `took` is a little under the deadline.
+    assert!(
+        took > deadline - std::time::Duration::from_secs(2),
+        "cut after {took:?}, before the {deadline:?} rate deadline"
+    );
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let got = reader.join().unwrap();
     assert!(got < 40 << 20, "{got} bytes");
+    println!("slow reader cut after {took:?} (deadline {deadline:?}), {got} bytes read");
     spools_released();
 }
 
