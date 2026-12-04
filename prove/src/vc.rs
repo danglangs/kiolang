@@ -70,6 +70,9 @@ pub enum Name {
     Struct { name: String, fields: Vec<String> },
     /// Any other constructor: `Some`, `Ok`, `Shape::Rect`, `()`.
     Variant(String),
+    /// The result of a call to the named function: a value the model chooses, within the
+    /// callee's contract (or anything, for an opaque call), which a replay cannot force.
+    Call(String),
 }
 
 #[derive(Debug, Clone)]
@@ -81,7 +84,7 @@ pub struct Obligation {
     /// For a `Vacuity` query, what each named assertion states; empty for the others.
     pub blame: Vec<Source>,
     pub query: String,
-    /// The parameters and constructors among the query's names, in first-use order.
+    /// The parameters, constructors and call results among the query's names, in first-use order.
     pub names: Vec<(String, Name)>,
     /// sha256 of `"kio-vc 2\n"`, one line per assumption naming the function it trusts and its
     /// signature (`identity`), an empty line, and `query`: the obligation's identity.
@@ -940,6 +943,8 @@ impl<'a> Enc<'a> {
         if *ty == Ty::Int {
             self.fact_in(Group::Always, range(&v), None);
         }
+        let name = self.m.funcs[g.0 as usize].name.clone();
+        self.meaning.insert(v.clone(), Name::Call(name));
         self.real.insert(v.clone());
         v
     }

@@ -42,6 +42,9 @@ pub struct Run {
     pub answer: Answer,
     pub core: Vec<Source>,
     pub rlimit: Option<u64>,
+    /// On `Sat`: the value the model gives each call result the query names (`Name::Call`), as
+    /// `(callee, value)` in `Obligation::names` order, in kio's spelling.
+    pub calls: Vec<(String, String)>,
 }
 
 fn pinned(key: &str) -> &'static str {
@@ -110,6 +113,7 @@ pub fn run(s: &Solver, o: &Obligation, rlimit: u64) -> Run {
         answer: Answer::Unknown(why),
         core: Vec::new(),
         rlimit: None,
+        calls: Vec::new(),
     };
     let child = Command::new(&s.path)
         .env_clear()
@@ -162,11 +166,16 @@ pub fn run(s: &Solver, o: &Obligation, rlimit: u64) -> Run {
     };
     let first = first.unwrap_or_default();
     let vacuity = o.kind == Kind::Vacuity;
+    let results: Vec<&str> = (o.names.iter())
+        .filter(|(_, n)| matches!(n, Name::Call(_)))
+        .map(|(g, _)| g.as_str())
+        .collect();
     let ask = match first.as_str() {
-        "sat" if !vacuity => "(get-model)\n",
-        "unsat" if vacuity => "(get-unsat-core)\n",
-        "unknown" => "(get-info :reason-unknown)\n",
-        _ => "",
+        "sat" if !vacuity && !results.is_empty() => format!("(get-model)\n(get-value ({}))\n", results.join(" ")),
+        "sat" if !vacuity => "(get-model)\n".into(),
+        "unsat" if vacuity => "(get-unsat-core)\n".into(),
+        "unknown" => "(get-info :reason-unknown)\n".into(),
+        _ => String::new(),
     };
     if matches!(first.as_str(), "sat" | "unsat" | "unknown") {
         let _ = to_child.send(format!("{ask}(get-info :rlimit)\n"));
@@ -212,6 +221,7 @@ pub fn run(s: &Solver, o: &Obligation, rlimit: u64) -> Run {
         _ => None,
     });
     let mut core = Vec::new();
+    let mut calls = Vec::new();
     let answer = match first.as_str() {
         "unsat" => {
             if vacuity {
@@ -227,7 +237,11 @@ pub fn run(s: &Solver, o: &Obligation, rlimit: u64) -> Run {
             }
             Answer::Unsat
         }
-        "sat" => Answer::Sat(if vacuity { Vec::new() } else { model(o, replies.first()) }),
+        "sat" if vacuity => Answer::Sat(Vec::new()),
+        "sat" => {
+            calls = call_values(o, &replies);
+            Answer::Sat(model(o, replies.first()))
+        }
         "unknown" => {
             let why = replies.iter().find_map(|x| match x {
                 Sx::List(xs) if xs.len() == 2 && xs[0] == Sx::Atom(":reason-unknown".into()) => Some(xs[1].text()),
@@ -247,7 +261,27 @@ pub fn run(s: &Solver, o: &Obligation, rlimit: u64) -> Run {
         answer,
         core,
         rlimit: count,
+        calls,
     }
+}
+
+/// The `(get-value ..)` reply's value of each call result, as `(callee, value)`.
+fn call_values(o: &Obligation, replies: &[Sx]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (gen, name) in &o.names {
+        let Name::Call(callee) = name else { continue };
+        let v = replies.iter().find_map(|r| match r {
+            Sx::List(pairs) => pairs.iter().find_map(|p| match p {
+                Sx::List(xs) if xs.len() == 2 && xs[0] == Sx::Atom(gen.clone()) => Some(&xs[1]),
+                _ => None,
+            }),
+            _ => None,
+        });
+        if let Some(v) = v {
+            out.push((callee.clone(), value(o, v)));
+        }
+    }
+    out
 }
 
 /// An S-expression of z3's output.
@@ -343,7 +377,7 @@ fn ctor<'a>(o: &'a Obligation, x: &Sx) -> Option<&'a Name> {
     let Sx::Atom(a) = x else { return None };
     o.names
         .iter()
-        .find(|(g, n)| g == a && !matches!(n, Name::Param(_)))
+        .find(|(g, n)| g == a && matches!(n, Name::Struct { .. } | Name::Variant(_)))
         .map(|(_, n)| n)
 }
 

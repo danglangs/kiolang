@@ -7,6 +7,7 @@ kio check <prog.kio> [--all]     the authority report of what main reaches (--al
 kio check <lib.kio>              a library (pub fns, no main): each pub fn's report line
 kio check <new.kio> --base <old.kio> [--detail]   grants new adds or drops; exit 3 if any added
 kio check <prog.kio> --grants <file> [flags]   bind the file's grants to main without running
+kio check <prog.kio> --prove [--all] [--solver PATH]   the report, then each contract's proof (Proving contracts, below)
 kio run <prog.kio> [--grants file] [grants] [limits] [--audit log] [--fuel-profile file] [--listen addr] [--contracts]
 ... --json                       one JSON object on stdout (JSON output, below)
 kio test <prog.kio> [--grants file] [--filter substr] [--cases n] [--seed s] [--verbose] [--fuel-profile file] [limits]   run the #[test] functions (Tests, below)
@@ -987,8 +988,9 @@ Every line is one JSON object on one line. In its strings, beyond `"` and `\` as
 | `used` | `run`: `{"fuel", "calls", "io", "peak_memory", "ms", "fuel_model", "wasmtime", "engine"}`; the last three are what fuel is counted under: `fuel_model` (1: Wasmtime's fuel, about one an instruction and one a byte of a bulk copy or fill; a change to what fuel counts takes the next number), the Wasmtime version, and the engine configuration's hash (target, CPU features, compiler, fuel and epoch settings; not the limits). Compare fuel only within one `fuel_model` |
 | `runtime_cache` | `run`, `test`: `{"served", "hits", "misses"}`: whether the runtime's native code came from the binary rather than being compiled with the program, and Cranelift's lookups in it (C18) |
 | `deps` | `check`, `run`: each dependency loaded through `kio.deps`, `[{"name", "path", "sha256"}]` |
+| `proofs` | `check --prove`: `{"solver": {"version", "path", "sha256"}, "functions": [{"function", "status", "obligations"}]}` ([Proving contracts](#proving-contracts)); `null` without `--prove` |
 
-Kinds: `check`, `grant` (a grant that does not bind: missing, extra or the wrong kind, exit 1; one the host refuses at startup, such as a method the grant does not allow, exit 2, from `kio check --grants` too), `usage` (exit 2), `deps` (a `kio.deps` error, exit 2), `err` (`main` returned `Err`), `runtime`, `fuel`, `memory`, `timeout`, `stack`, `calls`, `io` (a limit; the hint names its flag), `denied` (the host stopped a call), `internal`.
+Kinds: `check`, `grant` (a grant that does not bind: missing, extra or the wrong kind, exit 1; one the host refuses at startup, such as a method the grant does not allow, exit 2, from `kio check --grants` too), `usage` (exit 2), `deps` (a `kio.deps` error, exit 2), `solver` (`--prove` found no pinned z3, exit 2), `err` (`main` returned `Err`), `runtime`, `fuel`, `memory`, `timeout`, `stack`, `calls`, `io` (a limit; the hint names its flag), `denied` (the host stopped a call), `internal`.
 
 ```
 $ kio run job.kio --dir input=in:ro --json
@@ -1180,6 +1182,39 @@ FAIL small  (4 cases compiled; seed 1)
 The rerun line repeats the `--grants` and limit flags given (`--grants t.grants --fuel 90000000`), so pasting it reproduces the failure.
 
 A property's discards are counted per `requires` clause written at a call in its own body (`52 discarded (52 at after_failure requires 1)`), and one that discards more than half its cases is weak: `; weak` on its line, a note naming the count and `--json` `weak: true` (it still passes below the 90% failure; `kio review` labels it `not checked`). `--json` adds to a property's entry `cases`, `compiled`, `seed`, `discarded`, `discards` (`[{function, clause, index, cases}]`), `weak`, `shrinks` and `input` (each parameter's literal, or `null` when it passed). Since a property is compiled once, a case costs a fresh instance, the decoding and the run, not a compile. When no test can see another's effects (each grant in the grants file read-only, `:memory:`, a seeded `Rng` or a fixed `Clock`; the defaults are fresh per run), the example tests, then each property's cases, run on up to 16 threads, as `kio review` runs them; results and output are a single thread's, but `runtime_cache`'s hit and miss counts can differ between runs. libs/csv's tests take 0.75-1.8 s wall and about 3.2 s CPU (Apple M3 Max, release build). Otherwise tests run one after another; use `--filter` while editing.
+
+## Proving contracts
+
+`kio check prog.kio --prove` prints the report, then under each line of a root function with a [contract](language.md#contracts) one line per obligation: each `ensures` holds whenever the function returns, no `+ - *`, unary `-` or `abs` in its body or its clauses overflows, and each `requires` of a contracted function it calls holds at the call. The function must be loop-free and use only the proved fragment (`Int`, `Bool`, structs, enums, `Option`, `Result`; `Str`, `Bytes` and `List` passed whole, compared, or `len()`); a body call is read through the callee's contract, never its body. The solver is z3 at the release prove/SOLVER pins (4.15.3), from `--solver PATH` or `z3` on `PATH`; `tools/install-z3.sh` installs it. It runs as a child process with the query on stdin, under a deterministic resource limit (`rlimit`), so the same program gets the same answer on every machine.
+
+| Status | When | Shown with |
+|---|---|---|
+| `proved` | the solver found no counterexample (`unsat`), and the function's `requires` and the contracts it assumes can hold together | the solver, the `rlimit` spent, and on the next line what it assumes: each callee's contract with that callee's own status, each loop or helper call in a clause it treats as an unknown function (`` `check(..)` returns ``) |
+| `refuted` | the solver's counterexample, replayed as a call in the interpreter with contracts on, shows that violation or overflow | the source line, the values, a hint, and the `#[test]` to paste: `kio test` fails on it |
+| `contradictory` | the `requires` and assumed contracts contradict, so any proof would be empty | the clauses the solver blames (`requires 1 and requires 2 contradict`) |
+| `unknown` | outside the fragment (a loop, `/`, a body call to a function without a contract), the solver's limit, or a counterexample that did not replay | the reason, the place, the fix |
+
+A counterexample that does not replay is `unknown`, never `refuted`: the solver may pick a result for a callee that its contract allows and its body never returns (`it needs `half` to return 1, which its contract allows`, hint "strengthen `half`'s `ensures`"). Values the model leaves open (a `Str` field) are drawn as a property draws them, seed 1, up to 100 tries.
+
+```
+$ kio check prog.kio --prove
+main : none
+add  : none  (contract: 2 clauses, checked in tests)
+  refuted       no overflow at prog.kio:3:35
+                  |
+                3 | fn add(a: Int, b: Int) -> Int { a + b }
+                  |                                   ^
+                values: a = 1, b = 9223372036854775807
+                hint: add a `requires` bounding the operands, or use `checked_add`
+                test (paste it; `kio test` fails on it):
+                  #[test]
+                  fn add_refuted_overflow_line_3() {
+                      add(1, 9223372036854775807);
+                  }
+  proved        ensures 1 `result >= a` at prog.kio:2:1  z3 4.15.3, rlimit 80
+```
+
+A proof is partial: `proved` means the clause holds whenever the function returns; fuel still bounds whether it does. Exit 1 when any obligation is `refuted`, else 0 (`unknown` is not an error); a program with no contracted function prints `no contracted function to prove`. No pinned z3 found is exit 2, `no solver: z3 4.15.3 not found`, hint `tools/install-z3.sh, or --solver PATH`. `--json` puts every obligation under `proofs.functions[].obligations[]`: `{kind, what, clause, callee, status, reason, span: {file, line, col}, hint, assumes: [{kind, name, status}], obligation, solver, rlimit, values, test}`, `kind` one of `ensures`, `call_requires`, `no_overflow`, `clause_overflow`, `assumptions`, `fragment`, and `obligation` the query's sha256.
 
 ## Reviewing authority in a pull request
 

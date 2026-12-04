@@ -25,6 +25,7 @@ fn kio(cwd: &Path, args: &[&str]) -> (i32, Value, String) {
             "errors",
             "hidden",
             "ok",
+            "proofs",
             "report",
             "report_tests",
             "runtime_cache",

@@ -28,6 +28,7 @@ http-body-util = "0.1.5"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 lang = { path = "../lang" }
+prove = { path = "../prove" }
 rand_chacha = "0.10.0"
 rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "hooks", "limits"] }
 rustix = { version = "1", default-features = false, features = ["fs", "process"] }

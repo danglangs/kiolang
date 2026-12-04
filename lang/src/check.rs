@@ -124,6 +124,12 @@ impl Program {
             .map(|(p, _)| p.name.clone())
     }
 
+    /// Whether function `key` has type parameters: it is lowered once per instance, never
+    /// under its own key (`lower::lower_entry` cannot take it as the entry).
+    pub fn generic(&self, key: &str) -> bool {
+        self.sigs.get(key).is_some_and(|s| !s.tparams.is_empty())
+    }
+
     /// What the checker warns about without refusing the program, in source order.
     pub fn warnings(&self) -> &[Diag] {
         &self.warnings

@@ -1,5 +1,6 @@
 mod deps;
 mod mcp;
+mod proofs;
 mod review;
 
 use kio_host::fake::FakeFile;
@@ -50,6 +51,8 @@ struct JsonOut {
     runtime_cache: Option<serde_json::Value>,
     /// `run`: whether the run checked contract clauses (`--contracts`, H73): `used.contracts`.
     contracts: bool,
+    /// `check --prove` (H81): the solver and each contracted function's obligations.
+    proofs: Option<serde_json::Value>,
 }
 
 /// `--json`'s report fields from `s` (P8): `report` holds `main`'s section only.
@@ -115,6 +118,7 @@ fn cli() -> i32 {
         "used": used,
         "runtime_cache": o.runtime_cache,
         "deps": o.deps.iter().map(deps::json).collect::<Vec<_>>(),
+        "proofs": o.proofs,
     });
     println!("{line}");
     code
@@ -122,8 +126,12 @@ fn cli() -> i32 {
 
 fn command(args: &[String]) -> i32 {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["check", path] => check(path, false),
-        ["check", path, "--all"] => check(path, true),
+        ["check", path] => check(path, false, None),
+        ["check", path, "--all"] => check(path, true, None),
+        ["check", path, ref flags @ ..] if flags.contains(&"--prove") => check_prove(path, flags),
+        ["check", _, ref flags @ ..] if flags.contains(&"--solver") => {
+            fail("`--solver` names the solver `--prove` runs\n  hint: kio check <prog.kio> --prove --solver PATH".into())
+        }
         ["check", path, "--base", base] => check_base(path, base, false),
         ["check", path, "--base", base, "--detail"] => check_base(path, base, true),
         ["check", _, "--base", _, ..] => fail(
@@ -157,7 +165,7 @@ fn command(args: &[String]) -> i32 {
 }
 
 /// The commands, `{USAGE}` standing for `kio run`'s flags.
-const HELP: &str = "kio --version\n       kio deps pin [<prog.kio>]\n       kio deps repin <dir> [--check]\n       kio check <prog.kio> [--all | --base <old.kio> [--detail]]\n       kio check <prog.kio> --grants <file> [flags]\n       kio mcp [--tools tools.json [--audit log]]\n       kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--json]\n       kio run <prog.kio> {USAGE}\n       kio test <prog.kio> {TEST_USAGE}";
+const HELP: &str = "kio --version\n       kio deps pin [<prog.kio>]\n       kio deps repin <dir> [--check]\n       kio check <prog.kio> [--all | --base <old.kio> [--detail]]\n       kio check <prog.kio> --prove [--all] [--solver PATH]\n       kio check <prog.kio> --grants <file> [flags]\n       kio mcp [--tools tools.json [--audit log]]\n       kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--json]\n       kio run <prog.kio> {USAGE}\n       kio test <prog.kio> {TEST_USAGE}";
 
 /// A program as read: its `(name, source)` files, root first, named as `lang` takes them
 /// (`web.kio` for `mod web;`); the path each was read from and its identity, then `kio.deps`'s
@@ -309,7 +317,85 @@ fn is_ident(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn check(path: &str, all: bool) -> i32 {
+/// `kio check PATH --prove [--all] [--solver Z3]` (H81): the check, then each contracted
+/// function's proofs under its line; exit 1 when an obligation is `refuted`.
+fn check_prove(path: &str, flags: &[&str]) -> i32 {
+    let (mut all, mut solver) = (false, None);
+    let mut it = flags.iter();
+    while let Some(f) = it.next() {
+        match *f {
+            "--prove" => {}
+            "--all" => all = true,
+            "--solver" => match it.next() {
+                Some(p) if solver.is_none() => solver = Some(std::path::Path::new(*p)),
+                Some(_) => return fail("`--solver` is given more than once\n  hint: give it once".into()),
+                None => return fail("`--solver` needs the z3 binary's path\n  hint: --solver PATH".into()),
+            },
+            other => {
+                return fail(format!(
+                    "`kio check --prove` takes --all and --solver, not {other}\n  hint: kio check <prog.kio> --prove [--all] [--solver PATH]"
+                ))
+            }
+        }
+    }
+    match prove::find(solver) {
+        Ok(s) => check(path, all, Some(&s)),
+        Err(e) => error("solver", &format!("{e}\n  hint: {}", prove::FIND_HINT)),
+    }
+}
+
+/// `kio check`'s report, with `prove`'s blocks under their functions' lines (H81). Exit 1 when
+/// an obligation is `refuted`.
+fn print_report(prog: &Program, p: &lang::Program, text: &str, prove: Option<&prove::Solver>) -> i32 {
+    let Some(solver) = prove else {
+        if !json_out() {
+            println!("{text}");
+        }
+        return 0;
+    };
+    let src: Vec<(String, String)> = (0..prog.files.len())
+        .map(|i| (prog.shown(i), prog.files[i].1.clone()))
+        .collect();
+    let mut funcs: Vec<(String, Vec<proofs::Line>)> = Vec::new();
+    if let Some(mut pr) = proofs::Prover::new(p, solver, &src) {
+        for (f, _) in proofs::roots(p) {
+            let lines = pr.function(&f);
+            funcs.push((f, lines));
+        }
+    }
+    let refuted = (funcs.iter()).any(|(_, ls)| ls.iter().any(|l| l.status == proofs::Status::Refuted));
+    if json_out() {
+        let fs: Vec<_> = (funcs.iter())
+            .map(|(f, ls)| {
+                json!({"function": f, "status": proofs::summary(ls).word(), "obligations": proofs::json(&src, solver, ls)})
+            })
+            .collect();
+        let j = json!({"solver": {"version": solver.version, "path": solver.path.display().to_string(), "sha256": solver.binary_sha256}, "functions": fs});
+        set_json(|o| o.proofs = Some(j));
+        return i32::from(refuted);
+    }
+    let mut shown = vec![false; funcs.len()];
+    for line in text.lines() {
+        println!("{line}");
+        let name = line.split_once(" : ").map(|(n, _)| n.trim());
+        if let Some(i) = funcs.iter().position(|(f, _)| Some(f.as_str()) == name) {
+            proofs::human(&src, solver, &funcs[i].1)
+                .iter()
+                .for_each(|l| println!("{l}"));
+            shown[i] = true;
+        }
+    }
+    for ((f, ls), _) in funcs.iter().zip(&shown).filter(|(_, s)| !**s) {
+        println!("{f} : not reached from `main` or a test");
+        proofs::human(&src, solver, ls).iter().for_each(|l| println!("{l}"));
+    }
+    if funcs.is_empty() {
+        println!("no contracted function to prove");
+    }
+    i32::from(refuted)
+}
+
+fn check(path: &str, all: bool, prove: Option<&prove::Solver>) -> i32 {
     let prog = match read_program(path) {
         Ok(p) => p,
         Err(code) => return code,
@@ -322,7 +408,7 @@ fn check(path: &str, all: bool) -> i32 {
             .filter_map(|i| if let lang::ast::Item::Fn(f) = i { Some(f) } else { None })
     };
     if !fns().any(|f| f.name == "main") && fns().any(|f| f.public && !f.test) {
-        return check_library(&prog);
+        return check_library(&prog, prove);
     }
     let p = match kio_host::check_program(&prog.files) {
         Ok(p) => p,
@@ -356,22 +442,29 @@ fn check(path: &str, all: bool) -> i32 {
         }
     };
     print_warnings(&prog, &p);
-    match (all, json_out()) {
-        (true, true) => set_json(|o| o.report = lang::report(&p).lines().map(String::from).collect()),
-        (true, false) => println!("{}", lang::report(&p)),
-        (false, true) => set_json_shown(&lang::shown(&p)),
-        (false, false) => println!("{}", lang::shown_report(&p)),
-    }
+    let text = match (all, json_out()) {
+        (true, true) => {
+            set_json(|o| o.report = lang::report(&p).lines().map(String::from).collect());
+            String::new()
+        }
+        (true, false) => lang::report(&p),
+        (false, true) => {
+            set_json_shown(&lang::shown(&p));
+            String::new()
+        }
+        (false, false) => lang::shown_report(&p),
+    };
+    let code = print_report(&prog, &p, &text, prove);
     set_json(|o| o.deps = prog.deps.clone());
     if !json_out() && !prog.deps.is_empty() {
         println!();
         (prog.deps.iter()).for_each(|d| println!("dep {}", deps::line(d)));
     }
-    0
+    code
 }
 
 /// `kio check` on a library: the line of each `pub fn` of the root (`--all` changes nothing).
-fn check_library(prog: &Program) -> i32 {
+fn check_library(prog: &Program, prove: Option<&prove::Solver>) -> i32 {
     let pairs: Vec<(&str, &str)> = prog.files.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
     let p = match lang::check_files_for_tests(&pairs, &lang::CapTable::v0()) {
         Ok(p) => p,
@@ -380,14 +473,14 @@ fn check_library(prog: &Program) -> i32 {
     print_warnings(prog, &p);
     let report = lang::library_report(&p);
     set_json(|o| (o.report, o.deps) = (report.lines().map(String::from).collect(), prog.deps.clone()));
+    let code = print_report(prog, &p, &report, prove);
     if !json_out() {
-        println!("{report}");
         if !prog.deps.is_empty() {
             println!();
         }
         (prog.deps.iter()).for_each(|d| println!("dep {}", deps::line(d)));
     }
-    0
+    code
 }
 
 /// Exit 3 when any line adds, and the first line, which names the verdict (H60): when no grant or
