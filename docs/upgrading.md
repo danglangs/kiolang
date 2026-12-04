@@ -2,9 +2,27 @@
 
 What a program, a grants file or a script must change for each release, newest first, with a command that finds each place to look. Run them from the program's directory. To see what an upgrade changed in a program's tests and authority, `kio review new/app.kio --base old/app.kio` under the new binary compares the two trees ([guide](guide.md#reviewing-a-change)); an old tree failing its own tests there is the upgrade's doing. On every push to main, CI runs the latest release's libraries and kio-web apps under the new `kio` (`tools/upgrade-test.sh`: check, tests, each app's `test.sh`, then again on the new `libs/` re-vendored) and fails unless every failure is matched to a Breaking line below (`tools/upgrade-test.covered`).
 
+## What kio promises
+
+| Surface (tag) | 0.1.x (now) | From 0.2 |
+|---|---|---|
+| CLI flags, grants-file lines (`cli`) | never removed or renamed without one release of a warning naming the replacement; a flag's meaning kept | same |
+| caps.wit (`caps`) | additive; a new error variant is a break | additive only within 0.2.x |
+| Language (`lang`) | a break has a Breaking line with a grep; a program that checked and now behaves differently without a check error says how it shows (audit `result`, `Err`, output) | breaks only in 0.3; a silent one gets a release of a checker warning first |
+| `--json` of run, check, test, review (`json`) | keys only added; a key removed, renamed or retyped gets a one-release window (old and new both present) | same; read by key, ignore unknown keys |
+| Audit lines (`audit`) | keys only added, never removed, renamed or retyped; order not promised | same |
+| Exit codes (`exit`) | never change meaning; a new cause of an existing code is a break | same |
+| libs/ (`libs`) | may break, with a Breaking line; `kio.deps` pins by sha256, so nothing breaks until re-vendored | semver per library |
+| Text pages, messages, hints | not promised; listed on a `Scripts:` line, not as breaks | same |
+| Fuel and peak memory | not promised; a move over 1% is listed | same |
+
+A **break**: a program that checked stops checking; the same program, input and grants give a different result, `Err` or exit code; a promised flag or key is removed, renamed or retyped. Each is one line `Breaking [SURFACE] ..` in its release's section, with a grep and the fix (SURFACE: `lang`, `caps`, `cli`, `exit`, `json`, `audit`, `libs`); a release with none says `None breaking.`. The deprecation window is one release, for flags, `--json` keys and audit keys only; none for the language or libs/ in 0.1.x. `tools/upgrading-check.py` (CI) refuses a section that does not follow this and prints the breaks per surface; sections before the promise (0.1.31 and older) are untagged.
+
 ## Unreleased
 
-- `kio review --json` (H91): a mutant row of a function only an `--entry` program's `main` reaches, in a module the root holds too, is named `PROG: mod::name`, as `not_checked.methods[].changed` names it (it was the root's `mod::name`); the page's `survived:` line follows. Breaking for a script matching those rows' `function`, `unmutated_changed[].function` or the page line (`grep -rn 'rows\|unmutated_changed\|survived:' --include='*.py' --include='*.sh' .`).
+- `kio review --json` (H91): a mutant row of a function only an `--entry` program's `main` reaches, in a module the root holds too, is named `PROG: mod::name`, as `not_checked.methods[].changed` names it (it was the root's `mod::name`); the page's `survived:` line follows.
+
+Breaking [json] for a script matching those rows' `function`, `unmutated_changed[].function` or the page line (`grep -rn 'rows\|unmutated_changed\|survived:' --include='*.py' --include='*.sh' .`).
 
 ## 0.1.31
 

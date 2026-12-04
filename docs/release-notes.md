@@ -9,6 +9,8 @@ Each GitHub release's notes, and its section in [upgrading.md](upgrading.md), ha
    - a command that lists every place to look (`grep -rnE '..' --include='*.kio' .`), and what it misses (SQL in a variable, a call split over lines);
    - the fix.
 
+   Each break is its own line, `Breaking [SURFACE] ..`, SURFACE one of `lang`, `caps`, `cli`, `exit`, `json`, `audit`, `libs` ([the promise](upgrading.md#what-kio-promises)); a text page, message or hint change goes on a `Scripts:` line instead. `python3 tools/upgrading-check.py` checks it.
+
 Always check, and write an entry for each that applies:
 
 | Change | Why it needs an entry |

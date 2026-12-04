@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # upgrading.md's sections: each Breaking line tagged by surface (REL3).
+      - run: python3 tools/upgrading-check.py && python3 tools/upgrading-check.py --self-test
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.0 # as rust-toolchain.toml
