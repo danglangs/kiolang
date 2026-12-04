@@ -101,9 +101,9 @@ fn stmt(s: &Stmt) -> String {
         StmtKind::Assign { target, op, value } => format!("({op} {} {})", show(target), show(value)),
         StmtKind::Return(None) => "(return)".into(),
         StmtKind::Return(Some(e)) => format!("(return {})", show(e)),
-        StmtKind::While { cond, body } => format!("(while {} {})", show(cond), block(body)),
+        StmtKind::While { cond, body, .. } => format!("(while {} {})", show(cond), block(body)),
         StmtKind::Loop { body } => format!("(loop {})", block(body)),
-        StmtKind::For { name, iter, body } => {
+        StmtKind::For { name, iter, body, .. } => {
             let iter = match iter {
                 Iter::List(e) => show(e),
                 Iter::Range(a, b) => format!("{}..{}", show(a), show(b)),

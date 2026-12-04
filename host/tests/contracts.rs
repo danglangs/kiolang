@@ -538,3 +538,59 @@ fn main() -> Int { half(4) }
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("`--contracts` is not for --listen"), "{err}");
 }
+
+/// L58: until C33 compiles invariants, the compiled paths refuse a program with one (no silent
+/// erasure); `kio check` accepts it and notes it; the interpreter checks it.
+#[test]
+fn compiled_test_and_run_refuse_a_program_with_an_invariant() {
+    let prog = "fn main() -> Int { count(3) }
+
+fn count(n: Int) -> Int {
+    let mut i = 0;
+    #[invariant(i <= n)]
+    while i < n { i += 1; }
+    i
+}
+
+#[test]
+fn counts() { assert_eq(count(3), 3); }
+";
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("prog.kio"), prog).unwrap();
+    let hint = "hint: run the tests with the interpreter build, or remove the `#[invariant]` lines until \
+                the release that compiles them";
+    let (code, out, err) = kio(t.path(), &["test", "prog.kio"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(
+        out,
+        format!("FAIL counts\n  prog.kio:5:5: invariants are not compiled yet\n  {hint}\n0 passed, 1 failed\n")
+    );
+    let (code, out, err) = kio(t.path(), &["run", "prog.kio"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert_eq!(
+        err,
+        format!("prog.kio:5:5: error: invariants are not compiled yet\n  {hint}\n")
+    );
+    let (code, out, err) = kio(t.path(), &["check", "prog.kio"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("count : none  (1 invariant, checked in tests)"), "{out}");
+    // The interpreter checks it: true here, and false with the bound broken.
+    assert_eq!(interpreted(prog), Ok("3".to_string()));
+    let broken = prog.replace("i <= n", "i < n");
+    let (msg, ..) = interpreted(&broken).unwrap_err();
+    assert_eq!(
+        msg,
+        "contract violated: `invariant i < n` of count, after iteration 3\n  i = 3\n  n = 3"
+    );
+    // A test whose own loop has one refuses only that test.
+    let other =
+        format!("{prog}\n#[test]\nfn own() {{ let mut i = 0; #[invariant(i <= 1)] while i < 1 {{ i += 1; }} }}\n")
+            .replace("#[invariant(i <= n)]\n    ", "");
+    std::fs::write(t.path().join("other.kio"), &other).unwrap();
+    let (code, out, err) = kio(t.path(), &["test", "other.kio"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        out.starts_with("ok   counts\nFAIL own\n  other.kio:13:27: invariants are not compiled yet\n"),
+        "{out}"
+    );
+}

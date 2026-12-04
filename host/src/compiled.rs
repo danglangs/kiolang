@@ -203,6 +203,20 @@ fn lower(
         Ok(p) => p,
         Err(diags) => return Ok(Err(diags.into_iter().map(Diag::from).collect())),
     };
+    // L58: compiled code checks no invariant until C33, and erasing them silently would make a
+    // passing run say nothing about them: refuse the entry's program (the interpreter checks them).
+    let tests: Vec<String> = program.tests().iter().map(|t| t.name.clone()).collect();
+    let invariants = lang::contract_clauses(&program)
+        .into_iter()
+        .filter(|c| c.kind == lang::ClauseKind::Invariant && (c.function == entry || !tests.contains(&c.function)));
+    if let Some(first) = invariants.min_by_key(|c| (c.span.file, c.span.start)) {
+        let hint = "run the tests with the interpreter build, or remove the `#[invariant]` lines until the release that compiles them";
+        return Ok(Err(vec![Diag::from(lang::Diag {
+            span: first.span,
+            msg: "invariants are not compiled yet".to_string(),
+            hint: Some(hint.to_string()),
+        })]));
+    }
     let mut value = None;
     let (report, shown, mut module) = match entry {
         "main" => {

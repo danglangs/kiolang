@@ -107,7 +107,7 @@ fn a_contract_goes_on_a_pure_top_level_function() {
     rejects(
         "#[derive(Debug)]\nfn f() {}\nfn main() {}",
         "unknown attribute `#[derive(..)]`",
-        "kio's attributes are `#[test]`, `#[requires(..)]` and `#[ensures(..)]`",
+        "kio's attributes are `#[test]`, `#[requires(..)]`, `#[ensures(..)]` and `#[invariant(..)]`",
         "#[derive(Debug)]",
     );
 }
@@ -247,7 +247,7 @@ fn language_md_lists_the_names_reserved_in_a_clause() {
             ),
             "invariant" => (
                 "`invariant` is reserved in a contract clause".to_string(),
-                "kio has no invariants yet: state the condition in `#[ensures(..)]`",
+                "an invariant is an attribute on a loop: `#[invariant(..)]` before `while` or `for`",
             ),
             _ => (
                 format!("`{name}` is reserved in a contract clause"),

@@ -127,7 +127,7 @@ impl Printer<'_> {
                     self.expr(out, e, depth);
                 }
             }
-            StmtKind::While(c, b) => {
+            StmtKind::While(c, b, _) => {
                 *out += "while ";
                 self.expr(out, c, depth);
                 *out += " ";
@@ -143,7 +143,7 @@ impl Printer<'_> {
                 *out += " ";
                 self.block(out, b, depth);
             }
-            StmtKind::ForRange(x, a, z, b) => {
+            StmtKind::ForRange(x, a, z, b, _) => {
                 *out += &format!("for {} in ", self.local(*x));
                 self.expr(out, a, depth);
                 *out += "..";
@@ -822,7 +822,7 @@ impl Types<'_> {
                         self.agree(&e.ty, &self.f.ret, "return");
                     }
                 }
-                StmtKind::While(c, b) => {
+                StmtKind::While(c, b, _) => {
                     self.expr(c);
                     self.agree(&c.ty, &Ty::Bool, "while");
                     self.block(b);
@@ -833,7 +833,7 @@ impl Types<'_> {
                     self.agree(&xs.ty, &Ty::List(Box::new(self.local(*x).clone())), "for");
                     self.block(b);
                 }
-                StmtKind::ForRange(x, a, z, b) => {
+                StmtKind::ForRange(x, a, z, b, _) => {
                     self.expr(a);
                     self.expr(z);
                     self.agree(self.local(*x), &Ty::Int, "range");

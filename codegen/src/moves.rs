@@ -165,7 +165,7 @@ impl Analysis<'_> {
             }
             // The condition runs each pass, but a `break` or `continue` in it is the enclosing
             // loop's, as in codegen.
-            StmtKind::While(cond, body) => {
+            StmtKind::While(cond, body, _) => {
                 let end = self.loop_live(live, Some(cond), body, None);
                 self.loops.push(end.clone());
                 let mut l = end.clone();
@@ -189,7 +189,7 @@ impl Analysis<'_> {
                 self.for_body(*x, body, live);
                 self.expr(xs, live);
             }
-            StmtKind::ForRange(i, a, b, body) => {
+            StmtKind::ForRange(i, a, b, body, _) => {
                 self.for_body(*i, body, live);
                 self.expr(b, live);
                 self.expr(a, live);
@@ -451,7 +451,7 @@ fn each_local_block(b: &ir::Block, f: &mut impl FnMut(LocalId, bool)) {
                 each_local(value, f);
             }
             StmtKind::Return(value) => value.iter().for_each(|e| each_local(e, f)),
-            StmtKind::While(cond, body) => {
+            StmtKind::While(cond, body, _) => {
                 each_local(cond, f);
                 each_local_block(body, f);
             }
@@ -461,7 +461,7 @@ fn each_local_block(b: &ir::Block, f: &mut impl FnMut(LocalId, bool)) {
                 f(*x, true);
                 each_local_block(body, f);
             }
-            StmtKind::ForRange(i, a, b, body) => {
+            StmtKind::ForRange(i, a, b, body, _) => {
                 each_local(a, f);
                 each_local(b, f);
                 f(*i, true);
@@ -593,7 +593,7 @@ fn each_expr_block(b: &ir::Block, f: &mut impl FnMut(&Expr)) {
                 each_expr(value, f);
             }
             StmtKind::Return(value) => value.iter().for_each(|e| each_expr(e, f)),
-            StmtKind::While(cond, body) => {
+            StmtKind::While(cond, body, _) => {
                 each_expr(cond, f);
                 each_expr_block(body, f);
             }
@@ -602,7 +602,7 @@ fn each_expr_block(b: &ir::Block, f: &mut impl FnMut(&Expr)) {
                 each_expr(xs, f);
                 each_expr_block(body, f);
             }
-            StmtKind::ForRange(_, a, b, body) => {
+            StmtKind::ForRange(_, a, b, body, _) => {
                 each_expr(a, f);
                 each_expr(b, f);
                 each_expr_block(body, f);
@@ -836,7 +836,7 @@ impl Uses<'_> {
                     }
                 }
                 StmtKind::Return(value) => value.iter().for_each(|e| self.owned(e)),
-                StmtKind::While(cond, body) => {
+                StmtKind::While(cond, body, _) => {
                     self.owned(cond);
                     self.block(body);
                 }
@@ -846,7 +846,7 @@ impl Uses<'_> {
                     self.for_vars.push(*x);
                     self.block(body);
                 }
-                StmtKind::ForRange(_, a, b, body) => {
+                StmtKind::ForRange(_, a, b, body, _) => {
                     self.owned(a);
                     self.owned(b);
                     self.block(body);

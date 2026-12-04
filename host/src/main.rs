@@ -3166,7 +3166,8 @@ fn run_test(tests: &Tests, t: &lang::TestFn) -> TestResult {
     let mut contracts: Vec<(String, usize)> = Vec::new();
     for c in lang::contract_clauses(&tests.program)
         .iter()
-        .filter(|c| reach.contains(&c.function))
+        // Invariants are named in this note from L58b (with C33).
+        .filter(|c| reach.contains(&c.function) && c.kind != lang::ClauseKind::Invariant)
     {
         match contracts.last_mut() {
             Some((f, n)) if *f == c.function => *n += 1,
@@ -3524,7 +3525,7 @@ fn run_property(tests: &Tests, t: &lang::TestFn) -> (Option<serde_json::Value>, 
     let case = |m: &lang::ir::Module, tys: &[lang::ir::Ty], i: usize| prop_case(m, tys, seed, i);
     // Each `requires` clause by where a discard at it is reported, as `(function, index)`.
     let requires: BTreeMap<(String, u64, u64), (String, usize)> = (lang::contract_clauses(&tests.program).into_iter())
-        .filter(|c| c.requires)
+        .filter(|c| c.kind == lang::ClauseKind::Requires)
         .map(|c| {
             let file = c.span.file as usize;
             let (line, col) = lang::line_col(&tests.prog.files[file].1, c.span.start);
@@ -4144,11 +4145,16 @@ fn print_violation(prog: &Program, d: &Diag, (c, values): (&lang::ContractClause
     };
     let (file, line, col) = at(d.file, d.start as usize);
     let call = d.call_site.map(|s| at(s.file, s.start));
-    let hint = match c.requires {
-        true => "the caller must establish it: check before the call, or weaken the clause",
-        false => {
+    let hint = match c.kind {
+        lang::ClauseKind::Requires => "the caller must establish it: check before the call, or weaken the clause",
+        lang::ClauseKind::Ensures => {
             "the body returned a value the contract excludes; fix the body, or the clause if the requirement changed"
         }
+        // L58: only the interpreter checks an invariant until C33.
+        lang::ClauseKind::Invariant if d.message.lines().next().is_some_and(|l| l.ends_with(", on entry")) => {
+            "the code before the loop leaves it false: fix that code, or the invariant"
+        }
+        lang::ClauseKind::Invariant => "an iteration breaks it: fix the body, or the invariant if it was wrong",
     };
     let e = json!({
         "kind": "contract", "message": d.message, "hint": hint,

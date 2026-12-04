@@ -611,9 +611,17 @@ impl<'a> Lowerer<'a> {
                 ir::StmtKind::Assign(place, op, self.expr(value))
             }
             StmtKind::Return(value) => ir::StmtKind::Return(value.as_ref().map(|e| self.expr(e))),
-            StmtKind::While { cond, body } => ir::StmtKind::While(self.expr(cond), self.block(body)),
+            StmtKind::While { cond, body, invariants } => {
+                let invariants = self.invariants(invariants);
+                ir::StmtKind::While(self.expr(cond), self.block(body), invariants)
+            }
             StmtKind::Loop { body } => ir::StmtKind::Loop(self.block(body)),
-            StmtKind::For { name, iter, body } => {
+            StmtKind::For {
+                name,
+                iter,
+                body,
+                invariants,
+            } => {
                 let mark = self.scope.len();
                 let kind = match iter {
                     ast::Iter::List(xs) if matches!(self.checked(xs.span), check::Ty::Bytes) => {
@@ -630,7 +638,8 @@ impl<'a> Lowerer<'a> {
                     ast::Iter::Range(a, b) => {
                         let (a, b) = (self.expr(a), self.expr(b));
                         let i = self.bind(name, &check::Ty::Int, s.span);
-                        ir::StmtKind::ForRange(i, a, b, self.block(body))
+                        let invariants = self.invariants(invariants);
+                        ir::StmtKind::ForRange(i, a, b, self.block(body), invariants)
                     }
                 };
                 self.scope.truncate(mark);
@@ -686,7 +695,7 @@ impl<'a> Lowerer<'a> {
                 span,
             },
             Stmt {
-                kind: ir::StmtKind::ForRange(i, zero, len, inner),
+                kind: ir::StmtKind::ForRange(i, zero, len, inner, Vec::new()),
                 span,
             },
         ];
@@ -727,33 +736,7 @@ impl<'a> Lowerer<'a> {
         let result = self.bind("result", &self.subst(ret), f.span);
         for c in &f.contract {
             // `result` is out of scope in `requires`: the checker refused it there.
-            let cond = self.expr(&c.expr);
-            let mut paths = Vec::new();
-            named_paths(&c.expr, &mut paths);
-            let shown = paths
-                .into_iter()
-                .filter_map(|(root, steps)| {
-                    let slot = self.local(root)?;
-                    let mut ty = self.locals[slot.0 as usize].ty.clone();
-                    let mut fields = Vec::new();
-                    for step in &steps {
-                        let Ty::Struct(s) = ty else { return None };
-                        let def = self.ids.structs.list.borrow()[s.0 as usize].clone();
-                        let all = check::fields_of(&self.p.fields, &self.p.tparams, &def);
-                        let i = all.iter().position(|(n, _)| n == step)?;
-                        ty = self.ids.held(&all[i].1);
-                        fields.push(i as u32);
-                    }
-                    let text = std::iter::once(root).chain(steps).collect::<Vec<_>>().join(".");
-                    Some((text, slot, fields))
-                })
-                .collect();
-            let clause = Clause {
-                cond,
-                text: c.text.clone(),
-                span: c.span,
-                shown,
-            };
+            let clause = self.clause(&c.expr, &c.text, c.span);
             match c.requires {
                 true => requires.push(clause),
                 false => ensures.push(clause),
@@ -763,6 +746,44 @@ impl<'a> Lowerer<'a> {
             requires,
             ensures,
             result,
+        }
+    }
+
+    /// A loop's invariants (L58), over the locals in scope at the loop.
+    fn invariants(&mut self, invariants: &'a [ast::Invariant]) -> Vec<Clause> {
+        (invariants.iter())
+            .map(|v| self.clause(&v.expr, &v.text, v.span))
+            .collect()
+    }
+
+    /// Condition `e`, written `text` at `span`, and each local path it names (`shown`).
+    fn clause(&mut self, e: &'a ast::Expr, text: &str, span: Span) -> Clause {
+        let cond = self.expr(e);
+        let mut paths = Vec::new();
+        named_paths(e, &mut paths);
+        let shown = paths
+            .into_iter()
+            .filter_map(|(root, steps)| {
+                let slot = self.local(root)?;
+                let mut ty = self.locals[slot.0 as usize].ty.clone();
+                let mut fields = Vec::new();
+                for step in &steps {
+                    let Ty::Struct(s) = ty else { return None };
+                    let def = self.ids.structs.list.borrow()[s.0 as usize].clone();
+                    let all = check::fields_of(&self.p.fields, &self.p.tparams, &def);
+                    let i = all.iter().position(|(n, _)| n == step)?;
+                    ty = self.ids.held(&all[i].1);
+                    fields.push(i as u32);
+                }
+                let text = std::iter::once(root).chain(steps).collect::<Vec<_>>().join(".");
+                Some((text, slot, fields))
+            })
+            .collect();
+        Clause {
+            cond,
+            text: text.to_string(),
+            span,
+            shown,
         }
     }
 

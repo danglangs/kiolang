@@ -537,13 +537,19 @@ impl<'a> Interp<'a> {
             StmtKind::Let(id, init) => self.let_stmt(*id, init),
             StmtKind::Assign(place, op, value) => self.assign(place, *op, value, s.span),
             StmtKind::Return(value) => self.return_stmt(value.as_ref()),
-            StmtKind::While(cond, body) => self.while_stmt(cond, body),
+            StmtKind::While(cond, body, invs) if !invs.is_empty() && self.checks_contracts() => {
+                self.while_checked(cond, body, invs)
+            }
+            StmtKind::While(cond, body, _) => self.while_stmt(cond, body),
             StmtKind::Loop(body) => {
                 while self.iteration(body)? {}
                 Ok(())
             }
             StmtKind::ForList(x, xs, body) => self.for_list(*x, xs, body),
-            StmtKind::ForRange(i, a, b, body) => self.for_range(*i, a, b, body),
+            StmtKind::ForRange(i, a, b, body, invs) if !invs.is_empty() && self.checks_contracts() => {
+                self.for_range_checked(*i, a, b, body, invs)
+            }
+            StmtKind::ForRange(i, a, b, body, _) => self.for_range(*i, a, b, body),
             StmtKind::Break => Err(Box::new(Stop::Break)),
             StmtKind::Continue => Err(Box::new(Stop::Continue)),
             StmtKind::Expr(e) => self.expr(e).map(drop),
@@ -581,6 +587,65 @@ impl<'a> Interp<'a> {
             *self.local(i) = Value::Int(n);
             if !self.iteration(body)? {
                 break;
+            }
+        }
+        Ok(())
+    }
+
+    /// `while_stmt` with its invariants checked at each head (L58): after `k` iterations of
+    /// this entry of the loop, before the test.
+    fn while_checked(&mut self, cond: &'a Expr, body: &'a Block, invs: &'a [Clause]) -> Result<(), Box<Stop>> {
+        for k in 0.. {
+            self.invariants(invs, k)?;
+            if !self.cond(cond)? || !self.iteration(body)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// `for_range` with its invariants checked at each head (L58), `i` the value the next
+    /// iteration would take: `a` on entry, `n + 1` after the iteration with `i = n`, so `b` at
+    /// the final head, or `a` when `a >= b` (open_questions 1058).
+    fn for_range_checked(
+        &mut self,
+        i: LocalId,
+        a: &'a Expr,
+        b: &'a Expr,
+        body: &'a Block,
+        invs: &'a [Clause],
+    ) -> Result<(), Box<Stop>> {
+        let (a, b) = (self.int(a)?, self.int(b)?);
+        for (k, n) in (a..=b.max(a)).enumerate() {
+            *self.local(i) = Value::Int(n);
+            self.invariants(invs, k)?;
+            if n == b.max(a) || !self.iteration(body)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether contracts and invariants are checked here: always, except while a clause is
+    /// evaluated, unless `Caps::clause_calls` (open_questions 1062).
+    fn checks_contracts(&self) -> bool {
+        !self.in_clause || self.caps.clause_calls()
+    }
+
+    /// Each invariant at a loop head after `k` iterations: false stops the run with a violation
+    /// (`, on entry` or `, after iteration K`); a stop inside one is `contract clause stopped`.
+    fn invariants(&mut self, invs: &'a [Clause], k: usize) -> Result<(), Box<Stop>> {
+        for inv in invs {
+            if !self.clause(inv)? {
+                // A closure's invariant is its function's.
+                let name = &self.m.funcs[self.current.0 as usize].name;
+                let name = name.split("::{closure#").next().unwrap_or(name);
+                let at = match k {
+                    0 => ", on entry".to_string(),
+                    k => format!(", after iteration {k}"),
+                };
+                let header = violation_header(name, "invariant", &inv.text) + &at;
+                return Err(Box::new(Stop::Err(self.shown_violation(header, inv))));
             }
         }
         Ok(())
@@ -1071,7 +1136,12 @@ impl<'a> Interp<'a> {
     /// The error for `clause` of `func` false: the clause as written, then each parameter path
     /// it names with its value.
     fn violation(&mut self, func: &Func, kind: &str, clause: &Clause) -> RunErr {
-        let mut msg = violation_header(&func.name, kind, &clause.text);
+        self.shown_violation(violation_header(&func.name, kind, &clause.text), clause)
+    }
+
+    /// The error for `clause` false: `header`, then each path it names with its value.
+    fn shown_violation(&mut self, header: String, clause: &Clause) -> RunErr {
+        let mut msg = header;
         for (text, slot, fields) in &clause.shown {
             let mut v = self.local(*slot).clone();
             for &i in fields {

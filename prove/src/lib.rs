@@ -492,7 +492,7 @@ impl<'a> Walk<'a> {
                 }
                 self.expr(e);
             }
-            StmtKind::While(c, b) => {
+            StmtKind::While(c, b, _) => {
                 self.refuse(s.span, "a `while` loop", LOOP);
                 self.expr(c);
                 self.block(b);
@@ -506,7 +506,7 @@ impl<'a> Walk<'a> {
                 self.expr(xs);
                 self.block(b);
             }
-            StmtKind::ForRange(_, a, z, b) => {
+            StmtKind::ForRange(_, a, z, b, _) => {
                 self.refuse(s.span, "a `for` loop", LOOP);
                 self.expr(a);
                 self.expr(z);
@@ -857,7 +857,7 @@ fn callees_block(b: &Block, out: &mut Vec<FuncId>) {
                 }
                 callees(e, out);
             }
-            StmtKind::While(c, b) => {
+            StmtKind::While(c, b, _) => {
                 callees(c, out);
                 callees_block(b, out);
             }
@@ -866,7 +866,7 @@ fn callees_block(b: &Block, out: &mut Vec<FuncId>) {
                 callees(xs, out);
                 callees_block(b, out);
             }
-            StmtKind::ForRange(_, a, z, b) => {
+            StmtKind::ForRange(_, a, z, b, _) => {
                 callees(a, out);
                 callees(z, out);
                 callees_block(b, out);

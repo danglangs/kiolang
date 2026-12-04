@@ -46,7 +46,7 @@ fn main(input: Dir, out: Dir) -> Result<(), IoErr> {
 | Hashing | `Bytes.sha256()`; `Sha256`, a built-in struct with no fields, for input that comes in pieces |
 | User types | `struct`, and `enum` with payloads, generic or not (`struct Page<T>`); a type may contain itself only through `List`, `Map` or `HashMap`; struct update `P { x: 1, ..p }`; `priv` fields, built and changed only in their module |
 | Constants | `const MAX: Int = 64;` at the top level: an `Int`, `Float`, `Bool` or `Str` literal |
-| Control | `if`, `if let`, `let`-else, `while`, `loop`, `for x in list`, `for i in 0..n`, `for b in bytes` (each byte an `Int` 0..=255), `match`, `break`, `continue`, `return` |
+| Control | `if`, `if let`, `let`-else, `while`, `loop`, `for x in list`, `for i in 0..n`, `for b in bytes` (each byte an `Int` 0..=255), `match`, `break`, `continue`, `return`; `#[invariant(e)]` before a `while` or `for i in a..b` ([Invariants](#invariants)) |
 | Functions | free functions, recursion, generic functions `fn f<T>(..)`, function values of type `fn(T, ..) -> R`, closures; a `fn` parameter may take a capability (`op: fn(Http) -> R`, rule 1) |
 | Capabilities | `Dir`, `Http`, `Kv`, `Incoming`, `Outgoing`, `WsMessage`, `WsSend`, `Rng`, `Clock`, `Log`, `Db`, `Hmac`, `Secret`, `Value`, generated from `caps.wit` |
 
@@ -199,7 +199,7 @@ j.to_json()   // {"b":3,"a":2,"c":null}
 
 ## Tests
 
-`#[test]` before a top-level `fn`, in the root or a module file, marks a test; kio's other attributes are the contract clauses `#[requires(..)]` and `#[ensures(..)]` ([Contracts](#contracts)). A test takes no type parameters, returns `()` or `Result<(), E>` (an `Err` fails it), and its parameters are capabilities, which the runner grants (a capability struct's fields each by the field's name, so a test's parameter names and field names must be distinct: "test `t` names `db` twice: `env.db` and `db`"), or data, which it generates (a property, below). No code calls a test or names it as a value. `kio test` runs them, compiled, each with its own grants ([guide.md](guide.md#tests)); it needs no `main`; `kio run` does, and so does `kio check` unless the file is a library (a `pub fn`, no `main`: [guide.md](guide.md)).
+`#[test]` before a top-level `fn`, in the root or a module file, marks a test; kio's other attributes are the contract clauses `#[requires(..)]` and `#[ensures(..)]` ([Contracts](#contracts)) and the loop invariant `#[invariant(..)]` ([Invariants](#invariants)). A test takes no type parameters, returns `()` or `Result<(), E>` (an `Err` fails it), and its parameters are capabilities, which the runner grants (a capability struct's fields each by the field's name, so a test's parameter names and field names must be distinct: "test `t` names `db` twice: `env.db` and `db`"), or data, which it generates (a property, below). No code calls a test or names it as a value. `kio test` runs them, compiled, each with its own grants ([guide.md](guide.md#tests)); it needs no `main`; `kio run` does, and so does `kio check` unless the file is a library (a `pub fn`, no `main`: [guide.md](guide.md)).
 
 `assert(cond: Bool, msg: Str)` and `assert_eq(a, b)` (two values of one type that `==` accepts) are built-in functions, usable anywhere; no function may take their names. Both arguments are evaluated, as in any call; then a false `cond` stops the run with `assertion failed: <msg>`, and unequal values with `assert_eq failed`, then `  left: <a>` and ` right: <b>` on lines of their own, as Rust's `assert_eq!` (each unquoted, as `kio run` prints a nested value: `"a"`, `[1, 2]`, `P { x: 1 }`; a message or value past 4,096 bytes is cut there and ends `...`), at the call. A local named `assert` hides the built-in, as it hides a function.
 
@@ -248,7 +248,7 @@ pub fn after_failure(q: Queue, attempts: Int, now: Int) -> Outcome { .. }
 | arithmetic | kio's: an `Int` overflow or an index out of range inside a clause stops the run as "contract clause stopped: ..", a third kind, never reported as a violation; a limit (fuel, memory, the deadline, the call depth) hit inside a clause is that limit's error |
 | nesting | a call made while a clause is evaluated checks no contract, so `#[ensures(result <= bound(n))]` with `bound` contracted does not recurse |
 
-A contracted function cannot name a parameter with one of the names reserved inside a clause (`result` is the return value; the others are kept for later forms and refused with a hint: "`invariant` is reserved in a contract clause"); outside a clause they are ordinary names:
+A contracted function cannot name a parameter with one of the names reserved inside a clause (`result` is the return value; the others are kept for later forms and refused with a hint: "`invariant` is reserved in a contract clause", hint "an invariant is an attribute on a loop: `#[invariant(..)]` before `while` or `for`"); outside a clause, an invariant included, they are ordinary names:
 
 <!-- clause-reserved-names -->
 ```
@@ -267,6 +267,47 @@ jobqueue.kio:179:1: contract violated: `ensures (result.state == State::Dead) ==
 A `requires` false at a call blames the caller: the error adds `called from <span>` of the call, on a line of its own after the clause; `--json` gives it as an error of kind `contract` with the clause and values ([guide.md](guide.md#tests)). At a call written directly in a property's own body (or a closure in it) a false `requires` discards the case instead, as `assume(false)` does: the contract is the property's filter and oracle, so a property that calls a contracted function needs no `assert` of its own. Deeper in the body under test it is a violation: the code made an invalid call.
 
 A contract is **checked in tests, not enforced in production**: `kio test` and `kio review` evaluate every clause on every call; `kio run`, `--listen` and a `kio mcp` tool build the program with every clause erased, so they pay nothing and check nothing (`kio run --contracts` checks them for that run, recorded as `"contracts":"on"` in the audit start line and `used.contracts` in `--json`; H73). So an `ensures` is evidence of the `tested` kind, never a guarantee the host enforces; `kio check --prove` proves a loop-free function's clauses for every input, reading a contracted callee through its contract and an uncontracted one through its body ([guide](guide.md#proving-contracts) lists the fragment), evidence of the `proved` kind, still not enforced. `kio check` says so after the function's line: `after_failure : none  (contract: 4 clauses, checked in tests)`. Compiled code checks a clause as the interpreter does (C30): the same message, values and span both ways, every corpus program agreeing. Under test the clauses cost fuel: a wrapper around the function (~40 fuel per call) and each clause its expression's cost (an `Int` comparison a few fuel; `==` on an enum 1 since C32; a call in a clause that call).
+
+### Invariants
+
+An **invariant** states what a loop keeps true, where a reviewer reads the loop; tests then check it at every pass. `#[invariant(e)]`, one or more, each on its own line directly before a `while` or a `for i in a..b`, in any function body (a test, `main`, `init`, a function taking a capability, a closure):
+
+```
+fn sum_below(n: Int) -> Int {
+    let mut s = 0;
+    #[invariant(s == i * (i - 1) / 2)]
+    for i in 0..n { s += i; }
+    s
+}
+```
+
+| Rule | |
+|---|---|
+| `e` | one `Bool` expression over the scope at the loop: parameters, every local declared before it, outer loops' variables, the range loop's own variable, constants, literals, operators, built-in methods, closures and calls to the program's functions. A local named `result`, `old`, `requires`, `ensures` or `invariant` is that local |
+| not in `e` | as a clause: `assert`, `assert_eq`, `assume`, `unwrap`, `expect`, `unwrap_err`, `return`, `?` ("`?` is not allowed in an invariant", the clause's hints), a call into `mod tests` outside test code; `break` and `continue` (they would leave a loop around it) |
+| arithmetic, limits | as a clause: a runtime error inside one is "contract clause stopped: ..", never a violation; a limit is that limit's error |
+| nesting | checked wherever a call's contract is: not while a clause is evaluated (a loop in a function a clause calls) |
+
+| Refused | Message | Hint |
+|---|---|---|
+| a capability named (`out: Dir`, a capability struct, a `fn` value taking one) | "an invariant cannot use a capability: `out` is a `Dir`" | "an invariant is checked only in tests: read what it needs into a local before the loop" |
+| `result`, no local of that name | "`result` is the return value, known only in `ensures`" | "an invariant is about the loop's state: name the locals" |
+| `old(..)`, no local of that name | "there is no `old(..)`" | "copy the value into a local before the loop (`let n0 = n;`) and name that" |
+| on `for x in xs` | "an invariant needs a `for` over a range" | "write `for i in 0..xs.len() { let x = xs[i]; .. }` and name `i` in the invariant" |
+| on `loop` | "an invariant goes on a `while` or `for i in a..b` loop" | "a `loop` has no test to hold before: write `while cond { .. }`" |
+| before another statement, or nothing | "an invariant goes on a loop" | "put it on the line before `while` or `for`" |
+| before an item | "an invariant goes on a loop inside a function" | "a function's promise is `#[ensures(..)]`; an invariant goes before `while` or `for` in its body" |
+| inside a clause or another invariant | "an invariant inside a contract clause is never checked" | "move the loop into a function the clause calls" |
+
+**What runs when.** Each invariant is evaluated at every loop head, before the condition is tested: on entry, after each iteration that ends normally or by `continue`, and once more before the test that ends the loop. `break` and `return` leave without a check; a body that stops evaluates none. In `for i in a..b` (`a` and `b` evaluated once), `i` at a head is the value the next iteration would take: `a` on entry, `n + 1` after the iteration with `i = n`, so `b` at the final head, or `a` when the range is empty with `a > b`. A false invariant stops the run at it, naming the function (a closure's: the one it is written in), how many iterations of this entry of the loop completed (an inner loop counts from 1 each time it is entered) and each local path it names:
+
+```
+prog.kio:5:5: contract violated: `invariant i < n` of count, after iteration 3
+  i = 3
+  n = 3
+```
+
+(`, on entry` before the first iteration.) As a contract, an invariant is checked in tests, never enforced: `kio check` notes it after the function's line, `count : none  (1 invariant, checked in tests)`, or `(contract: 4 clauses, 2 invariants, checked in tests)`. Compiled code does not evaluate invariants yet (C33): until then `kio test`, `kio run` and `--listen` refuse a program with one, "invariants are not compiled yet", rather than erase it; the interpreter (the reference) checks them.
 
 ## Capabilities
 

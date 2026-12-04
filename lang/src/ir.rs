@@ -73,7 +73,7 @@ pub struct Clause {
     /// The whole attribute, which a violation reports.
     pub span: Span,
     /// What a violation shows: each parameter (or `result`) path the clause names, as written,
-    /// its slot and the field indexes from it.
+    /// its slot and the field indexes from it; for an invariant, each local path.
     pub shown: Vec<(String, LocalId, Vec<u32>)>,
 }
 
@@ -163,12 +163,16 @@ pub enum StmtKind {
     /// reports the statement's span.
     Assign(Place, Option<BinOp>, Expr),
     Return(Option<Expr>),
-    While(Expr, Block),
+    /// `while cond { body }` and its invariants (L58), each checked at every loop head: on
+    /// entry, after each iteration that ends normally or by `continue`, before the test.
+    While(Expr, Block, Vec<Clause>),
     Loop(Block),
     /// `for x in xs`: iterates over `xs` as it was when the loop started.
     ForList(LocalId, Expr, Block),
-    /// `for i in a..b`
-    ForRange(LocalId, Expr, Expr, Block),
+    /// `for i in a..b` and its invariants, checked as `While`'s with `i` the value the next
+    /// iteration would take (`a` on entry, `b` at the final head when `a <= b`). The
+    /// `for b in bytes` that lowering builds carries none.
+    ForRange(LocalId, Expr, Expr, Block, Vec<Clause>),
     Break,
     Continue,
     Expr(Expr),

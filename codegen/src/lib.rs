@@ -2410,7 +2410,7 @@ impl<'m> FuncGen<'_, 'm> {
                 }
                 self.exit();
             }
-            StmtKind::While(cond, body) => {
+            StmtKind::While(cond, body, _) => {
                 // `while i < b.len()` with a body that does not write `b`: `b.len()` once, before
                 // the first pass (C25).
                 let hoisted = match &cond.kind {
@@ -2452,7 +2452,7 @@ impl<'m> FuncGen<'_, 'm> {
                 let cont = self.open(Open::Loop, BlockType::Empty);
                 self.loop_body(body, brk, cont);
             }
-            StmtKind::ForRange(id, a, b, body) => {
+            StmtKind::ForRange(id, a, b, body, _) => {
                 // Both bounds once, before the first pass; `i` is not `mut`, so it counts.
                 let Val::One(i) = self.local(*id) else {
                     unreachable!("an Int local")

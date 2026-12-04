@@ -185,7 +185,7 @@ pub struct Prover<'a> {
 pub fn contracted(p: &lang::Program) -> Vec<(String, Span)> {
     let mut out: Vec<(String, Span)> = Vec::new();
     for c in lang::contract_clauses(p) {
-        if !out.iter().any(|(f, _)| *f == c.function) {
+        if c.kind != lang::ClauseKind::Invariant && !out.iter().any(|(f, _)| *f == c.function) {
             out.push((c.function, c.span));
         }
     }

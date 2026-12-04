@@ -50,6 +50,17 @@ pub struct Clause {
     pub span: Span,
 }
 
+/// `#[invariant(e)]` before a `while` or `for i in a..b` (L58): a `Bool` expression over the
+/// locals in scope at the loop, true at every loop head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invariant {
+    pub expr: Expr,
+    /// `e` as written, for the violation's message.
+    pub text: String,
+    /// The whole attribute.
+    pub span: Span,
+}
+
 impl Clause {
     pub fn kind(&self) -> &'static str {
         if self.requires {
@@ -194,6 +205,8 @@ pub enum StmtKind {
     While {
         cond: Expr,
         body: Block,
+        /// The `#[invariant(e)]` lines before it (L58), in source order.
+        invariants: Vec<Invariant>,
     },
     Loop {
         body: Block,
@@ -202,6 +215,8 @@ pub enum StmtKind {
         name: String,
         iter: Iter,
         body: Block,
+        /// The `#[invariant(e)]` lines before it (L58); only on a range `for`.
+        invariants: Vec<Invariant>,
     },
     Break,
     Continue,

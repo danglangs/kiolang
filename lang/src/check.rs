@@ -444,6 +444,24 @@ fn bare(key: &str) -> &str {
 /// the rest are kept for later forms. docs/language.md lists them (lang/tests/contracts.rs).
 pub const CLAUSE_RESERVED: [&str; 5] = ["requires", "ensures", "result", "old", "invariant"];
 
+/// What `Checker::in_clause` is checking: a contract clause of either kind, or an invariant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InClause {
+    Requires,
+    Ensures,
+    Invariant,
+}
+
+impl InClause {
+    /// How a refusal names it: "`?` is not allowed in {what}".
+    fn what(self) -> &'static str {
+        match self {
+            InClause::Invariant => "an invariant",
+            _ => "a contract clause",
+        }
+    }
+}
+
 /// Names that user types may not take: built-in types, capabilities and their error enums and structs.
 pub fn reserved_names(caps: &CapTable) -> Vec<String> {
     let fixed = ["Option", "Result", "Map", "HashMap", "Json", "Sha256"].map(String::from);
@@ -3473,8 +3491,8 @@ struct Checker<'a> {
     uses: Vec<Use>,
     /// Whether the function being checked is a `#[test]`, where `assume` may be called.
     in_test: bool,
-    /// The contract clause being checked, if any: `Some(true)` in a `requires` (L54).
-    in_clause: Option<bool>,
+    /// The contract clause (L54) or loop invariant (L58) being checked, if any.
+    in_clause: Option<InClause>,
     /// The key of the function being checked.
     fn_key: String,
     /// The first use in this function, outside a test and `mod tests`, of what only test code
@@ -3592,7 +3610,11 @@ impl<'a> Checker<'a> {
                 );
             }
             self.scopes = vec![scope];
-            self.in_clause = Some(c.requires);
+            self.in_clause = Some(if c.requires {
+                InClause::Requires
+            } else {
+                InClause::Ensures
+            });
             let found = self.expr(&c.expr, Some(&Ty::Bool));
             self.in_clause = None;
             want_expr(&c.expr, &found?, &Ty::Bool)?;
@@ -3600,8 +3622,56 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
+    /// Each invariant of a loop (L58): a `Bool` over the scope at the loop (and a range loop's
+    /// variable), held to a clause's rules; it may not use a capability.
+    fn invariants(&mut self, invariants: &[Invariant]) -> Result<(), Diag> {
+        let Some(first) = invariants.first() else { return Ok(()) };
+        if self.in_clause.is_some() {
+            let hint = "move the loop into a function the clause calls";
+            return Err(err(
+                first.span,
+                "an invariant inside a contract clause is never checked".to_string(),
+                Some(hint),
+            ));
+        }
+        // A `break` or `continue` in one would leave a loop around it.
+        let loops = std::mem::take(&mut self.loops);
+        self.in_clause = Some(InClause::Invariant);
+        let mut r = Ok(());
+        for inv in invariants {
+            r = (self.expr(&inv.expr, Some(&Ty::Bool))).and_then(|found| want_expr(&inv.expr, &found, &Ty::Bool));
+            if r.is_err() {
+                break;
+            }
+        }
+        self.in_clause = None;
+        self.loops = loops;
+        r
+    }
+
     fn unknown_name(&self, span: Span, name: &str) -> Diag {
-        if let (Some(requires), true) = (self.in_clause, CLAUSE_RESERVED.contains(&name)) {
+        // L58: in an invariant only `result` and `old` are explained; a local of any of the
+        // reserved names is that local, found before this is reached.
+        if self.in_clause == Some(InClause::Invariant) {
+            let (msg, hint) = match name {
+                "result" => (
+                    "`result` is the return value, known only in `ensures`",
+                    "an invariant is about the loop's state: name the locals",
+                ),
+                "old" => (
+                    "there is no `old(..)`",
+                    "copy the value into a local before the loop (`let n0 = n;`) and name that",
+                ),
+                _ => ("", ""),
+            };
+            if !msg.is_empty() {
+                return err(span, msg.to_string(), Some(hint));
+            }
+        }
+        if let (Some(c @ (InClause::Requires | InClause::Ensures)), true) =
+            (self.in_clause, CLAUSE_RESERVED.contains(&name))
+        {
+            let requires = c == InClause::Requires;
             let (msg, hint) = match (name, requires) {
                 ("result", true) => (
                     "`result` is the return value, known only in `ensures`".to_string(),
@@ -3614,7 +3684,7 @@ impl<'a> Checker<'a> {
                 ),
                 ("invariant", _) => (
                     "`invariant` is reserved in a contract clause".to_string(),
-                    "kio has no invariants yet: state the condition in `#[ensures(..)]`",
+                    "an invariant is an attribute on a loop: `#[invariant(..)]` before `while` or `for`",
                 ),
                 _ => (
                     format!("`{name}` is reserved in a contract clause"),
@@ -3667,6 +3737,12 @@ impl<'a> Checker<'a> {
         let Some(i) = self.scopes.iter().rposition(|s| s.contains_key(name)) else {
             return Ok(None);
         };
+        let ty = &self.scopes[i][name].ty;
+        if self.in_clause == Some(InClause::Invariant) && (is_cap(ty) || fn_cap(ty)) {
+            let msg = format!("an invariant cannot use a capability: `{name}` is a `{ty}`");
+            let hint = "an invariant is checked only in tests: read what it needs into a local before the loop";
+            return Err(err(span, msg, Some(hint)));
+        }
         let mut captured = false;
         for c in self.closures.iter_mut().filter(|c| i < c.base) {
             captured = true;
@@ -3828,7 +3904,10 @@ impl<'a> Checker<'a> {
                 Ok(Ty::Unit)
             }
             StmtKind::Return(_) if self.in_clause.is_some() => {
-                let msg = "`return` is not allowed in a contract clause".to_string();
+                let msg = format!(
+                    "`return` is not allowed in {}",
+                    self.in_clause.map_or("", InClause::what)
+                );
                 let hint = "a clause is one `Bool` expression: write the condition, with `if` or `match` for cases";
                 Err(err(s.span, msg, Some(hint)))
             }
@@ -3857,7 +3936,8 @@ impl<'a> Checker<'a> {
                 }
                 Ok(Ty::Never)
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, invariants } => {
+                self.invariants(invariants)?;
                 want_expr(cond, &self.expr(cond, None)?, &Ty::Bool)?;
                 self.loops.push(false);
                 let found = self.block(body, None);
@@ -3872,7 +3952,12 @@ impl<'a> Checker<'a> {
                 want(body.span, &found?, &Ty::Unit)?;
                 Ok(if broke { Ty::Unit } else { Ty::Never })
             }
-            StmtKind::For { name, iter, body } => {
+            StmtKind::For {
+                name,
+                iter,
+                body,
+                invariants,
+            } => {
                 not_builtin(name, s.span)?;
                 let ty = match iter {
                     Iter::List(e) => match self.expr(e, None)? {
@@ -3891,6 +3976,10 @@ impl<'a> Checker<'a> {
                 };
                 self.scopes
                     .push(HashMap::from([(name.clone(), Local { ty, mutable: false })]));
+                if let Err(d) = self.invariants(invariants) {
+                    self.scopes.pop();
+                    return Err(d);
+                }
                 self.loops.push(false);
                 let found = self.block(body, None);
                 self.loops.pop();
@@ -4350,12 +4439,14 @@ impl<'a> Checker<'a> {
             };
             return Err(err(e.span, format!("no method `{name}` on {recv_ty}"), Some(&hint)));
         };
-        if matches!(
-            (&recv_ty, name),
-            (Ty::Option(_) | Ty::Result(..), "unwrap" | "expect" | "unwrap_err")
-        ) && self.in_clause.is_some()
-        {
-            let msg = format!("`{name}` is not allowed in a contract clause");
+        if let (Some(c), true) = (
+            self.in_clause,
+            matches!(
+                (&recv_ty, name),
+                (Ty::Option(_) | Ty::Result(..), "unwrap" | "expect" | "unwrap_err")
+            ),
+        ) {
+            let msg = format!("`{name}` is not allowed in {}", c.what());
             let hint = "use `match`, `is_some()`, `is_ok()` or `unwrap_or`";
             return Err(err(e.span, msg, Some(hint)));
         }
@@ -4633,8 +4724,8 @@ impl<'a> Checker<'a> {
     /// `x?`: the value of an `Option` or `Result`, or an early return of the `None` or `Err`.
     fn try_expr(&mut self, e: &Expr, x: &Expr) -> Result<Ty, Diag> {
         // `?` returns from the function, as `return` does (L54): refused in a clause.
-        if self.in_clause.is_some() {
-            let msg = "`?` is not allowed in a contract clause".to_string();
+        if let Some(c) = self.in_clause {
+            let msg = format!("`?` is not allowed in {}", c.what());
             let hint = "a clause is one `Bool` expression: match on the `Option` or `Result` instead \
                         (`match result { Some(v) => .., None => .. }`)";
             return Err(err(e.span, msg, Some(hint)));
@@ -5435,8 +5526,8 @@ impl<'a> Checker<'a> {
 
     /// `assert(cond, msg)`, `assert_eq(a, b)` on two values `==` accepts, or `assume(cond)` in a test.
     fn assert_call(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Result<Ty, Diag> {
-        if self.in_clause.is_some() {
-            let msg = format!("`{name}` is not allowed in a contract clause");
+        if let Some(c) = self.in_clause {
+            let msg = format!("`{name}` is not allowed in {}", c.what());
             let hint = "a clause is the condition itself: write the `Bool` expression";
             return Err(err(e.span, msg, Some(hint)));
         }
@@ -5849,7 +5940,12 @@ impl<'a> Checker<'a> {
         if self.refused.contains(&k) {
             return Err(err(span, REFUSED.to_string(), None));
         }
-        if self.in_clause.is_some() && module.is_none() && CLAUSE_RESERVED.contains(&name) {
+        let reserved = match self.in_clause {
+            Some(InClause::Invariant) => ["result", "old"].contains(&name) && !sigs.contains_key(&k),
+            Some(_) => CLAUSE_RESERVED.contains(&name),
+            None => false,
+        };
+        if reserved && module.is_none() {
             return Err(self.unknown_name(span, name));
         }
         let Some(sig) = sigs.get(&k) else {

@@ -479,7 +479,7 @@ impl Parser {
             Some(Kind::Attr(a)) => err(
                 span,
                 &format!("unknown attribute `{a}`"),
-                Some("kio's attributes are `#[test]`, `#[requires(..)]` and `#[ensures(..)]`"),
+                Some("kio's attributes are `#[test]`, `#[requires(..)]`, `#[ensures(..)]` and `#[invariant(..)]`"),
             ),
             Some(Kind::Keyword(k)) if k == "const" => err(
                 span,
@@ -507,8 +507,20 @@ impl Parser {
 
     /// `#[requires(e)]` or `#[ensures(e)]`, at its attribute token.
     fn clause(&mut self) -> Result<Clause, Diag> {
-        let attr = self.span();
         let requires = matches!(self.peek(), Some(Kind::Attr(a)) if a == "#[requires]");
+        let (expr, text, span) = self.attr_expr()?;
+        Ok(Clause {
+            requires,
+            expr,
+            text,
+            span,
+        })
+    }
+
+    /// An attribute holding an expression, `#[requires(e)]`, `#[ensures(e)]` or
+    /// `#[invariant(e)]`, at its token: `e`, `e` as written, and the whole attribute's span.
+    fn attr_expr(&mut self) -> Result<(Expr, String, Span), Diag> {
+        let attr = self.span();
         self.pos += 1;
         let open = self.span();
         self.expect("(")?;
@@ -518,16 +530,51 @@ impl Parser {
         let end = self.span();
         self.expect("]")?;
         let text = self.src[open.end..close.start].trim().to_string();
-        Ok(Clause {
-            requires,
-            expr,
-            text,
-            span: Span {
-                start: attr.start,
-                end: end.end,
-                file: attr.file,
-            },
-        })
+        let span = Span {
+            start: attr.start,
+            end: end.end,
+            file: attr.file,
+        };
+        Ok((expr, text, span))
+    }
+
+    /// `#[invariant(e)]` lines and the `while` or `for i in a..b` they go on (L58).
+    fn invariant_loop(&mut self) -> Result<StmtKind, Diag> {
+        let mut invariants = Vec::new();
+        while matches!(self.peek(), Some(Kind::Attr(a)) if a == "#[invariant]") {
+            let (expr, text, span) = self.attr_expr()?;
+            invariants.push(Invariant { expr, text, span });
+        }
+        let first = invariants[0].span;
+        let mut kind = if self.at_kw("while") {
+            self.while_stmt()?
+        } else if self.at_kw("for") {
+            self.for_stmt()?
+        } else if self.at_kw("loop") {
+            let msg = "an invariant goes on a `while` or `for i in a..b` loop";
+            let hint = "a `loop` has no test to hold before: write `while cond { .. }`";
+            return Err(err(first, msg, Some(hint)));
+        } else if matches!(self.peek(), Some(Kind::Attr(a)) if a == "#[requires]" || a == "#[ensures]") {
+            let hint = "put it on the line before a function at the top level of a file";
+            let c = self.clause()?;
+            return Err(err(c.span, "a contract clause goes on a function", Some(hint)));
+        } else if matches!(self.peek(), Some(Kind::Attr(_))) {
+            return Err(self.unexpected("`while` or `for`"));
+        } else {
+            let hint = "put it on the line before `while` or `for`";
+            return Err(err(first, "an invariant goes on a loop", Some(hint)));
+        };
+        match &mut kind {
+            StmtKind::For {
+                iter: Iter::List(_), ..
+            } => {
+                let hint = "write `for i in 0..xs.len() { let x = xs[i]; .. }` and name `i` in the invariant";
+                return Err(err(first, "an invariant needs a `for` over a range", Some(hint)));
+            }
+            StmtKind::While { invariants: v, .. } | StmtKind::For { invariants: v, .. } => *v = invariants,
+            _ => unreachable!("a `while` or `for`"),
+        }
+        Ok(kind)
     }
 
     fn item(&mut self) -> Result<Item, Diag> {
@@ -543,6 +590,12 @@ impl Parser {
                     self.pos += 1;
                 }
                 "#[requires]" | "#[ensures]" => contract.push(self.clause()?),
+                "#[invariant]" => {
+                    let (_, _, span) = self.attr_expr()?;
+                    let msg = "an invariant goes on a loop inside a function";
+                    let hint = "a function's promise is `#[ensures(..)]`; an invariant goes before `while` or `for` in its body";
+                    return Err(err(span, msg, Some(hint)));
+                }
                 _ => {
                     // Past it, so that recovery does not report it again as an item.
                     let d = self.unexpected("`fn`");
@@ -816,6 +869,9 @@ impl Parser {
 
     /// One statement of a block, or `None` with `tail` set for the value before its `}`.
     fn stmt(&mut self, tail: &mut Option<Box<Expr>>) -> Result<Option<StmtKind>, Diag> {
+        if matches!(self.peek(), Some(Kind::Attr(a)) if a == "#[invariant]") {
+            return self.invariant_loop().map(Some);
+        }
         Ok(Some(if self.at_kw("let") {
             self.let_stmt()?
         } else if self.at_kw("return") {
@@ -935,7 +991,11 @@ impl Parser {
         self.pos += 1;
         let cond = self.cond()?;
         let body = self.block()?;
-        Ok(StmtKind::While { cond, body })
+        Ok(StmtKind::While {
+            cond,
+            body,
+            invariants: Vec::new(),
+        })
     }
 
     fn loop_stmt(&mut self) -> Result<StmtKind, Diag> {
@@ -968,7 +1028,12 @@ impl Parser {
         };
         self.no_struct = outer;
         let body = self.block()?;
-        Ok(StmtKind::For { name, iter, body })
+        Ok(StmtKind::For {
+            name,
+            iter,
+            body,
+            invariants: Vec::new(),
+        })
     }
 
     fn jump_stmt(&mut self) -> Result<StmtKind, Diag> {

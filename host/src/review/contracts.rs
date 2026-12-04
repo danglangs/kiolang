@@ -39,7 +39,7 @@ pub(super) fn section(
     let any = (olds.iter().zip(changes)).any(|(o, c)| {
         [o, &c.new]
             .iter()
-            .any(|p| p.as_ref().is_some_and(|p| !lang::contract_clauses(p).is_empty()))
+            .any(|p| p.as_ref().is_some_and(|p| !clauses(p).is_empty()))
     });
     if !any {
         return Section {
@@ -59,8 +59,8 @@ pub(super) fn section(
     for (i, s) in suites.iter().enumerate() {
         let prefix = s.prefix();
         let old = &olds[i];
-        let old_clauses = old.as_ref().map_or_else(Vec::new, lang::contract_clauses);
-        let new_clauses = changes[i].new.as_ref().map_or_else(Vec::new, lang::contract_clauses);
+        let old_clauses = old.as_ref().map_or_else(Vec::new, clauses);
+        let new_clauses = changes[i].new.as_ref().map_or_else(Vec::new, clauses);
         let prog = &s.new.1;
         let span = |c: &lang::ContractClause| {
             let file = c.span.file as usize;
@@ -249,7 +249,7 @@ pub(super) fn section(
                     line += &format!("; fuel {n} per call");
                 }
                 let mut of = None;
-                if c.requires && !props.is_empty() {
+                if c.kind == lang::ClauseKind::Requires && !props.is_empty() {
                     let n: usize = props.iter().filter_map(|p| p.discards.get(&(k.clone(), c.index))).sum();
                     let total: usize = props.iter().map(|p| p.compiled).sum();
                     line += &format!("; discarded {n} of {total} property cases");
@@ -258,7 +258,7 @@ pub(super) fn section(
                 }
                 // An `ensures`' proof (a `requires` is what callers establish); a function outside
                 // the fragment, its refusal.
-                let proof = match c.requires {
+                let proof = match c.kind == lang::ClauseKind::Requires {
                     true => None,
                     false => (lines.iter())
                         .find(|l| l.kind == "ensures" && l.clause == Some(c.index as u32))
@@ -422,6 +422,12 @@ struct Diff {
 /// `new`'s clauses against `old`'s, per function and kind: a clause with the tokens of one on
 /// the other side is the same; the rest are paired in order as changed, and those left over
 /// added or removed. Text is compared, never judged: no change is called a weakening.
+/// `p`'s contract clauses; its invariants are not reviewed until L58b.
+fn clauses(p: &lang::Program) -> Vec<lang::ContractClause> {
+    let all = lang::contract_clauses(p).into_iter();
+    all.filter(|c| c.kind != lang::ClauseKind::Invariant).collect()
+}
+
 fn diff(old: &[lang::ContractClause], new: &[lang::ContractClause]) -> Vec<Diff> {
     let keys: BTreeSet<(&str, &str)> = (old.iter().chain(new))
         .map(|c| (c.function.as_str(), c.kind()))

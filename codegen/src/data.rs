@@ -353,11 +353,11 @@ impl<'m> Statics<'m> {
                     self.steps(&place.steps);
                     self.expr(e);
                 }
-                StmtKind::While(e, b) | StmtKind::ForList(_, e, b) => {
+                StmtKind::While(e, b, _) | StmtKind::ForList(_, e, b) => {
                     self.expr(e);
                     self.block(b);
                 }
-                StmtKind::ForRange(_, a, e, b) => {
+                StmtKind::ForRange(_, a, e, b, _) => {
                     self.expr(a);
                     self.expr(e);
                     self.block(b);

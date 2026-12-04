@@ -210,14 +210,14 @@ pub(super) fn run(
                 .collect();
             // The body starts after the last contract clause: a clause may hold a `{`.
             let clauses: Vec<lang::ContractClause> = (lang::contract_clauses(p).into_iter())
-                .filter(|c| c.function == f && c.span.file == span.file)
+                .filter(|c| c.function == f && c.span.file == span.file && c.kind != lang::ClauseKind::Invariant)
                 .collect();
             let from = clauses.last().map_or(0, |c| c.span.end.saturating_sub(span.start));
             let mut edits: Vec<(usize, usize, String, Option<String>)> = (edits(text, &ops, from).into_iter())
                 .map(|(s, e, to)| (s, e, to, None))
                 .collect();
             // H73: each `ensures` clause is a site too; a survivor is a boundary no test evaluates.
-            for c in clauses.iter().filter(|c| !c.requires) {
+            for c in clauses.iter().filter(|c| c.kind == lang::ClauseKind::Ensures) {
                 let Some(t) = prog.files[file].1.get(c.span.start..c.span.end) else {
                     continue;
                 };

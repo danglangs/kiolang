@@ -12,8 +12,9 @@ pub enum Kind {
     Str(String),
     Sym(&'static str),
     /// An attribute, as `#[name]` or `#![name]`, any arguments shown as `(..)`: `#[derive(Debug)]`
-    /// is `#[derive(..)]`. A contract clause `#[requires(e)]` or `#[ensures(e)]` is `#[requires]`
-    /// or `#[ensures]` followed by the tokens of `(e)]`. The parser accepts these three.
+    /// is `#[derive(..)]`. A contract clause `#[requires(e)]` or `#[ensures(e)]`, or a loop
+    /// invariant `#[invariant(e)]` (L58), is `#[requires]`, `#[ensures]` or `#[invariant]`
+    /// followed by the tokens of `(e)]`. The parser accepts these four.
     Attr(String),
 }
 
@@ -588,9 +589,9 @@ pub fn lex_all(src: &str, errs: &mut Vec<Diag>) -> Result<Vec<Token>, Diag> {
                         .chars()
                         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                         .collect();
-                    // A contract clause's expression is lexed as code: `#[requires]`, then
-                    // `(`, the expression's tokens, `)` and `]`.
-                    if !inner && (name == "requires" || name == "ensures") {
+                    // A contract clause's or an invariant's expression is lexed as code:
+                    // `#[requires]`, then `(`, the expression's tokens, `)` and `]`.
+                    if !inner && matches!(name.as_str(), "requires" | "ensures" | "invariant") {
                         let name_at = open + 1 + (src[open + 1..].len() - src[open + 1..].trim_start().len());
                         i = name_at + name.len();
                         Kind::Attr(format!("#[{name}]"))

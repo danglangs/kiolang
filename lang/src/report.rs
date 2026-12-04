@@ -100,7 +100,7 @@ fn cap_closures(p: &Program, name: &str, f: &Fn) -> Vec<CapClosure> {
         walk(body, &mut |n| match n {
             Node::Let(x, _) | Node::Bind(x) => _ = bound.insert(x),
             Node::Assign(t, _, _) => bound.extend(root(t)),
-            Node::Expr(_) => {}
+            Node::Expr(_) | Node::Loop(..) => {}
         });
         let fixed = (names.iter().zip(tys))
             .filter(|(q, t)| **t == Ty::Str && !bound.contains(**q))
@@ -347,11 +347,21 @@ fn lines<'a>(
 
 /// What `kio check` says after the line of a function with a contract (L54): the clauses are
 /// evaluated under `kio test`, never by `kio run`. Empty for a function without one.
+/// With invariants (L58): `(contract: 4 clauses, 2 invariants, ..)`, or `(2 invariants, ..)`.
 fn contract_note(p: &Program, k: &str) -> String {
-    match p.funcs[k].contract.len() {
-        0 => String::new(),
-        1 => "  (contract: 1 clause, checked in tests)".to_string(),
-        n => format!("  (contract: {n} clauses, checked in tests)"),
+    let f = &p.funcs[k];
+    let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    let mut parts = Vec::new();
+    if !f.contract.is_empty() {
+        parts.push(format!("contract: {}", plural(f.contract.len(), "clause")));
+    }
+    match invariant_count(f) {
+        0 => {}
+        n => parts.push(plural(n, "invariant")),
+    }
+    match parts.is_empty() {
+        true => String::new(),
+        false => format!("  ({}, checked in tests)", parts.join(", ")),
     }
 }
 
@@ -359,12 +369,14 @@ fn contract_note(p: &Program, k: &str) -> String {
 /// host checks a run against; this view is never checked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Shown {
-    /// `main`'s line, then each function `main` reaches that uses a capability or has a contract.
+    /// `main`'s line, then each function `main` reaches that uses a capability, has a contract
+    /// or has an invariant (L58).
     pub main: Vec<String>,
-    /// Each function only a test reaches that uses a capability or has a contract (test
-    /// functions are left out).
+    /// Each function only a test reaches that uses a capability, has a contract or has an
+    /// invariant (test functions are left out).
     pub tests: Vec<String>,
-    /// Functions reached, from `main` or a test, that use no capability and have no contract.
+    /// Functions reached, from `main` or a test, that use no capability and have no contract
+    /// and no invariant.
     pub no_capability: usize,
     /// Functions nothing reaches, and how many of them use a capability.
     pub unreached: usize,
@@ -411,7 +423,7 @@ pub fn shown_report(p: &Program) -> String {
 }
 
 /// `init` (L36) and `main`, each function they reach that uses a capability or has a contract
-/// (L54), each only a test reaches that does, and counts of the rest.
+/// (L54) or an invariant (L58), each only a test reaches that does, and counts of the rest.
 pub fn shown(p: &Program) -> Shown {
     let a = authority(p);
     let from_main = reachable(p, ENTRIES);
@@ -426,7 +438,9 @@ pub fn shown(p: &Program) -> Shown {
                 s.unreached += 1;
                 s.unreached_with_capability += usize::from(!params.is_empty());
             }
-            _ if params.is_empty() && p.funcs[k].contract.is_empty() => s.no_capability += 1,
+            _ if params.is_empty() && p.funcs[k].contract.is_empty() && invariant_count(&p.funcs[k]) == 0 => {
+                s.no_capability += 1
+            }
             (true, _) => main.push(line),
             (false, true) => tests.push(line),
         }
@@ -537,31 +551,57 @@ pub fn items_used<'a>(p: &Program, funcs: impl IntoIterator<Item = &'a String>) 
 pub fn operators(p: &Program, key: &str) -> Vec<(crate::Span, crate::Span, &'static str)> {
     let mut out = Vec::new();
     let Some(f) = p.funcs.get(key) else { return out };
+    // An invariant's operators are its own sites, as a clause's (`ContractClause::ops`).
+    let mut inside = Vec::new();
+    walk_block(&f.body, &mut |n| {
+        if let Node::Loop(invs, ..) = n {
+            inside.extend(invs.iter().map(|v| v.span));
+        }
+    });
     walk_block(&f.body, &mut |n| {
         if let Node::Expr(Expr {
             kind: ExprKind::Binary(op @ ("<" | "<=" | ">" | ">=" | "==" | "!=" | "&&" | "||"), l, r, _),
             ..
         }) = n
         {
-            out.push((l.span, r.span, *op));
+            if !inside
+                .iter()
+                .any(|v| v.file == l.span.file && v.start <= l.span.start && l.span.end <= v.end)
+            {
+                out.push((l.span, r.span, *op));
+            }
         }
     });
     out
 }
 
-/// A contract clause (H73), as `kio test` and `kio review` show it.
+/// What a `ContractClause` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ClauseKind {
+    Requires,
+    Ensures,
+    /// A loop invariant (L58).
+    Invariant,
+}
+
+/// A contract clause (H73) or a loop invariant (L58), as `kio test` and `kio review` show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContractClause {
     /// The function's key.
     pub function: String,
-    pub requires: bool,
-    /// 1-based among the function's clauses of its kind, in source order.
+    pub kind: ClauseKind,
+    /// An invariant's loop: 1-based among the function's loops that carry one, in source
+    /// order of their keyword, an outer loop before its inner ones. 0 for a clause.
+    pub loop_index: usize,
+    /// 1-based among the function's clauses of its kind, in source order; an invariant's
+    /// within its loop.
     pub index: usize,
     /// The clause as written.
     pub text: String,
     /// The whole attribute, as a violation reports it.
     pub span: crate::Span,
-    /// It names no parameter and not `result`, so it says nothing about the call.
+    /// It names no parameter and not `result`, so it says nothing about the call; an
+    /// invariant: no local the loop assigns and not the range loop's variable.
     pub vacuous: bool,
     /// Each comparison and logical operator in it, as `operators`: where a clause mutant edits.
     pub ops: Vec<(crate::Span, crate::Span, &'static str)>,
@@ -569,22 +609,45 @@ pub struct ContractClause {
 
 impl ContractClause {
     pub fn kind(&self) -> &'static str {
-        if self.requires {
-            "requires"
-        } else {
-            "ensures"
+        match self.kind {
+            ClauseKind::Requires => "requires",
+            ClauseKind::Ensures => "ensures",
+            ClauseKind::Invariant => "invariant",
         }
     }
 }
 
-/// Every contract clause of `p`, by function key, each function's in source order.
+/// Each loop of `f` that carries an invariant (L58), in source order of its keyword (an outer
+/// loop before its inner ones): its invariants, a range loop's variable, and its body.
+fn invariant_loops(f: &Fn) -> Vec<(&[Invariant], Option<&str>, &Block)> {
+    let mut out = Vec::new();
+    walk_block(&f.body, &mut |n| match n {
+        Node::Loop(invs, var, body) if !invs.is_empty() => out.push((invs, var, body)),
+        _ => {}
+    });
+    out
+}
+
+/// The comparison and logical operators in `e`, and the names it reads.
+fn clause_parts(e: &Expr) -> (Vec<(crate::Span, crate::Span, &'static str)>, Vec<&str>) {
+    let (mut ops, mut names) = (Vec::new(), Vec::new());
+    walk(e, &mut |n| {
+        let Node::Expr(e) = n else { return };
+        match &e.kind {
+            ExprKind::Binary(op @ ("<" | "<=" | ">" | ">=" | "==" | "!=" | "&&" | "||"), l, r, _) => {
+                ops.push((l.span, r.span, *op))
+            }
+            ExprKind::Name(x) => names.push(x.as_str()),
+            _ => {}
+        }
+    });
+    (ops, names)
+}
+
+/// Every contract clause of `p`, by function key, each function's in source order, then its
+/// invariants (L58), by loop.
 pub fn contract_clauses(p: &Program) -> Vec<ContractClause> {
-    let mut keys: Vec<&String> = p
-        .funcs
-        .iter()
-        .filter(|(_, f)| !f.contract.is_empty())
-        .map(|(k, _)| k)
-        .collect();
+    let mut keys: Vec<&String> = p.funcs.keys().collect();
     keys.sort();
     let mut out = Vec::new();
     for k in keys {
@@ -593,29 +656,73 @@ pub fn contract_clauses(p: &Program) -> Vec<ContractClause> {
         for c in &f.contract {
             let n = if c.requires { &mut requires } else { &mut ensures };
             *n += 1;
-            let (mut ops, mut names) = (Vec::new(), false);
-            walk(&c.expr, &mut |n| {
-                let Node::Expr(e) = n else { return };
-                match &e.kind {
-                    ExprKind::Binary(op @ ("<" | "<=" | ">" | ">=" | "==" | "!=" | "&&" | "||"), l, r, _) => {
-                        ops.push((l.span, r.span, *op))
-                    }
-                    ExprKind::Name(x) => names |= x == "result" || f.params.iter().any(|q| q.name == *x),
-                    _ => {}
-                }
-            });
+            let (ops, names) = clause_parts(&c.expr);
+            let named = |x: &&str| *x == "result" || f.params.iter().any(|q| q.name == *x);
             out.push(ContractClause {
                 function: k.clone(),
-                requires: c.requires,
+                kind: if c.requires {
+                    ClauseKind::Requires
+                } else {
+                    ClauseKind::Ensures
+                },
+                loop_index: 0,
                 index: *n,
                 text: c.text.clone(),
                 span: c.span,
-                vacuous: !names,
+                vacuous: !names.iter().any(named),
                 ops,
             });
         }
+        for (l, (invs, var, body)) in invariant_loops(f).into_iter().enumerate() {
+            let assigned = assigned(body);
+            for (i, v) in invs.iter().enumerate() {
+                let (ops, names) = clause_parts(&v.expr);
+                let live = |x: &&str| Some(*x) == var || assigned.contains(x);
+                out.push(ContractClause {
+                    function: k.clone(),
+                    kind: ClauseKind::Invariant,
+                    loop_index: l + 1,
+                    index: i + 1,
+                    text: v.text.clone(),
+                    span: v.span,
+                    vacuous: !names.iter().any(live),
+                    ops,
+                });
+            }
+        }
     }
     out
+}
+
+/// The locals block `b` assigns or changes with a method (`push`, `insert`, ..), by their root
+/// name.
+fn assigned(b: &Block) -> BTreeSet<&str> {
+    const CHANGES: [&str; 9] = [
+        "push",
+        "pop",
+        "insert",
+        "remove",
+        "extend",
+        "sort",
+        "sort_by",
+        "sort_by_key",
+        "reverse",
+    ];
+    let mut out = BTreeSet::new();
+    walk_block(b, &mut |n| match n {
+        Node::Assign(t, _, _) => out.extend(root(t)),
+        Node::Expr(Expr {
+            kind: ExprKind::Method(recv, m, _),
+            ..
+        }) if CHANGES.contains(&m.as_str()) => out.extend(root(recv)),
+        _ => {}
+    });
+    out
+}
+
+/// How many invariants `f`'s loops carry (L58).
+fn invariant_count(f: &Fn) -> usize {
+    invariant_loops(f).iter().map(|(invs, ..)| invs.len()).sum()
 }
 
 /// `hook send POST PUT, log write`: an `Http` method's verbs follow it once; `via op` comes
@@ -1289,7 +1396,7 @@ fn fixed_strs<'a>(p: &'a Program, k: &str) -> BTreeSet<&'a str> {
     walk_block(&f.body, &mut |n| match n {
         Node::Let(x, _) | Node::Bind(x) => _ = bound.insert(x),
         Node::Assign(t, _, _) => bound.extend(root(t)),
-        Node::Expr(_) => {}
+        Node::Expr(_) | Node::Loop(..) => {}
     });
     (f.params.iter().zip(&sig.params))
         .filter(|(d, t)| **t == Ty::Str && !bound.contains(d.name.as_str()))
@@ -1704,7 +1811,7 @@ fn body_verbs<'a>(
                 }
             }
         }
-        Node::Let(..) | Node::Bind(_) => {}
+        Node::Let(..) | Node::Bind(_) | Node::Loop(..) => {}
     }
 }
 
@@ -1807,13 +1914,15 @@ pub fn main_http_paths(p: &Program) -> Vec<(String, String)> {
 pub const HTTP_METHODS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
 /// What `walk_block` visits: each expression; each assignment `target op value`, and each
-/// `let name = init`, before the expressions in it; and each other name bound (a pattern, a
-/// `for` variable, a closure parameter).
+/// `let name = init`, before the expressions in it; each other name bound (a pattern, a
+/// `for` variable, a closure parameter); and each `while` and `for` loop, before anything in
+/// it: its invariants (L58), a range loop's variable, and its body.
 pub(crate) enum Node<'a> {
     Expr(&'a Expr),
     Assign(&'a Expr, &'a str, &'a Expr),
     Let(&'a str, &'a Expr),
     Bind(&'a str),
+    Loop(&'a [Invariant], Option<&'a str>, &'a Block),
 }
 
 /// Calls `visit` with `Node::Bind` for each name `pat` binds.
@@ -1846,11 +1955,20 @@ pub(crate) fn walk_block<'a>(b: &'a Block, visit: &mut dyn FnMut(Node<'a>)) {
                 walk_block(els, visit);
             }
             StmtKind::Loop { body } => walk_block(body, visit),
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, invariants } => {
+                visit(Node::Loop(invariants, None, body));
+                invariants.iter().for_each(|v| walk(&v.expr, visit));
                 walk(cond, visit);
                 walk_block(body, visit);
             }
-            StmtKind::For { name, iter, body } => {
+            StmtKind::For {
+                name,
+                iter,
+                body,
+                invariants,
+            } => {
+                let var = matches!(iter, Iter::Range(..)).then_some(name.as_str());
+                visit(Node::Loop(invariants, var, body));
                 visit(Node::Bind(name));
                 match iter {
                     Iter::List(e) => walk(e, visit),
@@ -1859,6 +1977,7 @@ pub(crate) fn walk_block<'a>(b: &'a Block, visit: &mut dyn FnMut(Node<'a>)) {
                         walk(b, visit);
                     }
                 }
+                invariants.iter().for_each(|v| walk(&v.expr, visit));
                 walk_block(body, visit);
             }
             StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
