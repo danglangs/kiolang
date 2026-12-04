@@ -378,3 +378,135 @@ Out of scope until stated: persistence. A proved pure transition says nothing ab
 
 Milestone after stage 2: one flow transition and one caller, verified compositionally; planted bugs fail verification; a replacement implementation that keeps the contract keeps the caller's proof.
 
+
+## Stages 3-4 plan (2026-12-04)
+
+Plans the proved fragment (stage 3) and composition (stage 4) from TR1's lessons ([truss-comparison.md](truss-comparison.md)): loops stay out, every refused form says why and names the fix, fuel stays beside any proof, a caller reads only its callees' contracts. Supersedes the "Stage 3" table above where they differ (`within`, the `kio prove` command, PR1). Tasks H78-H84 ([guest-host-todo.md](../guest-host-todo.md)); the doors in 3.7 are the maintainer's.
+
+### 3.1 The first fragment
+
+The unit is one contracted function of the lowered IR (`lang::lower`'s `Module`, what the interpreter and codegen both run), so a proof is about the code that runs, constants inlined and struct updates and `let`-else desugared.
+
+| In the fragment | Meaning in the proof |
+|---|---|
+| `Int` values, literals, `+ - *`, unary `-`, `abs`, `min`, `max` | integers in `[-2^63, 2^63-1]`; each `+ - * -x abs` is an obligation that its result is in range. kio stops on overflow, so a value that exists is the exact one: nothing wraps, so no bit-vectors are needed |
+| `Bool`, `&& \|\| !` (short-circuit), `== != < <= > >=` on `Int` and `Bool` | exact |
+| enums: user enums, `Option`, `Result`, with fragment or opaque payloads; construction, `match`, `if let`, `is_some`/`is_none`/`is_ok`/`is_err`, `==` | algebraic datatypes; a variant's tag is its constructor |
+| structs: literal, field read, `==` | record datatypes |
+| opaque values: `Str`, `Bytes`, `List<T>` (parameters, fields, payloads): carried, passed whole, compared with `==`, `len()` | one uninterpreted sort per type; `len()` an uninterpreted function `>= 0`. kio's `==` on these is a congruence (equal values give equal results), so SMT `=` is sound for it |
+| body: `let`, `let mut` with assignment to a local (no loop, so each assignment is a new name), `if`, `match`, `return`, `?` | one path condition per return |
+| a call inside a clause | the callee's definition when its body is in the fragment (unfolded); otherwise an uninterpreted function of its arguments (pure, no capability, deterministic) |
+| a call inside a body | stage 3: refused ("stage 4"); stage 4: the callee's contract (3.4) |
+
+Not in the fragment, each a `not in fragment` diagnostic at the form's span; the function's every obligation is then `unknown`, never partly proved:
+
+| Form | Why (the message) | Fix (the hint) |
+|---|---|---|
+| `while`, `loop`, `for` | a loop needs an invariant, which kio cannot state yet | keep the function `tested`; give it an `ensures` its callers can use (stage 4), or move the loop into a contracted helper |
+| recursion, a call cycle | the proof would assume what it proves | the same |
+| `/`, `%`, `pow`, `shl`, `shr`, bit operations, `within` | not encoded yet (truncating division and its zero divisor; shifts) | rewrite with `+ - *` and comparisons, or keep the function tested |
+| `==` on `Float`, `Map`, `HashMap`, `Json` (or a type holding one); any `Float` operation | `NaN != NaN`; `Map`'s `==` ignores order while its iteration does not, so `==` is not equality to a solver | keep it tested; compare the fields that matter |
+| `Str`/`Bytes`/`List` contents: indexing, `+`, methods other than `len` | contents are not in the fragment | move the text work into a contracted helper and use its `ensures` |
+| closures, `fn` values, `unwrap`, `expect`, indexing | not in the first fragment | `match` instead of `unwrap`; keep closures in tested helpers |
+| a clause of `f` calling `f`, directly or through a helper | the clause restates the function it specifies | state the math in the clause, or in a helper that does not call `f` |
+
+**Spec-only model functions: not in stages 3-4.** A clause that needs a name for its math calls an ordinary loop-free pure function (a "spec helper"), which the prover unfolds; the self-call refusal above keeps a clause from restating its own function, which was TR1's point. What Truss's `delay` adds beyond that is a recursive definition (doubling), and recursion is out of this fragment, so a model-function form would buy nothing until loops or recursion enter. It is new syntax (a one-way door, D3), so it waits for the stage that needs it.
+
+```
+fn limits_ok(q: Queue) -> Bool {          // a spec helper: loop-free, unfolded where a clause calls it
+    q.lease_ms >= 1 && q.max_attempts >= 1 && q.backoff_ms >= 0 && q.backoff_ms <= q.max_backoff_ms
+}
+```
+
+`check(q).is_none()` in today's clauses stays legal but opaque: `check` has a loop, so a proof knows `check(q)` only as a value, the same at every use, and cannot learn `q.backoff_ms >= 0` from it.
+
+### 3.2 Obligations and where the solver runs
+
+For a function `f` with `requires` R1..Rn, `ensures` E1..Em and body B:
+
+| Obligation | Goal | Assumes |
+|---|---|---|
+| O1 call `requires` (stage 4) | at each body call to `g`, each of `g`'s `requires` on the arguments | R1..Rn, the path to the call, earlier calls' `ensures` |
+| O2 no stop | each `+ - * -x abs` in B in range; a `?` or `match` needs nothing (the checker proved exhaustiveness) | the same, to that point |
+| O3 `ensures` | each Ek on every return | R1..Rn, the return's path, every call's `ensures` on it |
+| O4 clause stops | each clause's own arithmetic in range (`now + q.max_backoff_ms`) | the earlier `requires` |
+
+Every proof also assumes, and prints: callees meet their contracts (whatever their own status, which is shown beside it); an opaque call in a clause returns; `Int` is i64 with stops; **a callee returns at all** (partial correctness: fuel stays the bound on termination, as TR1's B5 showed a proved `terminates` was not one).
+
+Each obligation is one query, `assumptions and path and not goal`: `unsat` is `proved`; `sat` is a candidate counterexample (3.3); anything else is `unknown`. Names in the query are generated (`v12`, `f3`); no identifier or literal text from the program reaches the solver, only integers and generated symbols. The text is deterministic, so its sha256 is the obligation's identity.
+
+| Where the solver lives | Dependency | Trust in `proved` | Reproducible |
+|---|---|---|---|
+| (A) a new crate `prove/` (std and `lang` only) building the queries; an external SMT solver run as a child process, one exact pinned release | an install-time binary, no crate; absent or another version: every obligation `unknown  no solver` | a widely used solver's `unsat`, on queries the crate's tests pin | yes: the solver's deterministic resource limit (`rlimit`), not wall time, decides `unknown`; a wall cap only kills a stuck process (then `unknown`) |
+| (B) a solver library linked into `kio` (C++ build) | a native dependency in every release build, per platform | the same | the same |
+| (C) a decision procedure written in Rust (linear integers, uninterpreted functions, datatypes) | none | thousands of new lines carrying the strongest label kio prints | yes |
+| (D) (A) now, a second solver on the same text later as a cross-check | as (A) | (A), then two solvers agreeing | as (A) |
+
+**Recommendation: (A), z3 at one exact release** (D2), path from `--solver` or `z3` on `PATH`, `z3 --version` matched exactly. (C) puts `proved` on the least-reviewed code in the tree; (B) builds a C++ engine into the security boundary's binary for no gain over a child process. The child reads only stdin (the query) and writes only stdout; it gets no grant, file or network from kio, runs under its own memory cap, and its answer is trusted only as far as the label: `proved` on `unsat`, nothing on `sat` until replayed. `lang` is unchanged; the solver joins Wasmtime as a component the review names (version and binary hash on the Identity line). A proof is recomputed on every run, never stored (stage 5 binds it to `kio.deps`).
+
+### 3.3 Statuses
+
+| Status | When | Shown with |
+|---|---|---|
+| `proved` | the solver returned `unsat` for the obligation | the solver and version, the `rlimit` used, and every assumption: each callee whose contract was used with that callee's own status (`assumes backoff's contract (tested)`), each opaque clause call (`check(q) returns`) |
+| `tested` | not proved; reached by tests (H73's status, unchanged) | cases, discards, seed |
+| `unknown` | not in fragment, a call to an uncontracted function, `rlimit` or wall cap, no solver, or a counterexample that did not replay | the reason, the span, the hint; never the word `proved` |
+| `refuted` | `sat`, and the model's values, replayed as a test in the interpreter with contracts on, show that violation (or that stop, for O2/O4) | the values as a property's minimal input, and the test to paste |
+
+A model that does not replay (the solver chose a callee result the real callee never returns) is `unknown`: "counterexample did not replay: it needs `backoff` to return -1, which its contract allows; strengthen `backoff`'s `ensures`". Opaque values in a replay (a `Str` field) come from the property generator under a fixed seed, 100 tries, the model's fragment values held; none meeting the `requires` is the same `unknown`. A clause's status is the best evidence it has: `refuted` (by proof or a failing test) over `proved` over `tested` over `unknown`; the page shows proof and test evidence side by side. A function's line carries its O1, O2 and O4 obligations: a clause can be `proved` ("whenever `f` returns") beside a `refuted  no overflow` on the same function.
+
+```
+after_failure : none  (contract: 4 clauses; z3 4.x)
+  proved    ensures 2 `(result.state == State::Dead) == (attempts >= q.max_attempts)`  assumes backoff's contract (tested)
+  refuted   no overflow at jobqueue.kio:172:38 `now + backoff(q, attempts)`: now = 9223372036854775807, q.backoff_ms = 1
+            hint: add a `requires` bounding `now`, or use `checked_add`
+backoff : none  (contract: 2 clauses)
+  unknown   not in fragment: a `for` loop at jobqueue.kio:107:5; tested by 2 tests and 2 properties (200 cases)
+            hint: its callers use its `ensures`; a loop needs an invariant, which kio cannot state yet
+```
+
+### 3.4 Stage 4: across calls
+
+| Body of `f` calls | The proof |
+|---|---|
+| `g` with a contract | establishes each of `g`'s `requires` (O1) and assumes `g`'s `ensures` on the term `g(args)`; never reads `g`'s body, whatever its fragment or status. The same term in a clause (`ensures result.next_ms == now + backoff(q, attempts)`) is the same value: `g` is pure and deterministic |
+| `g` without a contract (a program function; built-ins in 3.1 are modelled) | every obligation of `f` is `unknown  calls g (span), which has no contract`, hint "add `#[ensures]` to `g` stating what `f` needs" |
+| `g` in a cycle with `f` | `unknown  recursion` (3.1) |
+
+An obligation's identity hashes the verification semantics' version, `f`'s lowered body and clauses, the contracts of the functions it calls and the bodies of the helpers its clauses unfold, and never a callee's body. So a callee rewritten under the same contract leaves every caller's obligations byte-identical: the review shows `kept`, and the recomputed answer is the same by construction of the query (stage 5 will name the implementation's hash beside it). A callee whose contract changed changes its callers' obligations, which are recomputed and shown changed.
+
+### 3.5 `kio review`, `kio check` and the gate
+
+`kio check --prove` (D1) prints 3.3's block after each contracted function. `kio review` runs the same on both sides when a solver is found, else one line `not checked  no solver: proofs not run (z3 4.x on PATH, or --solver)`, and the Contracts section adds per clause the proof status, its assumptions and, per function, O1/O2/O4 lines.
+
+| Change, OLD to NEW | Shown | Exit |
+|---|---|---|
+| an obligation `proved` in OLD is `unknown` or gone in NEW | `not checked  ~ after_failure: ensures 2 no longer proved: <reason>` | 3 (lost evidence, as a removed test) |
+| a new assumption (an opaque clause call, a callee's contract newly assumed, a callee whose status fell from `proved`) | `not checked  + after_failure assumes check(q) returns` | 3 |
+| a `refuted` obligation | `error`, the values and the test | 1, as a failing test |
+| a callee's body changed, its contract and the caller's obligations not | `proved  kept: after_failure (backoff's body changed, its contract did not)` | unchanged |
+| newly `proved` | `proved  + ...` | unchanged |
+
+`--json`: `contracts[].clauses[].status` gains `"proved"` and `"refuted"` (`"tested"`, `"not checked"` as H73); a new `proof` object per clause and per O1/O2/O4 obligation: `{status: "proved"|"unknown"|"refuted", reason, span, hint, assumes: [{kind: "contract"|"opaque", name, status}], obligation: "<sha256>", solver, rlimit, values, test}`; `contracts[].kept[]`. The gate (stage 2's CT rules) reads them: CT3 accepts `proved`; a requirement block may say `proof: required` for a function, escalating unless every obligation is `proved` and no assumed callee is below `tested`; a lost proof (exit 3 above) escalates as CT4 does. Those gate rules are pinned with stage 2's gate work, not here.
+
+### 3.6 Milestone
+
+On libs/jobqueue and kio-web flow (vendored jobqueue):
+
+1. jobqueue: `limits_ok(q)` (3.1) in `after_failure`'s and `backoff`'s `requires` in place of `check(q).is_none()` (the table name is irrelevant to both; `valid(q)` still checks it at the `Db` boundary). Expected first finding: O2 `refuted` on `now + backoff(q, attempts)` for `now` near 2^63, which no test reaches; the fix is a `requires` bounding `now` and `max_backoff_ms`. Both are contract changes, escalated by review and authorized by this milestone (D4).
+2. `after_failure` proved through `backoff`'s contract (stage 4); `backoff` `unknown` (its loop) and `tested`.
+3. The caller: a pure `flow::retry_at(attempts: Int, now: Int, limit: Int) -> Option<Int>` (None when the job is dead, else the next due time), built on `schema::queue()` (given `#[ensures(jobqueue::limits_ok(result))]`, proved by unfolding on its literal) and `after_failure`, used by flow's worker or tests; its `ensures`: `result.is_none() == (attempts >= limit)` and the `Some` time within `[now, now + max_backoff_ms]`. Proved from `after_failure`'s and `queue`'s contracts only.
+4. Planted bugs on scratch copies, each `refuted` with replayed values: B1 (`>=` to `>` in `after_failure`), B4 (`|| attempts >= 5`), `retry_at` returning `Some` for a dead job, `retry_at` calling `after_failure(.., attempts - 1, ..)` (O1: `requires attempts >= 1` not established at `attempts = 1`). One control that must come out `unknown`, not `refuted`: `after_failure`'s upper-bound `ensures` dropped, so `retry_at`'s bound has nothing to stand on while the real code still meets it.
+5. Replacements: `backoff` rewritten under the same contract (another loop form): `after_failure`'s and `retry_at`'s obligations byte-identical, shown `kept`; `after_failure` rewritten as a `match` under the same contract: re-proved, `retry_at` `kept`.
+
+Recorded: obligations and their solver time and `rlimit`, lines of spec and of helper added, the effort beside TR1's, review pages for 4 and 5, and what stays `tested` only (B3, B5-style value bugs inside a bound: a proof discharges the clause, not the requirement).
+
+### 3.7 One-way doors for the maintainer
+
+| Door | Options | Tradeoff | Recommendation |
+|---|---|---|---|
+| D1 command | `kio check --prove` (and review runs it); a new `kio prove`; `kio test --prove` | a flag on the static command adds no command and fits "proofs are static"; `kio prove` is easier to find; `test` would mix runs and proofs | **`kio check --prove`**, plus `--solver PATH` on check and review; review proves whenever a solver is found |
+| D2 solver | (A)-(D) in 3.2 | 3.2 | **(A), z3 at one exact release**, `tools/install-z3.sh` fetching it with a pinned sha256; a second solver (D) later |
+| D3 model functions | none in stages 3-4, spec helpers unfolded; later `#[spec] fn` (an attribute, parses as Rust, erased from runs, not callable from bodies); later a `model fn` keyword | no syntax until recursion needs it; an attribute keeps every program Rust-parsable | **none now; `#[spec]` when recursion enters the fragment** |
+| D4 jobqueue's contracts change | `requires limits_ok(q)` and bounds on `now`/`max_backoff_ms` replace `check(q).is_none()` (published library, callers outside the repo may break their `requires`); or keep `check(q)` and prove less | the proof needs facts `check`'s loop hides; a stated bound on time is the honest contract | **change them**, in a release noted in upgrading.md |
+| D5 labels and exits | `proved`/`refuted` as review labels and JSON statuses, a lost proof or new assumption exit 3, `refuted` exit 1; or proof only in a separate section with its own exit | one status per clause is what a gate and a reader compare; exit 3 matches every other lost evidence | **as 3.5** |
