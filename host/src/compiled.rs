@@ -1739,9 +1739,14 @@ impl Server {
         })?;
         // H75: a response begun and not ended goes out when `main` returned a value or `Ok`.
         let ok = matches!(&result, Ok(o) if !o.failed);
+        let refused = sent
+            .as_ref()
+            .is_some_and(|s| s.lock().unwrap_or_else(PoisonError::into_inner).refused);
         let unsent = sent.and_then(|s| finish_response(&s, ok));
         match (result, unsent) {
             (Ok(_), None) => {}
+            // The host answered 503 itself (a response spool refused); the cause says so.
+            (Err(why), None) if refused => eprintln!("request failed: {}", crate::escape_line(&why)),
             (Err(why), None) => eprintln!(
                 "request failed after its response was sent: {}",
                 crate::escape_line(&why)

@@ -1441,6 +1441,8 @@ fn a_spooled_body_is_read_in_ranges() {
     assert_eq!(lines[0]["limits"]["body"], 32 << 20);
     let defaults = ListenLimits::default();
     assert_eq!(lines[0]["limits"]["spool"], defaults.spool_budget(32 << 20));
+    // H75 review H1: responses have a budget of their own, the same size.
+    assert_eq!(lines[0]["limits"]["spool_out"], defaults.spool_budget(32 << 20));
     assert_eq!(
         defaults.spool_budget(32 << 20),
         (defaults.workers + defaults.queued) as u64 * (32 << 20)
@@ -1863,11 +1865,12 @@ fn main_returning_after_begin_sends_and_misuse_is_reported() {
     assert_eq!(ends.len(), 2);
     assert_eq!((&ends[0]["result"], &ends[0]["total"]), (&json("ok"), &json(1)));
     assert_eq!(ends[1]["result"], "already-sent");
-    // The first run never called `end`: its trailer has no `after_send`; `main` returned `Err`
-    // (already-sent) in the second, after the hand-off: `failed`, the response sent.
-    assert!(lines[0..]
+    // The first run never called `end`: the response went out at its return, and its trailer
+    // says so as `end` would (review L2); `main` returned `Err` (already-sent) in the second,
+    // after the hand-off: `failed`, the response sent.
+    assert!(lines
         .iter()
-        .any(|l| l["event"] == "end" && l["outcome"] == "ok" && l["after_send"].is_null()));
+        .any(|l| l["event"] == "end" && l["outcome"] == "ok" && l["after_send"] == 0 && l["total"] == 33));
     assert!(lines
         .iter()
         .any(|l| l["event"] == "end" && l["outcome"] == "failed" && l["after_send"] == 1));
@@ -2040,27 +2043,37 @@ fn a_stalled_drain_is_cut_after_drain_idle() {
     assert_eq!(send(port, "PUT", "/", b"abc"), (200, b"abc".to_vec()));
 }
 
-/// H75: a response's spool shares the request spools' budget: one worker, no queue and 2 MB
-/// bodies make 2 MB of budget; a 1.5 MB body (spooled) echoed outgrows memory at its second
-/// piece, and the response spool would pass the budget: 503 with `retry-after`, the run stopped,
-/// nothing held after. A body in memory echoes in memory.
-#[test]
-fn a_response_spool_past_the_shared_budget_is_503() {
-    let _spools = SPOOLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+/// H75 review H1: a `PUT` answers its body's length; any other method writes as many 1 MB
+/// pieces as its body has bytes.
+const GEN: &str = r#"fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> {
+    if req.method() == "PUT" { return res.send(200, [], [], req.body_len().to_str().to_bytes()); }
+    res.begin(200, [], [])?;
+    let mut i = 0;
+    while i < req.body_len() { res.write("x".repeat(1048576).to_bytes())?; i += 1; }
+    res.end()
+}"#;
+
+/// `GEN` served with one worker, no queue and `body` bytes a request: each spool budget is
+/// `body`.
+fn serve_gen(body: usize, listen: ListenLimits) -> u16 {
     let limits = kio_host::Limits {
-        body: 2 << 20,
+        body,
+        fuel: 3_000_000_000,
         ..kio_host::Limits::web()
     };
-    let listen = ListenLimits {
-        workers: 1,
-        queued: 0,
-        ..ListenLimits::default()
-    };
-    let port = serve_src_with(ECHO_PIECES, limits, listen);
-    let body = pattern((3 << 20) / 2);
-    let (status, head, got) = fetch(port, "PUT", "/", &body);
-    assert_eq!((status, got.len()), (503, 0), "{head}");
-    assert!(head.contains("retry-after: 1\r\n"), "{head}");
+    serve_src_with(
+        GEN,
+        limits,
+        ListenLimits {
+            workers: 1,
+            queued: 0,
+            ..listen
+        },
+    )
+}
+
+/// Wait until no spool holds a byte.
+fn spools_released() {
     let start = std::time::Instant::now();
     while kio_host::spooled_bytes() != 0 {
         assert!(
@@ -2070,7 +2083,187 @@ fn a_response_spool_past_the_shared_budget_is_503() {
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let small = pattern(1 << 19);
-    assert_eq!(fetch(port, "PUT", "/", &small).2, small);
+}
+
+/// H75 review H1: a response past the responses' budget (one worker, no queue, 1 MB bodies: 1
+/// MB) is 503 with `retry-after`, the run stopped, nothing held after; one that fits in memory
+/// is sent.
+#[test]
+fn a_response_spool_past_its_budget_is_503() {
+    let _spools = SPOOLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let port = serve_gen(1 << 20, ListenLimits::default());
+    let (status, head, got) = fetch(port, "POST", "/", b"xx");
+    assert_eq!((status, got.len()), (503, 0), "{head}");
+    assert!(head.contains("retry-after: 1\r\n"), "{head}");
+    spools_released();
+    let (status, _, got) = fetch(port, "POST", "/", b"x");
+    assert_eq!((status, got.len()), (200, 1 << 20));
     assert_eq!(spool_entries(), Vec::<String>::new());
+}
+
+/// H75 review H1: a client reading about 10 KB/s takes a piece more often than `DRAIN_IDLE`, but
+/// the drain ends at hand-off + `drain_idle` + bytes / `drain_rate` however steadily it reads:
+/// here 10 s + 40 MB at 8 MB/s, so 15 s (`MIN_DRAIN_RATE`, 256 KB/s, allows 170 s); its spool is
+/// then released. While it drains, a 10 MB upload is admitted: the response holds 40 MB of its
+/// own 48 MB budget and none of the bodies' (with one budget for both, the upload was 503).
+#[test]
+fn a_slow_reader_is_cut_at_the_minimum_rate_and_uploads_still_fit() {
+    let _spools = SPOOLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let port = serve_gen(
+        48 << 20,
+        ListenLimits {
+            drain_rate: 8 << 20,
+            ..ListenLimits::default()
+        },
+    );
+    let mut s = small_window(port);
+    s.set_read_timeout(Some(std::time::Duration::from_secs(30))).unwrap();
+    write!(
+        s,
+        "POST / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncontent-length: 40\r\n\r\n{}",
+        "x".repeat(40)
+    )
+    .unwrap();
+    let mut head = [0u8; 12];
+    s.read_exact(&mut head).unwrap();
+    assert_eq!(&head, b"HTTP/1.1 200");
+    let handed = std::time::Instant::now();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reading = stop.clone();
+    let reader = std::thread::spawn(move || {
+        let (mut got, mut buf) = (12usize, [0u8; 8 << 10]);
+        while !reading.load(std::sync::atomic::Ordering::Relaxed) {
+            match s.read(&mut buf) {
+                Ok(0) | Err(_) => return got,
+                Ok(n) => got += n,
+            }
+            std::thread::sleep(std::time::Duration::from_millis(800));
+        }
+        // What the kernel still buffers, at full speed: the server has cut the connection.
+        let mut rest = Vec::new();
+        let _ = s.read_to_end(&mut rest);
+        got + rest.len()
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(
+        kio_host::spooled_response_bytes() >= 39 << 20,
+        "{}",
+        kio_host::spooled_response_bytes()
+    );
+    let upload = pattern(10 << 20);
+    let (status, head, got) = fetch(port, "PUT", "/", &upload);
+    assert_eq!((status, got), (200, b"10485760".to_vec()), "{head}");
+    // The server cuts the drain and releases the spool at its deadline, while the client still
+    // reads what the kernel buffered.
+    while kio_host::spooled_response_bytes() != 0 {
+        assert!(handed.elapsed() < std::time::Duration::from_secs(25), "never cut");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let took = handed.elapsed();
+    assert!(took > std::time::Duration::from_secs(13), "{took:?}");
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let got = reader.join().unwrap();
+    assert!(got < 40 << 20, "{got} bytes");
+    spools_released();
+}
+
+/// A connection to `port` whose receive buffer is 4 KB, set before the connect so the window
+/// the server sees stays small: the server takes a piece only as the client reads.
+fn small_window(port: u16) -> TcpStream {
+    use std::os::fd::FromRawFd;
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        assert!(fd >= 0);
+        let size: libc::c_int = 4096;
+        let len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        assert_eq!(
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                (&size as *const libc::c_int).cast(),
+                len
+            ),
+            0
+        );
+        let mut addr: libc::sockaddr_in = std::mem::zeroed();
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_port = port.to_be();
+        addr.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
+        let addr_len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        assert_eq!(
+            libc::connect(fd, (&addr as *const libc::sockaddr_in).cast(), addr_len),
+            0
+        );
+        TcpStream::from_raw_fd(fd)
+    }
+}
+
+/// H75 review H1, L1: a spooled response is its connection's last (`connection: close`); a
+/// keep-alive request after it finds the connection closed.
+#[test]
+fn a_keep_alive_request_after_a_spooled_response_finds_the_connection_closed() {
+    let _spools = SPOOLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let port = serve_gen(2 << 20, ListenLimits::default());
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
+    s.write_all(b"POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 2\r\n\r\nxx")
+        .unwrap();
+    let mut got = Vec::new();
+    let mut buf = vec![0u8; 1 << 16];
+    let split = loop {
+        let n = s.read(&mut buf).unwrap();
+        assert!(n > 0);
+        got.extend_from_slice(&buf[..n]);
+        if let Some(p) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+            break p + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&got[..split]).to_ascii_lowercase();
+    assert!(
+        head.contains("connection: close\r\n") && head.contains("content-length: 2097152\r\n"),
+        "{head}"
+    );
+    while got.len() - split < 2 << 20 {
+        let n = s.read(&mut buf).unwrap();
+        assert!(n > 0);
+        got.extend_from_slice(&buf[..n]);
+    }
+    let _ = s.write_all(b"PUT / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0\r\n\r\n");
+    let mut rest = Vec::new();
+    let _ = s.read_to_end(&mut rest);
+    assert_eq!(rest, b"", "{}", String::from_utf8_lossy(&rest));
+    spools_released();
+}
+
+/// H75 review L1: a keep-alive connection answering in-memory responses is still cut at the
+/// connection's cap (`lifetime`, here 1 s; `LIFETIME` 60 s), however busy it keeps.
+#[test]
+fn a_busy_keep_alive_connection_is_cut_at_the_lifetime_cap() {
+    let public = tempfile::tempdir().unwrap();
+    let port = limits::start(
+        public.path(),
+        ListenLimits {
+            lifetime: limits::ms(1000),
+            ..Default::default()
+        },
+    );
+    let mut s = limits::connect(port);
+    let start = std::time::Instant::now();
+    let mut answered = 0;
+    let mut buf = [0u8; 4096];
+    loop {
+        if s.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").is_err() {
+            break;
+        }
+        match s.read(&mut buf) {
+            Ok(n) if n > 0 => answered += 1,
+            _ => break,
+        }
+        assert!(start.elapsed() < limits::ms(5000), "never cut");
+        std::thread::sleep(limits::ms(100));
+    }
+    let took = start.elapsed();
+    assert!(answered >= 5, "{answered}");
+    assert!(took >= limits::ms(900) && took < limits::ms(2000), "{took:?}");
 }

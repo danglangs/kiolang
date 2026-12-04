@@ -195,8 +195,12 @@ fn main_returning_after_begin_sends_what_was_begun() {
                 spool: None,
             })
         );
-        // No `end` call: the hand-off is at the run's end, so the trailer has no `after_send`.
-        assert!(!lines.last().unwrap().contains("after_send"), "{lines:?}");
+        // No `end` call: the hand-off is at the run's end, and the trailer says so as `end`
+        // would (review L2).
+        assert!(
+            lines.last().unwrap().contains(r#""after_send":0,"total":11"#),
+            "{lines:?}"
+        );
         // `main` returning `Err` after `begin` sends nothing: the client gets the 500.
         let (value, response, _) = run(failing, request(b"x"), compiled, limits());
         assert_eq!(
@@ -309,7 +313,8 @@ fn a_response_past_the_spool_budget_is_a_503_from_the_host() {
     for compiled in [false, true] {
         let (value, response, lines) = run(src, request(&body), compiled, Limits::default());
         assert!(
-            value.contains("cannot spool the response (the client got 503)"),
+            value.contains("cannot spool the response (the client got 503)")
+                && value.contains("spooled responses would pass 0 bytes"),
             "compiled {compiled}: {value}"
         );
         assert_eq!(

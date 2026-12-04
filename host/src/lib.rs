@@ -1492,9 +1492,12 @@ pub struct State {
     /// `calls` when `Outgoing.send` or `end` handed over the response; the trailer counts the
     /// calls after.
     sent_at: Option<u32>,
-    /// Bytes every spool of the process may hold at once (`Limits::spool`): what a response
-    /// written in pieces (H75) may spool past `SPOOL_MEMORY`, shared with the request spools.
+    /// Bytes the process's response spools may hold at once (`Limits::spool`): what a response
+    /// written in pieces (H75) may spool past `SPOOL_MEMORY`, apart from the request spools'.
     spool_budget: u64,
+    /// The request's response slot under `--listen` (`web_grants`): a response begun and not
+    /// ended at a successful return is sent then, and the trailer says so (H75 review L2).
+    outbox: Option<Sent>,
     /// The `kio mcp` tool this run is a call of (H59), for the audit start line.
     pub(crate) tool: Option<String>,
     /// Whether this run checks contract clauses (`kio run --contracts`, H73), for the start line.
@@ -1543,6 +1546,7 @@ impl State {
             profile: None,
             sent_at: None,
             spool_budget: limits.spool,
+            outbox: None,
             tool: None,
             contracts: false,
             table: ResourceTable::new(),
@@ -2866,14 +2870,24 @@ impl Request {
 /// A request body a server keeps in memory; a larger one is spooled (H74).
 pub const SPOOL_MEMORY: usize = 1 << 20;
 
-/// Bytes in every live `Spool` of the process: a server's spools together stay within
-/// `Limits::spool` (H74 review M1), whatever `--body-mb` allows each request.
+/// Bytes in every live request-body `Spool` of the process: a server's spooled bodies together
+/// stay within `Limits::spool` (H74 review M1), whatever `--body-mb` allows each request.
 static SPOOLED: AtomicU64 = AtomicU64::new(0);
 
-/// The bytes spooled right now (tests).
+/// Bytes in every live response `Spool` (H75): a budget of their own, the same size, so a
+/// response draining to a slow client never takes an upload's room (H75 review H1).
+static SPOOLED_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// The bytes spooled right now, bodies and responses (tests).
 #[doc(hidden)]
 pub fn spooled_bytes() -> u64 {
-    SPOOLED.load(Relaxed)
+    SPOOLED.load(Relaxed) + SPOOLED_OUT.load(Relaxed)
+}
+
+/// The bytes response spools hold right now (tests).
+#[doc(hidden)]
+pub fn spooled_response_bytes() -> u64 {
+    SPOOLED_OUT.load(Relaxed)
 }
 
 /// A request body the host spooled before the run (H74): a file in the system temp directory,
@@ -2885,24 +2899,35 @@ pub struct Spool {
     len: u64,
 }
 
-/// The file and what it holds against `SPOOLED`, released when the last `Spool` clone drops.
+/// The file and what it holds against its count (`SPOOLED` or `SPOOLED_OUT`), released when the
+/// last `Spool` clone drops.
 #[derive(Debug)]
 struct SpoolFile {
     file: std::fs::File,
     charged: AtomicU64,
     budget: u64,
+    count: &'static AtomicU64,
 }
 
 impl Drop for SpoolFile {
     fn drop(&mut self) {
-        SPOOLED.fetch_sub(self.charged.load(Relaxed), Relaxed);
+        self.count.fetch_sub(self.charged.load(Relaxed), Relaxed);
     }
 }
 
 impl Spool {
-    /// A new, empty spool in the system temp directory, allowed to hold what fits under `budget`
-    /// bytes spooled process-wide (`Limits::spool`).
+    /// A new, empty spool for a request body in the system temp directory, allowed to hold what
+    /// fits under `budget` bytes of bodies spooled process-wide (`Limits::spool`).
     pub fn new(budget: u64) -> io::Result<Spool> {
+        Spool::made(budget, &SPOOLED)
+    }
+
+    /// `new` for a response written in pieces (H75), under the responses' own `budget`.
+    fn for_response(budget: u64) -> io::Result<Spool> {
+        Spool::made(budget, &SPOOLED_OUT)
+    }
+
+    fn made(budget: u64, count: &'static AtomicU64) -> io::Result<Spool> {
         let mut salt = [0u8; 8];
         getrandom::fill(&mut salt).map_err(|e| io::Error::other(format!("the OS gave no randomness: {e}")))?;
         let path = std::env::temp_dir().join(format!(
@@ -2921,6 +2946,7 @@ impl Spool {
                 file,
                 charged: AtomicU64::new(0),
                 budget,
+                count,
             }),
             len: 0,
         })
@@ -2930,11 +2956,17 @@ impl Spool {
     /// nothing is written, and the request is refused.
     pub fn append(&mut self, data: &[u8]) -> io::Result<()> {
         let n = data.len() as u64;
-        if SPOOLED.fetch_add(n, Relaxed) + n > self.inner.budget {
-            SPOOLED.fetch_sub(n, Relaxed);
+        let count = self.inner.count;
+        if count.fetch_add(n, Relaxed) + n > self.inner.budget {
+            count.fetch_sub(n, Relaxed);
+            let what = if std::ptr::eq(count, &SPOOLED_OUT) {
+                "responses"
+            } else {
+                "request bodies"
+            };
             return Err(io::Error::new(
                 io::ErrorKind::QuotaExceeded,
-                format!("spooled request bodies would pass {} bytes", self.inner.budget),
+                format!("spooled {what} would pass {} bytes", self.inner.budget),
             ));
         }
         self.inner.charged.fetch_add(n, Relaxed);
@@ -3067,6 +3099,8 @@ impl Pending {
 pub(crate) struct Outbox {
     deliver: Option<Deliver>,
     pending: Option<Pending>,
+    /// The host answered 503 itself: a response spool was refused (H75 review L4).
+    pub(crate) refused: bool,
 }
 
 /// After the run (H75): a response begun and not ended is sent as `end` would have, if `main`
@@ -3091,7 +3125,9 @@ fn web_grants(s: &mut State, request: Request, deliver: Deliver, names: (&str, &
     let sent: Sent = Arc::new(Mutex::new(Outbox {
         deliver: Some(deliver),
         pending: None,
+        refused: false,
     }));
+    s.outbox = Some(sent.clone());
     let req = s.table.push(request)?;
     let res = s.table.push(sent.clone())?;
     let handles = Handles {
@@ -3368,7 +3404,7 @@ impl State {
         let written = self.within(move || {
             let mut spool = match spool {
                 Some(s) => s,
-                None => Spool::new(budget)?,
+                None => Spool::for_response(budget)?,
             };
             if !held.is_empty() {
                 spool.append(&held)?;
@@ -3387,6 +3423,7 @@ impl State {
             Err(e) => {
                 spool_refused("response", &e);
                 slot.pending = None;
+                slot.refused = true;
                 if let Some(deliver) = slot.deliver.take() {
                     let _ = deliver.send(Response::unavailable());
                 }
@@ -4233,10 +4270,11 @@ pub struct Limits {
     pub io: u64,
     /// Bytes of a request body a server receives (`--body-mb`, H74); over it, 413 before the run.
     pub body: usize,
-    /// Bytes every spool of a server may hold at once (`ListenLimits::spool_budget`, H74 review
-    /// M1): request bodies and responses written in pieces (H75) together; a request that would
-    /// pass it is 503, and so is a response. 0 outside `--listen`, where no body is spooled (a
-    /// `Kio::run_web` test that writes a response past 1 MB sets it).
+    /// Bytes a server's spooled request bodies may hold at once (`ListenLimits::spool_budget`,
+    /// H74 review M1), and, separately, its responses written in pieces (H75 review H1): two
+    /// budgets of this size. A request that would pass the first is 503, and so is a response
+    /// past the second. 0 outside `--listen`, where no body is spooled (a `Kio::run_web` test
+    /// that writes a response past 1 MB sets it).
     pub spool: u64,
 }
 
@@ -4666,7 +4704,7 @@ fn audit_header(
     let init_field = init.map_or(String::new(), |i| format!(r#","init":{}"#, i.field));
     let contracts = if contracts { "on" } else { "off" };
     format!(
-        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{},"body":{},"spool":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}","contracts":"{contracts}"{init_field}}}"#,
+        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{},"body":{},"spool":{},"spool_out":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}","contracts":"{contracts}"{init_field}}}"#,
         program_hash(files),
         dep_json.join(","),
         grant_json.join(","),
@@ -4677,6 +4715,7 @@ fn audit_header(
         l.calls,
         l.io,
         l.body,
+        l.spool,
         l.spool,
         json(WASMTIME_VERSION),
         engine_hash()
@@ -4701,7 +4740,20 @@ fn end_audit(d: &mut State, fuel_used: u64, outcome: &str) -> Result<()> {
 /// `end_audit`, with `extra` (`,"key":value..`) added to the trailer.
 fn end_audit_with(d: &mut State, fuel_used: u64, outcome: &str, extra: &str) -> Result<()> {
     let Some(a) = d.audit.as_mut() else { return Ok(()) };
-    let after = (d.sent_at).map_or(String::new(), |n| format!(r#","after_send":{}"#, d.calls - n));
+    // H75 review L2: a response begun and not ended goes out at a successful return
+    // (`finish_response`), as `end` would have sent it: its total, and no call after the send.
+    let begun = d.outbox.as_ref().and_then(|o| {
+        let o = o.lock().unwrap_or_else(PoisonError::into_inner);
+        o.pending
+            .as_ref()
+            .filter(|_| outcome == "ok" && o.deliver.is_some())
+            .map(Pending::total)
+    });
+    let after = match (begun, d.sent_at) {
+        (Some(total), _) => format!(r#","after_send":0,"total":{total}"#),
+        (None, Some(n)) => format!(r#","after_send":{}"#, d.calls - n),
+        (None, None) => String::new(),
+    };
     let line = format!(
         r#"{{"event":"end","outcome":"{outcome}","calls":{},"io":{},"peak_memory":{},"fuel_used":{fuel_used}{after}{extra}}}"#,
         d.calls, d.io, d.peak_memory

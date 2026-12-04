@@ -53,12 +53,16 @@ const BODY_DEADLINE: Duration = Duration::from_secs(10);
 /// A connection with no request for this long is closed.
 const IDLE: Duration = Duration::from_secs(30);
 /// Hard cap on a connection's life until it becomes a WebSocket, so a client that never reads
-/// cannot hold a slot: to the hand-off of a response; while a spooled response drains (H75) the
-/// cap is `DRAIN_IDLE` from the last piece the client took, and the connection's own again
-/// after.
+/// cannot hold a slot. The one exception is a spooled response (H75): from its hand-off the
+/// connection lives to the drain's own deadline (`DRAIN_IDLE`, `MIN_DRAIN_RATE`) and is closed
+/// when the body ends, so no later request extends it.
 const LIFETIME: Duration = Duration::from_secs(60);
 /// How long a client draining a spooled response may take no bytes before the connection is cut.
 const DRAIN_IDLE: Duration = Duration::from_secs(10);
+/// The slowest average a client may drain a spooled response at (H75 review H1): the drain ends
+/// by hand-off + `DRAIN_IDLE` + bytes / this, however steadily the client reads, so a slow
+/// reader cannot hold a spool (and the response budget) for hours.
+const MIN_DRAIN_RATE: u64 = 256 << 10;
 /// Bytes of a spooled response read at a time as the client drains it.
 const DRAIN_CHUNK: u64 = 64 << 10;
 /// Largest WebSocket message (or frame); a larger one closes the connection with 1009.
@@ -91,6 +95,8 @@ pub struct ListenLimits {
     pub idle: Duration,
     pub lifetime: Duration,
     pub drain_idle: Duration,
+    /// Bytes a second (`MIN_DRAIN_RATE`).
+    pub drain_rate: u64,
     pub ws_idle: Duration,
     pub ws_origins: Vec<String>,
     pub hosts: Vec<String>,
@@ -99,7 +105,8 @@ pub struct ListenLimits {
 impl ListenLimits {
     /// The bytes the server's spooled bodies may hold at once (H74 review M1): a body for every
     /// worker and every queued request, so no admitted request is refused for it, and nothing
-    /// beyond that for the connections still receiving.
+    /// beyond that for the connections still receiving. Responses written in pieces have a
+    /// second budget of this size (H75 review H1), so a draining response never takes a body's.
     pub fn spool_budget(&self, body: usize) -> u64 {
         (self.workers + self.queued) as u64 * body as u64
     }
@@ -116,6 +123,7 @@ impl Default for ListenLimits {
             idle: IDLE,
             lifetime: LIFETIME,
             drain_idle: DRAIN_IDLE,
+            drain_rate: MIN_DRAIN_RATE,
             ws_idle: WS_IDLE,
             ws_origins: Vec::new(),
             hosts: Vec::new(),
@@ -242,15 +250,14 @@ fn serve_on(
                     let ctx = ctx.clone();
                     let peer: Arc<str> = peer_ip(from).into();
                     tokio::spawn(async move {
-                        // The connection's cap: `lifetime` from now, moved by a draining spooled
-                        // response (`Drain`). At it the connection is dropped, which closes the
-                        // socket unless it was upgraded.
-                        let cap = Instant::now() + limits.lifetime;
-                        let (deadline, mut cut) = watch::channel(cap);
+                        // The connection's cap: `lifetime` from now, replaced by a spooled
+                        // response's drain deadline (`Drain`). At it the connection is dropped,
+                        // which closes the socket unless it was upgraded.
+                        let (deadline, mut cut) = watch::channel(Instant::now() + limits.lifetime);
                         let drain = Drain {
                             deadline,
-                            cap,
                             idle: limits.drain_idle,
+                            rate: limits.drain_rate.max(1),
                         };
                         // Requests in flight, so that only a connection with none is idle.
                         let (busy, mut changes) = watch::channel(0usize);
@@ -608,55 +615,72 @@ fn respond(r: Response, drain: &Drain) -> Out {
         out = out.header(name, value);
     }
     // hyper sets content-length from the body's size, a spooled body's (H75) included. A status
-    // or header it rejects is the guest's fault: 500.
+    // or header it rejects is the guest's fault: 500. A spooled response is the connection's
+    // last (H75 review H1, L1): its drain deadline replaced the connection's cap, so no
+    // keep-alive request may follow under it.
     let body = match r.spool {
-        Some(spool) => SpoolBody::new(spool, drain.clone()).boxed(),
+        Some(spool) => {
+            out = out.header("connection", "close");
+            SpoolBody::new(spool, drain.clone()).boxed()
+        }
         None => Full::new(Bytes::from(r.body)).map_err(|e| match e {}).boxed(),
     };
     out.body(body)
         .unwrap_or_else(|_| boxed(reply(StatusCode::INTERNAL_SERVER_ERROR)))
 }
 
-/// How a draining spooled response (H75) moves its connection's cap.
+/// How a draining spooled response (H75) sets its connection's cap.
 #[derive(Clone)]
 struct Drain {
     deadline: watch::Sender<Instant>,
-    /// The connection's own cap: `lifetime` from its start.
-    cap: Instant,
     /// `DRAIN_IDLE`, or a test's.
     idle: Duration,
+    /// `MIN_DRAIN_RATE`, or a test's.
+    rate: u64,
 }
 
 /// A spooled response body (H75), read from the spool in `DRAIN_CHUNK` pieces off the runtime's
-/// threads as the client takes them. From the hand-off, and after each piece, the connection's
-/// cap is `idle` away; when the body ends (or the client left) the cap is the connection's own
-/// again, or `idle` from now if that has passed, so the last piece is flushed. Dropped, it
-/// releases the spool.
+/// threads as the client takes them. From the hand-off the connection's cap is `idle` from the
+/// last piece taken, never past the drain's end, `idle + len / rate` from the hand-off (H75
+/// review H1), which progress does not move. Dropped (the body ended or the client left), the
+/// cap is `idle` from now within that end, so the last piece is flushed; the connection then
+/// closes (`connection: close`). Dropped, it releases the spool.
 struct SpoolBody {
     spool: Spool,
     offset: u64,
     read: Option<tokio::task::JoinHandle<std::io::Result<Vec<u8>>>>,
     drain: Drain,
+    end: Instant,
 }
 
 impl SpoolBody {
     fn new(spool: Spool, drain: Drain) -> SpoolBody {
-        let _ = drain.deadline.send(Instant::now() + drain.idle);
-        SpoolBody {
+        let now = Instant::now();
+        let take = drain.idle + Duration::from_millis(spool.len().saturating_mul(1000) / drain.rate);
+        let end = now.checked_add(take).unwrap_or(now + LIFETIME);
+        let body = SpoolBody {
             spool,
             offset: 0,
             read: None,
             drain,
-        }
+            end,
+        };
+        body.progress();
+        body
+    }
+
+    /// The cap after the hand-off or a piece taken: `idle` from now, within `end`.
+    fn progress(&self) {
+        let _ = self
+            .drain
+            .deadline
+            .send((Instant::now() + self.drain.idle).min(self.end));
     }
 }
 
 impl Drop for SpoolBody {
     fn drop(&mut self) {
-        let _ = self
-            .drain
-            .deadline
-            .send(self.drain.cap.max(Instant::now() + self.drain.idle));
+        self.progress();
     }
 }
 
@@ -689,7 +713,7 @@ impl Body for SpoolBody {
             Err(e) => return Poll::Ready(Some(Err(std::io::Error::other(e)))),
         };
         self.offset += data.len() as u64;
-        let _ = self.drain.deadline.send(Instant::now() + self.drain.idle);
+        self.progress();
         Poll::Ready(Some(Ok(Frame::data(Bytes::from(data)))))
     }
 

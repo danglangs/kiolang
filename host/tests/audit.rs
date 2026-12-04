@@ -559,3 +559,51 @@ fn outgoing_pieces_calls_are_logged() {
         );
     }
 }
+
+/// H75 review L2: `main` returning `Ok` after `begin` without `end` sends the response, and the
+/// trailer says so as `end` would: its `"total"` and `"after_send":0`. Returning `Err` sends
+/// nothing, and the trailer has neither.
+#[test]
+fn a_response_sent_at_return_is_in_the_trailer() {
+    let src = |ret: &str| {
+        format!(
+            r#"fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> {{
+        res.begin(200, [], [])?;
+        res.write("hello".to_bytes())?;
+        {ret}
+    }}"#
+        )
+    };
+    let request = kio_host::Request {
+        method: "GET".into(),
+        target: "/".into(),
+        header_names: vec![],
+        header_values: vec![],
+        body: vec![],
+        spool: None,
+        peer: String::new(),
+    };
+    for compiled in [false, true] {
+        for (ret, sent, trailer) in [
+            ("Ok(())", true, r#""after_send":0,"total":5"#),
+            ("Err(WebErr::Invalid)", false, ""),
+        ] {
+            let log = Log::default();
+            let response = if compiled {
+                let mut c = Kio::new(Limits::default()).unwrap();
+                c.audit(log.clone(), vec![]);
+                c.run_web(&src(ret), vec![], request.clone()).unwrap().1
+            } else {
+                let mut k = Interp::new(Limits::default()).unwrap();
+                k.audit(log.clone(), vec![]);
+                k.run_web(&src(ret), vec![], request.clone()).unwrap().1
+            };
+            assert_eq!(response.is_some(), sent, "compiled {compiled}: {ret}");
+            let lines = log.lines();
+            let end = lines.last().unwrap();
+            assert!(end.starts_with(r#"{"event":"end","#), "{end}");
+            assert_eq!(end.contains("after_send"), sent, "compiled {compiled}: {end}");
+            assert!(end.contains(trailer), "compiled {compiled}: {end}");
+        }
+    }
+}
