@@ -288,7 +288,7 @@ source ─► check + report ─► lower ─► IR ─┬─► codegen ─► 
                                          └─► interpreter (native, tests only: the reference)
 ```
 
-`lang` (parser, checker, lowering, interpreter; no dependencies), `codegen` and `runtime` (the compiler), `host` (the `kio` binary: Wasmtime, grants, limits), [caps.wit](caps.wit) (the sandbox interface).
+`lang` (parser, checker, lowering, interpreter; no dependencies), `codegen` and `runtime` (the compiler), `host` (the `kio` binary: Wasmtime, grants, limits), `prove` (contract proofs over the IR through a pinned z3; in progress, not in `kio` yet), [caps.wit](caps.wit) (the sandbox interface).
 
 ## Related work
 

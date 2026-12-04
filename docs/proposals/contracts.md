@@ -202,7 +202,7 @@ What the gate cannot see stays with the reviewer brief: whether the clause means
 | shown | `proved   after_failure: ensures 1 (z3 4.13, 0.2 s; assumes: callees meet their contracts, i64 arithmetic, no loops)`; Identity gets the solver's version and the obligation's hash |
 | trust | the solver joins Wasmtime as a component the review trusts; a proof is recomputed each review within `--timeout`, never stored |
 
-A proof discharges the clause, not the requirement; a proved vacuous clause is still vacuous, and CT5 still applies.
+A proof discharges the clause, not the requirement; a proved clause that names neither `result` nor a parameter still says nothing, and CT5 still applies.
 
 ## Interpreter first, then the compiler
 
@@ -370,7 +370,7 @@ Stages 1-3 make a function's promise explicit, tested and, for a fragment, prove
 | 4. Across calls | the verifier proves a caller establishes each callee's `requires`, uses the callee's `ensures` after the call, and proves the caller's own `ensures`; it never re-reads the callee's body | a call to a function without a supported contract makes the caller's result `unknown`, never `proved` |
 | 5. Bound to the library used | evidence names the implementation's source hash, its contract, the contracts of its dependencies and the verification semantics' version; `kio.deps` pins carry it | a source or dependency change invalidates evidence unless the new implementation re-satisfies the same contract; a source hash alone is not conformance |
 
-Statuses everywhere: `proved` (every obligation discharged under stated assumptions), `tested` (with case and discard counts and the configuration), `unknown`, `refuted` (a counterexample, minimized). `unknown` never becomes `proved`; a property that discards most inputs is shown as weak, not reassuring.
+Statuses everywhere: `proved` (every obligation discharged under stated assumptions), `tested` (with case and discard counts and the configuration), `unknown`, `refuted` (a counterexample, minimized), `vacuous` (the assumptions contradict, 3.3). `unknown` never becomes `proved`; a property that discards most inputs is shown as weak, not reassuring.
 
 Review: every contract change is shown and escalated at first (strengthened `requires`, weakened `ensures`, a removed clause, a previously proved obligation now unknown, a new assumption); a semantic weakened/strengthened classification may come later, never from text matching. A contract change is authorized like a grant: the requirement's `json gate` block names it, or the gate escalates.
 
@@ -381,7 +381,7 @@ Milestone after stage 2: one flow transition and one caller, verified compositio
 
 ## Stages 3-4 plan (2026-12-04)
 
-Plans the proved fragment (stage 3) and composition (stage 4) from TR1's lessons ([truss-comparison.md](truss-comparison.md)): loops stay out, every refused form says why and names the fix, fuel stays beside any proof, a caller reads only its callees' contracts. Supersedes the "Stage 3" table above where they differ (`within`, the `kio prove` command, PR1). Tasks H78-H84 ([guest-host-todo.md](../guest-host-todo.md)); the doors in 3.7 are the maintainer's.
+Plans the proved fragment (stage 3) and composition (stage 4) from TR1's lessons ([truss-comparison.md](truss-comparison.md)): loops stay out, every refused form says why and names the fix, fuel stays beside any proof, a caller reads only its callees' contracts. Supersedes the "Stage 3" table above where they differ (`within`, the `kio prove` command, PR1). Tasks H78-H85 ([guest-host-todo.md](../guest-host-todo.md); H78-H80, H82, H85 done); the doors in 3.7 were taken on recommendation (open_questions 860-864), the maintainer may reverse them.
 
 ### 3.1 The first fragment
 
@@ -460,7 +460,7 @@ Each obligation is one query, `assumptions and path and not goal`: `unsat` is `p
 A model that does not replay (the solver chose a callee result the real callee never returns) is `unknown`: "counterexample did not replay: it needs `backoff` to return -1, which its contract allows; strengthen `backoff`'s `ensures`". Opaque values in a replay (a `Str` field) come from the property generator under a fixed seed, 100 tries, the model's fragment values held; none meeting the `requires` is the same `unknown`. A clause's status is the best evidence it has: `refuted` (by proof or a failing test) over `proved` over `tested` over `unknown` (`vacuous` ranks as `unknown`); the page shows proof and test evidence side by side. A function's line carries its O1, O2 and O4 obligations: a clause can be `proved` ("whenever `f` returns") beside a `refuted  no overflow` on the same function.
 
 ```
-after_failure : none  (contract: 4 clauses; z3 4.x)
+after_failure : none  (contract: 4 clauses; z3 4.15.3)
   proved    ensures 2 `(result.state == State::Dead) == (attempts >= q.max_attempts)`  assumes backoff's contract (tested)
   refuted   no overflow at jobqueue.kio:172:38 `now + backoff(q, attempts)`: now = 9223372036854775807, q.backoff_ms = 1
             hint: add a `requires` bounding `now`, or use `checked_add`
@@ -481,7 +481,7 @@ An obligation's identity hashes the verification semantics' version, `f`'s lower
 
 ### 3.5 `kio review`, `kio check` and the gate
 
-`kio check --prove` (D1) prints 3.3's block after each contracted function. `kio review` runs the same on both sides when a solver is found, else one line `not checked  no solver: proofs not run (z3 4.x on PATH, or --solver)`, and the Contracts section adds per clause the proof status, its assumptions and, per function, O1/O2/O4 lines.
+`kio check --prove` (D1) prints 3.3's block after each contracted function. `kio review` runs the same on both sides when a solver is found, else one line `not checked  no solver: proofs not run (z3 4.15.3 on PATH, or --solver)`, and the Contracts section adds per clause the proof status, its assumptions and, per function, O1/O2/O4 lines.
 
 | Change, OLD to NEW | Shown | Exit |
 |---|---|---|
@@ -505,7 +505,7 @@ On libs/jobqueue and kio-web flow (vendored jobqueue):
 
 Recorded: obligations and their solver time and `rlimit`, lines of spec and of helper added, the effort beside TR1's, review pages for 4 and 5, and what stays `tested` only (B3, B5-style value bugs inside a bound: a proof discharges the clause, not the requirement).
 
-### 3.7 One-way doors for the maintainer
+### 3.7 One-way doors (taken on recommendation, 2026-12-03)
 
 | Door | Options | Tradeoff | Recommendation |
 |---|---|---|---|

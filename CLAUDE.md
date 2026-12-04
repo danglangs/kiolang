@@ -21,7 +21,7 @@ lang/    parser, checker, lowering to IR, interpreter (the test oracle). No depe
 host/    the `kio` binary: check, compile, run in Wasmtime; grants, limits, audit log, --listen, mcp
 runtime/ compiled kio's runtime library (no_std), built to runtime.wasm
 codegen/ IR to Wasm, appended to runtime.wasm, wrapped as a `compiled` component
-prove/   contract proofs over lang's IR (contracts.md stages 3-4): the fragment so far. `lang` only.
+prove/   contract proofs over lang's IR (contracts.md stages 3-4): fragment, SMT-LIB obligations, the pinned z3 run (prove/SOLVER). `lang` only; not in `kio` yet (H81).
 tools/capgen  generates lang/src/caps_gen.rs from caps.wit
 ```
 
@@ -66,6 +66,7 @@ KIO=target/release/kio libs/check.sh --changed   # changed libraries, a third of
 cargo clippy -p runtime --target wasm32-unknown-unknown --features test-heap -- -D warnings
 cargo build --release -p kio            # target/release/kio
 KIO_TEST_HEAP=1 cargo test ...          # compiled code on the test-heap runtime (poisoned frees, checked counts)
+KIO_Z3=$(tools/install-z3.sh) cargo test -p prove   # the solver's answers (skipped without KIO_Z3; CI requires it)
 ```
 
 kio-web (github.com/danglangs/kio-web) has its own tests: `KIO=path/to/kio ./test.sh`.
