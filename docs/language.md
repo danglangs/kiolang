@@ -307,7 +307,7 @@ prog.kio:5:5: contract violated: `invariant i < n` of count, after iteration 3
   n = 3
 ```
 
-(`, on entry` before the first iteration.) As a contract, an invariant is checked in tests, never enforced: `kio check` notes it after the function's line, `count : none  (1 invariant, checked in tests)`, or `(contract: 4 clauses, 2 invariants, checked in tests)`. Compiled code checks them wherever it checks contracts (C33): `kio test`, `kio review`'s runs and `kio run --contracts`; `kio run`, `--listen` and `kio mcp` erase them, with no cost left in the loop.
+(`, on entry` before the first iteration.) As a contract, an invariant is checked in tests, never enforced: `kio check` notes it after the function's line, `count : none  (1 invariant, checked in tests)`, or `(contract: 4 clauses, 2 invariants, checked in tests)`. Compiled code checks them wherever it checks contracts (C33): `kio test`, `kio review`'s runs and `kio run --contracts`; `kio run`, `--listen` and `kio mcp` erase them, with no cost left in the loop. `kio check --prove` does not read them yet: a contracted function whose body loops stays `unknown`.
 
 ## Capabilities
 
