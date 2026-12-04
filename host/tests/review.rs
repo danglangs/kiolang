@@ -13,7 +13,19 @@ fn kio(tmp: &Path, args: &[&str]) -> (i32, String, String) {
         .output()
         .unwrap();
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    (out.status.code().unwrap(), text(&out.stdout), text(&out.stderr))
+    let (code, stdout) = (out.status.code().unwrap(), text(&out.stdout));
+    exit_matches(args, code, &stdout);
+    (code, stdout, text(&out.stderr))
+}
+
+/// H88: a review's `--json` says why it exits, with the process's code; no reason at exit 0.
+fn exit_matches(args: &[&str], code: i32, stdout: &str) {
+    if args.contains(&"review") && args.contains(&"--json") && code != 2 {
+        let v: serde_json::Value = serde_json::from_str(stdout).unwrap();
+        assert_eq!(v["exit"]["code"], code, "{stdout}");
+        let none = v["exit"]["reasons"].as_array().unwrap().is_empty();
+        assert_eq!(none, code == 0, "{stdout}");
+    }
 }
 
 /// `old/app.kio` and `new/app.kio` in a directory of their own, with its own temporary directory.
@@ -319,6 +331,7 @@ fn json_fields() {
         [
             "authority",
             "contracts",
+            "exit",
             "identity",
             "not_checked",
             "requirements",
@@ -2346,28 +2359,38 @@ fn a_mutations_file_changed_during_the_review() {
         &format!("--dir watch={}:ro\n--calls 200000\n", watch.display()),
     );
     let tmp = s.dir.path().join("tmp");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kio"))
-        .args(["review", &s.new, "--base", &s.old, "--test-grants", &t])
-        .args(["--mutants", "0", "--mutations", &m])
-        .env("TMPDIR", &tmp)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let start = std::time::Instant::now();
-    while !find(&tmp, "started", 2) {
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "the review ended before a test started"
-        );
-        assert!(start.elapsed().as_secs() < 60, "no test started");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    std::fs::write(&m, "small: other\n- n < 10\n+ n > 10\n").unwrap();
-    std::fs::write(watch.join("go"), "").unwrap();
-    let r = child.wait_with_output().unwrap();
-    let (out, err) = (String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
-    assert_eq!(r.status.code(), Some(1), "{out}{err}");
+    // The page, then `--json` (H88): the file rewritten once a test has started.
+    let run = |json: &[&str]| {
+        write(s.dir.path(), "new/m.mutants", entry);
+        let _ = std::fs::remove_file(watch.join("go"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir(&tmp).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kio"))
+            .args(["review", &s.new, "--base", &s.old, "--test-grants", &t])
+            .args(["--mutants", "0", "--mutations", &m])
+            .args(json)
+            .env("TMPDIR", &tmp)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = std::time::Instant::now();
+        while !find(&tmp, "started", 2) {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "the review ended before a test started"
+            );
+            assert!(start.elapsed().as_secs() < 60, "no test started");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::fs::write(&m, "small: other\n- n < 10\n+ n > 10\n").unwrap();
+        std::fs::write(watch.join("go"), "").unwrap();
+        let r = child.wait_with_output().unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (r.status.code(), text(&r.stdout), text(&r.stderr))
+    };
+    let (code, out, err) = run(&[]);
+    assert_eq!(code, Some(1), "{out}{err}");
     assert_eq!(
         mutant_lines(&out),
         [
@@ -2381,6 +2404,13 @@ fn a_mutations_file_changed_during_the_review() {
     assert!(identity.contains(&line), "{out}");
     let changed = format!("  error        {m} changed while the review ran");
     assert!(identity.contains(&changed), "{out}");
+    let (code, out, err) = run(&["--json"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let what = format!("{m} changed while the review ran");
+    let changed = reason("identity", "file_changed", None, &what);
+    assert_eq!(v["exit"], serde_json::json!({"code": 1, "reasons": [changed]}));
+    assert_eq!(v["identity"]["changed"], serde_json::json!([m]));
 }
 
 /// A mutations file named `generated` is still the reviewer's: its survivor is exit 3, and the
@@ -2805,7 +2835,9 @@ fn review_in(dir: &Path, args: &[&str], serial: bool) -> (i32, String, String) {
     }
     let out = cmd.output().unwrap();
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    (out.status.code().unwrap(), text(&out.stdout), text(&out.stderr))
+    let (code, stdout) = (out.status.code().unwrap(), text(&out.stdout));
+    exit_matches(&[&["review"], args].concat(), code, &stdout);
+    (code, stdout, text(&out.stderr))
 }
 
 /// R1d1: an entry OLD has no file for is reviewed against OLD's directory: its modules by
@@ -4300,4 +4332,204 @@ fn unchanged_contracts_and_ensures_mutants() {
     );
     let tests = Sides::section(&out, "Tests");
     assert!(tests.iter().any(|l| l.contains("contract: ensures 1")), "{out}");
+}
+
+/// H88: the review's `--json` (its `exit` checked against the process's code by `kio`), after
+/// checking the page exits alike and shows each reason's `what` as a row.
+fn exit_of(s: &Sides, args: &[&str]) -> serde_json::Value {
+    let (code, page, err) = s.review(args);
+    let (json_code, out, _) = s.review(&[args, &["--json"]].concat());
+    assert_eq!(code, json_code, "{page}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    for r in v["exit"]["reasons"].as_array().unwrap() {
+        let what = r["what"].as_str().unwrap();
+        assert!(
+            page.lines().any(|l| l.get(15..) == Some(what)),
+            "no row {what:?} in\n{page}"
+        );
+    }
+    v
+}
+
+/// A reason as `--json` writes it.
+fn reason(section: &str, kind: &str, function: Option<&str>, what: &str) -> serde_json::Value {
+    serde_json::json!({"section": section, "kind": kind, "function": function, "what": what})
+}
+
+#[test]
+fn h88_a_clean_review_has_no_reason() {
+    let v = exit_of(&Sides::new(NEW, NEW), &[]);
+    assert_eq!(v["exit"], serde_json::json!({"code": 0, "reasons": []}));
+}
+
+/// Two causes, both listed in page order; a failing test makes it 1 and still lists them.
+#[test]
+fn h88_authority_added_a_test_removed_and_a_test_failed() {
+    let v = exit_of(&Sides::new(OLD, NEW), &[]);
+    let added = reason("authority", "added", None, "~ d: Dir (+write)");
+    let removed = reason("tests", "removed", None, "removed: gone");
+    assert_eq!(v["exit"], serde_json::json!({"code": 3, "reasons": [added, removed]}));
+    assert_eq!(
+        (&v["authority"]["added"], &v["tests"]["removed"]),
+        (&true.into(), &serde_json::json!(["gone"]))
+    );
+    let new = NEW.replace(
+        r#"assert(count(n % 10) >= 0, "non-negative")"#,
+        r#"assert(n < 5, "small")"#,
+    );
+    let v = exit_of(&Sides::new(OLD, &new), &[]);
+    assert_eq!(v["exit"]["code"], 1);
+    let reasons = v["exit"]["reasons"].as_array().unwrap();
+    assert_eq!(reasons[..2], [added, removed]);
+    assert_eq!(
+        (reasons.len(), &reasons[2]["section"], &reasons[2]["kind"]),
+        (3, &"tests".into(), &"failed".into())
+    );
+    assert!(reasons[2]["what"].as_str().unwrap().starts_with("FAIL small  ("), "{v}");
+    assert_eq!(v["tests"]["failures"][0]["name"], "small");
+}
+
+#[test]
+fn h88_a_program_that_does_not_check() {
+    let s = Sides::new(OLD, "fn main() -> Int { \"x\" }\n");
+    let v = exit_of(&s, &[]);
+    let what = format!("the new program {} does not check", s.new);
+    assert_eq!(
+        v["exit"],
+        serde_json::json!({"code": 1, "reasons": [reason("authority", "check", None, &what)]})
+    );
+    assert!(!v["authority"]["errors"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn h88_a_grants_file_that_does_not_bind() {
+    let s = Sides::new(NEW, NEW);
+    let g = write(s.dir.path(), "g.grants", "--dir e=.\n");
+    let v = exit_of(&s, &["--grants", &g]);
+    let what = format!("--grants {g} does not bind to {}'s main:", s.new);
+    assert_eq!(
+        v["exit"],
+        serde_json::json!({"code": 1, "reasons": [reason("authority", "bind", None, &what)]})
+    );
+    assert!(!v["authority"]["grant_errors"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn h88_a_written_survivor_and_an_entry_that_cannot_run() {
+    let s = Sides::new(BARE, PINNED);
+    let m = write(s.dir.path(), "m.mutants", WRITTEN_SURVIVES);
+    let v = exit_of(&s, &["--mutants", "0", "--mutations", &m]);
+    let what = format!(
+        "survived: {m}:1: {}:3:26: big: `n >= 100` -> `n > 100`, ran 1 test: \"the boundary moves\"",
+        s.new
+    );
+    let survived = reason("tests", "written_survived", Some("big"), &what);
+    assert_eq!(v["exit"], serde_json::json!({"code": 3, "reasons": [survived]}));
+    let row = &v["tests"]["mutants"]["rows"][0];
+    assert_eq!(
+        (&row["written"], &row["killed_by"], &row["function"]),
+        (&true.into(), &serde_json::Value::Null, &"big".into())
+    );
+    let m = write(
+        s.dir.path(),
+        "m.mutants",
+        &format!("smal: unknown\n- n < 10\n+ n <= 10\n---\n{WRITTEN_SURVIVES}"),
+    );
+    let v = exit_of(&s, &["--mutants", "0", "--mutations", &m]);
+    let entry = reason(
+        "tests",
+        "mutation_entry",
+        None,
+        &format!("mutants: {m}:1: NEW has no function smal"),
+    );
+    let what = what.replace(":1: ", ":5: ");
+    let survived = reason("tests", "written_survived", Some("big"), &what);
+    assert_eq!(v["exit"], serde_json::json!({"code": 1, "reasons": [survived, entry]}));
+    let errors = &v["tests"]["mutants"]["mutations"]["errors"];
+    assert_eq!(errors[0]["message"], format!("{m}:1: NEW has no function smal"));
+}
+
+/// The budget lowered (debug builds only): the runs stop before the first mutant.
+#[cfg(debug_assertions)]
+#[test]
+fn h88_mutant_runs_that_do_not_finish() {
+    let s = Sides::new(BARE, PINNED);
+    let tmp = s.dir.path().join("tmp");
+    let out = Command::new(env!("CARGO_BIN_EXE_kio"))
+        .args(["review", &s.new, "--base", &s.old, "--mutants", "4", "--json"])
+        .env("TMPDIR", &tmp)
+        .env("PATH", &tmp)
+        .env("KIO_TEST_MUTANT_BUDGET", "0")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let error = v["tests"]["mutants"]["error"].as_str().unwrap();
+    assert!(error.starts_with("0 of 4 ran; budget exhausted"), "{v}");
+    let what = format!("mutants: {error}");
+    let unfinished = reason("tests", "mutants_unfinished", None, &what);
+    assert_eq!(v["exit"], serde_json::json!({"code": 1, "reasons": [unfinished]}));
+}
+
+#[test]
+fn h88_a_dependency_added_or_changed() {
+    let app = "mod web;\n\nfn main(d: Dir) -> Result<Int, IoErr> { web::look(d) }\n";
+    let v1 = "pub fn look(d: Dir) -> Result<Int, IoErr> { Ok(d.list(\"\")?.len()) }\n";
+    let v2 = "pub fn look(d: Dir) -> Result<Int, IoErr> { Ok(d.list(\"\")?.len() + 1) }\n";
+    let s = Sides::new(app, app);
+    let root = s.dir.path();
+    let pin = |lib: &str| format!("web lib/web.kio sha256:{}\n", sha(lib.as_bytes()));
+    for (side, lib) in [("old", v1), ("new", v2)] {
+        std::fs::create_dir(root.join(side).join("lib")).unwrap();
+        write(root, &format!("{side}/lib/web.kio"), lib);
+        write(root, &format!("{side}/kio.deps"), &pin(lib));
+    }
+    let v = exit_of(&s, &[]);
+    let (a, b) = (&sha(v1.as_bytes())[..12], &sha(v2.as_bytes())[..12]);
+    let what =
+        format!("dependency web changed (sha256:{a}.. -> sha256:{b}..): its code is not shown; its authority is above");
+    assert_eq!(
+        v["exit"],
+        serde_json::json!({"code": 3, "reasons": [reason("dependencies", "changed", None, &what)]})
+    );
+    assert_eq!(v["not_checked"]["deps"][0]["name"], "web");
+    std::fs::remove_file(root.join("old/kio.deps")).unwrap();
+    write(root, "old/web.kio", v2);
+    let v = exit_of(&s, &[]);
+    let what = format!("dependency web added (sha256:{b}..): its code is not shown; its authority is above");
+    assert_eq!(
+        v["exit"],
+        serde_json::json!({"code": 3, "reasons": [reason("dependencies", "added", None, &what)]})
+    );
+}
+
+/// Without a solver: each clause added, removed or changed is a reason of its own.
+#[test]
+fn h88_contract_clauses_added_removed_and_changed() {
+    let old = "#[requires(n >= 0)]\n#[ensures(result >= n)]\nfn grow(n: Int) -> Int { n + 1 }\n\nfn main() -> Int { grow(1) }\n\n#[test]\nfn t() { assert(grow(1) >= 1, \"ok\"); }\n";
+    let cases = [
+        (
+            old.replace("#[requires(n >= 0)]\n", ""),
+            "clause_removed",
+            "- grow: requires 1 removed: n >= 0",
+        ),
+        (
+            old.replace("result >= n", "result > n"),
+            "clause_changed",
+            "~ grow: ensures 1 changed: `result >= n` -> `result > n`",
+        ),
+        (
+            old.replace("#[ensures", "#[ensures(result >= 1)]\n#[ensures"),
+            "clause_added",
+            "+ grow: ensures 1 added: result >= 1",
+        ),
+    ];
+    for (new, kind, what) in cases {
+        let v = exit_of(&Sides::new(old, &new), &[]);
+        assert_eq!(
+            v["exit"],
+            serde_json::json!({"code": 3, "reasons": [reason("contracts", kind, Some("grow"), what)]})
+        );
+        assert_eq!(v["contracts"]["changes"][0]["function"], "grow");
+    }
 }

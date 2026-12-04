@@ -84,6 +84,8 @@ impl Sides {
     fn json(&self, z3: &str) -> (i32, Value) {
         let (code, out, err) = self.review(&["--solver", z3, "--json"]);
         let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+        // H88: the exit `--json` states is the process's.
+        assert_eq!(v["exit"]["code"], code, "{out}");
         (code, v)
     }
 }
@@ -530,4 +532,97 @@ fn a_z3_on_path_that_is_not_the_pinned_build_is_no_solver() {
         "{line}"
     );
     assert!(!out.contains("  proved "), "{out}");
+}
+
+/// H88: `--json`'s `exit` with the page's code, each reason's `what` a row of the page.
+fn exit(s: &Sides, z3: &str) -> Value {
+    let (code, page, _) = s.review(&["--solver", z3]);
+    let (json_code, v) = s.json(z3);
+    assert_eq!((code, &v["exit"]["code"]), (json_code, &code.into()), "{page}");
+    for r in v["exit"]["reasons"].as_array().unwrap() {
+        let what = r["what"].as_str().unwrap();
+        assert!(
+            page.lines().any(|l| l.get(15..) == Some(what)),
+            "no row {what:?} in\n{page}"
+        );
+    }
+    v
+}
+
+/// The Contracts reasons' `(kind, function, what)`.
+fn reasons(v: &Value) -> Vec<(String, String, String)> {
+    let s = |x: &Value| x.as_str().unwrap().to_string();
+    (v["exit"]["reasons"].as_array().unwrap().iter())
+        .filter(|r| r["section"] == "contracts")
+        .map(|r| (s(&r["kind"]), s(&r["function"]), s(&r["what"])))
+        .collect()
+}
+
+#[test]
+fn h88_proof_reasons() {
+    let Some(z3) = z3() else { return };
+    let own = |k: &str, f: &str, w: &str| (k.to_string(), f.to_string(), w.to_string());
+    // Two lost claims and the caller resting on them: three causes.
+    let looped = "fn grow(n: Int) -> Int { let mut r = n; for i in [1] { r += i; } r }";
+    let v = exit(&Sides::new(OLD, &OLD.replace(GROW, looped)), &z3);
+    assert_eq!(v["exit"]["code"], 3);
+    assert_eq!(v["exit"]["reasons"].as_array().unwrap().len(), 3);
+    let lost = "~ grow: ensures 1 `result >= n` no longer proved: unknown: a `for` loop: a loop needs an invariant, which kio cannot state yet";
+    let weaker = "~ twice assumes `grow`'s contract, now unknown (was proved)";
+    assert_eq!(
+        reasons(&v),
+        [
+            own("proof_lost", "grow", lost),
+            own(
+                "proof_lost",
+                "grow",
+                &lost.replace("ensures 1 `result >= n`", "no overflow")
+            ),
+            own("assumes_weaker", "twice", weaker)
+        ]
+    );
+    let changes: Vec<&Value> = v["contracts"]["proof_changes"].as_array().unwrap().iter().collect();
+    assert!(changes.iter().any(|c| c["change"] == "lost" && c["function"] == "grow"));
+    assert!(changes
+        .iter()
+        .any(|c| c["change"] == "assumes_weaker" && c["function"] == "twice"));
+    // A new assumption.
+    let old = OLD.replace(
+        "fn twice(n: Int) -> Int { grow(n) }",
+        "fn twice(n: Int) -> Int { n + 1 }",
+    );
+    let v = exit(&Sides::new(&old, OLD), &z3);
+    assert_eq!(v["exit"]["code"], 3);
+    assert_eq!(v["exit"]["reasons"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        reasons(&v),
+        [own("assumes", "twice", "+ twice assumes `grow`'s contract")]
+    );
+    // A refuted obligation: 1, with every other cause listed too.
+    let v = exit(
+        &Sides::new(OLD, &OLD.replace(GROW, "fn grow(n: Int) -> Int { n - 1 }")),
+        &z3,
+    );
+    assert_eq!(v["exit"]["code"], 1);
+    // `t` reaches `grow` and fails too: the Tests section's reason, after the Contracts ones.
+    let last = v["exit"]["reasons"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&last["section"], &last["kind"]),
+        (&"tests".into(), &"failed".into()),
+        "{v}"
+    );
+    let rs = reasons(&v);
+    let refuted: Vec<_> = rs.iter().filter(|r| r.0 == "refuted").collect();
+    assert_eq!(refuted.len(), 1, "{rs:?}");
+    assert_eq!(refuted[0].1, "grow");
+    assert!(
+        refuted[0]
+            .2
+            .starts_with("grow: ensures 1 `result >= n` refuted at new/app.kio:2:1: values n = "),
+        "{rs:?}"
+    );
+    let c = (v["contracts"]["proof_changes"].as_array().unwrap().iter())
+        .find(|c| c["change"] == "refuted")
+        .unwrap();
+    assert_eq!(c["function"], "grow");
 }

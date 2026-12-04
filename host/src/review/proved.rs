@@ -3,7 +3,7 @@
 //! callee's `requires` at its calls, a function's overflow obligations together) by the hashes of
 //! its obligations: `kept` (the same hashes, proved on both sides), re-proved, newly proved, or
 //! lost (exit 3, as a removed test); a proof resting on an assumption OLD's did not make exits 3;
-//! a `refuted` obligation in NEW is an `error`, exit 1. A claim the solver's wall cap stopped is
+//! a `refuted` obligation in NEW is an `error`, exit 1. Each such row has its reason (H88). A claim the solver's wall cap stopped is
 //! not compared: a machine's answer, not the proof's.
 use super::*;
 use crate::proofs::{self, Line, Status};
@@ -112,14 +112,13 @@ pub(super) fn solver_note(solver: &prove::Solver, l: &Line) -> String {
 }
 
 /// A NEW function compared with OLD's: the change rows, their `--json` values, the kept claims,
-/// and whether to escalate (3) or fail (1).
+/// and the reasons to escalate (3) or fail (1).
 #[derive(Default)]
 pub(super) struct Compared {
     pub rows: Vec<Row>,
     pub changes: Vec<serde_json::Value>,
     pub kept: Vec<serde_json::Value>,
-    pub escalate: bool,
-    pub refuted: bool,
+    pub reasons: Vec<Reason>,
 }
 
 /// OLD's proofs (`None`: no OLD program) against NEW's, for one program of the review: `prefix`
@@ -166,14 +165,15 @@ pub(super) fn compare(
                 continue;
             }
             let lost = |reason: String, hint: Option<&str>, out: &mut Compared| {
-                out.rows
-                    .push(("not checked", format!("~ {f}: {shown} no longer proved: {reason}")));
+                let line = format!("~ {f}: {shown} no longer proved: {reason}");
+                out.reasons
+                    .push(Reason::new("contracts", "proof_lost", Some(f.clone()), line.clone()));
+                out.rows.push(("not checked", line));
                 if let Some(h) = hint {
                     out.rows.push(("", format!("    hint: {h}")));
                 }
                 let st = nc.get(key).map(|d| status(d));
                 out.changes.push(change("lost", &shown, st, Some(&reason), hashes(ls)));
-                out.escalate = true;
             };
             match nc.get(key) {
                 Some(d) if status(d) == Status::Proved && hashes(d) == hashes(ls) => {
@@ -246,16 +246,15 @@ pub(super) fn compare(
                 };
                 all_kept = false;
                 let reason = format!("{}: {}", l.status.word(), l.reason.as_deref().unwrap_or(""));
-                out.rows.push((
-                    "not checked",
-                    format!("~ {f}: {shown} not proved, where every call's `requires` was in OLD: {reason}"),
-                ));
+                let line = format!("~ {f}: {shown} not proved, where every call's `requires` was in OLD: {reason}");
+                out.reasons
+                    .push(Reason::new("contracts", "proof_lost", Some(f.clone()), line.clone()));
+                out.rows.push(("not checked", line));
                 if let Some(h) = &l.hint {
                     out.rows.push(("", format!("    hint: {h}")));
                 }
                 out.changes
                     .push(change("lost", &shown, Some(l.status), Some(&reason), hashes(ls)));
-                out.escalate = true;
             }
         }
         // Each claim NEW proves that OLD did not.
@@ -298,11 +297,12 @@ pub(super) fn compare(
                 Some(_) => continue,
             };
             all_kept = false;
+            out.reasons
+                .push(Reason::new("contracts", c, Some(f.clone()), line.clone()));
             out.rows.push(("not checked", line));
             out.changes
                 .push(json!({"function": f, "program": entry, "change": c, "kind": x.kind,
                 "name": x.name, "status": now.map(Status::word)}));
-            out.escalate = true;
         }
         // A proof resting on a contract refuted here is not shown `kept`.
         if (n_all.iter().flat_map(|l| &l.assumes)).any(|x| x.standing() == Some(Status::Refuted)) {
@@ -312,10 +312,10 @@ pub(super) fn compare(
         for l in n_all.iter().filter(|l| l.status == Status::Refuted) {
             let vs: Vec<String> = l.values.iter().map(|(p, v)| format!("{p} = {v}")).collect();
             let at = proofs::loc(&new.src, l.span);
-            out.rows.push((
-                "error",
-                format!("{f}: {} refuted at {at}: values {}", l.what, vs.join(", ")),
-            ));
+            let line = format!("{f}: {} refuted at {at}: values {}", l.what, vs.join(", "));
+            out.reasons
+                .push(Reason::new("contracts", "refuted", Some(f.clone()), line.clone()));
+            out.rows.push(("error", line));
             if let Some(h) = &l.hint {
                 out.rows.push(("", format!("    hint: {h}")));
             }
@@ -331,7 +331,6 @@ pub(super) fn compare(
                 json!({"function": f, "program": entry, "change": "refuted", "what": l.what,
                 "status": "refuted", "obligations": l.hash.iter().collect::<Vec<_>>()}),
             );
-            out.refuted = true;
             all_kept = false;
         }
         // A function whose every proof is the same obligation, proved, though its text or an
@@ -388,7 +387,7 @@ mod tests {
         let (old, new) = (side(Status::Proved, false), side(Status::Unknown, true));
         let mut out = Compared::default();
         compare("", None, Some(&old), &new, &BTreeSet::new(), &mut out);
-        assert!(!out.escalate && !out.refuted);
+        assert!(out.reasons.is_empty());
         assert_eq!(
             out.rows,
             [(
@@ -401,6 +400,8 @@ mod tests {
         let new = side(Status::Unknown, false);
         let mut out = Compared::default();
         compare("", None, Some(&old), &new, &BTreeSet::new(), &mut out);
-        assert!(out.escalate);
+        assert_eq!(out.reasons.len(), 1);
+        assert_eq!(out.reasons[0].kind, "proof_lost");
+        assert_eq!(out.reasons[0].what, out.rows[0].1);
     }
 }

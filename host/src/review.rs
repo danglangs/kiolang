@@ -238,10 +238,11 @@ fn beside_old(old: &str, new: &str, g: &str) -> Beside {
 }
 
 /// `kio review`: exit 1 if a side or entry does not check, a grants file does not bind, a NEW test
-/// fails, the mutant runs do not finish, an entry of the mutations file cannot run or a NEW
-/// obligation is refuted; else 3 if authority was added, a dependency added or changed, a test
-/// removed, a mutant of the mutations file survived, a contract clause changed, a proof was lost
-/// or a proof rests on a new assumption; else 0. 2 for usage.
+/// fails, the mutant runs do not finish, an entry of the mutations file cannot run, a NEW
+/// obligation is refuted or a file changed while the review ran; else 3 if authority was added, a
+/// dependency added or changed, a test removed, a mutant of the mutations file survived, a
+/// contract clause changed, a proof was lost or a proof rests on a new assumption; else 0. 2 for
+/// usage. The code is computed from the reasons (H88), each pushed beside the row it repeats.
 pub(crate) fn review(path: &str, flags: &[&str], json: bool) -> i32 {
     let (inputs, out) = captured(json, || inputs(path, flags));
     let inputs = match inputs {
@@ -255,26 +256,34 @@ pub(crate) fn review(path: &str, flags: &[&str], json: bool) -> i32 {
     };
     let mut page = Page::default();
     let requirements = inputs.requirements.as_ref().map(requirements);
-    let (checks, binds) = authority(&inputs, &mut page);
-    let (tests, removed, failed) = match checks {
+    let checks = authority(&inputs, &mut page);
+    let tests = match checks {
         true => tests(&inputs, &mut page),
         false => {
             let line = "not run: a program does not check (Authority)";
             page.tests.push(("error", line.into()));
-            (json!(null), false, false)
+            json!(null)
         }
     };
     not_checked(&inputs, &mut page);
     // Every file was read before the runs; one that changed since does not match its hash.
     let identity = identity(&inputs, &mut page);
-    let code = if !checks || !binds || failed || page.refuted || !page.changed.is_empty() {
-        1
-    } else if page.added || removed || page.contracts_changed {
-        3
-    } else {
-        0
-    };
+    for p in &page.changed {
+        // A fake's name as its Identity line shows it.
+        let mutations = inputs.mutations.as_ref().is_some_and(|m| m.path == *p);
+        let fake = test_grants(&inputs).any(|(_, t)| t.fakes_ok.contains(p));
+        let p = match fake || mutations {
+            true => ascii(p),
+            false => kio_host::escape_line(p),
+        };
+        let what = format!("{p} changed while the review ran");
+        page.reasons.push(Reason::new("identity", "file_changed", None, what));
+    }
+    page.reasons
+        .sort_by_key(|r| SECTIONS.iter().position(|s| *s == r.section));
+    let code = exit_code(&page.reasons);
     if json {
+        let reasons: Vec<_> = page.reasons.iter().map(Reason::json).collect();
         let line = json!({
             "requirements": requirements.as_ref().map(|r| r.1.clone()),
             "authority": page.authority_json,
@@ -283,6 +292,7 @@ pub(crate) fn review(path: &str, flags: &[&str], json: bool) -> i32 {
             "resources": page.resources_json,
             "not_checked": page.not_checked_json,
             "identity": identity,
+            "exit": {"code": code, "reasons": reasons},
         });
         println!("{line}");
         return code;
@@ -301,17 +311,66 @@ pub(crate) fn review(path: &str, flags: &[&str], json: bool) -> i32 {
     section("Not checked", &page.not_checked);
     println!("Identity");
     page.identity.iter().for_each(|l| println!("  {l}"));
-    for p in &page.changed {
-        // A fake's name as its Identity line shows it.
-        let mutations = inputs.mutations.as_ref().is_some_and(|m| m.path == *p);
-        let fake = test_grants(&inputs).any(|(_, t)| t.fakes_ok.contains(p));
-        let p = match fake || mutations {
-            true => ascii(p),
-            false => kio_host::escape_line(p),
-        };
-        println!("  {:<12} {} changed while the review ran", "error", p);
+    for r in page.reasons.iter().filter(|r| r.section == "identity") {
+        println!("  {:<12} {}", "error", r.what);
     }
     code
+}
+
+/// Why `kio review` exits 1 or 3 (H88): one cause, with the section and row that show it.
+#[derive(Debug, Clone, PartialEq)]
+struct Reason {
+    section: &'static str,
+    kind: &'static str,
+    /// The function, spelled as every other field names one (H76): contracts and written mutants.
+    function: Option<String>,
+    /// The page's row.
+    what: String,
+}
+
+/// The sections a reason can name, in page order (dependencies are rows of Not checked).
+const SECTIONS: [&str; 5] = ["authority", "contracts", "tests", "dependencies", "identity"];
+
+/// The causes of exit 3; every other cause exits 1, so a kind not listed fails closed.
+const EXIT_3: [(&str, &str); 11] = [
+    ("authority", "added"),
+    ("dependencies", "added"),
+    ("dependencies", "changed"),
+    ("tests", "removed"),
+    ("tests", "written_survived"),
+    ("contracts", "clause_added"),
+    ("contracts", "clause_removed"),
+    ("contracts", "clause_changed"),
+    ("contracts", "proof_lost"),
+    ("contracts", "assumes"),
+    ("contracts", "assumes_weaker"),
+];
+
+impl Reason {
+    fn new(section: &'static str, kind: &'static str, function: Option<String>, what: String) -> Reason {
+        Reason {
+            section,
+            kind,
+            function,
+            what,
+        }
+    }
+
+    fn code(&self) -> i32 {
+        match EXIT_3.contains(&(self.section, self.kind)) {
+            true => 3,
+            false => 1,
+        }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        json!({"section": self.section, "kind": self.kind, "function": self.function, "what": self.what})
+    }
+}
+
+/// The review's exit, from its reasons alone: 1 if any cause exits 1, else 3 if any, else 0.
+fn exit_code(reasons: &[Reason]) -> i32 {
+    reasons.iter().map(Reason::code).min().unwrap_or(0)
 }
 
 /// Each tests' grants file with how the page prefixes its lines: the root's, then each entry's
@@ -326,16 +385,10 @@ fn test_grants(inputs: &Inputs) -> impl Iterator<Item = (String, &TestGrants)> {
 struct Page {
     authority: Vec<Row>,
     authority_json: serde_json::Value,
-    added: bool,
     tests: Vec<Row>,
     /// The Contracts section (H73), empty when neither side has a contract.
     contracts: Vec<Row>,
     contracts_json: serde_json::Value,
-    /// A contract clause was added, removed or changed, a proof lost, or a proof rests on a new
-    /// assumption: exit 3.
-    contracts_changed: bool,
-    /// An obligation of NEW is `refuted`: exit 1.
-    refuted: bool,
     /// The solver that proved the contracts (H83), named in Identity.
     solver: Option<prove::Solver>,
     resources: Vec<String>,
@@ -345,6 +398,8 @@ struct Page {
     identity: Vec<String>,
     /// Each file shown in Identity whose contents on disk no longer match its hash.
     changed: Vec<String>,
+    /// Why the review exits 1 or 3, each pushed with the row it repeats (H88).
+    reasons: Vec<Reason>,
 }
 
 impl Page {
@@ -955,16 +1010,15 @@ fn shares_dir(old: &str, new: &str, prefix: &str, page: &mut Page) {
 }
 
 /// The Authority section: the root's lines, then each `--entry`'s after its name. Whether the
-/// root's two sides check (its tests run), and whether every entry checks and every grants file
-/// binds.
-fn authority(inputs: &Inputs, page: &mut Page) -> (bool, bool) {
+/// root's two sides check (its tests run).
+fn authority(inputs: &Inputs, page: &mut Page) -> bool {
     if inputs.old_absent {
         let line = format!("new entry: {} has no file", kio_host::escape_line(&inputs.old.0));
         page.authority.push(("not checked", line));
         shares_dir(&inputs.old.0, &inputs.new.0, "", page);
     }
     let grants = (inputs.grants.as_ref(), &inputs.extra[..], &inputs.old_grants);
-    let (mut value, checks, binds) = entry_authority(
+    let (mut value, checks) = entry_authority(
         (&inputs.old.1, inputs.old_absent),
         &inputs.new,
         grants,
@@ -973,7 +1027,6 @@ fn authority(inputs: &Inputs, page: &mut Page) -> (bool, bool) {
         page,
     );
     value["new_entry"] = json!(inputs.old_absent);
-    let mut ok = binds;
     let mut entries = Vec::new();
     let none = no_program();
     for e in &inputs.entries {
@@ -983,16 +1036,14 @@ fn authority(inputs: &Inputs, page: &mut Page) -> (bool, bool) {
         }
         let old = e.old.as_ref().map_or(&none, |o| &o.1);
         let grants = (e.grants.as_ref(), &e.extra[..], &e.old_grants);
-        let (mut v, checks, binds) =
-            entry_authority((old, e.old_absent), &e.new, grants, &prefix, "--entry-grants", page);
-        ok &= checks && binds;
+        let (mut v, _) = entry_authority((old, e.old_absent), &e.new, grants, &prefix, "--entry-grants", page);
         v["entry"] = json!(e.name);
         v["new_entry"] = json!(e.old_absent);
         entries.push(v);
     }
     value["entries"] = json!(entries);
     page.authority_json = value;
-    (checks, ok)
+    checks
 }
 
 /// What a new entry is diffed against: a `main` that reaches nothing, so all its authority is
@@ -1034,6 +1085,7 @@ fn file_fns(prog: &Program, i: usize) -> impl Iterator<Item = lang::ast::Fn> {
 fn not_checking(side: &str, prog: &Program, diags: Vec<Diag>, prefix: &str, page: &mut Page) -> Vec<serde_json::Value> {
     let shown = kio_host::escape_line(&prog.files[0].0);
     let line = format!("{prefix}the {side} program {shown} does not check");
+    page.reasons.push(Reason::new("authority", "check", None, line.clone()));
     page.authority.push(("error", line));
     let (_, out) = captured(true, || print_diags(prog, diags, "check"));
     push_errors(&mut page.authority, &out.errors);
@@ -1042,7 +1094,7 @@ fn not_checking(side: &str, prog: &Program, diags: Vec<Diag>, prefix: &str, page
 
 /// A test root's Authority (H67): one line saying it has none, or the errors of a side that does
 /// not check as its tests are checked. A grants file `grants` (`flag`) is an error: no `main`
-/// binds it.
+/// binds it. Its `--json` value and whether both sides check.
 fn test_root_authority(
     old: &Program,
     new: &Program,
@@ -1050,7 +1102,7 @@ fn test_root_authority(
     prefix: &str,
     flag: &str,
     page: &mut Page,
-) -> (serde_json::Value, bool, bool) {
+) -> (serde_json::Value, bool) {
     let mut errors = Vec::new();
     for (side, prog) in [("old", old), ("new", new)] {
         if let Err(diags) = kio_host::check_for_tests(&prog.files) {
@@ -1073,20 +1125,20 @@ fn test_root_authority(
             "--entry-test-grants"
         };
         let hint = format!("drop {flag}; its tests take `{tests}`");
-        page.authority.push(("error", format!("{prefix}{message}")));
+        let line = format!("{prefix}{message}");
+        page.reasons.push(Reason::new("authority", "bind", None, line.clone()));
+        page.authority.push(("error", line));
         page.authority.push(("", format!("  hint: {hint}")));
         grant_errors.push(json!({"message": message, "hint": hint}));
     }
-    let binds = grant_errors.is_empty();
     let value = json!({"grants": [], "funcs": [], "bindings": [], "added": false, "gained": [], "test_root": true, "errors": errors, "grant_errors": grant_errors});
-    (value, checks, binds)
+    (value, checks)
 }
 
 /// One entry's Authority lines, each text after `prefix`: `kio check NEW --base OLD`'s lines,
 /// under each grant line where each gained method is used; with a grants file (`flag`) the
 /// errors of binding it to NEW's `main`, labelled `error`, and its change from OLD's (R1a4).
-/// Its `--json` value, whether both sides check, and whether the grants bind. `old_absent`: OLD
-/// has no file there.
+/// Its `--json` value and whether both sides check. `old_absent`: OLD has no file there.
 fn entry_authority(
     (old, old_absent): (&Program, bool),
     (new_path, new): &(String, Program),
@@ -1094,7 +1146,7 @@ fn entry_authority(
     prefix: &str,
     flag: &str,
     page: &mut Page,
-) -> (serde_json::Value, bool, bool) {
+) -> (serde_json::Value, bool) {
     // NEW is a test root only when OLD has no `main` either: a change deleting `main` is an error.
     if test_root(new) && (old_absent || !has_main(old)) {
         return test_root_authority(old, new, grants, prefix, flag, page);
@@ -1104,11 +1156,13 @@ fn entry_authority(
         let message = format!("the new program {shown} lost its `main`");
         let hint =
             "keep `fn main`; to review only a test suite, give it as `--entry suite.kio` beside a root with `main`";
-        page.authority.push(("error", format!("{prefix}{message}")));
+        let line = format!("{prefix}{message}");
+        page.reasons.push(Reason::new("authority", "check", None, line.clone()));
+        page.authority.push(("error", line));
         page.authority.push(("", format!("  hint: {hint}")));
         let errors = json!([{"message": message, "hint": hint}]);
         let v = json!({"grants": [], "funcs": [], "added": false, "gained": [], "errors": errors, "grant_errors": []});
-        return (v, false, true);
+        return (v, false);
     }
     // OLD a test root: NEW's `main` is new, all its authority `+`.
     let none = no_program();
@@ -1118,7 +1172,6 @@ fn entry_authority(
     let mut errors = Vec::new();
     let (mut value, checks) = match kio_host::diff_files(&old.files, &new.files) {
         Ok(diff) => {
-            page.added |= diff.added;
             // Grant lines are what the host enforces; function lines the checker's attribution.
             let (lines, funcs) = diff.lines(false);
             if lines.is_empty() {
@@ -1140,16 +1193,16 @@ fn entry_authority(
             let names: Vec<&str> = (diff.funcs.iter())
                 .filter_map(|l| Some(l.strip_prefix("+ ")?.split_once(": ")?.0))
                 .collect();
+            let mut reach = None;
             if funcs && diff.added && !diff.grant_added && !names.is_empty() {
                 let grants = if diff.grants.is_empty() {
                     "grants unchanged"
                 } else {
                     "no grant added"
                 };
-                push(
-                    "derived",
-                    &format!("{grants}; new functions reach: {}", names.join(", ")),
-                );
+                let line = format!("{grants}; new functions reach: {}", names.join(", "));
+                push("derived", &line);
+                reach = Some(line);
             }
             if funcs {
                 diff.funcs.iter().for_each(|l| push("derived", l));
@@ -1159,6 +1212,17 @@ fn entry_authority(
                 push("derived", &h);
             }
             diff.binding_lines(false).iter().for_each(|l| push("derived", l));
+            if diff.added {
+                // The row that says why: the first grant line that adds, else the line naming the
+                // functions or the bindings that do.
+                let what = (diff.grants.iter().find(|l| diff.grant_added && adds(l)).cloned())
+                    .or(reach)
+                    .or_else(|| diff.binding_header())
+                    .or_else(|| lines.iter().find(|l| !l.is_empty()).cloned())
+                    .unwrap_or_else(|| "authority added".into());
+                let what = format!("{prefix}{what}");
+                page.reasons.push(Reason::new("authority", "added", None, what));
+            }
             let gained: Vec<_> = (gained.iter())
                 .map(|(g, m, fs)| json!({"grant": g, "method": m, "functions": fs}))
                 .collect();
@@ -1215,15 +1279,23 @@ fn entry_authority(
             value["bound"] = json!(items);
         } else {
             let msg = format!("{prefix}{flag} {shown_g} does not bind to {shown}'s main:");
+            page.reasons.push(Reason::new("authority", "bind", None, msg.clone()));
             page.authority.push(("error", msg));
             push_errors(&mut page.authority, &out.errors);
         }
         grant_errors = out.errors;
     }
-    let binds = grant_errors.is_empty();
     value["errors"] = json!(errors);
     value["grant_errors"] = json!(grant_errors);
-    (value, checks, binds)
+    (value, checks)
+}
+
+/// Whether grant line `l` adds authority: a new grant, or a `~` line with a gain no note says the
+/// base covers (`~ d: Dir (+create -read); create is covered by write` adds nothing).
+fn adds(l: &str) -> bool {
+    let head = l.split_once("; ").map_or(l, |(h, _)| h);
+    let gains = head.matches(" +").count() + head.matches("(+").count();
+    l.starts_with("+ ") || (l.starts_with("~ ") && gains > l.matches(" is covered by ").count())
 }
 
 /// Per capability method a grant of NEW's `main` gained (on a `+` or `~` line), the functions
@@ -1563,12 +1635,12 @@ fn grants_line(t: &TestGrants) -> String {
     }
 }
 
-/// The Tests section, and the Resources section from the same runs: `--json`'s value, whether a
-/// test was removed, tests less or a mutant of the mutations file survived, and whether NEW's
-/// tests do not run, a NEW test failed or the mutants did not all run. Each suite's tests run
-/// with its tests' grants file only, else the defaults: never `main`'s grants. OLD's tests that
-/// do not run are `not checked`, as OLD's failures are (R1d2).
-fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
+/// The Tests section and the Resources section from the same runs: `--json`'s value, and the
+/// reasons (H88) a test removed or testing less, a mutant of the mutations file survived (3);
+/// NEW's tests do not run, a NEW test failed, the mutants did not all run or a written one could
+/// not (1). Each suite's tests run with its tests' grants file only, else the defaults: never
+/// `main`'s grants. OLD's tests that do not run are `not checked`, as OLD's failures are (R1d2).
+fn tests(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     let suites = suites(inputs);
     // A secret a tests' grants file names that cannot be read fails every test granted it, on
     // both sides: one error.
@@ -1582,17 +1654,14 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
             "--entry-test-grants"
         };
         let line = format!("{prefix}{flag} {} cannot be applied; no test ran:", t.shown());
+        page.reasons.push(Reason::new("tests", "failed", None, line.clone()));
         page.tests.push(("error", line));
         page.tests.extend(
             e.lines()
                 .map(|l| ("", format!("  {}", kio_host::escape_line(l.trim_start())))),
         );
         resources(&[], &[], &[], &[], page);
-        return (
-            json!({"grants": t.shown(), "fakes": fakes_json(t), "setup_error": e, "mutants": null}),
-            false,
-            true,
-        );
+        return json!({"grants": t.shown(), "fakes": fakes_json(t), "setup_error": e, "mutants": null});
     }
     for (prefix, t) in test_grants(inputs) {
         page.tests.push(("tested", format!("{prefix}{}", grants_line(t))));
@@ -1730,8 +1799,11 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
             // OLD's tests not running backs nothing either.
             let label = if name == "old" { "not checked" } else { "error" };
             let prefix = suites[i].prefix();
-            page.tests
-                .push((label, format!("{name}: {prefix}the tests do not run:")));
+            let line = format!("{name}: {prefix}the tests do not run:");
+            if name == "new" {
+                page.reasons.push(Reason::new("tests", "failed", None, line.clone()));
+            }
+            page.tests.push((label, line));
             push_errors(&mut page.tests, e);
             errors.extend(e.iter().cloned());
         }
@@ -1796,8 +1868,11 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
         };
         page.tests.push((label, format!("added: {}{why}", a.name)));
     }
-    page.tests
-        .extend(removed.iter().map(|n| ("not checked", format!("removed: {n}"))));
+    for n in &removed {
+        let line = format!("removed: {n}");
+        page.reasons.push(Reason::new("tests", "removed", None, line.clone()));
+        page.tests.push(("not checked", line));
+    }
     // A test on both sides that changed, or reaches a function that did, tests something else
     // now: read it like an added one. One matched in another suite is compared with that
     // suite's OLD program.
@@ -1858,6 +1933,7 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
                 o.name, op.compiled
             ),
         };
+        page.reasons.push(Reason::new("tests", "removed", None, line.clone()));
         page.tests.push(("not checked", line));
         let cases = nr.prop.as_ref().map_or(1, |p| p.compiled);
         fewer.push(json!({"name": o.name, "cases": cases, "old_cases": op.compiled, "property": nr.prop.is_some()}));
@@ -1906,6 +1982,8 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
             if let Some(rest) = lines[0].strip_prefix("FAIL ") {
                 lines[0] = format!("FAIL {prefix}{rest}");
             }
+            page.reasons
+                .push(Reason::new("tests", "failed", None, lines[0].clone()));
             page.tests.extend(
                 lines
                     .into_iter()
@@ -1943,24 +2021,22 @@ fn tests(inputs: &Inputs, page: &mut Page) -> (serde_json::Value, bool, bool) {
             })
         })
         .collect();
-    let (mutants, unfinished, survived) = match runs.first() {
-        Some(r) if r.suite == 0 => mutants::run(inputs, &suites, &changes, &runs, &mut page.tests),
-        _ => (json!(null), false, false),
+    let mutants = match runs.first() {
+        Some(r) if r.suite == 0 => mutants::run(inputs, &suites, &changes, &runs, &mut page.tests, &mut page.reasons),
+        _ => json!(null),
     };
     let c = contracts::section(&suites, &changes, &new, &mutants, inputs.solver.as_ref());
-    (page.contracts, page.contracts_json, page.contracts_changed) = (c.rows, c.value, c.escalate);
-    (page.refuted, page.solver) = (c.refuted, c.solver);
+    (page.contracts, page.contracts_json, page.solver) = (c.rows, c.value, c.solver);
+    page.reasons.extend(c.reasons);
     let down: Vec<String> = (old_down.iter()).map(|&i| suites[i].prefix()).collect();
     resources(&old_r, &new_r, &changed, &down, page);
-    let failed = new.iter().any(|r| r.is_err()) || !failures.is_empty() || unfinished;
     let added: Vec<&str> = added.iter().map(|a| a.name.as_str()).collect();
-    let value = json!({
+    json!({
         "grants": inputs.test.file.as_ref().map(|(t, _)| t), "fakes": fakes_json(&inputs.test),
         "old": sides["old"], "new": sides["new"], "added": added, "removed": removed, "changed": changed,
         "changed_detail": changed_detail, "unreached_changed": unreached, "fewer_cases": fewer, "properties": properties, "failures": failures, "old_failed": old_failed,
         "detail": detail, "detail_asserts": "call_sites", "setup_error": null, "mutants": mutants,
-    });
-    (value, !removed.is_empty() || !fewer.is_empty() || survived, failed)
+    })
 }
 
 /// Each function's, constant's and type's tokens by key (tests included), as text: whitespace
@@ -2346,18 +2422,22 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
                 continue;
             }
             let (name, o, n, via) = &change;
-            // Code added or changed that the page does not show: exit 3, as authority added (#280).
-            page.added |= n.is_some();
             let what = match (o, n) {
                 (Some(o), Some(n)) => format!("changed ({} -> {})", deps::short(o), deps::short(n)),
                 (Some(o), None) => format!("removed ({})", deps::short(o)),
                 (_, n) => format!("added ({})", deps::short(n.as_deref().unwrap_or_default())),
             };
             let prefix = entry.map_or(String::new(), |e| format!("{e}: "));
-            page.unchecked(format!(
+            let line = format!(
                 "{prefix}dependency {name}{} {what}: its code is not shown; its authority is above",
                 deps::via(via)
-            ));
+            );
+            // Code added or changed that the page does not show: exit 3, as authority added (#280).
+            if n.is_some() {
+                let kind = if o.is_some() { "changed" } else { "added" };
+                page.reasons.push(Reason::new("dependencies", kind, None, line.clone()));
+            }
+            page.unchecked(line);
             // Its public API, OLD's against NEW's (H71): information, not a verdict.
             // Shown once when two programs' changes of the name are the same.
             let (lines, api) = api::diff(name, &prefix, old, new, &news);

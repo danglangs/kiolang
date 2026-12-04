@@ -64,17 +64,18 @@ type Reach<'r> = (&'r TestResult, usize);
 
 /// The Tests section's mutant lines, pushed to `rows`: each suite's checked `changes`, the
 /// suites whose NEW tests ran (`runs`, the root's first) and their unmutated results. `--json`'s
-/// value; whether the runs did not finish or an entry of the mutations file could not run (an
-/// `error`); and whether one of its mutants survived (exit 3).
+/// value; a reason (H88) for each written mutant that survived (3), each entry of the mutations
+/// file that could not run and the runs not finishing (1).
 pub(super) fn run(
     inputs: &Inputs,
     suites: &[Suite],
     changes: &[Changes],
     runs: &[SuiteRun],
     rows: &mut Vec<Row>,
-) -> (serde_json::Value, bool, bool) {
+    reasons: &mut Vec<Reason>,
+) -> serde_json::Value {
     let (Some(root), true) = (&changes[0].new, inputs.mutants > 0 || inputs.mutations.is_some()) else {
-        return (json!(null), false, false);
+        return json!(null);
     };
     // A test holding a grant that can tell one run from the next never runs a mutant: its
     // verdict could come from the run, not the edit.
@@ -505,7 +506,7 @@ pub(super) fn run(
     let drawn: BTreeSet<&str> = order.iter().map(|&i| sites[i].func.as_str()).collect();
     if !out.is_empty() || !sites.is_empty() {
         let generated = (!sites.is_empty()).then_some((order.len(), sites.len(), did_not_check));
-        lines(&out, inputs.seed, generated, file.as_ref(), rows);
+        lines(&out, inputs.seed, generated, file.as_ref(), rows, reasons);
     }
     for (f, n) in groups.iter().filter(|(f, _)| !drawn.contains(f.as_str())) {
         let s = if *n == 1 { "site" } else { "sites" };
@@ -564,15 +565,15 @@ pub(super) fn run(
         rows.push(("not checked", line));
     }
     rows.extend(not_run.iter().map(|l| ("not checked", l.clone())));
-    let hinted = unfinished.iter().map(|(m, h)| (m, h.as_ref()));
-    for (msg, hint) in errors.iter().map(|(m, h)| (m, Some(h))).chain(hinted) {
-        rows.push(("error", format!("mutants: {msg}")));
+    let hinted = unfinished.iter().map(|(m, h)| (m, h.as_ref(), "mutants_unfinished"));
+    for (msg, hint, kind) in errors.iter().map(|(m, h)| (m, Some(h), "mutation_entry")).chain(hinted) {
+        let line = format!("mutants: {msg}");
+        reasons.push(Reason::new("tests", kind, None, line.clone()));
+        rows.push(("error", line));
         if let Some(h) = hint {
             rows.push(("", format!("  hint: {h}")));
         }
     }
-    // A written mutant no test killed: one the reviewer asked to be caught and none was.
-    let survived = (out.iter()).any(|m| m["written"] == true && m["killed_by"].is_null() && m["stopped_by"].is_null());
     let skipped: Vec<_> = (live.iter())
         .map(|(t, g, kind)| json!({"test": t, "grant": g, "holds": kind.0}))
         .collect();
@@ -587,7 +588,7 @@ pub(super) fn run(
         "unmutated": unmutated, "mutations": mutations,
         "unmutated_changed": unmutated_changed,
     });
-    (value, unfinished.is_some() || !errors.is_empty(), survived)
+    value
 }
 
 /// The changed functions a test reaches and no program's `main` does, so no mutant is made in
@@ -733,6 +734,19 @@ enum Ran {
     Ran(End, usize, u64),
 }
 
+/// `BUDGET_SECS`; in a debug build, `KIO_TEST_MUTANT_BUDGET` when set, so a test reaches the
+/// budget's `error` in seconds (H88).
+fn budget_secs() -> u64 {
+    #[cfg(debug_assertions)]
+    if let Some(n) = std::env::var("KIO_TEST_MUTANT_BUDGET")
+        .ok()
+        .and_then(|n| n.parse().ok())
+    {
+        return n;
+    }
+    BUDGET_SECS
+}
+
 /// Why the mutant runs stopped before the last: the budget ran out, or a run failed inside kio.
 enum Stop {
     Budget,
@@ -744,7 +758,7 @@ impl Stop {
     fn line(&self, ran: usize, total: usize) -> (String, Option<String>) {
         match self {
             Stop::Budget => (
-                format!("{ran} of {total} ran; budget exhausted ({BUDGET_SECS} s)"),
+                format!("{ran} of {total} ran; budget exhausted ({} s)", budget_secs()),
                 Some("each mutant runs the tests that reach it: lower `--mutants`, write fewer entries, or speed up the slowest test".into()),
             ),
             Stop::Internal(e) => (format!("{ran} of {total} ran; a run failed in kio: {e}"), None),
@@ -771,7 +785,7 @@ impl Runner<'_> {
     }
 
     fn over(&self) -> bool {
-        self.start.elapsed().as_secs() >= BUDGET_SECS
+        self.start.elapsed().as_secs() >= budget_secs()
     }
 
     /// Run `j`'s program with edit `s` at its place there, set up as run `j`'s tests are, or the
@@ -1014,6 +1028,7 @@ fn lines(
     generated: Option<(usize, usize, usize)>,
     file: Option<&(String, bool)>,
     rows: &mut Vec<Row>,
+    reasons: &mut Vec<Reason>,
 ) {
     let killed: Vec<&serde_json::Value> = out.iter().filter(|m| !m["killed_by"].is_null()).collect();
     let stopped = out.iter().filter(|m| !m["stopped_by"].is_null()).count();
@@ -1116,6 +1131,11 @@ fn lines(
             Some(p) => format!("{lead}{d} ({p} discarded every case)"),
             None => format!("{lead}{d}"),
         };
+        // A written mutant no test killed: one the reviewer asked to be caught and none was.
+        if !is_generated(&m) && m["stopped_by"].is_null() {
+            let f = Some(text(m, "function"));
+            reasons.push(Reason::new("tests", "written_survived", f, line.clone()));
+        }
         rows.push(("not checked", line));
         // A caret under the edited token in the snippet, as a diagnostic marks a span.
         if let Some(c) = m["caret"].as_u64() {

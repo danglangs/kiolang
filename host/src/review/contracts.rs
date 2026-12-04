@@ -14,14 +14,13 @@ const MODE: &str = "contracts are checked in kio test and in this review; kio ru
 /// A suite's NEW tests: their results as set up, or why they did not run.
 type NewRun = Result<(Vec<TestResult>, Tests), Vec<serde_json::Value>>;
 
-/// The section's rows, `--json`'s value (`null` when neither side has a contract), whether to
-/// escalate (a clause added, removed or changed, a proof lost, a new assumption: 3) or fail (an
-/// obligation refuted: 1), and the solver that proved them.
+/// The section's rows, `--json`'s value (`null` when neither side has a contract), its reasons
+/// (H88: a clause added, removed or changed, a proof lost, a new assumption: 3; an obligation
+/// refuted: 1), and the solver that proved them.
 pub(super) struct Section {
     pub rows: Vec<Row>,
     pub value: serde_json::Value,
-    pub escalate: bool,
-    pub refuted: bool,
+    pub reasons: Vec<Reason>,
     pub solver: Option<prove::Solver>,
 }
 
@@ -33,7 +32,7 @@ pub(super) fn section(
     given: Option<&prove::Solver>,
 ) -> Section {
     let (mut rows, mut functions, mut changed) = (Vec::new(), Vec::new(), Vec::new());
-    let mut change_rows = Vec::new();
+    let (mut change_rows, mut reasons) = (Vec::new(), Vec::new());
     let olds: Vec<Option<lang::Program>> = (suites.iter())
         .map(|s| s.old.and_then(|o| kio_host::check_for_tests(&o.1.files).ok()))
         .collect();
@@ -46,8 +45,7 @@ pub(super) fn section(
         return Section {
             rows: Vec::new(),
             value: json!(null),
-            escalate: false,
-            refuted: false,
+            reasons: Vec::new(),
             solver: None,
         };
     }
@@ -84,6 +82,12 @@ pub(super) fn section(
                 ("added", _) => format!("+ {f}: {} {} added: {}", d.kind, d.index, shown(&d.text)),
                 _ => format!("- {f}: {} {} removed: {}", d.kind, d.index, shown(&d.text)),
             };
+            let kind = match d.change {
+                "added" => "clause_added",
+                "removed" => "clause_removed",
+                _ => "clause_changed",
+            };
+            reasons.push(Reason::new("contracts", kind, Some(f.clone()), line.clone()));
             change_rows.push(("not checked", line));
             changed.push(
                 json!({"function": f, "program": s.entry, "change": d.change, "kind": d.kind,
@@ -367,12 +371,11 @@ pub(super) fn section(
         "solver": solver_json, "not_run": not_run,
         "proof_changes": compared.changes, "kept": compared.kept,
     });
-    let escalate = !value["changes"].as_array().is_none_or(Vec::is_empty) || compared.escalate;
+    reasons.append(&mut compared.reasons);
     Section {
         rows,
         value,
-        escalate,
-        refuted: compared.refuted,
+        reasons,
         solver: found,
     }
 }
