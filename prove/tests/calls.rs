@@ -67,6 +67,8 @@ fn after_failure(src: &str, sql: &str) -> Vec<Obligation> {
 }
 
 const BACKOFF_BODY: &str = "    let mut d = q.backoff_ms;
+    #[invariant(d >= q.backoff_ms && d <= q.max_backoff_ms)]
+    #[invariant(_i > 1 || d == q.backoff_ms)]
     for _i in 1..attempts {
         if d > q.max_backoff_ms - d { return q.max_backoff_ms; }
         d = d * 2;

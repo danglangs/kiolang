@@ -314,17 +314,25 @@ fn jobqueue_after_failure_is_proved_through_backoff() {
         "{out}"
     );
     assert!(!out.contains("`check(..)` returns"), "{out}");
-    // H102: `backoff`'s loop is havoc (no invariant): its obligations are posed and `unknown`,
-    // never `proved`; LIB69's clause naming `backoff` at `attempts - 1` stays refused (W5).
+    // LIB71: `backoff`'s two loop invariants are proved on entry and preserved, and with them its
+    // overflow lines and ensures 1-2; LIB69's clause naming `backoff` at `attempts - 1` stays
+    // refused (W5), so `after_failure` still reads its contract as `unknown`.
     let b = block(&out, "backoff");
     let ensures3 = "  unknown       ensures 3 `attempts <= 1 || result == q.max_backoff_ms || result == 2 * backoff(q, attempts - 1)` at jobqueue.kio:119:72: not in fragment: a call to `backoff` in its own clause (its body has a `for` loop)";
     assert!(b.iter().any(|l| l.starts_with(ensures3)), "{out}");
-    assert!(!b.iter().any(|l| l.starts_with("  proved")), "{out}");
-    assert!(
-        b.iter()
-            .any(|l| l.contains("after the loop at 122:5, which the loop, with no invariant, allows")),
-        "{out}"
-    );
+    for line in [
+        "  proved        invariant 1.1 `d >= q.backoff_ms && d <= q.max_backoff_ms` on entry at jobqueue.kio:122:5",
+        "  proved        invariant 1.1 `d >= q.backoff_ms && d <= q.max_backoff_ms` preserved at jobqueue.kio:122:5",
+        "  proved        invariant 1.2 `_i > 1 || d == q.backoff_ms` on entry at jobqueue.kio:123:5",
+        "  proved        invariant 1.2 `_i > 1 || d == q.backoff_ms` preserved at jobqueue.kio:123:5",
+        "  proved        no overflow at jobqueue.kio:125:33",
+        "  proved        no overflow at jobqueue.kio:126:15",
+        "  proved        ensures 1 `result >= q.backoff_ms && result <= q.max_backoff_ms` at jobqueue.kio:117:1",
+        "  proved        ensures 2 `attempts > 1 || result == q.backoff_ms` at jobqueue.kio:118:1",
+    ] {
+        assert!(b.iter().any(|l| l.starts_with(line)), "{line}\n{out}");
+    }
+    assert_eq!(b.iter().filter(|l| l.starts_with("  unknown")).count(), 1, "{out}");
 }
 
 #[test]

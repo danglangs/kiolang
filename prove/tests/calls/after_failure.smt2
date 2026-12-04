@@ -1,4 +1,4 @@
-; Vacuity 181:1 `#[requires(limits_ok(q) && attempts >= 1 && now <= MAX_MS)]
+; Vacuity 183:1 `#[requires(limits_ok(q) && attempts >= 1 && now <= MAX_MS)]
 #[ensures(result.state == State::Dead || result.state == State::Retry)]
 #[ensures((result.state == State::Dead) == (attempts >= q.max_attempts))]
 #[ensures(result.next_ms >= now && result.next_ms <= now + q.max_backoff_ms)]
@@ -63,7 +63,7 @@ pub fn after_failure(q: Queue, attempts: Int, now: Int) -> Outcome {
 (assert (! (=> v22 v38) :named n1))
 (check-sat)
 
-; CallRequires { callee: "backoff", index: 0 } 187:44 `backoff(q, attempts)` [Unfold { function: "limits_ok" }]
+; CallRequires { callee: "backoff", index: 0 } 189:44 `backoff(q, attempts)` [Unfold { function: "limits_ok" }]
 (set-logic ALL)
 (declare-datatypes ((T0 0)) (((c0 (s0 String) (s1 Int) (s2 Int) (s3 Int) (s4 Int)))))
 (declare-const v0 T0)
@@ -105,7 +105,7 @@ pub fn after_failure(q: Queue, attempts: Int, now: Int) -> Outcome {
 (assert (not v21))
 (check-sat)
 
-; NoStop 187:42 `+` [Contract { function: "backoff" }, Unfold { function: "limits_ok" }]
+; NoStop 189:42 `+` [Contract { function: "backoff" }, Unfold { function: "limits_ok" }]
 (set-logic ALL)
 (declare-datatypes ((T0 0)) (((c0 (s0 String) (s1 Int) (s2 Int) (s3 Int) (s4 Int)))))
 (declare-fun f0 (T0 Int) Int)
@@ -173,7 +173,7 @@ pub fn after_failure(q: Queue, attempts: Int, now: Int) -> Outcome {
 (assert (not (<= (- 9223372036854775808) v40 9223372036854775807)))
 (check-sat)
 
-; Ensures(0) 182:1 `#[ensures(result.state == State::Dead || result.state == State::Retry)]` [Contract { function: "backoff" }, Unfold { function: "limits_ok" }]
+; Ensures(0) 184:1 `#[ensures(result.state == State::Dead || result.state == State::Retry)]` [Contract { function: "backoff" }, Unfold { function: "limits_ok" }]
 (set-logic ALL)
 (declare-datatypes ((T0 0) (T1 0)) (((c0 (s0 String) (s1 Int) (s2 Int) (s3 Int) (s4 Int))) ((c1) (c2) (c3) (c4) (c5))))
 (declare-fun f0 (T0 Int) Int)
@@ -247,7 +247,7 @@ pub fn after_failure(q: Queue, attempts: Int, now: Int) -> Outcome {
 (assert (not v45))
 (check-sat)
 
-; Ensures(1) 183:1 `#[ensures((result.state == State::Dead) == (attempts >= q.max_attempts))]` [Contract { function: "backoff" }, Unfold { function: "limits_ok" }]
+; Ensures(1) 185:1 `#[ensures((result.state == State::Dead) == (attempts >= q.max_attempts))]` [Contract { function: "backoff" }, Unfold { function: "limits_ok" }]
 (set-logic ALL)
 (declare-datatypes ((T0 0) (T1 0)) (((c0 (s0 String) (s1 Int) (s2 Int) (s3 Int) (s4 Int))) ((c1) (c2) (c3) (c4) (c5))))
 (declare-fun f0 (T0 Int) Int)
@@ -320,7 +320,7 @@ pub fn after_failure(q: Queue, attempts: Int, now: Int) -> Outcome {
 (assert (not v44))
 (check-sat)
 
-; ClauseStop { requires: false, index: 2 } 184:58 `+` [Contract { function: "backoff" }, Unfold { function: "limits_ok" }]
+; ClauseStop { requires: false, index: 2 } 186:58 `+` [Contract { function: "backoff" }, Unfold { function: "limits_ok" }]
 (set-logic ALL)
 (declare-datatypes ((T0 0)) (((c0 (s0 String) (s1 Int) (s2 Int) (s3 Int) (s4 Int)))))
 (declare-fun f0 (T0 Int) Int)
@@ -393,7 +393,7 @@ pub fn after_failure(q: Queue, attempts: Int, now: Int) -> Outcome {
 (assert (not (<= (- 9223372036854775808) v42 9223372036854775807)))
 (check-sat)
 
-; Ensures(2) 184:1 `#[ensures(result.next_ms >= now && result.next_ms <= now + q.max_backoff_ms)]` [Contract { function: "backoff" }, Unfold { function: "limits_ok" }]
+; Ensures(2) 186:1 `#[ensures(result.next_ms >= now && result.next_ms <= now + q.max_backoff_ms)]` [Contract { function: "backoff" }, Unfold { function: "limits_ok" }]
 (set-logic ALL)
 (declare-datatypes ((T0 0)) (((c0 (s0 String) (s1 Int) (s2 Int) (s3 Int) (s4 Int)))))
 (declare-fun f0 (T0 Int) Int)

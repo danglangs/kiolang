@@ -119,6 +119,8 @@ fn db_err(e: DbErr) -> QErr { QErr::Db(e) }
 #[ensures(attempts <= 1 || result == q.max_backoff_ms || result == 2 * backoff(q, attempts - 1))]
 pub fn backoff(q: Queue, attempts: Int) -> Int {
     let mut d = q.backoff_ms;
+    #[invariant(d >= q.backoff_ms && d <= q.max_backoff_ms)]
+    #[invariant(_i > 1 || d == q.backoff_ms)]
     for _i in 1..attempts {
         if d > q.max_backoff_ms - d { return q.max_backoff_ms; }
         d = d * 2;

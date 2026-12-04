@@ -80,7 +80,7 @@ fn block<'a>(out: &'a str, f: &str) -> (Vec<&'a str>, Vec<&'a str>) {
     (b, words)
 }
 
-/// `after_failure`'s proofs rest on `backoff`'s contract, which is not proved (its loop): the line
+/// `after_failure`'s proofs rest on `backoff`'s contract, not wholly proved (ensures 3, W5): the line
 /// names it, not plain `proved`. `limits_ok`, in `after_failure`'s `requires`, is unfolded (H93).
 const ASSUMES: &str = "                assumes `schema::queue`'s contract (proved), `jobqueue::after_failure`'s contract (proved; rests on `jobqueue::backoff`'s contract: unknown), `jobqueue::limits_ok`'s body (unfolded)";
 
@@ -99,7 +99,7 @@ fn retry_at_queue_and_after_failure_are_proved_backoff_is_not() {
     for (f, words) in [
         ("schema::queue", &["proved"][..]),
         ("jobqueue::after_failure", &["proved"; 6][..]),
-        ("jobqueue::backoff", &["unknown"; 5][..]),
+        ("jobqueue::backoff", BACKOFF),
     ] {
         assert_eq!(block(&out, f).1, words, "{out}");
     }
@@ -139,10 +139,15 @@ fn retry_at_queue_and_after_failure_are_proved_backoff_is_not() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(block(&out, "after_failure").1, ["proved"; 6], "{out}");
     let (b, words) = block(&out, "backoff");
-    // H102: its loop is havoc, so its two O2s and two `ensures` are posed, all `unknown`.
-    assert_eq!(words, ["unknown"; 5], "{out}");
+    assert_eq!(words, BACKOFF, "{out}");
     assert!(b.iter().any(|l| l.contains(SELF_CALL)), "{out}");
 }
+
+/// `backoff`'s obligations (LIB71): its two invariants on entry, its two O2s, the invariants
+/// preserved and ensures 1-2 proved; ensures 3 refused (`SELF_CALL`).
+const BACKOFF: &[&str] = &[
+    "proved", "proved", "proved", "proved", "proved", "proved", "proved", "proved", "unknown",
+];
 
 /// `backoff`'s clause refusal (LIB69 added its clause naming `backoff` at `attempts - 1`).
 const SELF_CALL: &str = "at jobqueue.kio:119:72: not in fragment: a call to `backoff` in its own clause";
@@ -266,19 +271,17 @@ fn hashes(dir: &Path, z3: &str) -> (Vec<String>, Vec<String>) {
     (of("flow.kio", "retry_at"), of("jobqueue.kio", "after_failure"))
 }
 
-const BACKOFF_BODY: &str = "    let mut d = q.backoff_ms;
-    for _i in 1..attempts {
+const BACKOFF_BODY: &str = "    for _i in 1..attempts {
         if d > q.max_backoff_ms - d { return q.max_backoff_ms; }
         d = d * 2;
     }
     d.min(q.max_backoff_ms)
 ";
 
-const BACKOFF_WHILE: &str = "    let mut d = q.backoff_ms.min(q.max_backoff_ms);
-    let mut i = 1;
-    while i < attempts && d < q.max_backoff_ms {
+/// The same loop and invariants (LIB71), without the early return or the `min`: `backoff`'s
+/// proofs stay, so nothing is lost.
+const BACKOFF_REWRITTEN: &str = "    for _i in 1..attempts {
         d = if d > q.max_backoff_ms - d { q.max_backoff_ms } else { d + d };
-        i += 1;
     }
     d
 ";
@@ -304,7 +307,7 @@ fn replacements_under_the_same_contract_keep_retry_at() {
     let cases = [
         (
             BACKOFF_BODY,
-            BACKOFF_WHILE,
+            BACKOFF_REWRITTEN,
             true,
             "  proved       kept: jobqueue::after_failure (`jobqueue::backoff`'s body changed, its contract did not)",
         ),

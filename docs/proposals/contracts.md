@@ -937,7 +937,7 @@ R1+L+I: R1+L with invariants written, `for x in xs` loops rewritten to the index
 | jobqueue `parse_state` | none | tried (`let all = states()`), reverted | | 1 proved (havoc); 2 not | `!all.slice(0, i).any(..)` puts `List.slice` in the body and refuses the function, losing 1. Probe, not counted: `[0, 1, 2, 3, 4].all(\|j\| j >= i \|\| state_str(all[j]) != s)` proves both (O6 278,675), tests pass, but ties the invariant to the list's length |
 | log `with` | none needed | | | 1 proved by havoc (H102) | |
 
-D12's refusal of `for x in xs` cost 3 rewrites (2 kept), each one new local so the list is still evaluated once. What paid: invariants over `Int` locals and lengths (`backoff`, `out.len()`), each proved first time it was the right one; what did not: invariants over contents (`contains`, `all` over a slice), which z3 answers `unknown` or at the limit, and loops over `chars()`. LIB71 puts `backoff`'s two into libs/jobqueue; `display_name`'s are app code.
+D12's refusal of `for x in xs` cost 3 rewrites (2 kept), each one new local so the list is still evaluated once. What paid: invariants over `Int` locals and lengths (`backoff`, `out.len()`), each proved first time it was the right one; what did not: invariants over contents (`contains`, `all` over a slice), which z3 answers `unknown` or at the limit, and loops over `chars()`. LIB71 put `backoff`'s two into libs/jobqueue (proved there as here: ensures 1-2, `rlimit` 3,833); `display_name`'s are app code.
 
 ### B.5 Loop invariants: tasks (2026-12-04)
 
