@@ -11,10 +11,10 @@ use crate::bindings::{Compiled as World, CompiledImports, Grant};
 use crate::state_limit;
 use crate::ws::{WsEvent, WsFrame};
 use crate::{
-    audit_header, config, dir_id, encoded_value, end_audit, end_audit_with, end_fields, entry_report, grants,
-    init_limit, init_trailer, limit_message, main_calls, named, new_store, on_run_stack, places_of, push_grants,
-    read_only_refusal, set_stack, single, source_places, source_refusal, spawn_ticker, start_audit, too_deep,
-    too_large, web_grants, write_line, ws_grants, Audit, Bound, Buffer, Dep, Diag, DirPaths, FileId, Handles,
+    audit_header, config, dir_id, encoded_value, end_audit, end_audit_with, end_fields, entry_report, finish_response,
+    grants, init_limit, init_trailer, limit_message, main_calls, named, new_store, on_run_stack, places_of,
+    push_grants, read_only_refusal, set_stack, single, source_places, source_refusal, spawn_ticker, start_audit,
+    too_deep, too_large, web_grants, write_line, ws_grants, Audit, Bound, Buffer, Dep, Diag, DirPaths, FileId, Handles,
     InitAudit, InitFailed, KvGrants, Limits, Origin, Outcome, Refused, Report, Request, Response, RunResult, SharedLog,
     Sources, State, Stopped, Used, ValueText,
 };
@@ -949,15 +949,36 @@ impl Kio {
         dirs: Vec<(String, RealDir)>,
         request: Request,
     ) -> Result<(RunResult, Option<Response>)> {
+        let (r, sent) = self.run_request(source, dirs, request);
+        Ok((r?, sent))
+    }
+
+    /// `run_web`, keeping the response when the run stopped (`Err`): what the client would get,
+    /// sent by `main` or by the host (H75: a 503 for a spool it refused).
+    pub fn run_request(
+        &mut self,
+        source: &str,
+        dirs: Vec<(String, RealDir)>,
+        request: Request,
+    ) -> (Result<RunResult>, Option<Response>) {
         let (deliver, mut response) = tokio::sync::oneshot::channel();
+        let mut slot = None;
         let r = self.run_inner(
             &[single(source)],
             dirs,
             vec![],
-            |s| Ok(web_grants(s, request, deliver, ("req", "res"))?.1),
+            |s| {
+                let (sent, handles) = web_grants(s, request, deliver, ("req", "res"))?;
+                slot = Some(sent);
+                Ok(handles)
+            },
             |_| {},
-        )?;
-        Ok((r, response.try_recv().ok()))
+        );
+        // H75: a response begun and not ended is sent when `main` returned a value or `Ok`.
+        if let Some(slot) = slot {
+            finish_response(&slot, matches!(&r, Ok(Ok(o)) if !o.failed));
+        }
+        (r, response.try_recv().ok())
     }
 
     /// Run `main(m: WsMessage, w: WsSend, ..)` for one event, with the two named `names` and
@@ -1694,7 +1715,9 @@ impl Server {
     /// Run `main` on `request` as `handle` does, sending the response down `deliver` as soon as
     /// `main` sends it; `main` then runs on under the request's limits (H18). A program that
     /// traps before sending, or never sends, gets a 500 with an empty body when the run ends,
-    /// and the cause on stderr. A trap after the send reaches only stderr and the audit log.
+    /// and the cause on stderr. A trap after the send reaches only stderr and the audit log. A
+    /// response begun and not ended (H75) is sent when `main` returns a value or `Ok`, dropped
+    /// (the 500) when it fails.
     /// `Err` means no instance could be made, and nothing was sent.
     pub fn handle_sending(
         &self,
@@ -1714,7 +1737,9 @@ impl Server {
             sent = Some(slot);
             Ok(handles)
         })?;
-        let unsent = sent.and_then(|s| s.lock().unwrap_or_else(PoisonError::into_inner).take());
+        // H75: a response begun and not ended goes out when `main` returned a value or `Ok`.
+        let ok = matches!(&result, Ok(o) if !o.failed);
+        let unsent = sent.and_then(|s| finish_response(&s, ok));
         match (result, unsent) {
             (Ok(_), None) => {}
             (Err(why), None) => eprintln!(

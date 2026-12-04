@@ -1489,8 +1489,12 @@ pub struct State {
     /// `--fuel-profile` (P10): the run's calls, each entered and left at the fuel used so far
     /// (`u64::MAX` less the fuel left). Only a profiled program's hooks write it.
     pub(crate) profile: Option<lang::profile::Profile>,
-    /// `calls` when `Outgoing.send` handed over the response; the trailer counts the calls after.
+    /// `calls` when `Outgoing.send` or `end` handed over the response; the trailer counts the
+    /// calls after.
     sent_at: Option<u32>,
+    /// Bytes every spool of the process may hold at once (`Limits::spool`): what a response
+    /// written in pieces (H75) may spool past `SPOOL_MEMORY`, shared with the request spools.
+    spool_budget: u64,
     /// The `kio mcp` tool this run is a call of (H59), for the audit start line.
     pub(crate) tool: Option<String>,
     /// Whether this run checks contract clauses (`kio run --contracts`, H73), for the start line.
@@ -1538,6 +1542,7 @@ impl State {
             trap_clause: None,
             profile: None,
             sent_at: None,
+            spool_budget: limits.spool,
             tool: None,
             contracts: false,
             table: ResourceTable::new(),
@@ -2950,7 +2955,7 @@ impl Spool {
 
     /// `len` bytes from `offset`: fewer at the end, none at or past it. Positioned reads, so
     /// clones of the handle share no cursor.
-    fn read_range(&self, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+    pub(crate) fn read_range(&self, offset: u64, len: u64) -> io::Result<Vec<u8>> {
         use std::os::unix::fs::FileExt;
         let room = self.len.saturating_sub(offset).min(len) as usize;
         let mut data = vec![0; room];
@@ -2968,18 +2973,125 @@ impl Spool {
     }
 }
 
+/// Two spools are equal when they are the same file (clones of one handle).
+impl PartialEq for Spool {
+    fn eq(&self, other: &Spool) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner) && self.len == other.len
+    }
+}
+
+impl Eq for Spool {}
+
+/// A spool could not be made or written: the process's spools would pass their budget, or the
+/// temp directory is full or unwritable. One line on stderr at most a minute, since a client can
+/// bring either on; `what` is `body` (a request's, H74) or `response` (one written in pieces,
+/// H75).
+pub(crate) fn spool_refused(what: &str, e: &io::Error) {
+    static LAST: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    match &mut *last {
+        Some((at, held)) if at.elapsed() < Duration::from_secs(60) => *held += 1,
+        state => {
+            let held = state.map_or(0, |(_, n)| n);
+            eprintln!("request refused: cannot spool the {what}: {e} ({held} more refused since the last line)");
+            *state = Some((Instant::now(), 0));
+        }
+    }
+}
+
 /// The first response a run sent. `Kio::run_web` grants the sender as `res`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
+    /// The body, when it fits `SPOOL_MEMORY`; empty when it is in `spool`.
     pub body: Vec<u8>,
+    /// A body written in pieces (H75) that outgrew `SPOOL_MEMORY`, in a file the host owns; the
+    /// connection reads it as the client takes it.
+    pub spool: Option<Spool>,
+}
+
+impl Response {
+    /// The body's bytes, wherever they are.
+    pub fn body_len(&self) -> u64 {
+        self.spool.as_ref().map_or(self.body.len() as u64, Spool::len)
+    }
+
+    /// The whole body, read from the spool when there is one (tests; the connection streams it).
+    pub fn body_bytes(&self) -> io::Result<Vec<u8>> {
+        match &self.spool {
+            Some(s) => s.read_range(0, s.len()),
+            None => Ok(self.body.clone()),
+        }
+    }
+
+    /// The 503 the host answers when a response's spool is refused (its budget, the temp
+    /// directory), `retry-after: 1` as every 503 a server answers carries.
+    fn unavailable() -> Self {
+        Response {
+            status: 503,
+            headers: vec![("retry-after".into(), "1".into())],
+            body: vec![],
+            spool: None,
+        }
+    }
+}
+
+/// A response begun and not yet ended (H75): its head, and the body so far, in memory to
+/// `SPOOL_MEMORY` and past that in a spool the host owns (`body` is then empty).
+struct Pending {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    spool: Option<Spool>,
+}
+
+impl Pending {
+    fn total(&self) -> u64 {
+        self.spool.as_ref().map_or(self.body.len() as u64, Spool::len)
+    }
+
+    fn into_response(self) -> Response {
+        Response {
+            status: self.status,
+            headers: self.headers,
+            body: self.body,
+            spool: self.spool,
+        }
+    }
+}
+
+/// One request's response slot: the sender until the response is sent, then `None`; a response
+/// `begin` opened and `end` has not sent waits in `pending`.
+#[derive(Default)]
+pub(crate) struct Outbox {
+    deliver: Option<Deliver>,
+    pending: Option<Pending>,
+}
+
+/// After the run (H75): a response begun and not ended is sent as `end` would have, if `main`
+/// returned a value or `Ok` (`ok`), and dropped otherwise, with its spool: the client then gets
+/// the 500 a run that never sent gets. Returns the sender if nothing was sent.
+pub(crate) fn finish_response(slot: &Sent, ok: bool) -> Option<Deliver> {
+    let mut s = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    match (s.pending.take(), ok) {
+        (Some(p), true) => {
+            if let Some(deliver) = s.deliver.take() {
+                let _ = deliver.send(p.into_response());
+            }
+            None
+        }
+        _ => s.deliver.take(),
+    }
 }
 
 /// The `Incoming` and `Outgoing` grants for one request, named `names`, and the slot holding
 /// `deliver` until `Outgoing.send` sends the response down it.
 fn web_grants(s: &mut State, request: Request, deliver: Deliver, names: (&str, &str)) -> Result<(Sent, Handles)> {
-    let sent: Sent = Arc::new(Mutex::new(Some(deliver)));
+    let sent: Sent = Arc::new(Mutex::new(Outbox {
+        deliver: Some(deliver),
+        pending: None,
+    }));
     let req = s.table.push(request)?;
     let res = s.table.push(sent.clone())?;
     let handles = Handles {
@@ -3022,9 +3134,9 @@ struct Handles {
 /// Where the first valid `outgoing.send` sends its response, at once (H18).
 pub type Deliver = tokio::sync::oneshot::Sender<Response>;
 
-/// The sender until the response is sent, then `None`; shared so the host can answer after the
-/// run when `main` never sent.
-type Sent = Arc<Mutex<Option<Deliver>>>;
+/// The response slot, shared so the host can answer after the run when `main` never sent, or
+/// send what it began (H75).
+pub(crate) type Sent = Arc<Mutex<Outbox>>;
 
 /// Whether `s` could split a header line.
 fn has_crlf(s: &str) -> bool {
@@ -3140,6 +3252,43 @@ impl kio::caps::web::HostOutgoing for State {
         )
     }
 
+    /// H75: the head of a response whose body follows in `write` pieces, checked as `send`'s
+    /// first three; a `content-length` or `transfer-encoding` header is `invalid` too (the host
+    /// sets the length at `end`). `already-sent` after `send`, `begin` or `end`.
+    fn begin(
+        &mut self,
+        r: Resource<kio::caps::web::Outgoing>,
+        status: u16,
+        header_names: Vec<String>,
+        header_values: Vec<String>,
+    ) -> Result<Result<(), kio::caps::web::WebErr>> {
+        self.call(
+            r.rep(),
+            "begin",
+            "begin",
+            |s| s.begin_response(&r, status, header_names, header_values),
+            outcome,
+        )
+    }
+
+    /// H75: one piece of the body, spooled by the host (memory to `SPOOL_MEMORY`, then a file
+    /// bounded by `--io`, which every byte is charged to, and the process's spool budget);
+    /// nothing reaches the client before `end`. `invalid` before `begin`; `already-sent` after
+    /// `end` or `send`.
+    fn write(
+        &mut self,
+        r: Resource<kio::caps::web::Outgoing>,
+        chunk: Vec<u8>,
+    ) -> Result<Result<(), kio::caps::web::WebErr>> {
+        self.call(r.rep(), "write", "write", |s| s.write_chunk(&r, chunk), outcome)
+    }
+
+    /// H75: sends the begun response with its `content-length` down the oneshot `send` uses;
+    /// `main` may go on. `invalid` before `begin`; `already-sent` twice.
+    fn end(&mut self, r: Resource<kio::caps::web::Outgoing>) -> Result<Result<(), kio::caps::web::WebErr>> {
+        self.call(r.rep(), "end", "end", |s| s.end_response(&r), outcome)
+    }
+
     fn drop(&mut self, r: Resource<kio::caps::web::Outgoing>) -> Result<()> {
         let _ = self.table.delete(Resource::<Sent>::new_own(r.rep()));
         Ok(())
@@ -3147,6 +3296,126 @@ impl kio::caps::web::HostOutgoing for State {
 }
 
 impl State {
+    /// The response slot behind a guest handle.
+    fn outbox(&self, r: &Resource<kio::caps::web::Outgoing>) -> Result<Sent> {
+        Ok(self.table.get(&Resource::<Sent>::new_borrow(r.rep()))?.clone())
+    }
+
+    fn begin_response(
+        &mut self,
+        r: &Resource<kio::caps::web::Outgoing>,
+        status: u16,
+        header_names: Vec<String>,
+        header_values: Vec<String>,
+    ) -> Result<Result<(), kio::caps::web::WebErr>> {
+        use kio::caps::web::WebErr;
+        let sent = self.outbox(r)?;
+        let mut slot = sent.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.deliver.is_none() || slot.pending.is_some() {
+            return Ok(Err(WebErr::AlreadySent));
+        }
+        let framing = |n: &String| {
+            ["content-length", "transfer-encoding"]
+                .iter()
+                .any(|f| n.eq_ignore_ascii_case(f))
+        };
+        let valid = (200..=599).contains(&status)
+            && header_names.len() == header_values.len()
+            && header_names.iter().chain(&header_values).all(|s| !has_crlf(s))
+            && !header_names.iter().any(framing);
+        if !valid {
+            return Ok(Err(WebErr::Invalid));
+        }
+        slot.pending = Some(Pending {
+            status,
+            headers: header_names.into_iter().zip(header_values).collect(),
+            body: Vec::new(),
+            spool: None,
+        });
+        Ok(Ok(()))
+    }
+
+    /// Append `chunk` to the begun response. `--io` is charged first, so the spool never holds
+    /// more than `--io` allows; past `SPOOL_MEMORY` the body moves to a spool, written on a
+    /// worker under the run's deadline as `body_bytes` reads one. A spool refused (the budget,
+    /// the temp directory) answers the client 503 here and stops the run.
+    fn write_chunk(
+        &mut self,
+        r: &Resource<kio::caps::web::Outgoing>,
+        chunk: Vec<u8>,
+    ) -> Result<Result<(), kio::caps::web::WebErr>> {
+        use kio::caps::web::WebErr;
+        self.spend_io(chunk.len())?;
+        let sent = self.outbox(r)?;
+        let mut slot = sent.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(pending) = slot.pending.as_mut() else {
+            let e = if slot.deliver.is_none() {
+                WebErr::AlreadySent
+            } else {
+                WebErr::Invalid
+            };
+            return Ok(Err(e));
+        };
+        if pending.spool.is_none() && pending.body.len() + chunk.len() <= SPOOL_MEMORY {
+            pending.body.extend_from_slice(&chunk);
+            return Ok(Ok(()));
+        }
+        // The lock is not held while the disk is written; nothing else reaches the slot during
+        // the run, and the run stops if this does not return.
+        let (spool, held) = (pending.spool.take(), std::mem::take(&mut pending.body));
+        drop(slot);
+        let budget = self.spool_budget;
+        let written = self.within(move || {
+            let mut spool = match spool {
+                Some(s) => s,
+                None => Spool::new(budget)?,
+            };
+            if !held.is_empty() {
+                spool.append(&held)?;
+            }
+            spool.append(&chunk)?;
+            Ok::<Spool, io::Error>(spool)
+        })?;
+        let mut slot = sent.lock().unwrap_or_else(PoisonError::into_inner);
+        match written {
+            Ok(spool) => {
+                if let Some(p) = slot.pending.as_mut() {
+                    p.spool = Some(spool);
+                }
+                Ok(Ok(()))
+            }
+            Err(e) => {
+                spool_refused("response", &e);
+                slot.pending = None;
+                if let Some(deliver) = slot.deliver.take() {
+                    let _ = deliver.send(Response::unavailable());
+                }
+                wasmtime::bail!("cannot spool the response (the client got 503): {e}");
+            }
+        }
+    }
+
+    fn end_response(&mut self, r: &Resource<kio::caps::web::Outgoing>) -> Result<Result<(), kio::caps::web::WebErr>> {
+        use kio::caps::web::WebErr;
+        let sent = self.outbox(r)?;
+        let mut slot = sent.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(pending) = slot.pending.take() else {
+            let e = if slot.deliver.is_none() {
+                WebErr::AlreadySent
+            } else {
+                WebErr::Invalid
+            };
+            return Ok(Err(e));
+        };
+        self.audit_extra = format!(r#","total":{}"#, pending.total());
+        // The receiver may be gone (the client left); `main` runs on either way.
+        if let Some(deliver) = slot.deliver.take() {
+            let _ = deliver.send(pending.into_response());
+        }
+        self.sent_at = Some(self.calls);
+        Ok(Ok(()))
+    }
+
     fn send_response(
         &mut self,
         r: &Resource<kio::caps::web::Outgoing>,
@@ -3157,9 +3426,10 @@ impl State {
     ) -> Result<Result<(), kio::caps::web::WebErr>> {
         use kio::caps::web::WebErr;
         self.spend_io(body.len())?;
-        let sent = self.table.get(&Resource::<Sent>::new_borrow(r.rep()))?.clone();
+        let sent = self.outbox(r)?;
         let mut slot = sent.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.is_none() {
+        // After `begin` (H75) the response is in pieces: `send` is `already-sent` as after `end`.
+        if slot.deliver.is_none() || slot.pending.is_some() {
             return Ok(Err(WebErr::AlreadySent));
         }
         // An invalid response is not recorded, so the guest may send a valid one.
@@ -3171,8 +3441,13 @@ impl State {
         }
         let headers = header_names.into_iter().zip(header_values).collect();
         // The receiver may be gone (the client left); `main` runs on either way.
-        if let Some(deliver) = slot.take() {
-            let _ = deliver.send(Response { status, headers, body });
+        if let Some(deliver) = slot.deliver.take() {
+            let _ = deliver.send(Response {
+                status,
+                headers,
+                body,
+                spool: None,
+            });
         }
         self.sent_at = Some(self.calls);
         Ok(Ok(()))
@@ -3958,8 +4233,10 @@ pub struct Limits {
     pub io: u64,
     /// Bytes of a request body a server receives (`--body-mb`, H74); over it, 413 before the run.
     pub body: usize,
-    /// Bytes every spooled body of a server may hold at once (`ListenLimits::spool_budget`, H74
-    /// review M1); a request that would pass it is 503. 0 outside `--listen`.
+    /// Bytes every spool of a server may hold at once (`ListenLimits::spool_budget`, H74 review
+    /// M1): request bodies and responses written in pieces (H75) together; a request that would
+    /// pass it is 503, and so is a response. 0 outside `--listen`, where no body is spooled (a
+    /// `Kio::run_web` test that writes a response past 1 MB sets it).
     pub spool: u64,
 }
 
@@ -4460,6 +4737,7 @@ impl Response {
             status: 500,
             headers: vec![],
             body: vec![],
+            spool: None,
         }
     }
 }

@@ -264,3 +264,42 @@ fn spool_entries() -> Vec<String> {
     names.sort();
     names
 }
+
+/// C31b: a 25 MB spooled body (not a value built in the program) hashed in 1 MB ranges under
+/// `--memory 8` on both paths, the compiled run's peak under 4 MB.
+#[test]
+fn twenty_five_megabytes_hash_under_eight_megabytes_on_both_paths() {
+    let body = pattern(25 * MB);
+    let src = r#"fn main(req: Incoming, res: Outgoing) -> Str {
+        let n = req.body_len();
+        let mut h = Sha256::new();
+        let mut off = 0;
+        while off < n { h = h.update(req.body_range(off, 1048576)); off += 1048576; }
+        n.to_str() + " " + h.finish().to_hex()
+    }"#;
+    let want = format!("{} {}", body.len(), lang::digest::to_hex(&lang::digest::sha256(&body)));
+    let limits = Limits {
+        memory: 8 << 20,
+        fuel: 3_000_000_000,
+        ..Limits::default()
+    };
+    for compiled in [false, true] {
+        let (value, log) = run(src, request(&body), compiled, limits);
+        assert_eq!(value, want, "compiled: {compiled}");
+        let end = log.lines().last().unwrap();
+        assert!(end.contains(r#""outcome":"ok","calls":26,"io":26214400,"#), "{end}");
+        if compiled {
+            let peak: u64 = end
+                .split(r#""peak_memory":"#)
+                .nth(1)
+                .unwrap()
+                .split(',')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(peak < 4 << 20, "{end}");
+            println!("25 MB hashed in 1 MB ranges, compiled: {end}");
+        }
+    }
+}

@@ -19,9 +19,9 @@ use crate::kio::caps::web::{HostIncoming, HostOutgoing, WebErr};
 use crate::kio::caps::ws::{HostWsMessage, HostWsSend, WsErr};
 use crate::ws::{WsEvent, WsFrame};
 use crate::{
-    encoded_value, end_audit, grants, init_limit, init_trailer, main_calls, named, on_run_stack, push_grants, single,
-    start_audit, state_limit, web_grants, ws_grants, Buffer, Diag, DirPaths, Handles, InitAudit, InitFailed, KvGrants,
-    Limits, Origin, Outcome, Report, Request, Response, RunResult, Sources, Stopped,
+    encoded_value, end_audit, finish_response, grants, init_limit, init_trailer, main_calls, named, on_run_stack,
+    push_grants, single, start_audit, state_limit, web_grants, ws_grants, Buffer, Diag, DirPaths, Handles, InitAudit,
+    InitFailed, KvGrants, Limits, Origin, Outcome, Report, Request, Response, RunResult, Sources, Stopped,
 };
 use crate::{Bound, State};
 use cap_std::fs::Dir as RealDir;
@@ -152,11 +152,29 @@ impl Interp {
         dirs: Vec<(String, RealDir)>,
         request: Request,
     ) -> Result<(RunResult, Option<Response>)> {
+        let (r, sent) = self.run_request(source, dirs, request);
+        Ok((r?, sent))
+    }
+
+    /// `Kio::run_request`, interpreted.
+    pub fn run_request(
+        &mut self,
+        source: &str,
+        dirs: Vec<(String, RealDir)>,
+        request: Request,
+    ) -> (Result<RunResult>, Option<Response>) {
         let (deliver, mut response) = tokio::sync::oneshot::channel();
+        let mut slot = None;
         let r = self.run_inner(&[single(source)], dirs, vec![], |s| {
-            Ok(web_grants(s, request, deliver, ("req", "res"))?.1)
-        })?;
-        Ok((r, response.try_recv().ok()))
+            let (sent, handles) = web_grants(s, request, deliver, ("req", "res"))?;
+            slot = Some(sent);
+            Ok(handles)
+        });
+        // H75: a response begun and not ended is sent when `main` returned a value or `Ok`.
+        if let Some(slot) = slot {
+            finish_response(&slot, matches!(&r, Ok(Ok(o)) if !o.failed));
+        }
+        (r, response.try_recv().ok())
     }
 
     pub fn run_ws(
@@ -508,6 +526,18 @@ impl lang::Caps for Native<'_> {
                 let r = HostOutgoing::send(s, own(rep), status, texts(names)?, texts(values)?, body.to_vec());
                 result(r.map_err(stop)?.map(unit).map_err(web_err))
             }
+            ("Outgoing", "begin", [Value::Int(status), Value::List(names), Value::List(values)]) => {
+                let Ok(status) = u16::try_from(*status) else {
+                    return Ok(result(Err(err_value("WebErr", "Invalid", vec![]))));
+                };
+                let r = HostOutgoing::begin(s, own(rep), status, texts(names)?, texts(values)?);
+                result(r.map_err(stop)?.map(unit).map_err(web_err))
+            }
+            ("Outgoing", "write", [Value::Bytes(chunk)]) => {
+                let r = HostOutgoing::write(s, own(rep), chunk.to_vec());
+                result(r.map_err(stop)?.map(unit).map_err(web_err))
+            }
+            ("Outgoing", "end", []) => result(HostOutgoing::end(s, own(rep)).map_err(stop)?.map(unit).map_err(web_err)),
             ("Kv", "get", [Value::Str(k)]) => {
                 let r = HostKv::get(s, own(rep), k.to_string()).map_err(stop)?;
                 result(r.map(|v| option(v.map(bytes))).map_err(kv_err))

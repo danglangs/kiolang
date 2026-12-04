@@ -131,16 +131,33 @@ pub fn v0() -> CapTable {
             },
             CapType {
                 name: "Outgoing".into(),
-                methods: vec![method(
-                    "send",
-                    vec![
-                        Ty::Int,
-                        Ty::List(Box::new(Ty::Str)),
-                        Ty::List(Box::new(Ty::Str)),
-                        Ty::Bytes,
-                    ],
-                    Ty::Result(Box::new(Ty::Unit), Box::new(Ty::Enum("WebErr".into(), vec![]))),
-                )],
+                methods: vec![
+                    method(
+                        "send",
+                        vec![
+                            Ty::Int,
+                            Ty::List(Box::new(Ty::Str)),
+                            Ty::List(Box::new(Ty::Str)),
+                            Ty::Bytes,
+                        ],
+                        Ty::Result(Box::new(Ty::Unit), Box::new(Ty::Enum("WebErr".into(), vec![]))),
+                    ),
+                    method(
+                        "begin",
+                        vec![Ty::Int, Ty::List(Box::new(Ty::Str)), Ty::List(Box::new(Ty::Str))],
+                        Ty::Result(Box::new(Ty::Unit), Box::new(Ty::Enum("WebErr".into(), vec![]))),
+                    ),
+                    method(
+                        "write",
+                        vec![Ty::Bytes],
+                        Ty::Result(Box::new(Ty::Unit), Box::new(Ty::Enum("WebErr".into(), vec![]))),
+                    ),
+                    method(
+                        "end",
+                        vec![],
+                        Ty::Result(Box::new(Ty::Unit), Box::new(Ty::Enum("WebErr".into(), vec![]))),
+                    ),
+                ],
             },
             CapType {
                 name: "Kv".into(),

@@ -40,7 +40,11 @@ const BLIND_SPOTS: [(&str, &[&str], &str); 8] = [
         "what is written or removed",
     ),
     ("Kv", &["set", "swap", "delete", "add"], "the values"),
-    ("Outgoing", &["send"], "what the client receives"),
+    (
+        "Outgoing",
+        &["send", "begin", "write", "end"],
+        "what the client receives",
+    ),
     ("WsSend", &["text", "binary", "close"], "what the client receives"),
     ("Hmac", &["sign"], "what is signed"),
     ("Log", &[], "what is logged"),

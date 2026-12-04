@@ -474,9 +474,10 @@ pub extern "C" fn rt_cap_incoming_body_range(_: u32, h: u32, offset: i64, len: i
     addr(bytes_obj(in_place(|| r.body_range(offset, len))))
 }
 
-// `send` is imported directly, so its two `list<string>` arguments are lists of pointers into
-// their `Str` objects rather than copies (wit-bindgen's binding takes `&[String]`). The
-// signature is the canonical ABI's lowering of caps.wit's `send`; wit-component checks it.
+// `send` and `begin` are imported directly, so their two `list<string>` arguments are lists of
+// pointers into their `Str` objects rather than copies (wit-bindgen's binding takes
+// `&[String]`); `write` and `end` beside them (H75). Each signature is the canonical ABI's
+// lowering of caps.wit's method; wit-component checks it.
 #[link(wasm_import_module = "kio:caps/web")]
 extern "C" {
     #[link_name = "[method]outgoing.send"]
@@ -491,6 +492,32 @@ extern "C" {
         body_len: usize,
         ret: *mut u8,
     );
+    #[link_name = "[method]outgoing.begin"]
+    fn outgoing_begin(
+        h: i32,
+        status: i32,
+        names: *mut u8,
+        names_len: usize,
+        values: *mut u8,
+        values_len: usize,
+        ret: *mut u8,
+    );
+    #[link_name = "[method]outgoing.write"]
+    fn outgoing_write(h: i32, chunk: *mut u8, chunk_len: usize, ret: *mut u8);
+    #[link_name = "[method]outgoing.end"]
+    fn outgoing_end(h: i32, ret: *mut u8);
+}
+
+/// The canonical ABI's `result<_, web-err>` at `out` (the discriminant, then the error's) as the
+/// guest's `Result<(), WebErr>`.
+fn web_result(t: &Table, ret: u32, out: [u8; 2]) -> u32 {
+    match out {
+        [0, _] => ok(t, ret, 0),
+        // caps.wit: `variant web-err { already-sent, invalid }`.
+        [1, 0] => err(t, ret, "AlreadySent", None),
+        [1, 1] => err(t, ret, "Invalid", None),
+        _ => panic!("outgoing: a malformed result"),
+    }
 }
 
 /// A `List<Str>` as a canonical `list<string>`: a `(pointer, length)` pair per element.
@@ -543,13 +570,53 @@ pub unsafe extern "C" fn rt_cap_outgoing_send(
             out.as_mut_ptr(),
         )
     };
-    match out {
-        [0, _] => ok(t, ret, 0),
-        // caps.wit: `variant web-err { already-sent, invalid }`.
-        [1, 0] => err(t, ret, "AlreadySent", None),
-        [1, 1] => err(t, ret, "Invalid", None),
-        _ => panic!("send: a malformed result"),
-    }
+    web_result(t, ret, out)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_cap_outgoing_begin(ret: u32, h: u32, status: i64, names: u32, values: u32) -> u32 {
+    let t = table();
+    // A status that is not a `u16` cannot be valid, so it never reaches the host.
+    let Ok(status) = u16::try_from(status) else {
+        return err(t, ret, "Invalid", None);
+    };
+    // SAFETY: the contract above.
+    let (mut names, mut values) = unsafe { (string_list(names), string_list(values)) };
+    let mut out = [0u8; 2];
+    // SAFETY: every pointer and length names memory that lives through the call; `out` has
+    // room for the result.
+    unsafe {
+        outgoing_begin(
+            h as i32,
+            status.into(),
+            names.as_mut_ptr().cast(),
+            names.len(),
+            values.as_mut_ptr().cast(),
+            values.len(),
+            out.as_mut_ptr(),
+        )
+    };
+    web_result(t, ret, out)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_cap_outgoing_write(ret: u32, h: u32, chunk: u32) -> u32 {
+    let t = table();
+    // SAFETY: the contract above.
+    let chunk = unsafe { bytes(chunk) };
+    let mut out = [0u8; 2];
+    // SAFETY: the chunk lives through the call; `out` has room for the result.
+    unsafe { outgoing_write(h as i32, chunk.as_ptr().cast_mut(), chunk.len(), out.as_mut_ptr()) };
+    web_result(t, ret, out)
+}
+
+#[no_mangle]
+pub extern "C" fn rt_cap_outgoing_end(ret: u32, h: u32) -> u32 {
+    let t = table();
+    let mut out = [0u8; 2];
+    // SAFETY: `out` has room for the result.
+    unsafe { outgoing_end(h as i32, out.as_mut_ptr()) };
+    web_result(t, ret, out)
 }
 
 #[no_mangle]

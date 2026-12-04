@@ -461,11 +461,26 @@ A restored file is behind the world: whatever the program sent after the copy wa
 
 ### --listen: HTTP and WebSockets
 
-A listening socket is a grant too. Each request runs in a fresh sandbox; `main` takes `req: Incoming, res: Outgoing` (any names) plus its other grants, `Http` included. `send` answers the client at once, and `main` may go on working under the request's limits (a webhook after the response, say).
+A listening socket is a grant too. Each request runs in a fresh sandbox; `main` takes `req: Incoming, res: Outgoing` (any names) plus its other grants, `Http` included. `send` answers the client at once, and `main` may go on working under the request's limits (a webhook after the response, say); a large body goes in `begin`/`write`/`end` pieces (below).
 
 `--timeout` covers the whole run, the work after `send` included. An `Http` call (`get`, `send`, `send_all`) still waiting at the deadline stops the run as a timeout; the program never sees its result (a client not yet answered gets a 500; after `send`, stderr says `request failed after its response was sent`). To act on a slow upstream, give the call less than the run has: its `timeout_ms` (`send`, `send_all`) (payhook posts with 2 s under `--timeout 20`).
 
 **Request bodies** (H74). The host receives the whole body before the run starts, within 10 s (`--timeout` never includes the client), up to `--body-mb N` MB: 1 by default, at most 1024; a larger body, or one declaring a `content-length` over the cap, is 413 before `main` runs and writes no audit line. The body must arrive within the 10 s body window whatever `--body-mb` says (about 100 MB a second of window, so 1 GB needs a fast LAN; a connection lives at most 60 s). Up to 1 MB the body is held in memory; past that it is spooled to a file the host owns, created with mode 0600 and unlinked at once in the system temp directory (never under a granted `--dir`), gone when the request ends. The spools of the whole server stay under a budget the host sets at start, `(workers + 100 queued) x --body-mb` (32 workers under `--body-mb 32`: 4,224 MB), shown as `"spool"` in the audit `start` line's `limits`; a request that would pass it, or one the temp directory cannot hold, is 503 with `retry-after: 1` before more is written (stderr says why, at most once a minute). The temp directory is `TMPDIR` (`/tmp` without it); where that is tmpfs the spool is RAM, so point `TMPDIR` at a disk with the budget's room before raising `--body-mb`. `req.body()` returns the whole body up to 10 MB; over that it stops the run (`the body is 26214400 bytes; read it with body_range`). `req.body_len()` is the body's size in bytes and `req.body_range(offset, len)` reads `len` bytes from byte `offset`, as `Dir.read_range` reads a file: fewer at the end, `[]` at or past it (and for `len` 0); `len` over 10 MB or a negative argument stops the run (`Incoming.body_range(len 10485761): at most 10485760 (10 MB) a call`, `Incoming.body_range(offset -1): offset and len must be 0 or more`). Each call is one `--calls`; `body_range` charges `--io` the bytes it returns, `body_len` nothing; `body` covers both in `kio check --base`; the audit line of `body_range` adds `"offset"` and `"len"`, and the `start` line's `limits` show `"body"` in bytes. Nothing in the guest is larger than `len`, so a second pass over the body is a second loop, not a second copy: a 25 MB upload hashed in 1 MB ranges peaks at 2.3 MB of guest memory and 2.15 G fuel (86 a byte: `--body-mb 32 --fuel 3000000000`).
+
+**Response bodies** (H75). `res.send(status, names, values, body)` answers in one call; a body larger than the guest should hold goes in pieces: `res.begin(status, names, values)` (checked as `send`'s first three; a `content-length` or `transfer-encoding` header is `Invalid`, since the host sets the length), then `res.write(chunk)` for each piece, then `res.end()`. Nothing reaches the client before `end`: the host spools the pieces (memory to 1 MB, then a file as a request body's, under the same spool budget) and `end` sends status, headers and body with its `content-length` as `send` does, so `main` may go on and the client never sits inside `--timeout`; `main` returning a value or `Ok` after `begin` sends the response too, while a trap, a limit or an `Err` from `main` sends nothing (the client gets the 500 a run that never sent gets). `begin` after `send`, `begin` or `end`, and `write` or `end` after `end` or `send`, are `AlreadySent`; `write` or `end` before `begin` is `Invalid`. Each call is one `--calls`; `write` charges `--io` its bytes, so a download costs twice its size (read, then written) and a file server raises `--io`; the audit log has a line per call, `write` with `"bytes"` and `end` with `"total"`; `send` covers the three in `kio check --base`. The host answers 503 itself (`retry-after: 1`, the run stopped) when the spool would pass the server's budget or the temp directory fails. A client draining a spooled response holds no worker and has 10 s between the pieces it takes (the connection's 60 s cap runs to the hand-off). A 25 MB file served in 1 MB `read_range`/`write` pieces under `--memory 8`: peak memory 2.3 MB, 59,445 fuel (the host copies), `--io` 50 MB.
+
+```
+fn main(req: Incoming, res: Outgoing, files: Dir) -> Result<(), WebErr> {
+  let size = match files.stat("big.bin") { Ok(st) => st.size, Err(_) => { return res.send(404, [], [], "".to_bytes()); } };
+  res.begin(200, ["content-type"], ["application/octet-stream"])?;
+  let mut off = 0;
+  while off < size {
+    match files.read_range("big.bin", off, 1048576) { Ok(b) => { res.write(b)?; } Err(_) => { return Err(WebErr::Invalid); } }
+    off += 1048576;
+  }
+  res.end()
+}
+```
 
 ```
 const CHUNK: Int = 1048576;
@@ -713,6 +728,7 @@ Every run is bounded; each limit's error names the flag that raises it. Under `-
 | One `Dir.read` or `read_range`; one `Dir.list` | 10 MB; 10,000 names | same | none: a larger file in ranges, `read_range` |
 | An `Http` request body; response body | 8 MB; 10 MB | same | none |
 | A request body a server reads | | 1 MB (held in memory to 1 MB, spooled past it) | `--body-mb mb` (1 to 1024) |
+| A response body a server writes in pieces (`begin`, `write`, `end`) | | `--io` (held in memory to 1 MB, spooled past it) | `--io mb` |
 | A `Kv` value; a `Log` line; `Log` per run; WebSocket sends per event | 1 MB; 64 KB; 1 MB; 1 MB | same | none |
 
 `--io` counts the bytes a run moves through its grants: what the program hands the host and what the host returns to it.
@@ -723,7 +739,7 @@ Every run is bounded; each limit's error names the flag that raises it. Under `-
 | `Kv` | `get`: the value returned; `set`: the value; `swap`: both values; `add`: 20 bytes; `keys`: the keys' bytes; `scan`: the keys' and values' bytes. Keys passed in are not charged |
 | `Db` | every parameter's bytes, before the statement runs, refused or not; the result's bytes |
 | `Http` | the request body, before sending; the response body as read, a `TooLarge` one included; a fake's record beyond the body |
-| `Incoming`, `Outgoing`, WebSocket | `body`, `body_range`: the bytes returned (`body_len` nothing); a response body sent; a message's data read; a frame sent |
+| `Incoming`, `Outgoing`, WebSocket | `body`, `body_range`: the bytes returned (`body_len` nothing); a response body sent, each `write` its piece (refused or not; `begin`, `end` nothing); a message's data read; a frame sent |
 | `Log`, `Hmac`, `Secret`, `Value`, `Rng` | the line as written (escaped); the message (and the MAC for `verify`); the presented string; the value; `bytes(n)`'s `n` |
 
 `--io` charges every byte the host moves, refused or not, so no refusal escapes it; a refusal the host makes before moving anything charges nothing. A `Dir.read` of a file over 10 MB is refused on its size, unread (one that grows past 10 MB during the read is charged what was read), and a `Kv.scan` page over 8 MB is sized before anything is copied. A refused `Dir.list` or `Kv.keys` charges 10,000 bytes, for the entries the host walked. An HTTP response body is charged as it arrives, since it crossed the network: that charge is what bounds a `send_all` batch's memory.

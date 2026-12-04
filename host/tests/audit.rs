@@ -504,3 +504,58 @@ mod cli {
         assert_eq!(text.matches(r#""event":"end""#).count(), 2);
     }
 }
+
+/// H75: `begin`, `write` and `end` are one call line each, `write` with its bytes (charged
+/// refused or not), `end` with the body's `total`; the trailer counts the calls after `end`;
+/// the same compiled and interpreted.
+#[test]
+fn outgoing_pieces_calls_are_logged() {
+    let src = r#"fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> {
+        res.begin(200, ["x-a"], ["1"])?;
+        res.write("hello".to_bytes())?;
+        res.write("".to_bytes())?;
+        res.end()?;
+        let late = res.write("x".to_bytes());
+        Ok(())
+    }"#;
+    let request = kio_host::Request {
+        method: "GET".into(),
+        target: "/".into(),
+        header_names: vec![],
+        header_values: vec![],
+        body: vec![],
+        spool: None,
+        peer: String::new(),
+    };
+    let call = |seq, method, bytes, result: &str, extra: &str| {
+        format!(
+            r#"{{"event":"call","seq":{seq},"cap":"res","kind":"Outgoing","method":"{method}","arg":"{method}","bytes":{bytes},"result":"{result}"{extra}}}"#
+        )
+    };
+    for compiled in [false, true] {
+        let log = Log::default();
+        let sent = if compiled {
+            let mut c = Kio::new(Limits::default()).unwrap();
+            c.audit(log.clone(), vec![]);
+            c.run_web(src, vec![], request.clone()).unwrap().1
+        } else {
+            let mut k = Interp::new(Limits::default()).unwrap();
+            k.audit(log.clone(), vec![]);
+            k.run_web(src, vec![], request.clone()).unwrap().1
+        };
+        let sent = sent.expect("a response");
+        assert_eq!((sent.status, sent.body_bytes().unwrap()), (200, b"hello".to_vec()));
+        let lines = log.lines();
+        assert_eq!(lines[1], call(1, "begin", 0, "ok", ""), "compiled {compiled}");
+        assert_eq!(lines[2], call(2, "write", 5, "ok", ""));
+        assert_eq!(lines[3], call(3, "write", 0, "ok", ""));
+        assert_eq!(lines[4], call(4, "end", 0, "ok", r#","total":5"#));
+        assert_eq!(lines[5], call(5, "write", 1, "already-sent", ""));
+        assert!(
+            lines[6].starts_with(r#"{"event":"end","outcome":"ok","calls":5,"io":6,"#)
+                && lines[6].contains(r#""after_send":1"#),
+            "{}",
+            lines[6]
+        );
+    }
+}

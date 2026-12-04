@@ -69,6 +69,13 @@ interface web {
   }
   resource outgoing {
     send: func(status: u16, header-names: list<string>, header-values: list<string>, body: list<u8>) -> result<_, web-err>;
+    // A response in pieces (H75): `begin` takes `send`'s first three (a content-length or
+    // transfer-encoding header is invalid too; already-sent after send, begin or end), each `write`
+    // adds a chunk the host spools (invalid before begin; already-sent after end or send), and `end`
+    // (or main's return) sends it all with its content-length (invalid before begin; already-sent twice).
+    begin: func(status: u16, header-names: list<string>, header-values: list<string>) -> result<_, web-err>;
+    write: func(chunk: list<u8>) -> result<_, web-err>;
+    end: func() -> result<_, web-err>;
   }
   variant web-err { already-sent, invalid }
 }

@@ -1633,6 +1633,11 @@ fn serve_src_with(src: &str, limits: kio_host::Limits, listen: ListenLimits) -> 
     let server = kio_host::Server::new(vec![("app.kio".into(), src.into())], limits)
         .unwrap()
         .unwrap();
+    serve_server(server, listen)
+}
+
+/// Serve `server` in this process under `listen`; the port.
+fn serve_server(server: kio_host::Server, listen: ListenLimits) -> u16 {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let bind = "127.0.0.1:0".parse().unwrap();
@@ -1678,6 +1683,7 @@ impl Slow {
 /// read (16 bytes sent, no 10 s wait) and spools nothing.
 #[test]
 fn spooled_bodies_stay_under_the_budget_and_a_declared_length_is_checked_first() {
+    let _spools = SPOOLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let limits = kio_host::Limits {
         body: 2 << 20,
         ..kio_host::Limits::web()
@@ -1720,4 +1726,351 @@ fn spooled_bodies_stay_under_the_budget_and_a_declared_length_is_checked_first()
     assert_eq!(status, 413);
     assert!(start.elapsed() < std::time::Duration::from_secs(3));
     assert_eq!(kio_host::spooled_bytes(), 0);
+}
+
+/// The in-process tests that spool hold this: `spooled_bytes` is the process's count.
+static SPOOLS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// H75: `GET /` streams `big.bin` in 1 MB `read_range`/`write` pieces; the guest holds one at a
+/// time.
+const DOWNLOAD: &str = r#"fn main(req: Incoming, res: Outgoing, files: Dir) -> Result<(), WebErr> {
+    let size = match files.stat("big.bin") { Ok(st) => st.size, Err(_) => { return res.send(404, [], [], "".to_bytes()); } };
+    let piece = match req.target() { "/half" => 1572864, _ => 1048576 };
+    res.begin(200, ["content-type"], ["application/octet-stream"])?;
+    let mut off = 0;
+    while off < size {
+        match files.read_range("big.bin", off, piece) { Ok(b) => { res.write(b)?; } Err(_) => { return Err(WebErr::Invalid); } }
+        off += piece;
+    }
+    res.end()
+}"#;
+
+/// H75: echoes the request body in 1 MB pieces.
+const ECHO_PIECES: &str = r#"fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> {
+    res.begin(200, ["content-type"], ["application/octet-stream"])?;
+    let n = req.body_len();
+    let mut off = 0;
+    while off < n { res.write(req.body_range(off, 1048576))?; off += 1048576; }
+    res.end()
+}"#;
+
+/// One request on a fresh connection; the status, the head (lowercased) and the body.
+fn fetch(port: u16, method: &str, target: &str, body: &[u8]) -> (u16, String, Vec<u8>) {
+    Slow::start_at(port, method, target, body.len(), body).finish(b"")
+}
+
+impl Slow {
+    /// `Slow::start` for any method and target.
+    fn start_at(port: u16, method: &str, target: &str, declared: usize, first: &[u8]) -> Slow {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
+        write!(
+            s,
+            "{method} {target} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncontent-length: {declared}\r\n\r\n"
+        )
+        .unwrap();
+        s.write_all(first).unwrap();
+        Slow(s)
+    }
+}
+
+/// H75: a 25 MB file served in 1 MB pieces under `--memory 8` is byte-identical, with its
+/// `content-length`; the guest's peak stays under the limit (today's `Dir.read` of it is
+/// `TooLarge`, and a 9 MB one failed under `--memory 8` after the host read it); `--io` is
+/// charged twice its size; the audit has a `write` line a piece and `end` with the total; no
+/// spool has a name.
+#[test]
+fn a_spooled_response_is_served_in_pieces() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("files");
+    std::fs::create_dir(&files).unwrap();
+    let body = pattern(25 << 20);
+    std::fs::write(files.join("big.bin"), &body).unwrap();
+    let log = dir.path().join("audit.log");
+    let files = format!("files={}", files.display());
+    let kio = start_src(
+        dir.path(),
+        DOWNLOAD,
+        &[
+            "--dir",
+            &files,
+            "--memory",
+            "8",
+            "--fuel",
+            "3000000000",
+            "--audit",
+            log.to_str().unwrap(),
+        ],
+    );
+    let (status, head, got) = fetch(kio.port, "GET", "/", b"");
+    assert_eq!(status, 200, "{head}");
+    assert!(head.contains("content-length: 26214400\r\n"), "{head}");
+    assert!(head.contains("content-type: application/octet-stream\r\n"), "{head}");
+    assert!(got == body, "{} bytes", got.len());
+    let lines = wait_ends(&log, 1);
+    let end = lines.last().unwrap();
+    assert_eq!(end["outcome"], "ok");
+    assert_eq!(end["io"], 2 * (25 << 20));
+    assert_eq!(end["after_send"], 0);
+    assert!(end["peak_memory"].as_u64().unwrap() < 8 << 20, "{end}");
+    println!(
+        "25 MB served in 1 MB pieces: peak_memory {} fuel_used {}",
+        end["peak_memory"], end["fuel_used"]
+    );
+    let writes: Vec<&serde_json::Value> = lines.iter().filter(|l| l["method"] == "write").collect();
+    assert_eq!(writes.len(), 25);
+    assert!(
+        writes.iter().all(|w| w["bytes"] == 1 << 20 && w["result"] == "ok"),
+        "{writes:?}"
+    );
+    let fin = lines.iter().find(|l| l["method"] == "end").unwrap();
+    assert_eq!((&fin["total"], &fin["result"]), (&json(25 << 20), &json("ok")));
+    assert_eq!(lines.iter().find(|l| l["method"] == "begin").unwrap()["result"], "ok");
+    assert_eq!(spool_entries(), Vec::<String>::new());
+}
+
+/// H75: `main` returning after `begin` sends what was begun; the misuses are the errors the
+/// program sees (`write` before `begin` invalid, `send` and `begin` after `begin` already-sent)
+/// and `end` twice is already-sent on its audit line.
+#[test]
+fn main_returning_after_begin_sends_and_misuse_is_reported() {
+    let src = r#"fn show(r: Result<(), WebErr>) -> Str {
+        match r { Ok(_) => "ok", Err(WebErr::AlreadySent) => "already-sent", Err(WebErr::Invalid) => "invalid" }
+    }
+    fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> {
+        if req.target() == "/twice" {
+            res.begin(200, [], [])?;
+            res.write("x".to_bytes())?;
+            res.end()?;
+            return res.end();
+        }
+        let early = res.write("x".to_bytes());
+        res.begin(200, [], [])?;
+        let sent = res.send(200, [], [], "x".to_bytes());
+        let again = res.begin(200, [], []);
+        res.write((show(early) + " " + show(sent) + " " + show(again)).to_bytes())
+    }"#;
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.log");
+    let kio = start_src(dir.path(), src, &["--audit", log.to_str().unwrap()]);
+    assert_eq!(
+        send(kio.port, "GET", "/", b""),
+        (200, b"invalid already-sent already-sent".to_vec())
+    );
+    assert_eq!(send(kio.port, "GET", "/twice", b""), (200, b"x".to_vec()));
+    let lines = wait_ends(&log, 2);
+    let ends: Vec<&serde_json::Value> = lines.iter().filter(|l| l["method"] == "end").collect();
+    assert_eq!(ends.len(), 2);
+    assert_eq!((&ends[0]["result"], &ends[0]["total"]), (&json("ok"), &json(1)));
+    assert_eq!(ends[1]["result"], "already-sent");
+    // The first run never called `end`: its trailer has no `after_send`; `main` returned `Err`
+    // (already-sent) in the second, after the hand-off: `failed`, the response sent.
+    assert!(lines[0..]
+        .iter()
+        .any(|l| l["event"] == "end" && l["outcome"] == "ok" && l["after_send"].is_null()));
+    assert!(lines
+        .iter()
+        .any(|l| l["event"] == "end" && l["outcome"] == "failed" && l["after_send"] == 1));
+}
+
+/// H75: a trap after two `write`s is a 500 with none of the body; `--io` reached at a `write`
+/// stops the run before `end` and the client gets a 500 (the `write` line says `stopped:io`).
+#[test]
+fn a_failure_after_begin_sends_nothing() {
+    let trap = r#"fn main(req: Incoming, res: Outgoing) -> Int {
+        let r = res.begin(200, [], []);
+        let a = res.write("first ".to_bytes());
+        let b = res.write("second".to_bytes());
+        let xs: List<Int> = [];
+        xs[1]
+    }"#;
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.log");
+    let kio = start_src(dir.path(), trap, &["--audit", log.to_str().unwrap()]);
+    assert_eq!(send(kio.port, "GET", "/", b""), (500, vec![]));
+    let lines = wait_ends(&log, 1);
+    assert_eq!(lines.last().unwrap()["outcome"], "error");
+    assert!(lines.last().unwrap()["after_send"].is_null());
+    drop(kio);
+    // A 3 MB file in 1.5 MB pieces under `--io 2`: the first read (1.5 MB) passes, its write
+    // (3 MB) does not.
+    let files = dir.path().join("files");
+    std::fs::create_dir(&files).unwrap();
+    std::fs::write(files.join("big.bin"), pattern(3 << 20)).unwrap();
+    let files = format!("files={}", files.display());
+    let log = dir.path().join("io.log");
+    let kio = start_src(
+        dir.path(),
+        DOWNLOAD,
+        &["--dir", &files, "--io", "2", "--audit", log.to_str().unwrap()],
+    );
+    assert_eq!(send(kio.port, "GET", "/half", b""), (500, vec![]));
+    let lines = wait_ends(&log, 1);
+    let write = lines.iter().find(|l| l["method"] == "write").unwrap();
+    assert_eq!(
+        (&write["bytes"], &write["result"]),
+        (&json(1572864), &json("stopped:io"))
+    );
+    assert!(lines.iter().all(|l| l["method"] != "end"));
+    assert_eq!(lines.last().unwrap()["outcome"], "error");
+    assert_eq!(spool_entries(), Vec::<String>::new());
+}
+
+/// H75: a client reading slowly gets all 25 MB after the run ended (the audit `end` line is
+/// written while the client still reads) and holds no worker: with one worker and no queue,
+/// another request is answered at once while the first still drains. The spool is released when
+/// the body is drained.
+#[test]
+fn a_slow_client_drains_after_the_run_and_holds_no_worker() {
+    let _spools = SPOOLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.log");
+    let mut server = kio_host::Server::new(
+        vec![("app.kio".into(), ECHO_PIECES.into())],
+        kio_host::Limits {
+            body: 64 << 20,
+            fuel: 3_000_000_000,
+            ..kio_host::Limits::web()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    server.audit(std::fs::File::create(&log).unwrap(), vec![]).unwrap();
+    let port = serve_server(
+        server,
+        ListenLimits {
+            workers: 1,
+            queued: 0,
+            ..ListenLimits::default()
+        },
+    );
+    let body = pattern(25 << 20);
+    let mut s = Slow::start_at(port, "PUT", "/", body.len(), &body).0;
+    // The head, then the first piece; the run ended as it was handed off.
+    let mut got = Vec::new();
+    let mut buf = vec![0u8; 1 << 20];
+    while got.windows(4).position(|w| w == b"\r\n\r\n").is_none() {
+        let n = s.read(&mut buf).unwrap();
+        assert!(n > 0);
+        got.extend_from_slice(&buf[..n]);
+    }
+    let lines = wait_ends(&log, 1);
+    assert_eq!(
+        (&lines.last().unwrap()["outcome"], &lines.last().unwrap()["method"]),
+        (&json("ok"), &json("PUT"))
+    );
+    assert!(
+        kio_host::spooled_bytes() >= (25 << 20) - (1 << 20),
+        "{}",
+        kio_host::spooled_bytes()
+    );
+    // The one worker is free: an empty echo runs while 25 MB wait for this client.
+    let start = std::time::Instant::now();
+    assert_eq!(send(port, "PUT", "/", b"").0, 200);
+    assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    // Then the rest, a megabyte at a time with a pause: slower than the run.
+    loop {
+        let n = s.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    let split = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let head = String::from_utf8_lossy(&got[..split]).to_ascii_lowercase();
+    assert!(
+        head.starts_with("http/1.1 200") && head.contains("content-length: 26214400\r\n"),
+        "{head}"
+    );
+    assert!(got[split..] == body, "{} bytes", got.len() - split);
+    let start = std::time::Instant::now();
+    while kio_host::spooled_bytes() != 0 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{}",
+            kio_host::spooled_bytes()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(spool_entries(), Vec::<String>::new());
+}
+
+/// H75: a client that takes no bytes of a draining spooled response for `drain_idle` is cut
+/// (here 300 ms; `DRAIN_IDLE` 10 s), its spool released; the server goes on serving.
+#[test]
+fn a_stalled_drain_is_cut_after_drain_idle() {
+    let _spools = SPOOLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let port = serve_src_with(
+        ECHO_PIECES,
+        kio_host::Limits {
+            body: 64 << 20,
+            fuel: 3_000_000_000,
+            ..kio_host::Limits::web()
+        },
+        ListenLimits {
+            workers: 1,
+            queued: 0,
+            drain_idle: std::time::Duration::from_millis(300),
+            ..ListenLimits::default()
+        },
+    );
+    let body = pattern(25 << 20);
+    let mut s = Slow::start_at(port, "PUT", "/", body.len(), &body).0;
+    let mut head = [0u8; 16];
+    s.read_exact(&mut head).unwrap();
+    assert_eq!(&head[..12], b"HTTP/1.1 200");
+    // Stall: the kernel's buffers fill, the server takes no more pieces, and the connection is
+    // cut after `drain_idle` without progress.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let start = std::time::Instant::now();
+    let mut rest = Vec::new();
+    let _ = s.read_to_end(&mut rest);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    assert!(rest.len() < 25 << 20, "{} bytes", rest.len());
+    let start = std::time::Instant::now();
+    while kio_host::spooled_bytes() != 0 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{}",
+            kio_host::spooled_bytes()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(send(port, "PUT", "/", b"abc"), (200, b"abc".to_vec()));
+}
+
+/// H75: a response's spool shares the request spools' budget: one worker, no queue and 2 MB
+/// bodies make 2 MB of budget; a 1.5 MB body (spooled) echoed outgrows memory at its second
+/// piece, and the response spool would pass the budget: 503 with `retry-after`, the run stopped,
+/// nothing held after. A body in memory echoes in memory.
+#[test]
+fn a_response_spool_past_the_shared_budget_is_503() {
+    let _spools = SPOOLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let limits = kio_host::Limits {
+        body: 2 << 20,
+        ..kio_host::Limits::web()
+    };
+    let listen = ListenLimits {
+        workers: 1,
+        queued: 0,
+        ..ListenLimits::default()
+    };
+    let port = serve_src_with(ECHO_PIECES, limits, listen);
+    let body = pattern((3 << 20) / 2);
+    let (status, head, got) = fetch(port, "PUT", "/", &body);
+    assert_eq!((status, got.len()), (503, 0), "{head}");
+    assert!(head.contains("retry-after: 1\r\n"), "{head}");
+    let start = std::time::Instant::now();
+    while kio_host::spooled_bytes() != 0 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{}",
+            kio_host::spooled_bytes()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let small = pattern(1 << 19);
+    assert_eq!(fetch(port, "PUT", "/", &small).2, small);
+    assert_eq!(spool_entries(), Vec::<String>::new());
 }

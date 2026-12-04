@@ -5,17 +5,21 @@ use crate::ws::{Upgrade, WsEvent, WsFrame};
 use crate::{Request, Response, Server, Spool, SPOOL_MEMORY};
 use cap_std::fs::Dir;
 use futures_util::{SinkExt, StreamExt};
+use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
-use hyper::body::{Body, Bytes, Incoming};
+use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::service::service_fn;
 use hyper::{Method, StatusCode, Version};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::collections::VecDeque;
 use std::convert::Infallible;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
@@ -49,8 +53,14 @@ const BODY_DEADLINE: Duration = Duration::from_secs(10);
 /// A connection with no request for this long is closed.
 const IDLE: Duration = Duration::from_secs(30);
 /// Hard cap on a connection's life until it becomes a WebSocket, so a client that never reads
-/// cannot hold a slot.
+/// cannot hold a slot: to the hand-off of a response; while a spooled response drains (H75) the
+/// cap is `DRAIN_IDLE` from the last piece the client took, and the connection's own again
+/// after.
 const LIFETIME: Duration = Duration::from_secs(60);
+/// How long a client draining a spooled response may take no bytes before the connection is cut.
+const DRAIN_IDLE: Duration = Duration::from_secs(10);
+/// Bytes of a spooled response read at a time as the client drains it.
+const DRAIN_CHUNK: u64 = 64 << 10;
 /// Largest WebSocket message (or frame); a larger one closes the connection with 1009.
 const WS_MESSAGE: usize = 1 << 20;
 /// Event bytes a connection may have waiting for their run; past it, close with 1008. An event
@@ -80,6 +90,7 @@ pub struct ListenLimits {
     pub body_deadline: Duration,
     pub idle: Duration,
     pub lifetime: Duration,
+    pub drain_idle: Duration,
     pub ws_idle: Duration,
     pub ws_origins: Vec<String>,
     pub hosts: Vec<String>,
@@ -104,6 +115,7 @@ impl Default for ListenLimits {
             body_deadline: BODY_DEADLINE,
             idle: IDLE,
             lifetime: LIFETIME,
+            drain_idle: DRAIN_IDLE,
             ws_idle: WS_IDLE,
             ws_origins: Vec::new(),
             hosts: Vec::new(),
@@ -230,8 +242,16 @@ fn serve_on(
                     let ctx = ctx.clone();
                     let peer: Arc<str> = peer_ip(from).into();
                     tokio::spawn(async move {
-                        // Dropping the future on timeout closes the socket, unless it was upgraded.
-                        let _ = tokio::time::timeout(limits.lifetime, async {
+                        // The connection's cap: `lifetime` from now, moved by a draining spooled
+                        // response (`Drain`). At it the connection is dropped, which closes the
+                        // socket unless it was upgraded.
+                        let cap = Instant::now() + limits.lifetime;
+                        let (deadline, mut cut) = watch::channel(cap);
+                        let drain = Drain {
+                            deadline,
+                            cap,
+                            idle: limits.drain_idle,
+                        };
                         // Requests in flight, so that only a connection with none is idle.
                         let (busy, mut changes) = watch::channel(0usize);
                         let alive = Arc::new(Semaphore::new(MAX_ALIVE));
@@ -241,9 +261,10 @@ fn serve_on(
                             let slot = slot.clone();
                             let alive = alive.clone();
                             let peer = peer.clone();
+                            let drain = drain.clone();
                             async move {
                                 busy.send_modify(|n| *n += 1);
-                                let response = handle(ctx, slot, alive, &peer, req).await;
+                                let response = handle(ctx, slot, alive, &peer, req, drain).await;
                                 busy.send_modify(|n| *n -= 1);
                                 response
                             }
@@ -258,14 +279,15 @@ fn serve_on(
                         tokio::pin!(conn);
                         loop {
                             let idle = *changes.borrow() == 0;
+                            let at = *cut.borrow_and_update();
                             tokio::select! {
                                 _ = conn.as_mut() => break,
+                                _ = tokio::time::sleep_until(at) => break,
                                 _ = tokio::time::sleep(limits.idle), if idle => conn.as_mut().graceful_shutdown(),
                                 _ = changes.changed() => {}
+                                _ = cut.changed() => {}
                             }
                         }
-                        })
-                        .await;
                     });
                 }
             }
@@ -276,28 +298,36 @@ fn serve_on(
     result
 }
 
+/// A response as the connection writes it: a body in memory, or a spooled one (H75).
+type Out = hyper::Response<BoxBody<Bytes, std::io::Error>>;
+
+fn boxed(r: hyper::Response<Full<Bytes>>) -> Out {
+    r.map(|b| b.map_err(|e| match e {}).boxed())
+}
+
 async fn handle(
     ctx: Arc<Ctx>,
     slot: Arc<OwnedSemaphorePermit>,
     alive: Arc<Semaphore>,
     peer: &str,
     req: hyper::Request<Incoming>,
-) -> Result<hyper::Response<Full<Bytes>>, Infallible> {
+    drain: Drain,
+) -> Result<Out, Infallible> {
     if ctx.check_host && !host_allowed(req.headers(), &ctx.hosts) {
         let body = "this Host is not served here: the server allows it with `--host <name>`\n";
         let mut r = hyper::Response::new(Full::new(Bytes::from(body)));
         *r.status_mut() = StatusCode::MISDIRECTED_REQUEST;
-        return Ok(r);
+        return Ok(boxed(r));
     }
     if ctx.server.ws_params().is_some() {
-        return Ok(upgrade(ctx, slot, req));
+        return Ok(boxed(upgrade(ctx, slot, req)));
     }
     let caps = (ctx.server.body_limit(), ctx.server.spool_budget());
     Ok(match read_request(req, peer, ctx.body_deadline, caps).await {
-        Err(status) => reply(status),
+        Err(status) => boxed(reply(status)),
         Ok(request) => match run(ctx, alive, request).await {
-            Ok(r) => respond(r),
-            Err(status) => reply(status),
+            Ok(r) => respond(r, &drain),
+            Err(status) => boxed(reply(status)),
         },
     })
 }
@@ -386,19 +416,9 @@ async fn spool_write(spool: Option<Spool>, data: Vec<u8>, budget: u64) -> Result
 
 /// The body could not be spooled: 503 with `retry-after` before the run, so a client or a load
 /// balancer sees a server condition, not a program failure. Past the budget (M1) or the temp
-/// directory full or unwritable; the cause on stderr, at most one line a minute, since a client
-/// can bring either on.
+/// directory full or unwritable; the cause on stderr (`spool_refused`).
 fn spool_failed(e: std::io::Error) -> StatusCode {
-    static LAST: Mutex<Option<(std::time::Instant, u64)>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    match &mut *last {
-        Some((at, held)) if at.elapsed() < Duration::from_secs(60) => *held += 1,
-        state => {
-            let held = state.map_or(0, |(_, n)| n);
-            eprintln!("request refused: cannot spool the body: {e} ({held} more refused since the last line)");
-            *state = Some((std::time::Instant::now(), 0));
-        }
-    }
+    crate::spool_refused("body", &e);
     StatusCode::SERVICE_UNAVAILABLE
 }
 
@@ -570,7 +590,7 @@ impl Pool {
     }
 }
 
-fn respond(r: Response) -> hyper::Response<Full<Bytes>> {
+fn respond(r: Response, drain: &Drain) -> Out {
     let mut out = hyper::Response::builder().status(r.status);
     // Framing headers belong to the host: a guest-set length could desync a keep-alive connection.
     let framing = [
@@ -587,9 +607,99 @@ fn respond(r: Response) -> hyper::Response<Full<Bytes>> {
     {
         out = out.header(name, value);
     }
-    // hyper sets content-length. A status or header it rejects is the guest's fault: 500.
-    out.body(Full::new(Bytes::from(r.body)))
-        .unwrap_or_else(|_| reply(StatusCode::INTERNAL_SERVER_ERROR))
+    // hyper sets content-length from the body's size, a spooled body's (H75) included. A status
+    // or header it rejects is the guest's fault: 500.
+    let body = match r.spool {
+        Some(spool) => SpoolBody::new(spool, drain.clone()).boxed(),
+        None => Full::new(Bytes::from(r.body)).map_err(|e| match e {}).boxed(),
+    };
+    out.body(body)
+        .unwrap_or_else(|_| boxed(reply(StatusCode::INTERNAL_SERVER_ERROR)))
+}
+
+/// How a draining spooled response (H75) moves its connection's cap.
+#[derive(Clone)]
+struct Drain {
+    deadline: watch::Sender<Instant>,
+    /// The connection's own cap: `lifetime` from its start.
+    cap: Instant,
+    /// `DRAIN_IDLE`, or a test's.
+    idle: Duration,
+}
+
+/// A spooled response body (H75), read from the spool in `DRAIN_CHUNK` pieces off the runtime's
+/// threads as the client takes them. From the hand-off, and after each piece, the connection's
+/// cap is `idle` away; when the body ends (or the client left) the cap is the connection's own
+/// again, or `idle` from now if that has passed, so the last piece is flushed. Dropped, it
+/// releases the spool.
+struct SpoolBody {
+    spool: Spool,
+    offset: u64,
+    read: Option<tokio::task::JoinHandle<std::io::Result<Vec<u8>>>>,
+    drain: Drain,
+}
+
+impl SpoolBody {
+    fn new(spool: Spool, drain: Drain) -> SpoolBody {
+        let _ = drain.deadline.send(Instant::now() + drain.idle);
+        SpoolBody {
+            spool,
+            offset: 0,
+            read: None,
+            drain,
+        }
+    }
+}
+
+impl Drop for SpoolBody {
+    fn drop(&mut self) {
+        let _ = self
+            .drain
+            .deadline
+            .send(self.drain.cap.max(Instant::now() + self.drain.idle));
+    }
+}
+
+impl Body for SpoolBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+        let left = self.spool.len() - self.offset;
+        if left == 0 {
+            return Poll::Ready(None);
+        }
+        if self.read.is_none() {
+            let (spool, offset, n) = (self.spool.clone(), self.offset, left.min(DRAIN_CHUNK));
+            self.read = Some(tokio::task::spawn_blocking(move || spool.read_range(offset, n)));
+        }
+        let read = self.read.as_mut().expect("a read in flight");
+        let joined = match Pin::new(read).poll(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(joined) => joined,
+        };
+        self.read = None;
+        let data = match joined {
+            Ok(Ok(data)) if !data.is_empty() => data,
+            Ok(Ok(_)) => return Poll::Ready(Some(Err(std::io::Error::other("the spool ended early")))),
+            Ok(Err(e)) => return Poll::Ready(Some(Err(e))),
+            Err(e) => return Poll::Ready(Some(Err(std::io::Error::other(e)))),
+        };
+        self.offset += data.len() as u64;
+        let _ = self.drain.deadline.send(Instant::now() + self.drain.idle);
+        Poll::Ready(Some(Ok(Frame::data(Bytes::from(data)))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.offset == self.spool.len()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.spool.len() - self.offset)
+    }
 }
 
 fn reply(status: StatusCode) -> hyper::Response<Full<Bytes>> {
