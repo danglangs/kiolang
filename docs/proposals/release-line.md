@@ -2,7 +2,7 @@
 
 Roadmap order 6. Upgrade tests are done (REL1, REL2). This plans the rest: what kio promises across releases, a release anyone can rebuild and a deployment anyone can verify, performance numbers a deployer can rely on, and releases that publish themselves. Read 2026-12-04 at 2fc3823 (v0.1.31). Tasks: product-todo.md REL3-REL10. Doors: open_questions 943-949.
 
-Status (2026-12-04): REL3-REL8 and REL10 done (results in product-todo.md); REL9 built and in v0.1.32, done when v0.1.32's release run publishes it (its first run left a draft: `load` inconclusive; re-run in progress). Sections below are the plan as written; the 52 breaks counted in section 1 include Unreleased's one (H91), so 51 in the releases.
+Status (2026-12-04): REL3-REL8 and REL10 done (results in product-todo.md); REL9 done: v0.1.32 published itself (after re-running an inconclusive `load`). Sections below are the plan as written; the 52 breaks counted in section 1 include Unreleased's one (H91), so 51 in the releases.
 
 ## 1. Compatibility
 
