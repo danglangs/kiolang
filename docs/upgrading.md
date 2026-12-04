@@ -4,7 +4,7 @@ What a program, a grants file or a script must change for each release, newest f
 
 ## Unreleased
 
-None yet.
+- `kio review --json` (H91): a mutant row of a function only an `--entry` program's `main` reaches, in a module the root holds too, is named `PROG: mod::name`, as `not_checked.methods[].changed` names it (it was the root's `mod::name`); the page's `survived:` line follows. Breaking for a script matching those rows' `function`, `unmutated_changed[].function` or the page line (`grep -rn 'rows\|unmutated_changed\|survived:' --include='*.py' --include='*.sh' .`).
 
 ## 0.1.31
 

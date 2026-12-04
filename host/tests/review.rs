@@ -3229,8 +3229,8 @@ fn a_change_across_entries() {
     // DIGEST's tests run under their own grants, merged; FEED's test runs once. OLD's FETCH
     // tests run without the record, and its `fetches` fails on the changed fake.
     let fetch = r#"  not checked  survived: generated: new/fetch.kio:4:82: fetch: `0` -> `1` in `..."v1\\""], "".to_bytes(), 0)?;`"#;
-    let gt = "  not checked  survived: generated: new/feed.kio:1:40: feed::page_size: `>` -> `>=` in `...e(n: Int) -> Int { if n > 100 { 100 } else { n }...`";
-    let cap = "  not checked  survived: generated: new/feed.kio:1:42: feed::page_size: `100` -> `101` in `...n: Int) -> Int { if n > 100 { 100 } else { n } }`";
+    let gt = "  not checked  survived: generated: new/feed.kio:1:40: digest.kio: feed::page_size: `>` -> `>=` in `...e(n: Int) -> Int { if n > 100 { 100 } else { n }...`";
+    let cap = "  not checked  survived: generated: new/feed.kio:1:42: digest.kio: feed::page_size: `100` -> `101` in `...n: Int) -> Int { if n > 100 { 100 } else { n } }`";
     assert_eq!(
         Sides::section(&out, "Tests"),
         [
@@ -4154,6 +4154,104 @@ fn a_function_is_named_one_way_in_every_field() {
     let quiet = ["lib::quiet", "worker.kio: quiet"];
     assert_eq!(field(&v["tests"]["unreached_changed"], "function"), quiet, "{out}");
     assert_eq!(field(&mutants["unmutated_changed"], "function"), quiet, "{out}");
+}
+
+/// H91: a function of an `--entry` program's module that the root holds too but only the entry's
+/// `main` reaches is `PROG: mod::name` in every field naming it, its mutant rows included (they
+/// run in the root's program and were named after it); each program's contract and proof rows
+/// keep their own program's spelling.
+#[test]
+fn a_module_function_of_an_entry_is_named_one_way() {
+    let app = |n: &str| {
+        format!(
+            "mod flow;\n\nfn save(d: Dir, n: Int) -> Result<(), IoErr> {{ if n > {n} {{ d.write(\"a\", \"x\".to_bytes()) }} else {{ Ok(()) }} }}\n\n\
+             fn main(d: Dir) -> Result<(), IoErr> {{ if flow::quiet(1) {{ Ok(()) }} else {{ save(d, 1) }} }}\n\n\
+             #[test]\nfn saves(d: Dir) {{ let _ = save(d, 5); }}\n"
+        )
+    };
+    let flow = |n: &str, e: &str| {
+        format!(
+            "pub fn quiet(n: Int) -> Bool {{ n == 7 }}\n\n#[ensures(result >= {e})]\npub fn cap(n: Int) -> Int {{ if n > {n} {{ n }} else {{ {n} }} }}\n\n\
+             pub fn put(d: Dir, n: Int) -> Result<(), IoErr> {{ if n < cap(n) + {n} {{ d.write(\"b\", \"y\".to_bytes()) }} else {{ Ok(()) }} }}\n"
+        )
+    };
+    let cli = |n: &str| {
+        format!(
+            "mod flow;\n\nfn lag(d: Dir, n: Int) -> Result<(), IoErr> {{ if n > {n} {{ flow::put(d, n) }} else {{ Ok(()) }} }}\n\n\
+             fn main(d: Dir) -> Result<(), IoErr> {{ lag(d, 9) }}\n\n\
+             #[test]\nfn lags(d: Dir) {{ let _ = lag(d, 9); assert(flow::cap(1) >= 1, \"cap\"); }}\n"
+        )
+    };
+    let s = Sides::new(&app("2"), &app("3"));
+    let root = s.dir.path();
+    for (side, n, e) in [("old", "2", "0"), ("new", "3", "1")] {
+        write(root, &format!("{side}/flow.kio"), &flow(n, e));
+        write(root, &format!("{side}/cli.kio"), &cli(n));
+    }
+    let z3 = std::env::var("KIO_Z3").ok();
+    let mut args = vec!["--entry", "cli.kio", "--mutants", "50", "--json"];
+    if let Some(z) = &z3 {
+        args.extend(["--solver", z.as_str()]);
+    }
+    let (code, out, err) = s.review(&args);
+    assert_eq!(code, 3, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+    // Each string `k` names in the rows at `rows` (null skipped), sorted, once.
+    let field = |rows: &serde_json::Value, k: &str| -> Vec<String> {
+        let mut out: Vec<String> = (rows.as_array().unwrap().iter())
+            .filter_map(|r| r[k].as_str().map(String::from))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    };
+    let lists = |rows: &serde_json::Value, k: &str| -> Vec<String> {
+        let mut out: Vec<String> = (rows.as_array().unwrap().iter())
+            .flat_map(|r| r[k].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    };
+    let methods = lists(&v["not_checked"]["methods"], "changed");
+    assert_eq!(
+        methods,
+        ["cli.kio: flow::cap", "cli.kio: flow::put", "cli.kio: lag", "save"],
+        "{out}"
+    );
+    let mutants = &v["tests"]["mutants"];
+    assert_eq!(field(&mutants["rows"], "function"), methods, "{out}");
+    assert!(field(&mutants["unmutated_changed"], "function").is_empty(), "{out}");
+    assert!(field(&v["tests"]["unreached_changed"], "function").is_empty(), "{out}");
+    assert_eq!(lists(&v["tests"]["changed_detail"], "reaches"), methods, "{out}");
+    assert_eq!(
+        field(&v["contracts"]["functions"], "function"),
+        ["cli.kio: flow::cap"],
+        "{out}"
+    );
+    // The root holds `flow` too: its clause change is the root's row, as each program's is.
+    let both = ["cli.kio: flow::cap", "flow::cap"];
+    assert_eq!(field(&v["contracts"]["changes"], "function"), both, "{out}");
+    assert_eq!(field(&v["exit"]["reasons"], "function"), both, "{out}");
+    // Tests are named by the same rule.
+    let tests = ["cli.kio: lags", "saves"];
+    assert_eq!(field(&v["tests"]["detail"], "name"), tests, "{out}");
+    for k in field(&mutants["rows"], "killed_by") {
+        assert!(tests.contains(&k.as_str()), "{k}: {out}");
+    }
+    // The page's mutant lines name the function as the rows do.
+    let args: Vec<&str> = args.into_iter().filter(|a| *a != "--json").collect();
+    let (_, page, _) = s.review(&args);
+    assert!(page.contains(":6:56: cli.kio: flow::put: `<` -> `<=`"), "{page}");
+    assert_eq!(
+        page.matches(": flow::put: ").count(),
+        page.matches("cli.kio: flow::put: ").count(),
+        "{page}"
+    );
+    if z3.is_some() {
+        assert_eq!(field(&v["contracts"]["proof_changes"], "function"), both, "{out}");
+        assert_eq!(field(&v["contracts"]["kept"], "function"), both, "{out}");
+    }
 }
 
 /// H73: OLD's contract on `after_failure`.

@@ -151,24 +151,34 @@ pub(super) fn run(
             continue;
         };
         // The changed functions a program's `main` reaches, where they run here as there
-        // (`same_as_root`, as `unreached_changed` relates them).
-        let funcs: BTreeSet<String> = (changes.iter().enumerate())
-            .flat_map(|(i, ci)| {
-                (ci.reached(&["main"]).into_iter()).filter(move |f| i == run.suite || same_as_root(c, ci, f))
-            })
-            .collect();
+        // (`same_as_root`, as `unreached_changed` relates them), each with the suite it is named
+        // after: this run's when its `main` reaches it, else the first whose does (H91).
+        let mut funcs: BTreeMap<String, usize> = BTreeMap::new();
+        for (i, ci) in changes.iter().enumerate() {
+            for f in ci.reached(&["main"]) {
+                if i == run.suite {
+                    funcs.insert(f, i);
+                } else if same_as_root(c, ci, &f) {
+                    funcs.entry(f).or_insert(i);
+                }
+            }
+        }
         let tests: Vec<String> = p.tests().into_iter().map(|t| t.name).collect();
         let deps: Vec<String> = prog.deps.iter().map(|d| format!("{}.kio", d.name)).collect();
-        let prefix = suites[run.suite].prefix();
         // The constants the functions mutated here read, and each changed constant a function
-        // `main` reaches reads.
-        let mut used: BTreeSet<String> = BTreeSet::new();
+        // `main` reaches reads, each with the suite it is named after (a reader's).
+        let mut used: BTreeMap<String, usize> = BTreeMap::new();
         let changed: Vec<&String> = c.changed.iter().filter(|k| p.is_const(k)).collect();
         if !changed.is_empty() && inputs.mutants > 0 {
             let read = lang::items_used(p, &lang::reachable(p, ["main"]));
-            used.extend(changed.into_iter().filter(|k| read.contains(*k)).cloned());
+            used.extend(
+                changed
+                    .into_iter()
+                    .filter(|k| read.contains(*k))
+                    .map(|k| (k.clone(), run.suite)),
+            );
         }
-        for f in funcs {
+        for (f, owner) in funcs {
             let Some(span) = spans[k].get(&f) else { continue };
             let file = span.file as usize;
             let at = places(k, (file, span.start, span.end), &f);
@@ -177,7 +187,7 @@ pub(super) fn run(
             if before || tests.contains(&f) {
                 continue;
             }
-            let shown = format!("{prefix}{f}");
+            let shown = format!("{}{f}", suites[owner].prefix());
             let dep = deps.contains(&prog.files[file].0);
             if dep || !reached {
                 if !(classified.iter()).any(|(j, g)| *g == f && at[*j].is_some()) {
@@ -187,7 +197,9 @@ pub(super) fn run(
                 continue;
             }
             taken.push((k, f.clone()));
-            used.extend(lang::items_used(p, [&f]).into_iter().filter(|c| p.is_const(c)));
+            for k in lang::items_used(p, [&f]).into_iter().filter(|c| p.is_const(c)) {
+                used.entry(k).or_insert(owner);
+            }
             let Some(text) = prog.files[file].1.get(span.start..span.end) else {
                 continue;
             };
@@ -247,7 +259,7 @@ pub(super) fn run(
         }
         // H69: one site per constant, never one of `mod tests` or a dependency, nor one an
         // earlier run mutates as it is here.
-        for c in used.into_iter().filter(|_| inputs.mutants > 0) {
+        for (c, owner) in used.into_iter().filter(|_| inputs.mutants > 0) {
             let Some(span) = spans[k].get(&c) else { continue };
             let file = span.file as usize;
             let at = places(k, (file, span.start, span.end), &c);
@@ -257,7 +269,7 @@ pub(super) fn run(
                 continue;
             }
             taken.push((k, c.clone()));
-            let shown = format!("{prefix}{c}");
+            let shown = format!("{}{c}", suites[owner].prefix());
             let Some((start, end, to)) = prog.files[file].1.get(span.start..span.end).and_then(constant_edit) else {
                 bare.push((shown, c, at));
                 continue;
