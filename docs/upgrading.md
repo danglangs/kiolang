@@ -4,6 +4,10 @@ What a program, a grants file or a script must change for each release, newest f
 
 ## Unreleased
 
+None yet.
+
+## 0.1.31
+
 - `Dir.rename(from, to)` (H86) is a new method: one regular file gets a new name inside the grant, atomically; an existing `to` is `Exists`, never replaced. On a `:ro` grant it is refused as `write` is. A program adding it shows `~ out: Dir (+rename)` in `kio check --base` (no other method covers it), and `kio review` lists it under `Dir`'s blind spot (what is written or removed). Its audit line carries `"to"` after `result`; no other line changes. `rename` is now a capability method of `Dir`, so a `Dir` value's `rename` is the host's; nothing else is reserved, and no program changes.
 - `kio check --prove [--solver PATH]` (H81): proves each contract of the root file, and of each function whose contract those proofs rest on, with the pinned z3 build (`tools/install-z3.sh`; another build is refused, exit 2) and prints `proved`, `refuted`, `contradictory` or `unknown` per obligation under the function's line; exit 1 when one is `refuted`. Without `--prove` nothing changes but one key: `kio check --json` and `kio run --json` gain `"proofs"` (`null`), so a script comparing the whole key set adds it.
 - `kio review` proves contracts (H83) when the pinned z3 build is found (`--solver PATH`, else `z3` on `PATH`; its sha256 checked against prove/SOLVER): the Contracts section gains proof notes on `ensures` lines and rows labelled `proved` (a new label) and `error`, then the proofs of OLD and NEW compared. New exits: 3 when a proof OLD had is lost or a NEW proof rests on a new assumption, 1 when an obligation of NEW is refuted; a CI treating 3 as failure sees it for those too. Without a solver the section gains one `not checked  no solver: proofs not run ..` line and its hint, and the exit is unchanged. `--json`: `contracts` gains `solver`, `not_run`, `proof_changes` and `kept`, each clause `proof` (and `status` `proved`, `refuted` or `contradictory`), each function `obligations`; `identity` gains `solver`, and Identity a `solver z3 ..` line. A script reading a fixed number of Contracts lines, or the clause `status` as only `tested`/`not checked`, must change: `grep -rn 'Contracts\|"status"' --include='*.py' --include='*.sh' --include='*.jq' .`.
@@ -15,7 +19,7 @@ What a program, a grants file or a script must change for each release, newest f
 
 Breaking for a script or golden matching `router::dispatch_as : tokens via authorize` or `router::around : tokens via next` (LIB67; grep above).
 
-Breaking for a program whose jobqueue `Queue` has `max_backoff_ms` over `MAX_MS` (2^62 - 1 ms): `check` and every function now refuse it (H84; grep above).
+Breaking for a program whose jobqueue `Queue` has `max_backoff_ms` over `MAX_MS` (2^62 - 1 ms): `check` and every function now refuse it (H84; grep above). A test or `--contracts` run calling `after_failure` with `now` over `MAX_MS` now violates its `requires`.
 
 Breaking for a script matching: the whole key set of `kio check --json` or `kio run --json` (`proofs`, H81) or of `kio review --json` (`exit`, H88); `kio review`'s Contracts lines or a clause's `status` (H83: proof rows and `proved`; H89: `tested by ..` is now `tested: evaluated ..`, and a clause no test evaluated is `not checked`); or the parse error for an unknown bound (L57); greps above. Breaking for a CI script treating `kio review`'s exit 3 as failure: a lost proof or a proof resting on a new assumption now exits 3, and a refuted obligation 1 (H83).
 
