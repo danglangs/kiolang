@@ -35,15 +35,15 @@ url     path/to/libs/url/url.kio
 
 router.kio declares `mod url;` ([libs/url](../url): `query` is `url::query_parse_strict`); `kio deps pin` adds it.
 
-[examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 24 requests with curl (two `Cookie` headers joined, two `Set-Cookie` in one response); `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 43 tests (2 properties).
+[examples/app.kio](examples/app.kio) is a jobs API over a `Kv` with middleware; `KIO=kio examples/test.sh` runs it under `--listen` and checks 24 requests with curl (two `Cookie` headers joined, two `Set-Cookie` in one response); `kio test app.kio` asserts its route table has no `problems`. `kio test tests.kio` runs the library's 45 tests (2 properties).
 
 ## Authority
 
-Only the two adapters call a capability; everything else is pure. `dispatch_as` and `around` take a `Kv` and hand it to the guard or handler they are given, calling nothing on it themselves (`via`). From `kio check router.kio` (every `pub fn`; authority.txt):
+Only the two adapters call a capability; everything else is pure. `dispatch_as` and `around` take the capabilities the caller chooses (`caps: C`, `C: Cap`: one capability or a capability struct) and hand them to the guard or handler they are given, calling nothing on them themselves (`via`). From `kio check router.kio` (every `pub fn`; authority.txt):
 
 ```
-around           : tokens via next
-dispatch_as      : tokens via authorize
+around           : caps via next
+dispatch_as      : caps via authorize
 dispatch_checked : none
 request          : req body header_names header_values method target
 send             : res send
@@ -62,8 +62,8 @@ A handler's line is its own: `show : jobs get`, `list : jobs scan`; the guard's 
 | `match_path(pattern, path)` | raw (encoded) params or `None` |
 | `dispatch(routes, r) -> Outcome<A>` | `Found(Matched)`, `NotFound`, `NotAllowed(methods)` or `BadPath(param)` |
 | `found(outcome)`, `route(routes, r)` | `Ok(Matched)` or the error `Response` (404; 405 + `allow`; 400) |
-| `dispatch_as(routes, r, tokens: Kv, authorize: fn(Kv, Request) -> Result<(), Response>)` | `route`, then `authorize(tokens, r)` once when the match is `protected`, its `Err` the answer; an open route never calls it, so no handler branch can forget the check |
-| `dispatch_checked(routes, r, authorize: fn(Request) -> Result<(), Response>)` | as `dispatch_as` with no `Kv`: `authorize(r)` runs once for a `protected` match, its `Err` the answer; the guard is a closure over data the app computed first |
+| `dispatch_as(routes, r, caps: C, authorize: fn(C, Request) -> Result<(), Response>)`, `C: Cap` | `route`, then `authorize(caps, r)` once when the match is `protected`, its `Err` the answer; an open route never calls it, so no handler branch can forget the check |
+| `dispatch_checked(routes, r, authorize: fn(Request) -> Result<(), Response>)` | as `dispatch_as` with no capability: `authorize(r)` runs once for a `protected` match, its `Err` the answer; the guard is a closure over data the app computed first |
 | `param(m, name)`, `param_int(m, name)` | a path parameter, decoded (`""` if absent); as `Int` or a 400 |
 | `problems(routes)` | table mistakes as messages: no leading `/`, empty or repeated name, `*` not last, a shadowed route. Assert `[]` in a test |
 | `query(r)` | `Map<Str, List<Str>>`, form-decoded, repeats kept in order; on bad encoding a 400 naming the parameter, why and the byte: ``query parameter `a`: the decoded bytes are not UTF-8 (at byte 2)`` |
@@ -83,13 +83,13 @@ A handler's line is its own: `show : jobs get`, `list : jobs scan`; the guard's 
 | `error_message(res) -> Option<Str>` | the message of a response `error` made: status 400 or more, `content-type: application/json`, a body exactly `{"error": <string>}`; `None` otherwise; the type must be exactly `application/json`, so an error re-typed with a `charset` parameter stays JSON under `errors_with` |
 | `errors_with(page: fn(Int, Str) -> Response)` | `after` middleware: each response `error_message` reads becomes `page(status, msg)` with the error's other headers (`allow`, `www-authenticate`; a repeated one, such as two `set-cookie`, kept repeated) set on it; anything else passes. `errors_with(html_error)`, or a closure rendering the app's own page. Add it before other `after` middleware (they run in order). A mixed HTML and JSON app turns JSON API errors into pages too: keep one stack per kind |
 | `stack()`, `before(s, f)`, `after(s, f)`, `run_before(s, r)`, `run_after(s, r, res)` | middleware |
-| `around(s, r, tokens: Kv, next: fn(Kv, Request) -> Response)` | `before` on `r`, then `next(tokens, r2)` (skipped by an early answer), then `after`: the handler with its capability in the middle of the stack |
+| `around(s, r, caps: C, next: fn(C, Request) -> Response)`, `C: Cap` | `before` on `r`, then `next(caps, r2)` (skipped by an early answer), then `after`: the handler with its capability in the middle of the stack |
 | `max_body(n)`, `require_json`, `trim_slash`, `preflight(origin, methods)` | `before` middleware: 413, 415, `/a/` as `/a`, CORS preflight 204 |
 | `nosniff`, `cors(origin)` | `after` middleware |
 
 **Matching.** First route in list order wins. Segments compare exactly (case-sensitive; `/jobs/` is not `/jobs`, unless `trim_slash` runs). `:name` matches one non-empty segment; a last `*name` matches the rest, possibly empty, slashes included. HEAD matches GET routes. Params are `url_decode`d (`+` stays `+`); a `%2F` in `:id` decodes to `/`, and a `*path` may hold `..`: check before using it as a file name.
 
-**Middleware.** `before`: `fn(Request) -> Result<Request, Response>`, in order, `Err` answers early. `after`: `fn(Request, Response) -> Response`, in order, on every response (an early one included). A function value holds no capability (rule 1); one that needs a `Kv` takes it as a parameter and the router hands it in: `dispatch_as` runs the guard for every `protected` route, `around` runs the handler between the two halves. An auth check against a `Kv`:
+**Middleware.** `before`: `fn(Request) -> Result<Request, Response>`, in order, `Err` answers early. `after`: `fn(Request, Response) -> Response`, in order, on every response (an early one included). A function value holds no capability (rule 1); one that needs some takes them as a parameter and the router hands them in: `dispatch_as` runs the guard for every `protected` route, `around` runs the handler between the two halves. An auth check against a `Kv`:
 
 ```rust
 fn authorize(tokens: Kv, r: router::Request) -> Result<(), router::Response> {
@@ -113,17 +113,31 @@ let mw = router::after(router::before(router::stack(), router::max_body(65536)),
 router::send(res, router::around(mw, r, tokens, handle))
 ```
 
-`handle`'s line is its own (`tokens get`, through `authorize`); the router's say `tokens via authorize` and `tokens via next`. **Which guard.** `dispatch_as` when the guard's own need is the one `Kv` (a token store): the report shows `tokens via authorize`. `dispatch_checked` for anything else: a guard that needs an `Hmac`, a `Clock`, a `Db` or several is not something the router can name, so the app does that work first (verify the token, load the session) and the guard is a closure over the result, plain data:
+`handle`'s line is its own (`tokens get`, through `authorize`); the router's say `caps via authorize` and `caps via next`.
 
-```rust
-let who = verify(key, clock, r);                       // Option<Caller>: the Hmac and Clock are used here
-let m = router::dispatch_checked(routes, r, |q: router::Request| match who {
-    Some(_) => Ok(()),
-    None => Err(router::unauthorized("jobs")),
-})?;
-```
+**Which guard.**
 
-The guard then has no capability and the report shows only what the app itself calls (`dispatch_checked : none`). The cost is order: the check's capability work runs for every request, a missing route included, before routing; the refusal itself still comes from the router, after the 404 and 405 and before any handler.
+- `dispatch_as` with the capabilities the guard needs: one (`tokens` above) or a capability struct written as the argument. A guard that checks a form token needs an `Hmac` and a `Clock`:
+
+  ```rust
+  pub struct Csrf { key: Hmac, clock: Clock }
+  fn post_guard(c: Csrf, r: router::Request) -> Result<(), router::Response> { .. csrf::check(c.key, .., c.clock.now_ms(), ..) .. }
+  router::dispatch_as(table, r, Csrf { key: env.csrf, clock: env.clock }, post_guard)
+  ```
+
+  The router's line stays `caps via authorize`; the app's has the guard's calls on each field (`matched : c.key verify, c.clock now_ms`), and only protected routes do that work.
+- `dispatch_checked` when every route needs what the guard checks anyway (a verified caller that picks the rate-limit bucket and the log's client, a session that renders every page): the app computes it before routing and the guard is a closure over the result, plain data:
+
+  ```rust
+  let who = verify(key, clock, r);                       // Option<Caller>: the Hmac and Clock are used here
+  let m = router::dispatch_checked(routes, r, |q: router::Request| match who {
+      Some(_) => Ok(()),
+      None => Err(router::unauthorized("jobs")),
+  })?;
+  ```
+
+  The guard has no capability (`dispatch_checked : none`); the work shows on `verify`'s line. The refusal still comes from the router, after the 404 and 405 and before any handler.
+- An app may also guard in its own code: `let m = router::route(table, r)?; if m.protected { guard(key, clock, r)?; }`. Nothing in the router then makes the check, so every dispatch must write it.
 
 **Cost.** One non-matching route costs about 3,600 fuel; a 30-route table missed entirely about 120,000 (1.2% of a request's 10,000,000).
 

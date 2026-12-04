@@ -132,20 +132,21 @@ pub fn route<A>(routes: List<Route<A>>, r: Request) -> Result<Matched<A>, Respon
     found(dispatch(routes, r))
 }
 
-// `route`, with every `protected` route guarded here: `authorize(tokens, r)` runs once for a
+// `route`, with every `protected` route guarded here: `authorize(caps, r)` runs once for a
 // protected match and its `Err` is the answer, so no handler branch can forget it; an open
-// route never calls it. The router adds nothing of its own (`tokens via authorize`): the
-// guard's line is the app's.
-pub fn dispatch_as<A>(routes: List<Route<A>>, r: Request, tokens: Kv, authorize: fn(Kv, Request) -> Result<(), Response>) -> Result<Matched<A>, Response> {
+// route never calls it. `caps` is whatever the guard needs, chosen by the caller: one
+// capability (`tokens: Kv`) or a capability struct (`Csrf { key: env.csrf, clock: env.clock }`).
+// The router adds nothing of its own (`caps via authorize`): the guard's line is the app's.
+pub fn dispatch_as<A, C: Cap>(routes: List<Route<A>>, r: Request, caps: C, authorize: fn(C, Request) -> Result<(), Response>) -> Result<Matched<A>, Response> {
     let m = route(routes, r)?;
-    if m.protected { authorize(tokens, r)?; }
+    if m.protected { authorize(caps, r)?; }
     Ok(m)
 }
 
-// `dispatch_as` for a guard that needs no capability of the router's: `authorize(r)` runs once
-// for a protected match and its `Err` is the answer. A guard needing a `Hmac`, a `Clock` or
-// several capabilities is a closure over what the app computed first (a session, a verified
-// token): `|r| if allowed { Ok(()) } else { Err(..) }`. No authority (`dispatch_checked : none`).
+// `dispatch_as` for a guard over data the app computed first, because every route needs it
+// anyway (a verified caller that picks the rate-limit bucket, a session that renders every
+// page): `authorize(r)` runs once for a protected match and its `Err` is the answer; the guard
+// is a closure, `|r| if allowed { Ok(()) } else { Err(..) }`. No authority (`dispatch_checked : none`).
 pub fn dispatch_checked<A>(routes: List<Route<A>>, r: Request, authorize: fn(Request) -> Result<(), Response>) -> Result<Matched<A>, Response> {
     let m = route(routes, r)?;
     if m.protected { authorize(r)?; }
@@ -423,7 +424,7 @@ pub fn add_header(res: Response, name: Str, value: Str) -> Response {
 
 // Middleware is plain function values: `before` ones run in order on the request and may
 // answer early; `after` ones run in order on every response, an early one included. They
-// hold no capability (rule 1): a check that needs a Kv is `dispatch_as`'s guard, or the
+// hold no capability (rule 1): a check that needs one is `dispatch_as`'s guard, or the
 // handler `around` runs between the two halves.
 pub struct Stack {
     before: List<fn(Request) -> Result<Request, Response>>,
@@ -458,11 +459,12 @@ pub fn run_after(s: Stack, r: Request, res: Response) -> Response {
     cur
 }
 
-// The stack around a handler that takes a capability: `before` on `r`, then `next(tokens, r2)`
-// with the request they leave (an early answer skips it), then `after` on the response. The
-// router calls nothing on `tokens` (`tokens via next`); the handler's line is the app's.
-pub fn around(s: Stack, r: Request, tokens: Kv, next: fn(Kv, Request) -> Response) -> Response {
-    let out = match run_before(s, r) { Ok(r2) => next(tokens, r2), Err(early) => early };
+// The stack around a handler that takes capabilities: `before` on `r`, then `next(caps, r2)`
+// with the request they leave (an early answer skips it), then `after` on the response. `caps`
+// is one capability or a capability struct, as for `dispatch_as`; the router calls nothing on
+// it (`caps via next`), and the handler's line is the app's.
+pub fn around<C: Cap>(s: Stack, r: Request, caps: C, next: fn(C, Request) -> Response) -> Response {
+    let out = match run_before(s, r) { Ok(r2) => next(caps, r2), Err(early) => early };
     run_after(s, r, out)
 }
 

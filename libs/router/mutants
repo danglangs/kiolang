@@ -1,16 +1,16 @@
 # Wrong behaviours tests.kio must catch (libs/README.md, Mutants).
 
 router::dispatch_as: a protected route is answered without its guard
-- if m.protected { authorize(tokens, r)?; }
+- if m.protected { authorize(caps, r)?; }
 +
 ---
 router::dispatch_as: the guard runs for every route, open ones too
-- if m.protected { authorize(tokens, r)?; }
-+ authorize(tokens, r)?;
+- if m.protected { authorize(caps, r)?; }
++ authorize(caps, r)?;
 ---
 router::dispatch_as: the guard's answer is dropped
-- if m.protected { authorize(tokens, r)?; }
-+ if m.protected { let _ = authorize(tokens, r); }
+- if m.protected { authorize(caps, r)?; }
++ if m.protected { let _ = authorize(caps, r); }
 ---
 router::dispatch_checked: a protected route is answered without its guard
 - if m.protected { authorize(r)?; }
@@ -29,12 +29,12 @@ router::protected: the marker is not set
 + Route { protected: false, ..r }
 ---
 router::around: `before`'s request is not the one the handler gets
-- Ok(r2) => next(tokens, r2),
-+ Ok(_) => next(tokens, r),
+- Ok(r2) => next(caps, r2),
++ Ok(_) => next(caps, r),
 ---
 router::around: an early answer still runs the handler
 - Err(early) => early };
-+ Err(early) => next(tokens, r) };
++ Err(early) => next(caps, r) };
 ---
 router::around: `after` is skipped
 - run_after(s, r, out)

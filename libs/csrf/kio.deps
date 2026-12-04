@@ -2,5 +2,5 @@
 # submitted) and `mod url;` (origins, form bodies); cookie declares datetime, router url
 cookie  ../cookie/cookie.kio  sha256:fc3b568a7154ffe2200135545f4dddf0d96d6ef4bb0fe614f823d380a9d547da
 datetime  ../datetime/datetime.kio  sha256:41bdc3be0c7c8df8e9174fdcaf68732831258348d4edacda9f066f54d0c514e1
-router  ../router/router.kio  sha256:6a068e2f1610850702164d10d1ae9a9603748bd11cda1b3e25c92482cb2799ab
+router  ../router/router.kio  sha256:0398f567008f211e73b732fc5633fdca58bb1ec625996139d50514c08b43f837
 url  ../url/url.kio  sha256:8a2c5e0ae520a365741e3fc8f15304f4a79abf5712b399ff20abcad80e6abaca

@@ -1,14 +1,14 @@
 add_header : none
 after : none
 any : none
-around : tokens via next
+around : caps via next
 bearer : none
 before : none
 cookies : none
 cors : none
 delete : none
 dispatch : none
-dispatch_as : tokens via authorize
+dispatch_as : caps via authorize
 dispatch_checked : none
 error : none
 error_message : none

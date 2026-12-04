@@ -270,7 +270,7 @@ fn tag(r: router::Request) -> Result<router::Request, router::Response> {
     Ok(router::Request { path: r.path + "+tag", ..r })
 }
 
-// ---- dispatch_as, around (L53): the guard and the handler take the Kv as parameters
+// ---- dispatch_as, around (L53): `C` = `Kv`, the call shape from before LIB67, unchanged
 
 fn guarded() -> List<router::Route<Act>> {
     [router::get("/jobs", Act::List), router::protected(router::post("/jobs", Act::Make)),
@@ -348,6 +348,87 @@ fn around_runs_the_stack_about_a_handler(tokens: Kv) {
     assert_eq(early.status, 413);
     assert_eq(router::res_header(early, "x-content-type-options"), Some("nosniff"));
     assert_eq(tokens.get("hits").unwrap_or(None).map(|b| b.to_str()), Some("1"));
+}
+
+// ---- dispatch_as, around over a capability struct (L57, LIB67): the caller chooses `C`
+
+struct Two { tokens: Kv, clock: Clock }
+
+// Authorized when the bearer token is stored with an expiry (epoch ms) after the clock's now:
+// a guard that needs two capabilities.
+fn fresh(t: Two, r: router::Request) -> Result<(), router::Response> {
+    let Some(tok) = router::bearer(r) else { return Err(router::unauthorized("jobs")); };
+    let exp = match t.tokens.get("token:" + tok) {
+        Ok(Some(b)) => b.to_str().parse_int().unwrap_or(0),
+        Ok(None) => return Err(router::unauthorized("jobs")),
+        Err(e) => return Err(router::error(503, e.to_str())),
+    };
+    if t.clock.now_ms() < exp { Ok(()) } else { Err(router::unauthorized_because("Bearer", "jobs", "token expired")) }
+}
+
+fn bearing(method: Str, target: Str, token: Str) -> router::Request {
+    router::parse(method, target, ["Authorization"], ["Bearer " + token], "".to_bytes())
+}
+
+// The handler `around` runs: dispatch with the guard, then count the handler's runs in the store.
+fn serve(t: Two, r: router::Request) -> router::Response {
+    match router::dispatch_as(guarded(), r, t, fresh) {
+        Ok(_) => {
+            let n = t.tokens.add("ran", 1).unwrap_or(-1);
+            router::text(200, r.path + " " + n.to_str())
+        }
+        Err(e) => e,
+    }
+}
+
+fn ran(tokens: Kv) -> Option<Str> { tokens.get("ran").unwrap_or(None).map(|b| b.to_str()) }
+
+// The board's shape: the capability struct is a literal written as the argument.
+fn go(tokens: Kv, clock: Clock, r: router::Request) -> Result<Act, Int> {
+    router::dispatch_as(guarded(), r, Two { tokens: tokens, clock: clock }, fresh).map(|m| m.action).map_err(|e| e.status)
+}
+
+#[test]
+fn dispatch_as_takes_a_capability_struct(tokens: Kv, clock: Clock) {
+    let now = clock.now_ms();
+    tokens.set("token:live", (now + 60000).to_str().to_bytes()).unwrap();
+    tokens.set("token:old", (now - 1).to_str().to_bytes()).unwrap();
+    // Refused: no token, an unknown one, an expired one (the clock's half of the guard).
+    assert_eq(go(tokens, clock, req("POST", "/jobs")), Err(401));
+    assert_eq(go(tokens, clock, bearing("POST", "/jobs", "nope")), Err(401));
+    assert_eq(go(tokens, clock, bearing("GET", "/jobs/7", "old")), Err(401));
+    let e = router::dispatch_as(guarded(), bearing("GET", "/jobs/7", "old"), Two { tokens: tokens, clock: clock }, fresh).unwrap_err();
+    assert_eq(router::res_header(e, "www-authenticate"), Some("Bearer realm=\"jobs\", error_description=\"token expired\""));
+    // Allowed: a live token on a protected route; an open route without one.
+    assert_eq(go(tokens, clock, bearing("POST", "/jobs", "live")), Ok(Act::Make));
+    assert_eq(go(tokens, clock, bearing("GET", "/jobs/7", "live")), Ok(Act::Show));
+    assert_eq(go(tokens, clock, req("GET", "/jobs")), Ok(Act::List));
+    // The 404 and 405 come before the guard.
+    assert_eq(go(tokens, clock, req("GET", "/nope")), Err(404));
+    assert_eq(go(tokens, clock, req("DELETE", "/jobs")), Err(405));
+}
+
+fn call(tokens: Kv, clock: Clock, r: router::Request) -> router::Response {
+    let s = router::after(router::before(router::stack(), router::trim_slash), router::nosniff);
+    router::around(s, r, Two { tokens: tokens, clock: clock }, serve)
+}
+
+#[test]
+fn around_takes_a_capability_struct_and_a_refused_route_never_runs(tokens: Kv, clock: Clock) {
+    tokens.set("token:live", (clock.now_ms() + 60000).to_str().to_bytes()).unwrap();
+    tokens.set("token:old", "0".to_bytes()).unwrap();
+    // Refused protected requests reach no handler: the count stays unset; `after` still runs.
+    let no = call(tokens, clock, req("POST", "/jobs"));
+    assert_eq(no.status, 401);
+    assert_eq(router::res_header(no, "x-content-type-options"), Some("nosniff"));
+    assert_eq(call(tokens, clock, bearing("GET", "/jobs/7", "old")).status, 401);
+    assert_eq(ran(tokens), None);
+    // `before`'s request (`/jobs/7/` trimmed) is the one dispatched and handled.
+    let ok = call(tokens, clock, bearing("GET", "/jobs/7/", "live"));
+    assert_eq(body_str(ok), "/jobs/7 1");
+    assert_eq(router::res_header(ok, "x-content-type-options"), Some("nosniff"));
+    assert_eq(body_str(call(tokens, clock, req("GET", "/jobs"))), "/jobs 2");
+    assert_eq(ran(tokens), Some("2"));
 }
 
 fn pairs(r: router::Request) -> Result<List<Str>, Int> {
