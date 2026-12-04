@@ -4210,21 +4210,21 @@ fn contracts_section() {
         "{out}"
     );
     assert!(
-        lines[2].starts_with("  tested         requires 1: attempts >= 1: tested by ")
-            && lines[2].contains(" cases (seed 1, 100 cases a property)")
+        lines[2].starts_with("  tested         requires 1: attempts >= 1: tested: evaluated ")
+            && lines[2].contains(" times in 2 tests (reach: ")
             && fuel(&lines[2])
             && lines[2].contains("; discarded ")
             && lines[2].ends_with(" of 100 property cases"),
         "{out}"
     );
     assert!(
-        lines[3].starts_with("  tested         requires 2: q.max_attempts >= 1: tested by "),
+        lines[3].starts_with("  tested         requires 2: q.max_attempts >= 1: tested: evaluated "),
         "{out}"
     );
     assert!(lines[3].ends_with("; discarded 0 of 100 property cases"), "{out}");
     assert!(
         lines[4].starts_with(
-            "  tested         ensures 1: (result == State::Dead) == (attempts >= q.max_attempts): tested by "
+            "  tested         ensures 1: (result == State::Dead) == (attempts >= q.max_attempts): tested: evaluated "
         ) && fuel(&lines[4]),
         "{out}"
     );
@@ -4292,6 +4292,127 @@ fn contracts_section() {
     assert_eq!(f["clauses"][1]["change"], "added");
     assert_eq!(f["clauses"][3]["status"], "not checked");
     assert_eq!(f["discarded"][0]["clause"], "requires 1");
+}
+
+/// H89: `f` called 7 times by a loop and by a property that discards at its `requires`; `g`
+/// reached only through a branch no case takes; `h` evaluated only past a short-circuit.
+const EVALUATED: &str = r#"#[requires(x >= 0)]
+#[ensures(result > x)]
+fn f(x: Int) -> Int { x + 1 }
+
+#[ensures(result >= 0)]
+fn g(x: Int) -> Int { x * x }
+
+#[ensures(result > x)]
+fn h(x: Int) -> Int { x + 1 }
+
+fn main() -> Int { 0 }
+
+#[test]
+fn seven() { let mut i = 0; while i < 7 { assert(f(i) > i, "f"); i += 1; } }
+
+#[test]
+fn discards(x: Int) { assert(f(x.within(-5, 5)) > 0, "f"); }
+
+#[test]
+fn never(x: Int) { let n = x.within(0, 10); if n > 20 { assert(g(n) >= 0, "g"); } }
+
+#[test]
+fn short(x: Int) { let n = x.within(0, 10); assert(n < 4 || h(n) > n, "h"); }
+"#;
+
+/// H89: a clause is `tested` when a passing test evaluated it, with the count; one no test
+/// evaluated is `not checked`, its static reach kept in `cases`.
+#[test]
+fn clause_evaluations() {
+    let s = Sides::new(
+        EVALUATED,
+        &EVALUATED.replace("fn main() -> Int { 0 }", "fn main() -> Int { 1 }"),
+    );
+    let (_, out, err) = s.review(&["--mutants", "0", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+    let fs = v["contracts"]["functions"].as_array().unwrap();
+    let clause = |f: &str, i: usize| {
+        let f = fs
+            .iter()
+            .find(|x| x["function"] == f)
+            .unwrap_or_else(|| panic!("{f}: {out}"));
+        f["clauses"][i].clone()
+    };
+    // The clause's fields, `evaluated` and `tests_evaluating` beside H73's.
+    let first = clause("f", 0);
+    let mut keys: Vec<&str> = first.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "cases",
+            "cases_per_property",
+            "change",
+            "discarded",
+            "evaluated",
+            "fuel_per_call",
+            "index",
+            "kind",
+            "old_text",
+            "proof",
+            "seed",
+            "span",
+            "status",
+            "tests",
+            "tests_evaluating",
+            "text",
+            "why"
+        ]
+    );
+    // `f`: the loop's 7 calls and the property's cases not discarded, in 2 tests.
+    let (req, ens) = (clause("f", 0), clause("f", 1));
+    let discarded = req["discarded"].as_u64().unwrap();
+    assert!(discarded > 0 && discarded < 100, "{req}");
+    for c in [&req, &ens] {
+        assert_eq!(c["status"], "tested", "{c}");
+        assert_eq!(c["evaluated"], 7 + 100 - discarded, "{c}");
+        assert_eq!(c["tests_evaluating"], 2, "{c}");
+        assert_eq!(c["cases"], 7 + 100 - discarded - 6, "{c}");
+    }
+    // `g`: reached statically by 100 cases (H73's `tested by 100 cases`), evaluated by none.
+    let g = clause("g", 0);
+    assert_eq!(
+        (
+            &g["status"],
+            &g["why"],
+            &g["evaluated"],
+            &g["tests_evaluating"],
+            &g["cases"]
+        ),
+        (
+            &serde_json::json!("not checked"),
+            &serde_json::json!("no test evaluated it"),
+            &serde_json::json!(0),
+            &serde_json::json!(0),
+            &serde_json::json!(100)
+        ),
+        "{g}"
+    );
+    // `h`: evaluated only in the cases past `n < 4`.
+    let h = clause("h", 0);
+    let n = h["evaluated"].as_u64().unwrap();
+    assert!(
+        h["status"] == "tested" && n > 0 && n < 100 && h["tests_evaluating"] == 1,
+        "{h}"
+    );
+    let (_, out, _) = s.review(&["--mutants", "0"]);
+    let lines = Sides::section(&out, "Contracts");
+    let has = |l: String| assert!(lines.iter().any(|x| x.starts_with(&l)), "{l}\n{out}");
+    let e = 7 + 100 - discarded;
+    has(format!(
+        "  tested         ensures 1: result > x: tested: evaluated {e} times in 2 tests (reach: {} cases)",
+        e - 6
+    ));
+    has("  not checked    ensures 1: result >= 0: not checked (no test evaluated it)".to_string());
+    has(format!(
+        "  tested         ensures 1: result > x: tested: evaluated {n} times in 1 test (reach: 100 cases)"
+    ));
 }
 
 /// H73: a contract unchanged on both sides exits as without one; a function no test reaches is

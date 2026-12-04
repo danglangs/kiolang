@@ -1,9 +1,9 @@
 //! H73: the Contracts section. Each contracted function `main` or a test reaches in NEW, with
-//! each clause's status from the tests that ran (`tested by N cases`, or `not checked` and why)
-//! and, with a solver (H83), its proof; its fuel per call and, for a `requires`, the cases
-//! properties discarded at it; then every clause added, removed or changed against OLD, each
-//! escalated (exit 3) as a removed test is: kio does not judge whether a change weakens a
-//! contract; then the proofs compared (proved.rs).
+//! each clause's status from the tests that ran (`tested` with its evaluations, H89, or `not
+//! checked` and why) and, with a solver (H83), its proof; its fuel per call and, for a
+//! `requires`, the cases properties discarded at it; then every clause added, removed or changed
+//! against OLD, each escalated (exit 3) as a removed test is: kio does not judge whether a change
+//! weakens a contract; then the proofs compared (proved.rs).
 use super::proved::{self, Compared};
 use super::*;
 use crate::proofs::{Line, Status};
@@ -118,15 +118,19 @@ pub(super) fn section(
         let mut keys: Vec<&String> = new_clauses.iter().map(|c| &c.function).collect();
         keys.dedup();
         let keys: Vec<&String> = keys.into_iter().filter(|k| reached.contains(*k)).collect();
-        // Each clause's fuel per call, from a profiled run of the passing tests that reach one.
+        // Each clause's fuel per call and evaluations, from a profiled run of the passing tests
+        // that reach one.
         let profiled: BTreeSet<String> = (reach.iter())
             .filter(|(r, fs)| r.error.is_none() && keys.iter().any(|k| fs.contains(*k)))
             .map(|(r, _)| r.name.clone())
             .collect();
-        let fuel = match run {
-            Some((_, t)) if !profiled.is_empty() => fuel_per_call(t, &profiled),
-            _ => BTreeMap::new(),
+        let counted = match run {
+            Some((_, t)) if !profiled.is_empty() => rerun(t, &profiled),
+            _ => Rerun::default(),
         };
+        let fuel = &counted.fuel;
+        let evaluated =
+            |k: &str, label: &str| (counted.evaluated.get(&format!("{k}{{{label}}}")).copied()).unwrap_or((0, 0));
         let (seed, cases) = run.map_or((0, 0), |(_, t)| (t.seed, t.cases));
         // Why each function's clauses are not `tested` (`None`: they are).
         let why_of = |k: &String| -> Option<String> {
@@ -144,8 +148,14 @@ pub(super) fn section(
             }
         };
         // A callee's best evidence, as an assumption names it: its proof when `proved` or
-        // `refuted`, else `tested` when its tests reached it, else its proof's status.
-        let tested = |g: &str| keys.iter().any(|k| *k == g) && why_of(&g.to_string()).is_none();
+        // `refuted`, else `tested` when its tests evaluated each of its clauses (H89), else its
+        // proof's status.
+        let tested = |g: &str| {
+            keys.iter().any(|k| *k == g)
+                && why_of(&g.to_string()).is_none()
+                && (new_clauses.iter().filter(|c| c.function == g))
+                    .all(|c| evaluated(g, &format!("{} {}", c.kind(), c.index)).0 > 0)
+        };
         let evidence = |g: &str, s: Option<Status>| -> &'static str {
             match s {
                 Some(st @ (Status::Proved | Status::Refuted)) => st.word(),
@@ -215,13 +225,24 @@ pub(super) fn section(
             let (mut clause_json, mut discarded) = (Vec::new(), Vec::new());
             for c in clauses {
                 let label = format!("{} {}", c.kind(), c.index);
+                // Evaluated by the passing tests' runs (H89); `--json` null when the tests do not run.
+                let (times, in_tests) = evaluated(k, &label);
                 let why = why
                     .clone()
-                    .or_else(|| (c.vacuous).then(|| "vacuous: it names no parameter and not `result`".to_string()));
+                    .or_else(|| (c.vacuous).then(|| "vacuous: it names no parameter and not `result`".to_string()))
+                    .or_else(|| (times == 0).then(|| "no test evaluated it".to_string()));
                 let mut line = format!("  {label}: {}: ", shown(&c.text));
+                let plural = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
                 match &why {
                     Some(w) => line += &format!("not checked ({w})"),
-                    None => line += &format!("tested by {ran} cases (seed {seed}, {cases} cases a property)"),
+                    None => {
+                        line += &format!(
+                            "tested: evaluated {} in {} (reach: {})",
+                            plural(times, "time", "times"),
+                            plural(in_tests as u64, "test", "tests"),
+                            plural(ran as u64, "case", "cases")
+                        )
+                    }
                 }
                 let per_call = fuel.get(&format!("{k}{{{label}}}")).copied();
                 if let Some(n) = per_call {
@@ -285,6 +306,7 @@ pub(super) fn section(
                     "kind": c.kind(), "index": c.index, "text": c.text, "span": span(c),
                     "status": status, "why": why,
                     "tests": examples + props.len(), "cases": ran, "seed": seed, "cases_per_property": cases,
+                    "evaluated": run.is_some().then_some(times), "tests_evaluating": run.is_some().then_some(in_tests),
                     "fuel_per_call": per_call, "discarded": of.map(|o| o.0),
                     "change": d.map(|d| d.change), "old_text": d.and_then(|d| d.old.clone()),
                     "proof": proof_value,
@@ -448,21 +470,77 @@ fn diff(old: &[lang::ContractClause], new: &[lang::ContractClause]) -> Vec<Diff>
     out
 }
 
-/// Each clause's fuel per call (`f{ensures 1}`: inclusive fuel over calls), from the tests
-/// `names` of `t` run again with every run profiled.
-fn fuel_per_call(t: &Tests, names: &BTreeSet<String>) -> BTreeMap<String, u64> {
+/// What the profiled rerun of the tests `names` of `t` found (H73, H89).
+#[derive(Default)]
+struct Rerun {
+    /// Each clause's fuel per call (`f{ensures 1}`: inclusive fuel over calls), over every run.
+    fuel: BTreeMap<String, u64>,
+    /// Each clause's evaluations, over example tests and the property cases not discarded, and
+    /// the tests whose run evaluated it (a property once).
+    evaluated: BTreeMap<String, (u64, usize)>,
+}
+
+/// The tests `names` of `t` run again, each run profiled on its own: an example test once, a
+/// property case by case, so a discarded case's evaluations are left out of the counts (its fuel
+/// is not).
+fn rerun(t: &Tests, names: &BTreeSet<String>) -> Rerun {
+    let clause = |n: &str| n.ends_with('}') && n.contains('{');
     let mut run = t.setup.tests();
-    let profile: Arc<Mutex<(Profile, u64)>> = Arc::default();
-    run.setup.profile = Some(profile.clone());
     let all = run.program.tests();
+    let mut merged = Profile::default();
+    let mut out = Rerun::default();
     for name in names {
-        run_test(&run, test_fn(&all, name));
+        let tf = test_fn(&all, name);
+        let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+        let mut take = |p: &Profile, counted: bool| {
+            merged.merge(p);
+            for (n, r) in p.rows().into_iter().filter(|(n, _)| counted && clause(n)) {
+                *counts.entry(n.to_string()).or_default() += r.calls;
+            }
+        };
+        if tf.inputs.is_empty() {
+            let sink: Arc<Mutex<(Profile, u64)>> = Arc::default();
+            run.setup.profile = Some(sink.clone());
+            run_test(&run, tf);
+            take(&sink.lock().unwrap_or_else(PoisonError::into_inner).0, true);
+        } else {
+            // The cases as `run_property` runs them; this test passed, so every case runs.
+            let (setup, seed) = (&run.setup, run.seed);
+            ordered(
+                run.jobs,
+                run.cases,
+                || {
+                    let local = setup.tests();
+                    let m = lang::lower::lower_entry(&local.program, &lang::CapTable::v0(), name);
+                    let tys: Vec<lang::ir::Ty> = lang::prop::inputs(&m).into_iter().map(|(_, ty)| ty).collect();
+                    let t = test_fn(&local.program.tests(), name).clone();
+                    (local, t, m, tys)
+                },
+                |(local, t, m, tys), i| {
+                    let sink: Arc<Mutex<(Profile, u64)>> = Arc::default();
+                    local.setup.profile = Some(sink.clone());
+                    let values = prop_case(m, tys, seed, i);
+                    let (verdict, _, _) = run_case(local, t, &values, lang::prop::rng_seed(seed, i as u64));
+                    let p = std::mem::take(&mut sink.lock().unwrap_or_else(PoisonError::into_inner).0);
+                    (matches!(verdict, Verdict::Pass), p)
+                },
+                |(pass, p)| {
+                    take(&p, pass);
+                    true
+                },
+            );
+        }
+        for (n, c) in counts.into_iter().filter(|(_, c)| *c > 0) {
+            let e = out.evaluated.entry(n).or_default();
+            e.0 += c;
+            e.1 += 1;
+        }
     }
-    let p = profile.lock().unwrap_or_else(PoisonError::into_inner);
-    (p.0.rows().into_iter())
-        .filter(|(n, _)| n.ends_with('}') && n.contains('{'))
+    out.fuel = (merged.rows().into_iter())
+        .filter(|(n, _)| clause(n))
         .map(|(n, r)| (n.to_string(), r.inclusive / r.calls.max(1)))
-        .collect()
+        .collect();
+    out
 }
 
 /// Program text as the page shows it: one line, ASCII.

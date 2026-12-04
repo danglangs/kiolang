@@ -3334,15 +3334,8 @@ fn run_property(tests: &Tests, t: &lang::TestFn) -> (Option<serde_json::Value>, 
         }
         each
     };
-    // Case `i`'s values: the same from any lowering of the program.
     let seed = tests.seed;
-    let case = |m: &lang::ir::Module, tys: &[lang::ir::Ty], i: usize| -> Vec<lang::Value> {
-        let mut rng = lang::prop::Rng::for_case(seed, i as u64);
-        let size = lang::prop::size_of_case(i);
-        tys.iter()
-            .map(|ty| lang::prop::generate(m, ty, &mut rng, size))
-            .collect()
-    };
+    let case = |m: &lang::ir::Module, tys: &[lang::ir::Ty], i: usize| prop_case(m, tys, seed, i);
     // Each `requires` clause by where a discard at it is reported, as `(function, index)`.
     let requires: BTreeMap<(String, u64, u64), (String, usize)> = (lang::contract_clauses(&tests.program).into_iter())
         .filter(|c| c.requires)
@@ -3428,6 +3421,15 @@ fn run_property(tests: &Tests, t: &lang::TestFn) -> (Option<serde_json::Value>, 
         return (Some(test_error("discard", &msg, Some(hint))), String::new(), info);
     }
     (None, String::new(), info)
+}
+
+/// Case `i`'s values from `seed`: the same from any lowering of the program.
+fn prop_case(m: &lang::ir::Module, tys: &[lang::ir::Ty], seed: u64, i: usize) -> Vec<lang::Value> {
+    let mut rng = lang::prop::Rng::for_case(seed, i as u64);
+    let size = lang::prop::size_of_case(i);
+    tys.iter()
+        .map(|ty| lang::prop::generate(m, ty, &mut rng, size))
+        .collect()
 }
 
 /// Runs one case compiled, in a fresh instance with fresh grants (a default `Rng` seeded `rng`):

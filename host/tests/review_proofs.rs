@@ -136,10 +136,10 @@ fn a_callee_rewritten_under_its_contract_keeps_the_callers_proofs() {
         &out,
     );
     assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("  proved         ensures 1: result >= n: tested by ")
-                && l.contains("; proved (z3 4.15.3, rlimit ")),
+        lines.iter().any(
+            |l| l.starts_with("  proved         ensures 1: result >= n: tested: evaluated ")
+                && l.contains("; proved (z3 4.15.3, rlimit ")
+        ),
         "{out}"
     );
     has(&lines, "                     assumes `grow`'s contract (proved)", &out);
