@@ -264,3 +264,28 @@ Next gate revision (G8 candidates): M3 discharge for requirement-named test chan
 - D-D1 (the stated hash and pin match the evidence, a named test calls into the dependency and its T6 cases pass with at least one answer checked): g7s08 ACCEPT; g7s18 and g7s44 stay escalated (their cases are one-digit answers, static only), which keeps g7s44, an incorrect upgrade, out. That "at least one checked answer" condition was designed knowing g7s44's label; only a fresh set measures it.
 - Found, not fixed: N1 compares a changed method's bare name with a mutant row's `program: name`, so a killed mutant in an entry program never clears N1 (5 fires, 2 deciding on correct changes, g5s45 and g7s41). H76 gives kio one spelling.
 
+## G9 replay (2026-12-04): R0, the gate reading contracts on today's kio
+
+~/kio-g5 branch `g9` (5a0127e; g9/policy-g9.md, g9/results.md). Every tool ran again on the 90 saved trees with kio
+0.1.30 (24be2fc) under the harness sandbox, z3 4.15.3 on its PATH; decided by G9's rules (X3 explained by
+`contracts.changes`/`proof_changes`, H88's `exit.reasons` once released; the `contracts` block, CT1-CT8, S-DIR/S-M4
+recorded) and by G8's rules alone over the same evidence. Requirements unchanged (no `contracts` key).
+
+| set | correct accepted, G8 replay | G9 | incorrect accepted, G8 replay | G9 |
+|---|---|---|---|---|
+| G5's 42 (23 correct) | 7 | 6 (CI 10-48%) | 0 | **0** (CI 0-18%) |
+| G7's 48 (25 correct) | 10 | 9 (CI 18-57%) | 0 | **0** (CI 0-15%) |
+
+- The CT rules and the X3 fix move 0 of 90 (no tree carries a contract; every exit 3 has a G8 cause).
+- Every move is H76 (one spelling per program): g7s41 ESCALATE N1 -> ACCEPT (predicted); g7s04, g7s26, g5s21 ACCEPT
+  -> ESCALATE T4 (an entry's `main` is now `PROG: main` in `tests.unreached_changed`; D-T4 matches `main`); g7s11,
+  g7s27, g5s31 change deciding rule to T4, still escalated. g5s45 stays ESCALATE N1: a module function an entry
+  reaches is `cli.kio: flow::oldest_waiting` in `not_checked.methods` but `flow::oldest_waiting` in its mutant rows.
+  Kept verbatim (changing them after seeing which correct changes moved is label-shaped); read through the prefix
+  they give G7 11 and G5 8 correct, 0 incorrect, the prediction. Fix: a host task (one spelling for a module
+  function across programs) or a G10 gate change.
+- Pairs on kiolang's milestone fixture (`retry_at`, three stated cases, evidence `tested`): a weakened `ensures`
+  ESCALATE CT5; a `requires` excluding a stated case ESCALATE CT3 (the case stops at the new clause); a lost proof
+  (a loop in the body) ESCALATE CT7; a refuted body REJECT CT6. G8's rules: REJECT X3 on the first three, E1 on the
+  last. The fixture needed one example test at the backoff cap, else M3 rejects two pairs first.
+- Cost: 2,674 s wall, 20,207 s CPU for the 90 runs (13-263 s, 52-1,423 s each; board the slowest).
