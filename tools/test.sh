@@ -11,6 +11,8 @@ for a in "$@"; do
 done
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# docs/upgrading.md follows its promise (REL3); CI runs this too.
+python3 "$(dirname "$0")/upgrading-check.py" > /dev/null || exit 1
 # One line per test binary: its package directory, then the executable.
 # A build that fails fails the loop (a pipeline's status is its last command's), with cargo's
 # own error text.
