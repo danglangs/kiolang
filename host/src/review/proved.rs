@@ -35,9 +35,10 @@ fn refused(lines: &[Line]) -> Option<&Line> {
 }
 
 /// What a function's obligations show, each claim's lines by key: `ensures TOKENS`,
-/// `call G TOKENS` (every call's O1 for that `requires`) and `no overflow` (every O2 and O4, and
-/// the contradiction when there is one; present even with none, since a body with no operator
-/// cannot overflow). Empty for a function outside the fragment.
+/// `call G TOKENS` (every call's O1 for that `requires`), `no overflow` (every overflow O2 and O4,
+/// and the contradiction when there is one; present even with none, since a body with no operator
+/// cannot overflow) and one key per other stop (`index in bounds`, `slice in bounds`, `slice on
+/// character boundaries`). Empty for a function outside the fragment.
 fn claims(lines: &[Line]) -> BTreeMap<String, Vec<&Line>> {
     let mut out: BTreeMap<String, Vec<&Line>> = BTreeMap::new();
     if refused(lines).is_some() {
@@ -49,7 +50,7 @@ fn claims(lines: &[Line]) -> BTreeMap<String, Vec<&Line>> {
         let key = match l.kind {
             "ensures" => format!("ensures {text}"),
             "call_requires" => format!("call {} {text}", l.callee.as_deref().unwrap_or("")),
-            _ => "no overflow".into(),
+            _ => l.stop.unwrap_or("no overflow").into(),
         };
         out.entry(key).or_default().push(l);
     }
@@ -90,7 +91,7 @@ fn hashes(ls: &[&Line]) -> Vec<String> {
 /// How a claim reads on the page: its first line's words (`ensures 2 `..``).
 fn what(key: &str, ls: &[&Line]) -> String {
     match ls.first() {
-        Some(l) if key != "no overflow" => l.what.clone(),
+        Some(l) if key.starts_with("ensures ") || key.starts_with("call ") => l.what.clone(),
         _ => key.into(),
     }
 }

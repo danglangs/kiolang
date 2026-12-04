@@ -1146,3 +1146,58 @@ fn byte_strings_and_sequences_prove_and_refute_by_kios_semantics() {
         assert!(out.contains(want) || err.contains(want), "{want}\n{out}{err}");
     }
 }
+
+/// H94 review: lengths below 2^60 (M1), a clause stop matched at its own operator (L1), the
+/// reason a model that stops elsewhere gives (L2), a `requires` that stops on every input (L3).
+const REVIEWED: &str = "#[ensures(result > 0)]
+fn l1(s: Str) -> Int { s.len() + 1 }
+
+#[ensures(result > 0)]
+fn l2(xs: List<Int>) -> Int { xs.len() + 1 }
+
+#[ensures(result > 0)]
+fn l3(b: Bytes) -> Int { b.len() + 1 }
+
+#[ensures(result.len() == xs.len() + 1)]
+fn pushlen(xs: List<Int>) -> List<Int> { let mut ys = xs; ys.push(1); ys }
+
+#[ensures(s.slice(0, 2).len() == 2 || s.slice(0, 1).len() == 1)]
+fn two(s: Str) -> Int { 0 }
+
+#[requires(b[0] == -1)]
+#[ensures(result == 0)]
+fn never(b: Bytes) -> Int { b.len() }
+
+fn main() {}
+";
+
+#[test]
+fn reviewed_lengths_clause_stops_and_a_requires_that_always_stops() {
+    let Some(z3) = z3() else { return };
+    let start = std::time::Instant::now();
+    let (code, out, _t) = prove(REVIEWED, &z3);
+    // Each query answers within its `rlimit`: no 60 s wall.
+    assert!(start.elapsed().as_secs() < 30, "{:?}\n{out}", start.elapsed());
+    assert_eq!(code, 1, "{out}");
+    for f in ["l1", "l2", "l3", "pushlen"] {
+        let b = block(&out, f);
+        assert!(b[1..].iter().all(|l| l.starts_with("  proved        ")), "{f}:\n{out}");
+    }
+    // The first slice stops on `""`; the second never stops first.
+    let b = block(&out, "two");
+    assert_eq!(
+        b[1], "  refuted       slice in bounds in ensures 1 at prog.kio:13:11",
+        "{out}"
+    );
+    assert!(
+        b.contains(&"  unknown       slice in bounds in ensures 1 at prog.kio:13:39: counterexample did not replay: on its values the run stopped elsewhere first (slice 0..2 out of bounds for length 0 at prog.kio:13:11)"),
+        "{out}"
+    );
+    let b = block(&out, "never");
+    assert!(b[0].starts_with("never : "), "{out}");
+    assert_eq!(
+        b[1],
+        "  contradictory the assumptions at prog.kio:16:1: requires 1's indexes and slices in bounds and requires 1 contradict",
+        "{out}"
+    );
+}

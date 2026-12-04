@@ -283,3 +283,27 @@ fn f(s: Str, b: Bytes) -> Int {
         ]
     );
 }
+
+#[test]
+fn a_length_is_below_2_60_where_a_run_holds_the_value() {
+    const LEN: &str = "1152921504606846976";
+    let src = "#[ensures(result > 0)]
+fn l(xs: List<Int>) -> Int { xs.len() + 1 }
+
+#[ensures((s + t).len() >= 0)]
+fn clause_only(s: Str, t: Str) -> Int { 0 }
+
+#[ensures(result > 0)]
+fn body(s: Str, t: Str) -> Int { let u = s + t; u.len() + 1 }
+";
+    let os = obs(src, "l");
+    assert_eq!(os[0].query.matches(LEN).count(), 1, "{}", os[0].query);
+    answer(&os[0], "unsat");
+    // A concatenation only a clause states holds no memory: no bound on it.
+    let os = obs(src, "clause_only");
+    assert_eq!(os[0].query.matches(LEN).count(), 0, "{}", os[0].query);
+    // The body's holds it on its path.
+    let os = obs(src, "body");
+    assert!(os[0].query.contains(&format!("{LEN})")), "{}", os[0].query);
+    answer(&os[0], "unsat");
+}

@@ -738,3 +738,36 @@ fn main() -> Int { f(1) }
     assert_eq!(code, 3, "{out}");
     has(&lines, "  not checked  + f assumes `g(..)` returns", &out);
 }
+
+/// H94 review L4: index, slice and boundary obligations are named by their stop, not "no
+/// overflow".
+#[test]
+fn an_index_obligation_is_named_by_its_stop() {
+    let Some(z3) = z3() else { return };
+    let old = "#[requires(i >= 0 && i < xs.len())]
+#[ensures(result == xs[i])]
+fn at(xs: List<Int>, i: Int) -> Int { xs[i] }
+
+fn main() -> Int { at([1], 0) }
+
+#[test]
+fn t() { assert(at([1, 2], 1) == 2, \"ok\"); }
+";
+    let (code, lines, out) = Sides::new(old, old).contracts(&z3);
+    assert_eq!(code, 0, "{out}");
+    has(
+        &lines,
+        "  proved         index in bounds: 2 obligations proved (z3 4.15.3)",
+        &out,
+    );
+    assert!(!out.contains("no overflow:"), "{out}");
+    let new = old.replace("{ xs[i] }", "{ let mut r = 0; for x in [1] { r += x; } xs[i] + r - 1 }");
+    let (code, lines, out) = Sides::new(old, &new).contracts(&z3);
+    assert_eq!(code, 3, "{out}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("  not checked  ~ at: index in bounds no longer proved: ")),
+        "{out}"
+    );
+}

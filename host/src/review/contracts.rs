@@ -318,14 +318,20 @@ pub(super) fn section(
             if let Some((solver, n)) = &sides {
                 let others: Vec<&Line> = lines.iter().filter(|l| l.kind != "ensures").collect();
                 let overflow = |l: &&Line| l.kind == "no_overflow" || l.kind == "clause_overflow";
-                let ok = (others.iter())
-                    .filter(|l| overflow(l) && l.status == Status::Proved)
-                    .count();
-                if ok > 0 {
+                // Proved O2s and O4s counted per stop: `no overflow`, `index in bounds`, ...
+                let mut stops: Vec<(&str, usize)> = Vec::new();
+                for l in others.iter().filter(|l| overflow(l) && l.status == Status::Proved) {
+                    let stop = l.stop.unwrap_or("no overflow");
+                    match stops.iter_mut().find(|(s, _)| *s == stop) {
+                        Some((_, n)) => *n += 1,
+                        None => stops.push((stop, 1)),
+                    }
+                }
+                for (stop, ok) in stops {
                     let s = if ok == 1 { "" } else { "s" };
                     rows.push((
                         "proved",
-                        format!("  no overflow: {ok} obligation{s} proved (z3 {})", solver.version),
+                        format!("  {stop}: {ok} obligation{s} proved (z3 {})", solver.version),
                     ));
                 }
                 for l in others.iter().filter(|l| !(overflow(l) && l.status == Status::Proved)) {

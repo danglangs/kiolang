@@ -105,6 +105,9 @@ pub enum Source {
     Requires(u32),
     /// `callee`'s `requires` imply its `ensures`, at the call at `span`.
     Contract { callee: String, span: Span },
+    /// The function's `requires` number `index` runs without an index or slice stop: a
+    /// `requires` that stops on every input admits none (open_questions 999).
+    Stops(u32),
 }
 
 /// What a generated name in a query stands for, so a model reads in the program's terms.
@@ -151,6 +154,8 @@ pub struct Obligation {
 const HEADER: &str = "(set-logic ALL)\n";
 const MIN: &str = "(- 9223372036854775808)";
 const MAX: &str = "9223372036854775807";
+/// 2^60: every `Str`, `Bytes` and `List` a run holds is shorter (open_questions 997).
+const LEN: &str = "1152921504606846976";
 
 /// Every obligation of `f`: its `Vacuity` query (when it assumes a `requires` or a callee's
 /// contract), then in evaluation order each `requires`' O4s, the body's O1s and O2s, then per
@@ -223,6 +228,8 @@ enum Group {
     Requires(u32),
     Body,
     Ensures(u32),
+    /// Only the `Vacuity` query reads it: a `requires`' index and slice stops passed.
+    Stops,
 }
 
 /// Whether a fact from `fg` at `fseq` holds where an obligation from `og` at `point` is checked:
@@ -685,6 +692,9 @@ impl<'a> Enc<'a> {
         if fr.mode == Mode::Body {
             self.fact(implies(&fr.pc, &goal), None);
         }
+        if let (Mode::Clause(true, i), false) = (fr.mode, stop == Stop::Overflow) {
+            self.push_fact(Group::Stops, implies(path, &goal), None, Some(Source::Stops(i)));
+        }
     }
 
     /// Part `v` of value `of`, on `fr`'s path: when `of` exists (any value in the body, a `real`
@@ -823,14 +833,27 @@ impl<'a> Enc<'a> {
     }
 
     /// The length of `v`, a `Str`, `Bytes` or `List` (`t`): at most `MAX` wherever it exists.
-    fn len(&mut self, t: &Ty, v: &str) -> String {
+    /// The length of `v`, a `Str`, `Bytes` or `List` (`t`): at most `MAX` wherever it exists; below
+    /// `LEN` where `v` is a value a run holds (a `real` term, or the body's on its path), as every
+    /// value a run holds is (open_questions 997).
+    fn len(&mut self, fr: &Frame, t: &Ty, v: &str) -> String {
         let f = if matches!(t, Ty::List(_)) { "seq.len" } else { "str.len" };
         let n = self.def("Int", format!("({f} {v})"));
-        let fact = format!("(<= 0 {n} {MAX})");
+        self.always(format!("(<= 0 {n} {MAX})"));
+        let bound = format!("(< {n} {LEN})");
+        if self.real.contains(v) {
+            self.always(bound);
+        } else if fr.mode == Mode::Body {
+            self.fact(implies(&fr.pc, &bound), None);
+        }
+        n
+    }
+
+    /// `fact` in the `Always` group, once.
+    fn always(&mut self, fact: String) {
         if !self.facts.iter().any(|x| x.group == Group::Always && x.text == fact) {
             self.fact_in(Group::Always, fact, None);
         }
-        n
     }
 
     fn read(&mut self, fr: &Frame, place: &Place) -> String {
@@ -1007,7 +1030,7 @@ impl<'a> Enc<'a> {
                     Builtin::IntMax => self.def("Int", format!("(ite (>= {r} {0}) {r} {0})", args[0])),
                     Builtin::OptionIsNone | Builtin::ResultIsOk => test(self, 0),
                     Builtin::OptionIsSome | Builtin::ResultIsErr => test(self, 1),
-                    Builtin::StrLen | Builtin::BytesLen | Builtin::ListLen => self.len(&recv.ty, &r),
+                    Builtin::StrLen | Builtin::BytesLen | Builtin::ListLen => self.len(fr, &recv.ty, &r),
                     Builtin::StrToBytes => r,
                     Builtin::StrContains => self.def("Bool", format!("(str.contains {r} {})", args[0])),
                     Builtin::StrStartsWith => self.def("Bool", format!("(str.prefixof {} {r})", args[0])),
@@ -1021,7 +1044,7 @@ impl<'a> Enc<'a> {
                     }
                     Builtin::StrStripPrefix | Builtin::StrStripSuffix => {
                         let p = &args[0];
-                        let (n, m) = (self.len(&recv.ty, &r), self.len(&recv.ty, p));
+                        let (n, m) = (self.len(fr, &recv.ty, &r), self.len(fr, &recv.ty, p));
                         let (test, rest) = match b {
                             Builtin::StrStripPrefix => ("prefixof", format!("(str.substr {r} {m} (- {n} {m}))")),
                             _ => ("suffixof", format!("(str.substr {r} 0 (- {n} {m}))")),
@@ -1034,7 +1057,7 @@ impl<'a> Enc<'a> {
                     // that is not `0x80-0xBF`, or the end.
                     Builtin::StrSlice | Builtin::BytesSlice => {
                         let (a, z) = (&args[0], &args[1]);
-                        let n = self.len(&recv.ty, &r);
+                        let n = self.len(fr, &recv.ty, &r);
                         let inside = self.def("Bool", format!("(and (<= 0 {a}) (<= {a} {z}) (<= {z} {n}))"));
                         let pc = fr.pc.clone();
                         self.guard(fr, &pc, inside.clone(), (e.span, e.span), Stop::Slice);
@@ -1071,7 +1094,7 @@ impl<'a> Enc<'a> {
             ExprKind::Index(x, i) => {
                 let v = self.expr(fr, x)?;
                 let k = self.expr(fr, i)?;
-                let n = self.len(&x.ty, &v);
+                let n = self.len(fr, &x.ty, &v);
                 let inside = self.def("Bool", format!("(and (<= 0 {k}) (< {k} {n}))"));
                 let pc = fr.pc.clone();
                 self.guard(fr, &pc, inside, (e.span, e.span), Stop::Index);

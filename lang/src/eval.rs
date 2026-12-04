@@ -111,6 +111,9 @@ pub struct RunErr {
     /// A resource stop (the host's `tick`: its deadline; the call depth), not the program's
     /// error: a contract clause reports it as it is, never as `contract clause stopped`.
     pub limit: bool,
+    /// A clause that stopped: where inside it the inner error was (the innermost, when a clause
+    /// stopped inside another clause it called). Boxed: `RunErr` stays small.
+    pub stopped_at: Option<Box<Span>>,
 }
 
 /// How a violated clause's message starts; the host reads the clause and values after it.
@@ -170,6 +173,7 @@ fn fail(span: Span, msg: &str) -> Box<Stop> {
         sides: None,
         call_site: None,
         limit: false,
+        stopped_at: None,
     }))
 }
 
@@ -330,6 +334,7 @@ fn run_func(m: &Module, entry: FuncId, caps: &mut dyn Caps, mut value: Option<Va
                 sides: None,
                 call_site: None,
                 limit: false,
+                stopped_at: None,
             });
         }
         stack.push(Value::Cap(param.name.clone()));
@@ -877,6 +882,7 @@ impl<'a> Interp<'a> {
                     sides,
                     call_site: None,
                     limit: false,
+                    stopped_at: None,
                 })));
             }
         };
@@ -1036,6 +1042,7 @@ impl<'a> Interp<'a> {
                 sides: None,
                 call_site: None,
                 limit: false,
+                stopped_at: Some(e.stopped_at.unwrap_or(Box::new(e.span))),
             })),
             other => Box::new(other),
         })
@@ -1067,6 +1074,7 @@ impl<'a> Interp<'a> {
             sides: None,
             call_site: None,
             limit: false,
+            stopped_at: None,
         }
     }
 

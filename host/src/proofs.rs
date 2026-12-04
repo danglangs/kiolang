@@ -61,6 +61,9 @@ pub struct Line {
     /// The clause's text, for `ensures` and `call_requires`.
     pub text: Option<String>,
     pub callee: Option<String>,
+    /// For an O2 or O4, what it shows without its clause: `no overflow`, `index in bounds`,
+    /// `slice in bounds`, `slice on character boundaries`.
+    pub stop: Option<&'static str>,
     pub span: Span,
     pub status: Status,
     pub reason: Option<String>,
@@ -116,6 +119,7 @@ impl Line {
             clause: None,
             text: None,
             callee: None,
+            stop: None,
             span,
             status,
             reason: None,
@@ -306,7 +310,7 @@ impl<'a> Prover<'a> {
                     "the solver could not tell whether its assumptions hold together: {}",
                     because(why)
                 ));
-                l.hint = Some(limit_hint(why));
+                l.hint = Some(limit_hint(why, &o.query));
                 l.wall = why == WALL_CAP;
             };
             match r.answer {
@@ -332,7 +336,7 @@ impl<'a> Prover<'a> {
                 },
                 Answer::Unknown(why) => {
                     l.status = Status::Unknown;
-                    l.hint = Some(limit_hint(&why));
+                    l.hint = Some(limit_hint(&why, &o.query));
                     l.reason = Some(because(&why));
                     l.wall = why == WALL_CAP;
                 }
@@ -397,6 +401,9 @@ impl<'a> Prover<'a> {
         };
         let mut l = Line::new(kind, what, o.span, Status::Unknown);
         (l.clause, l.callee, l.text) = (clause, callee, text);
+        if matches!(o.kind, Kind::NoStop | Kind::ClauseStop { .. }) {
+            l.stop = Some(o.stop.what());
+        }
         l
     }
 
@@ -449,6 +456,7 @@ impl<'a> Prover<'a> {
             .map(|s| match s {
                 Source::Requires(i) => format!("requires {}", i + 1),
                 Source::Contract { callee, span } => format!("`{callee}`'s contract at {}", loc(self.src, *span)),
+                Source::Stops(i) => format!("requires {}'s indexes and slices in bounds", i + 1),
             })
             .collect();
         match parts.as_slice() {
@@ -469,6 +477,9 @@ impl<'a> Prover<'a> {
         entry.main = f;
         let mut met = false;
         let mut stopped = None;
+        // The first run error that was not the one `o` is about: where the model's values stop.
+        let mut other: Option<RunErr> = None;
+        let mut drew = false;
         for i in 0..TRIES {
             let mut d = Draw {
                 rng: Rng::for_case(SEED, i),
@@ -520,8 +531,13 @@ impl<'a> Prover<'a> {
                     return;
                 }
                 Err(e) if self.own_requires(f, &e) => {}
-                _ => met = true,
+                Err(e) => {
+                    met = true;
+                    other.get_or_insert(e);
+                }
+                Ok(_) => met = true,
             }
+            drew |= d.drew;
             if !d.drew {
                 break;
             }
@@ -567,8 +583,19 @@ impl<'a> Prover<'a> {
             l.reason = Some(format!("{base}: it needs {text}, which {whose}"));
             let names: Vec<String> = names.iter().map(|g| format!("`{g}`'s")).collect();
             l.hint = Some(format!("strengthen {} `ensures`", names.join(" and ")));
+        } else if let Some(e) = other {
+            let at = loc(self.src, e.stopped_at.map_or(e.span, |s| *s));
+            let msg = e.msg.strip_prefix(CLAUSE_STOPPED).unwrap_or(&e.msg);
+            let msg = msg.lines().next().unwrap_or("");
+            l.reason = Some(format!(
+                "{base}: on its values the run stopped elsewhere first ({msg} at {at})"
+            ));
+            l.hint = Some(tested.into());
+        } else if drew {
+            l.reason = Some(format!("{base}: the values drawn for the parts the model leaves open (a `Map`, a `Float`, a part no query reads) never matched it ({TRIES} tries)"));
+            l.hint = Some(tested.into());
         } else {
-            l.reason = Some(format!("{base}: the values drawn for the parts the solver leaves open (`Str`, `List`, `Bytes`) never matched its model ({TRIES} tries)"));
+            l.reason = Some(format!("{base}: on its values the run returned without breaking it"));
             l.hint = Some(tested.into());
         }
     }
@@ -594,6 +621,7 @@ impl<'a> Prover<'a> {
             Kind::ClauseStop { requires, index } => {
                 let cl = if *requires { &c.requires } else { &c.ensures };
                 e.span == cl[*index as usize].span
+                    && e.stopped_at.as_deref() == Some(&o.at)
                     && (e.msg.strip_prefix(CLAUSE_STOPPED)).is_some_and(|m| o.stop.shows(m))
             }
             Kind::Vacuity => false,
@@ -671,8 +699,13 @@ pub fn loc(src: &[(String, String)], span: Span) -> String {
     format!("{name}:{line}:{col}")
 }
 
-fn limit_hint(why: &str) -> String {
-    if why == WALL_CAP {
+/// The fix for an `unknown` the solver's limit gave; `query`, the one it ran.
+fn limit_hint(why: &str, query: &str) -> String {
+    if why == WALL_CAP && (query.contains("seq.len") || query.contains("str.len")) {
+        // z3 4.15.3's sequence solver does not count building a long sequence against `rlimit`
+        // (open_questions 997).
+        "z3 searched for a counterexample holding a long `List`, `Str` or `Bytes`, work its `rlimit` does not count: bound the length in a `requires` (`xs.len() <= 1000`), or keep the function `tested`".into()
+    } else if why == WALL_CAP {
         "the solver hung far past its `rlimit`'s usual time: a fault of the machine or the solver, not of the proof; run it again".into()
     } else if why.starts_with("rlimit") {
         "the solver gave up within its limit: split the function, simplify the clause, or keep it `tested`".into()
@@ -1153,6 +1186,20 @@ mod tests {
         };
         let mut s = text;
         (parse(&m, t, &mut s, &mut d), d.alien)
+    }
+
+    #[test]
+    fn a_wall_on_a_query_with_sequences_says_so() {
+        let seq = limit_hint(
+            WALL_CAP,
+            "(declare-const v0 (Seq Int))\n(define-fun v1 () Int (seq.len v0))",
+        );
+        assert!(
+            seq.starts_with("z3 searched for a counterexample holding a long `List`"),
+            "{seq}"
+        );
+        let plain = limit_hint(WALL_CAP, "(declare-const v0 Int)");
+        assert!(plain.contains("a fault of the machine"), "{plain}");
     }
 
     #[test]
