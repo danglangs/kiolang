@@ -21,6 +21,7 @@ lang/    parser, checker, lowering to IR, interpreter (the test oracle). No depe
 host/    the `kio` binary: check, compile, run in Wasmtime; grants, limits, audit log, --listen, mcp
 runtime/ compiled kio's runtime library (no_std), built to runtime.wasm
 codegen/ IR to Wasm, appended to runtime.wasm, wrapped as a `compiled` component
+prove/   contract proofs over lang's IR (contracts.md stages 3-4): the fragment so far. `lang` only.
 tools/capgen  generates lang/src/caps_gen.rs from caps.wit
 ```
 

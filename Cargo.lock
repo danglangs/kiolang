@@ -1213,6 +1213,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "prove"
+version = "0.1.0"
+dependencies = [
+ "lang",
+]
+
+[[package]]
 name = "pulley-interpreter"
 version = "50.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
