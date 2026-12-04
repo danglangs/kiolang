@@ -183,6 +183,22 @@ fn a_clause_is_a_bool_over_the_parameters_and_result() {
         hint,
         "return x >= 0;",
     );
+    // `?` returns from the function as `return` does (C30 found it accepted): refused, with the
+    // match to write instead; in a closure written in the clause too.
+    let hint = "a clause is one `Bool` expression: match on the `Option` or `Result` instead \
+                (`match result { Some(v) => .., None => .. }`)";
+    rejects(
+        "#[ensures(result? > 0)]\nfn f(n: Int) -> Option<Int> { Some(n) }\nfn main() {}",
+        "`?` is not allowed in a contract clause",
+        hint,
+        "result?",
+    );
+    rejects(
+        "#[ensures(xs.all(|x| { x? > 0 }))]\nfn f(xs: List<Option<Int>>) -> Option<Int> { Some(1) }\nfn main() {}",
+        "`?` is not allowed in a contract clause",
+        hint,
+        "x?",
+    );
     // `mod tests` is test code; a contract is the function's promise to every caller, so a clause
     // cannot call into it even when only tests reach the function (unlike a body, L41).
     for main in [

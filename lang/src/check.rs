@@ -4508,6 +4508,13 @@ impl<'a> Checker<'a> {
 
     /// `x?`: the value of an `Option` or `Result`, or an early return of the `None` or `Err`.
     fn try_expr(&mut self, e: &Expr, x: &Expr) -> Result<Ty, Diag> {
+        // `?` returns from the function, as `return` does (L54): refused in a clause.
+        if self.in_clause.is_some() {
+            let msg = "`?` is not allowed in a contract clause".to_string();
+            let hint = "a clause is one `Bool` expression: match on the `Option` or `Result` instead \
+                        (`match result { Some(v) => .., None => .. }`)";
+            return Err(err(e.span, msg, Some(hint)));
+        }
         let found = self.expr(x, None)?;
         if self.ret_open && self.ret == Ty::Never && matches!(found, Ty::Option(_) | Ty::Result(..)) {
             // A closure passed to `and_then`: its return type is not known yet, but its kind is.
