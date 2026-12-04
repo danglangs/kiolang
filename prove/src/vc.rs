@@ -47,6 +47,14 @@ pub enum Kind {
     /// O4: an operator in a clause, or in a helper the clause unfolds (the span is then in the
     /// helper), does not stop.
     ClauseStop { requires: bool, index: u32 },
+    /// An O4 (H101): `callee`'s `requires` number `index` at a call in the function's clause
+    /// (`requires` or not, number `clause`), or in what that clause unfolds.
+    ClauseCallRequires {
+        callee: String,
+        index: u32,
+        requires: bool,
+        clause: u32,
+    },
     /// The function's assumptions (`requires`, callees' contracts, opaque results, background
     /// facts) are satisfiable: here `sat` is the good answer. On `unsat` every other obligation of
     /// the function is `vacuous`, never `proved`; the query names each clause's assertion, so an
@@ -175,7 +183,7 @@ pub struct Obligation {
     pub facts: String,
     /// The parameters, constructors and call results among the query's names, in first-use order.
     pub names: Vec<(String, Name)>,
-    /// sha256 of `"kio-vc 4\n"`, one line per assumption naming the function it trusts and its
+    /// sha256 of `"kio-vc 5\n"`, one line per assumption naming the function it trusts and its
     /// signature, or the function unfolded and its body's hash (`identity`), an empty line, and
     /// `query`: the obligation's identity.
     pub hash: [u8; 32],
@@ -277,6 +285,9 @@ enum Group {
     Requires(u32),
     Body,
     Ensures(u32),
+    /// A clause call's contract (H101), in the `requires` (or not) number `.1`: a fact of that
+    /// clause's own obligations after it, and of the `Vacuity` query, never of another's.
+    Call(bool, u32),
     /// Only the `Vacuity` query reads it: a `requires`' index and slice stops passed.
     Stops,
 }
@@ -292,6 +303,7 @@ fn before((fg, fseq): (Group, u32), (og, point): (Group, u32)) -> bool {
         (Body, Body) => fseq < point,
         (Body, Ensures(_)) => true,
         (Ensures(j), Ensures(i)) => j == i && fseq < point,
+        (Call(true, j), Requires(i)) | (Call(false, j), Ensures(i)) => j == i && fseq < point,
         _ => false,
     }
 }
@@ -440,6 +452,9 @@ struct Enc<'a> {
     /// The names bound inside a quantifier already built (its element, index and lets): never a
     /// value outside it.
     bound: HashSet<String>,
+    /// Each contracted call's result term the body made on every path (H101): a clause call that is
+    /// the same term reads nothing more, the body's O1s and contract fact already cover it.
+    made: HashSet<String>,
 }
 
 impl<'a> Enc<'a> {
@@ -470,6 +485,7 @@ impl<'a> Enc<'a> {
             called: Vec::new(),
             sort_of: HashMap::new(),
             bound: HashSet::new(),
+            made: HashSet::new(),
         }
     }
 
@@ -1847,6 +1863,9 @@ impl<'a> Enc<'a> {
         if body && self.h.callees.contains(&g) {
             return self.call(fr, g, tys, vals, ty, span);
         }
+        if let (Mode::Clause(requires, clause), true) = (fr.mode, self.h.through.contains(&g)) {
+            return self.clause_call(fr, (requires, clause), g, tys, vals, ty, span);
+        }
         let (unfold, why) = match body {
             true => (&self.h.inline, &self.h.opaque_body),
             false => (&self.h.unfold, &self.h.opaque_why),
@@ -1949,6 +1968,9 @@ impl<'a> Enc<'a> {
             .as_ref()
             .expect("the fragment admits contracted callees only");
         let result = self.apply(g, tys, vals.clone(), ty);
+        if fr.pc == "true" {
+            self.made.insert(result.clone());
+        }
         let mut env = vec![None; callee.locals.len()];
         for (slot, v) in env.iter_mut().zip(vals) {
             *slot = Some(v);
@@ -1981,6 +2003,75 @@ impl<'a> Enc<'a> {
                 span,
             };
             self.fact_from(implies(&given, &holds), Some(tag), Some(source));
+        }
+        result
+    }
+
+    /// A call to contracted `g` in clause `clause` (`requires` or not, its index) of the function,
+    /// or in what that clause unfolds (H101): the term `g(vals)`, the same a body call denotes;
+    /// per `g` `requires` an O4 of the clause on its path to the call, never a fact; then the fact
+    /// that, on that path, `g`'s `requires` imply its `ensures`, in `Group::Call`: assumed by that
+    /// clause's later obligations and the `Vacuity` query only (a clause has no path in the body,
+    /// and `kio run` evaluates no clause), tagged `Contract` so each shows it.
+    #[allow(clippy::too_many_arguments)]
+    fn clause_call(
+        &mut self,
+        fr: &Frame,
+        (requires, clause): (bool, u32),
+        g: FuncId,
+        tys: &[Ty],
+        vals: Vec<String>,
+        ty: &Ty,
+        span: Span,
+    ) -> String {
+        let m = self.m;
+        let callee = &m.funcs[g.0 as usize];
+        let c = callee.contract.as_ref().expect("`through` holds contracted functions");
+        let result = self.apply(g, tys, vals.clone(), ty);
+        if self.made.contains(&result) {
+            return result;
+        }
+        // Outside this clause's obligations the term is opaque, for the reason `g` is.
+        let why = self.h.opaque_why.iter().find(|(h, _)| *h == g).map(|(_, r)| r.clone());
+        if let Some(r) = why.filter(|_| !self.why.iter().any(|(n, _)| *n == callee.name)) {
+            self.why.push((callee.name.clone(), r));
+        }
+        let mut env = vec![None; callee.locals.len()];
+        for (slot, v) in env.iter_mut().zip(vals) {
+            *slot = Some(v);
+        }
+        env[c.result.0 as usize] = Some(result.clone());
+        let mut given = fr.pc.clone();
+        for (i, cl) in c.requires.iter().enumerate() {
+            let mut cf = Frame::new(g, env.clone(), Mode::Callee, fr.pc.clone());
+            let goal = self.expr(&mut cf, &cl.cond).expect("a clause has a value");
+            let kind = Kind::ClauseCallRequires {
+                callee: callee.name.clone(),
+                index: i as u32,
+                requires,
+                clause,
+            };
+            self.obligation((kind, Stop::Overflow), (span, span), fr.pc.clone(), goal.clone());
+            given = self.and(&given, &goal);
+        }
+        let mut holds = "true".to_string();
+        for cl in &c.ensures {
+            let mut cf = Frame::new(g, env.clone(), Mode::Callee, fr.pc.clone());
+            let e = self.expr(&mut cf, &cl.cond).expect("a clause has a value");
+            holds = self.and(&holds, &e);
+        }
+        if holds != "true" {
+            let tag = self.contract(g);
+            let source = Source::Contract {
+                callee: callee.name.clone(),
+                span,
+            };
+            self.push_fact(
+                Group::Call(requires, clause),
+                implies(&given, &holds),
+                Some(tag),
+                Some(source),
+            );
         }
         result
     }
@@ -2285,13 +2376,19 @@ impl<'a> Enc<'a> {
                 assumes.push(t);
             }
         }
+        // A term whose contract the query states is not also opaque (H101: a clause call's).
+        let stated: Vec<Assumption> = assumes.clone();
+        assumes.retain(|a| match a {
+            Assumption::Opaque { call } => !stated.contains(&Assumption::Contract { function: call.clone() }),
+            _ => true,
+        });
         let why = (assumes.iter())
             .filter_map(|a| match a {
                 Assumption::Opaque { call } => self.why.iter().find(|(n, _)| n == call).cloned(),
                 _ => None,
             })
             .collect();
-        let mut bytes = b"kio-vc 4\n".to_vec();
+        let mut bytes = b"kio-vc 5\n".to_vec();
         for a in &assumes {
             bytes.extend_from_slice(identity(self.m, a).as_bytes());
         }

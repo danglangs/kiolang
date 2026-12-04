@@ -297,7 +297,7 @@ fn renaming_keeps_every_query_and_hash_and_two_runs_agree() {
         }
     }
     // No assumption: the version line, an empty line, the query.
-    let mut bytes = b"kio-vc 4\n\n".to_vec();
+    let mut bytes = b"kio-vc 5\n\n".to_vec();
     let o = &obs(SRC, "add")[0];
     bytes.extend_from_slice(o.query.as_bytes());
     assert_eq!(o.hash, lang::digest::sha256(&bytes));

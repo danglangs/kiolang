@@ -439,6 +439,27 @@ impl<'a> Prover<'a> {
                     Some(callee.clone()),
                 )
             }
+            Kind::ClauseCallRequires {
+                callee,
+                index,
+                requires,
+                clause,
+            } => {
+                let g = self.m().funcs.iter().find(|g| g.name == *callee);
+                text = (g.and_then(|g| g.contract.as_ref())).map(|k| k.requires[*index as usize].text.clone());
+                let shown_text = text.as_ref().map_or(String::new(), |t| format!(" `{}`", shown(t)));
+                let k = if *requires { "requires" } else { "ensures" };
+                (
+                    "call_requires",
+                    format!(
+                        "call to `{callee}`: requires {}{shown_text} in {k} {}",
+                        index + 1,
+                        clause + 1
+                    ),
+                    Some(index + 1),
+                    Some(callee.clone()),
+                )
+            }
             Kind::NoStop => ("no_overflow", o.stop.what().to_string(), None, None),
             Kind::ClauseStop { requires, index } => {
                 let k = if *requires { "requires" } else { "ensures" };
@@ -563,7 +584,9 @@ impl<'a> Prover<'a> {
             // violation, never a discarded case.
             let main = entry.main.0 as usize;
             entry.funcs[main].name = format!("{}#replay", func.name);
-            let r = run_module(&entry, &mut NoCaps(0));
+            // A clause call's `requires` is checked only by a run that checks clause calls (H101).
+            let deep = matches!(o.kind, Kind::ClauseCallRequires { .. });
+            let r = run_module(&entry, &mut NoCaps(0, deep));
             entry.funcs.pop();
             entry.main = f;
             let values = || -> Vec<(String, String)> {
@@ -582,6 +605,8 @@ impl<'a> Prover<'a> {
                     l.values = values();
                     l.hint = Some(refuted_hint(self.m(), f, o, self.src));
                     match self.callable.contains(&func.name) {
+                        // `kio test` checks no call's contract inside a clause: a test would pass.
+                        _ if deep => l.no_test = Some(CLAUSE_CALL_NO_TEST.into()),
                         true => l.test = Some(test_text(self.m(), f, o, &args, self.src)),
                         false => l.no_test = Some(self.no_test(&func.name)),
                     }
@@ -669,10 +694,11 @@ impl<'a> Prover<'a> {
     }
 
     /// H100: the first of `TRIES` drawn inputs on which `f`, called with contracts on (each
-    /// call's `requires` and `ensures` evaluated, as under `kio test`), returns normally: its
-    /// draw, 1-based, and the values. A draw failing `f`'s `requires`, or on which any call stops
-    /// or breaks a clause, is skipped. Draws are the replay's (`SEED`), so the witness is the
-    /// same every run.
+    /// call's `requires` and `ensures` evaluated, as under `kio test`, and, H101, each call's made
+    /// inside a clause, whose contracts the vacuity query states), returns normally: its draw,
+    /// 1-based, and the values. A draw failing `f`'s `requires`, or on which any call stops or
+    /// breaks a clause, is skipped. Draws are the replay's (`SEED`), so the witness is the same
+    /// every run.
     fn witness(&self, f: FuncId) -> Option<(u64, Vec<(String, String)>)> {
         let func = &self.m().funcs[f.0 as usize];
         let params: Vec<(String, Ty)> = (func.locals[..func.params as usize].iter())
@@ -690,7 +716,7 @@ impl<'a> Prover<'a> {
             case_entry(&mut entry, &args);
             let main = entry.main.0 as usize;
             entry.funcs[main].name = format!("{}#witness", func.name);
-            let r = run_module(&entry, &mut NoCaps(0));
+            let r = run_module(&entry, &mut NoCaps(0, true));
             entry.funcs.pop();
             entry.main = f;
             if r.is_ok() {
@@ -725,6 +751,27 @@ impl<'a> Prover<'a> {
                 violated(&g.name, "requires", &k.requires[*index as usize]) && e.call_site == Some(o.span)
             }
             Kind::NoStop => o.stop.shows(&e.msg) && e.span == o.at,
+            // Under `NoCaps`' clause-call checks: the clause stopped at the callee's `requires`,
+            // broken at this call.
+            Kind::ClauseCallRequires {
+                callee,
+                index,
+                requires,
+                clause,
+            } => {
+                let Some(k) = (self.m().funcs.iter().find(|g| g.name == *callee)).and_then(|g| g.contract.as_ref())
+                else {
+                    return false;
+                };
+                let cl = &k.requires[*index as usize];
+                let own = if *requires { &c.requires } else { &c.ensures };
+                let h = lang::eval::violation_header(callee, "requires", &cl.text);
+                let msg = e.msg.strip_prefix(CLAUSE_STOPPED);
+                e.span == own[*clause as usize].span
+                    && e.stopped_at.as_deref() == Some(&cl.span)
+                    && e.call_site == Some(o.span)
+                    && msg.is_some_and(|m| m == h || m.starts_with(&format!("{h}\n")))
+            }
             Kind::ClauseStop { requires, index } => {
                 let cl = if *requires { &c.requires } else { &c.ensures };
                 e.span == cl[*index as usize].span
@@ -784,6 +831,9 @@ fn vacuity_rlimit(rlimit: u64) -> u64 {
     }
     rlimit
 }
+
+/// Why a refuted clause call's `requires` has no pasted test (H101).
+const CLAUSE_CALL_NO_TEST: &str = "`kio test` does not check the contract of a call inside a clause, so a test with these values would pass; fix the clause or widen the callee's `requires`";
 
 /// What `Answer::Unknown` says when the wall cap stopped the solver.
 const WALL_CAP: &str = "wall cap";
@@ -878,7 +928,7 @@ fn refuted_hint(m: &Module, f: FuncId, o: &Obligation, src: &[(String, String)])
             }
         }
         Kind::Ensures(_) => format!("`{name}` breaks this `ensures` on these values: fix the body, or the clause"),
-        Kind::CallRequires { callee, .. } => {
+        Kind::CallRequires { callee, .. } | Kind::ClauseCallRequires { callee, .. } => {
             format!("establish `{callee}`'s `requires` before the call, or add it to `{name}`'s `requires`")
         }
         Kind::Vacuity => String::new(),
@@ -908,7 +958,7 @@ fn test_text(m: &Module, f: FuncId, o: &Obligation, args: &[Value], src: &[(Stri
     let name = &m.funcs[f.0 as usize].name;
     let what = match &o.kind {
         Kind::Ensures(i) => format!("ensures_{}", i + 1),
-        Kind::CallRequires { callee, index } => {
+        Kind::CallRequires { callee, index } | Kind::ClauseCallRequires { callee, index, .. } => {
             format!(
                 "requires_{}_of_{}_{}",
                 index + 1,
@@ -1176,7 +1226,9 @@ fn quoted(s: &str) -> Option<(Vec<u32>, usize)> {
 }
 
 /// A replay grants nothing (a contracted function is pure) and stops after `STEPS`.
-struct NoCaps(u64);
+/// A replay's or witness's capabilities: none; its steps so far; whether it checks the contracts
+/// of calls made inside clauses (H101).
+struct NoCaps(u64, bool);
 
 impl Caps for NoCaps {
     fn has(&self, _: &str, _: &str) -> bool {
@@ -1193,6 +1245,10 @@ impl Caps for NoCaps {
             true => Err("the replay ran past its step limit".into()),
             false => Ok(()),
         }
+    }
+
+    fn clause_calls(&self) -> bool {
+        self.1
     }
 }
 

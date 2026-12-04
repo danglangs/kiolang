@@ -41,9 +41,11 @@ pub enum Scope {
 }
 
 /// The program functions a proof of `f` reads. A clause call (in `f`'s clauses, its callees'
-/// clauses, or a helper they unfold) is to a helper unfolded when its body is in the fragment and
-/// calls no contracted function (its own uncontracted calls unfolded or opaque by the same rule),
-/// else opaque; a contracted function the body calls is opaque in a clause, the same term. A body
+/// clauses, or a helper they unfold) is to a helper unfolded when its body is in the fragment
+/// (its own calls classified by the same rule), else opaque; a contracted function the body calls
+/// is opaque in a callee's clause, the same term. In `f`'s own clauses (and what they unfold) a
+/// call to contracted `g != f` is read through `g`'s contract (`through`, H101) when `g`'s clauses
+/// are in the fragment and do not reach `f`; elsewhere it is classified as any helper. A body
 /// call is through the callee's contract (`callees`), or to an uncontracted function unfolded
 /// (`inline`: its body in the fragment, its contracted calls through their contracts, its other
 /// calls by this rule) or opaque (`opaque_body`). Each opaque function with the first refusal that
@@ -57,6 +59,8 @@ pub struct Helpers {
     pub callees: Vec<FuncId>,
     pub inline: Vec<FuncId>,
     pub opaque_body: Vec<(FuncId, Refusal)>,
+    /// The contracted functions a call in `f`'s clauses reads through their contracts (H101).
+    pub through: Vec<FuncId>,
 }
 
 // 3.1's refusal table: each row's reason and hint, as written there.
@@ -93,11 +97,6 @@ const OTHER: (&str, &str) = (
     "not in the first fragment",
     "keep the function `tested`, or do this in a helper whose `ensures` states what the function needs",
 );
-/// Why a clause helper calling a contracted function stays opaque (open_questions 850).
-const THROUGH: (&str, &str) = (
-    "a clause unfolds only a helper that calls no contracted function",
-    "state what the clause needs in a helper that calls no contracted function, or in the callee's `ensures`",
-);
 /// A closure over a list of unknown length runs under a quantifier (H97): it may not call a
 /// function, and under `all` or `any`, which may stop before an element, may not stop.
 pub(crate) const QUANT: (&str, &str) = (
@@ -132,6 +131,7 @@ pub(crate) fn walk(m: &Module, f: FuncId) -> (Helpers, Vec<Refusal>) {
     let func = &m.funcs[f.0 as usize];
     let mut c = Classify {
         m,
+        f,
         out: Helpers::default(),
         body: Vec::new(),
         clause: Vec::new(),
@@ -180,7 +180,11 @@ pub(crate) fn walk(m: &Module, f: FuncId) -> (Helpers, Vec<Refusal>) {
             format!("a call to `{name}`, which calls `{}`", func.name)
         } else {
             c.clause(g);
-            continue;
+            // H101: an opaque `g`'s contract, read at the call, would read `f` through itself.
+            if c.out.unfold.contains(&g) || !c.names(g) {
+                continue;
+            }
+            format!("a call to `{name}`, whose contract names `{}`", func.name)
         };
         let hint = format!(
             "state the math in the clause, or in a helper that does not call `{}`",
@@ -208,6 +212,8 @@ pub(crate) fn walk(m: &Module, f: FuncId) -> (Helpers, Vec<Refusal>) {
 /// Decides, once per function, whether a proof unfolds it or treats it as opaque.
 struct Classify<'a> {
     m: &'a Module,
+    /// The function proved.
+    f: FuncId,
     out: Helpers,
     /// Each uncontracted function a body reaches: why it is opaque, `None` when unfolded.
     body: Vec<(FuncId, Option<Refusal>)>,
@@ -287,27 +293,47 @@ impl Classify<'_> {
     }
 
     /// Whether contracted `f`, called in its own clause at other arguments (H98), is unfolded there
-    /// as a clause helper: `None` when it is (its body in the fragment, calling no contracted
-    /// function, so not itself); else the form that keeps it from it. Never opaque: the call
-    /// is then refused.
+    /// as a clause helper: `None` when it is (its body in the fragment; a contracted call in it
+    /// read through the callee's contract, H101, never `f`'s own); else the form that keeps it
+    /// from it. Never opaque: the call is then refused.
     fn unfolds(&mut self, f: FuncId) -> Option<String> {
         let w = walk_body(self.m, f);
         let form = |r: &Refusal| r.why.split_once(": ").map_or(r.why.clone(), |(f, _)| f.to_string());
-        let why = w.out.first().map(form).or_else(|| {
-            let (c, _) = w.callees.first()?;
-            Some(format!(
-                "a call to `{}` through its contract",
-                self.m.funcs[c.0 as usize].name
-            ))
-        });
+        let why = w.out.first().map(form);
         if why.is_none() {
             self.clause(f);
         }
         why
     }
 
+    /// Opaque `g`, when contracted (not `f`), its clauses in the fragment and not reaching `f`:
+    /// read through its contract in `f`'s clauses (H101). An unfolded body says more than a
+    /// contract, so a `g` that unfolds stays so.
+    fn through(&mut self, g: FuncId) {
+        if g == self.f || self.m.funcs[g.0 as usize].contract.is_none() {
+            return;
+        }
+        let (rs, calls) = self.clauses(g);
+        if rs.is_empty() && !self.names(g) {
+            self.out.through.push(g);
+            self.theirs.extend(calls);
+        }
+    }
+
+    /// Whether contracted `g`'s clauses call `f`, or a function whose body reaches it (H101).
+    fn names(&mut self, g: FuncId) -> bool {
+        if self.m.funcs[g.0 as usize].contract.is_none() {
+            return false;
+        }
+        let (_, calls) = self.clauses(g);
+        calls.iter().any(|&c| c == self.f || reaches(self.m, c, self.f))
+    }
+
     /// `g`, called from a clause: opaque when the body calls it through its contract; else
-    /// unfolded, or opaque with the first refusal in its body or its first contracted call.
+    /// unfolded, or opaque with the first refusal in its body; an unfolded body's calls classified
+    /// by this rule. A contracted `g != f` left opaque, whose clauses are in the fragment and do
+    /// not reach `f`, is also one of `through`: read so in `f`'s clauses (H101), its clauses'
+    /// calls classified in turn; opaque in a callee's clause, as before.
     fn clause(&mut self, g: FuncId) {
         if self.clause.iter().any(|(h, _)| *h == g) {
             return;
@@ -315,29 +341,21 @@ impl Classify<'_> {
         if self.out.callees.contains(&g) {
             self.clause.push((g, None));
             self.out.opaque.push(g);
+            self.through(g);
             return;
         }
         let w = walk_body(self.m, g);
-        let through = w.callees.first().map(|(c, span)| Refusal {
-            span: *span,
-            why: format!(
-                "calls `{}` through its contract: {}",
-                self.m.funcs[c.0 as usize].name, THROUGH.0
-            ),
-            hint: THROUGH.1.to_string(),
-            scope: Scope::Body,
-            inner: None,
-        });
-        let why = w.out.first().cloned().or(through);
+        let why = w.out.first().cloned();
         self.clause.push((g, why.clone()));
         match why {
             Some(r) => {
                 self.out.opaque.push(g);
                 self.out.opaque_why.push((g, r));
+                self.through(g);
             }
             None => {
                 self.out.unfold.push(g);
-                for (h, _) in &w.plain {
+                for (h, _) in w.plain.iter().chain(&w.callees) {
                     self.clause(*h);
                 }
             }

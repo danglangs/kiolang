@@ -164,20 +164,13 @@ fn g(x: Int) -> Int { if x > 0 { 0 } else { f(x + 1) } }
     let why = format!("a call to `f` in its own clause (its body has a call to `g`, which calls `f`): {SELF}");
     assert_eq!(refused(src, "f")[0], (1, 21, why, Scope::Ensures(0)));
 
-    // A body with a loop, or calling a contracted function: not unfolded, refused.
+    // A body with a loop: not unfolded, refused. (A body calling a contracted function unfolds
+    // since H101, the call read through the callee's contract: clausecalls.rs.)
     let src = "#[ensures(result == f(x + 1))]
 fn f(x: Int) -> Int { let mut s = x; for i in 0..3 { s = s + 1; } s }
 ";
     let why = format!("a call to `f` in its own clause (its body has a `for` loop): {SELF}");
     assert_eq!(refused(src, "f")[0], (1, 21, why, Scope::Ensures(0)));
-    let src = "#[ensures(result == f(x + 1))]
-fn f(x: Int) -> Int { h(x) }
-
-#[ensures(result == x)]
-fn h(x: Int) -> Int { x }
-";
-    let why = format!("a call to `f` in its own clause (its body has a call to `h` through its contract): {SELF}");
-    assert_eq!(refused(src, "f"), [(1, 21, why, Scope::Ensures(0))]);
 }
 
 /// A callee whose clause names itself is assumed in its caller as stated, its own name an

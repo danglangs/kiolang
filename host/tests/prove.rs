@@ -1866,3 +1866,157 @@ fn review_compares_witnessed_proofs_as_any_other() {
         "{out}"
     );
 }
+
+/// H101: `g`'s `ensures` is false (it returns `x`), `f`'s clause reads it at a clause call, and
+/// `need`'s clause calls `pos` outside its `requires`. A clause reads a callee's contract where
+/// it does not unfold its body: `g` and `one` are called through their contracts in the body too,
+/// `pos`'s body is a loop.
+const CLAUSE_CALLS: &str = "#[ensures(result > x)]
+fn g(x: Int) -> Int { x }
+
+#[requires(x >= 0 && x <= 100)]
+#[ensures(g(x) > x)]
+fn f(x: Int) -> Int { let _y = g(0); x }
+
+#[ensures(result > 0)]
+fn one(x: Int) -> Int { 1 }
+
+#[ensures(one(x) > 0)]
+#[ensures(one(x) > 1)]
+fn k(x: Int) -> Int { let _y = one(0); x }
+
+#[requires(x > 0)]
+#[ensures(result > 0)]
+fn pos(x: Int) -> Int { let mut s = x; for _i in 0..1 { s = s + 0; } s }
+
+#[requires(x >= -5 && x <= 5)]
+#[ensures(pos(x) > 0)]
+#[ensures(x > 0)]
+fn need(x: Int) -> Int { x }
+
+fn main() { let y = f(1) + k(1) + need(1); }
+";
+
+#[test]
+fn a_clause_call_shows_the_contract_it_assumes_and_its_requires_is_checked() {
+    let Some(z3) = z3() else { return };
+    let (code, out, _t) = prove(CLAUSE_CALLS, &z3);
+    assert_eq!(code, 1, "{out}");
+    // A proof through `g`'s false `ensures` is shown resting on it, refuted.
+    let b = block(&out, "f");
+    let at = b.iter().position(|l| l.contains("ensures 1 `g(x) > x`")).expect(&out);
+    assert!(b[at].starts_with("  proved "), "{out}");
+    assert_eq!(b[at + 1], "                assumes `g`'s contract (refuted)", "{out}");
+    // A true contract proves what it gives; where it does not, the real `one` refutes the
+    // clause, replayed.
+    let b = block(&out, "k");
+    let at = b.iter().position(|l| l.contains("ensures 1 `one(x) > 0`")).expect(&out);
+    assert!(b[at].starts_with("  proved "), "{out}");
+    assert_eq!(b[at + 1], "                assumes `one`'s contract (proved)", "{out}");
+    let at = b.iter().position(|l| l.contains("ensures 2 `one(x) > 1`")).expect(&out);
+    assert!(b[at].starts_with("  refuted "), "{out}");
+    // `pos`'s `requires` at the clause call: an O4, refuted with the run that breaks it.
+    let b = block(&out, "need");
+    let at = (b.iter())
+        .position(|l| l.contains("call to `pos`: requires 1 `x > 0` in ensures 1"))
+        .expect(&out);
+    assert!(b[at].starts_with("  refuted "), "{out}");
+    let rest = &b[at..];
+    assert!(
+        rest.iter().any(|l| l.starts_with("                values: x = ")),
+        "{out}"
+    );
+    assert!(
+        rest.contains(
+            &"                hint: establish `pos`'s `requires` before the call, or add it to `need`'s `requires`"
+        ),
+        "{out}"
+    );
+    assert!(
+        rest.contains(&"                no test: `kio test` does not check the contract of a call inside a clause, so a test with these values would pass; fix the clause or widen the callee's `requires`"),
+        "{out}"
+    );
+    // The O4 is never a fact: `need`'s ensures 2 is not proved (the run stops at ensures 1 first).
+    let e2 = b.iter().find(|l| l.contains("ensures 2 `x > 0`")).expect(&out);
+    assert!(e2.starts_with("  unknown "), "{out}");
+}
+
+/// H101's witness rule: `bad`'s clause call reads `g`'s contract (false on every input) in the
+/// vacuity query, so a run that checks it never returns; `good`'s callee keeps its contract.
+const CLAUSE_WITNESS: &str = "#[ensures(result > x)]
+fn g(x: Int) -> Int { let mut s = x; for _i in 0..1 { s = s + 0; } s }
+
+#[ensures(result >= x)]
+fn h(x: Int) -> Int { let mut s = x; for _i in 0..1 { s = s + 0; } s }
+
+#[requires(x >= 0 && x <= 100)]
+#[ensures(g(x) >= x)]
+fn bad(x: Int) -> Int { x }
+
+#[requires(x >= 0 && x <= 100)]
+#[ensures(h(x) >= x)]
+fn good(x: Int) -> Int { x }
+
+fn main() { let y = bad(1) + good(1); }
+";
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_witness_run_checks_the_contracts_of_clause_calls() {
+    let Some(z3) = z3() else { return };
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("prog.kio"), CLAUSE_WITNESS).unwrap();
+    let (_, out, err) = kio_unsure(t.path(), &["check", "prog.kio", "--prove", "--solver", &z3]);
+    // `bad`'s clause holds on every run (`g` returns `x`), but `g`'s contract does not: no
+    // witness, nothing proved.
+    let b = block(&out, "bad");
+    assert!(!b.iter().any(|l| l.contains("witnessed")), "{out}{err}");
+    let unsure = "the solver could not tell whether its assumptions hold together: rlimit 1 reached (no run of 100 drawn inputs returned)";
+    assert!(
+        b.iter()
+            .any(|l| l.starts_with("  unknown       ensures 1 ") && l.ends_with(unsure)),
+        "{out}"
+    );
+    let b = block(&out, "good");
+    assert!(
+        b[1].starts_with("  assumptions hold together: witnessed by a run at x = "),
+        "{out}"
+    );
+    assert!(b.iter().any(|l| l.starts_with("  proved        ensures 1 ")), "{out}");
+}
+
+/// H101: a clause obligation resting on a callee's contract changes with it: never `kept`.
+#[test]
+fn review_shows_a_clause_call_whose_callees_contract_changed() {
+    let Some(z3) = z3() else { return };
+    let old = "#[ensures(result >= x)]
+fn h(x: Int) -> Int { let mut s = x; for _i in 0..1 { s = s + 0; } s }
+
+#[requires(x >= 0 && x <= 100)]
+#[ensures(h(x) >= x)]
+fn f(x: Int) -> Int { x }
+fn main() { let y = f(1); }
+";
+    let new = old.replace("#[ensures(result >= x)]", "#[ensures(result >= x && result <= x)]");
+    let t = tempfile::tempdir().unwrap();
+    for (d, src) in [("old", old), ("new", new.as_str())] {
+        std::fs::create_dir(t.path().join(d)).unwrap();
+        std::fs::write(t.path().join(d).join("app.kio"), src).unwrap();
+    }
+    let args = [
+        "review",
+        "new/app.kio",
+        "--base",
+        "old/app.kio",
+        "--mutants",
+        "0",
+        "--solver",
+        &z3,
+    ];
+    let (_, out, err) = kio(t.path(), &args, None);
+    assert!(
+        out.contains("~ f: ensures 1 `h(x) >= x` proved again: its obligation changed"),
+        "{out}{err}"
+    );
+    assert!(!out.contains("kept: f"), "{out}");
+}

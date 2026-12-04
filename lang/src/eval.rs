@@ -29,6 +29,12 @@ pub trait Caps {
     fn profile(&mut self) -> Option<&mut crate::profile::Profile> {
         None
     }
+    /// Whether a call made while a contract clause is evaluated has its own contract checked
+    /// too (H101: the prover's witness and replay runs), except a call to a function whose
+    /// clause is being evaluated. Off for every other run: clauses run unchecked.
+    fn clause_calls(&self) -> bool {
+        false
+    }
 }
 
 /// The error `assume(false)` stops a run with; `kio test` discards that case. Compiled code
@@ -353,6 +359,7 @@ fn run_func(m: &Module, entry: FuncId, caps: &mut dyn Caps, mut value: Option<Va
         current: entry,
         call_site: main.span,
         in_clause: false,
+        checking: Vec::new(),
         property,
     };
     let row = it.enter_row(&main.name);
@@ -461,6 +468,8 @@ struct Interp<'a> {
     call_site: Span,
     /// Whether a contract clause is being evaluated, where no contract is checked.
     in_clause: bool,
+    /// The functions whose clauses are being evaluated, innermost last.
+    checking: Vec<FuncId>,
     /// The property being run, if any (`run_func`): a `requires` false at a call written in its
     /// body (or a closure of it) discards the case.
     property: Option<FuncId>,
@@ -989,7 +998,12 @@ impl<'a> Interp<'a> {
         self.calls += 1;
         let row = self.enter_row(&func.name);
         let r = match &func.contract {
-            Some(c) if !self.in_clause => self.contracted(func, c, calling, site),
+            Some(c) if !self.in_clause || (self.caps.clause_calls() && !self.checking.contains(&f)) => {
+                self.checking.push(f);
+                let r = self.contracted(func, c, calling, site);
+                self.checking.pop();
+                r
+            }
             _ => self.block(&func.body),
         };
         // A call that stops the run stays open: the run's end closes it, as compiled code's.
@@ -1032,15 +1046,16 @@ impl<'a> Interp<'a> {
     /// Evaluates `clause`; a runtime error inside it is `contract clause stopped`, never a
     /// violation; a limit stop (`RunErr::limit`) is reported as it is.
     fn clause(&mut self, clause: &'a Clause) -> Result<bool, Box<Stop>> {
-        self.in_clause = true;
+        let was = std::mem::replace(&mut self.in_clause, true);
         let r = self.cond(&clause.cond);
-        self.in_clause = false;
+        self.in_clause = was;
         r.map_err(|s| match *s {
             Stop::Err(e) if !e.limit => Box::new(Stop::Err(RunErr {
                 span: clause.span,
                 msg: format!("{CLAUSE_STOPPED}{}", e.msg),
                 sides: None,
-                call_site: None,
+                // A clause call's `requires` broken (only when `Caps::clause_calls`): where.
+                call_site: e.call_site,
                 limit: false,
                 stopped_at: Some(e.stopped_at.unwrap_or(Box::new(e.span))),
             })),

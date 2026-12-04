@@ -20,7 +20,9 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+- `kio check --prove` and `kio review` (H101): a call to a contracted function inside a clause (or a helper it unfolds) reads the callee's contract where it was opaque: the clause's proof lists `assumes `g`'s contract (..)`, and each callee `requires` at the call is a new line `call to `g`: requires N `..` in ensures K` (`--json` `kind: "call_requires"`), refuted with values and no pasted test when the clause calls outside it. A helper calling a contracted function now unfolds in a clause, and a function calling one unfolds in its own clause. Every obligation hash changes (`kio-vc 5`), so `kio review` against a base proved by 0.1.32 shows each proved claim `proved again: its obligation changed` once, never `kept`. Find them: `kio check prog.kio --prove --json | grep -c '"call_requires"'`.
+
+None breaking.
 
 ## 0.1.32
 
