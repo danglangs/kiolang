@@ -62,7 +62,8 @@ pub struct Line {
     pub text: Option<String>,
     pub callee: Option<String>,
     /// For an O2 or O4, what it shows without its clause: `no overflow`, `index in bounds`,
-    /// `slice in bounds`, `slice on character boundaries`.
+    /// `slice in bounds`, `slice on character boundaries`, `unwrap succeeds`, `split separator not
+    /// empty`, `iso_utc in range`.
     pub stop: Option<&'static str>,
     pub span: Span,
     pub status: Status,
@@ -583,6 +584,17 @@ impl<'a> Prover<'a> {
             l.reason = Some(format!("{base}: it needs {text}, which {whose}"));
             let names: Vec<String> = names.iter().map(|g| format!("`{g}`'s")).collect();
             l.hint = Some(format!("strengthen {} `ensures`", names.join(" and ")));
+        } else if !o.builtins.is_empty() && other.is_none() {
+            // The model chose what a built-in returns; the real one may not (H95).
+            let names: Vec<String> = o.builtins.iter().map(|b| format!("`{b}`")).collect();
+            l.reason = Some(format!(
+                "{base}: it needs a result of {} the proof does not know (a built-in is known only as a function of its values)",
+                names.join(", ")
+            ));
+            l.hint = Some(format!(
+                "state what the proof needs of {} in a tested helper's `ensures`, or keep the function `tested`",
+                names.join(", ")
+            ));
         } else if let Some(e) = other {
             let at = loc(self.src, e.stopped_at.map_or(e.span, |s| *s));
             let msg = e.msg.strip_prefix(CLAUSE_STOPPED).unwrap_or(&e.msg);
@@ -726,6 +738,17 @@ fn refuted_hint(m: &Module, f: FuncId, o: &Obligation, src: &[(String, String)])
         Kind::NoStop | Kind::ClauseStop { .. } if o.stop == Stop::Boundary => {
             "slice a `Str` only where a character starts (an offset from `find`, or the length of a prefix `starts_with` matched), or slice its `to_bytes()`".into()
         }
+        Kind::NoStop | Kind::ClauseStop { .. } if matches!(o.stop, Stop::Unwrap | Stop::Expect) => {
+            "use `match`, `?` or `unwrap_or`, or add a `requires` that the value is the variant unwrapped".into()
+        }
+        Kind::NoStop | Kind::ClauseStop { .. } if o.stop == Stop::Separator => {
+            "split on a separator that is never `\"\"` (to split into characters, use `chars()`), or check it before splitting".into()
+        }
+        Kind::NoStop | Kind::ClauseStop { .. } if o.stop == Stop::IsoRange => format!(
+            "add a `requires` that the time is within years 0000 to 9999 (`{} <= ms && ms <= {}`), or check it first",
+            lang::conv::ISO_MIN_MS,
+            lang::conv::ISO_MAX_MS
+        ),
         Kind::NoStop | Kind::ClauseStop { .. } => {
             let (_, text) = &src[(o.span.file as usize).min(src.len() - 1)];
             let op = text.get(o.span.start..o.span.end).unwrap_or("");
@@ -767,6 +790,10 @@ fn test_text(m: &Module, f: FuncId, o: &Obligation, args: &[Value], src: &[(Stri
                 Stop::Index => "index",
                 Stop::Slice => "slice",
                 Stop::Boundary => "boundary",
+                Stop::Unwrap => "unwrap",
+                Stop::Expect => "expect",
+                Stop::Separator => "split",
+                Stop::IsoRange => "iso_utc",
             };
             format!("{stop}_{}", place(src, o.span))
         }

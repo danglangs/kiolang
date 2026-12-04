@@ -61,6 +61,14 @@ pub enum Stop {
     Slice,
     /// `slice A..B is not on a character boundary` (`Str`).
     Boundary,
+    /// `called `unwrap` on `None`` (or on an `Err` value; `unwrap_err` on an `Ok` value).
+    Unwrap,
+    /// `expect`'s own message, at the call.
+    Expect,
+    /// `split` with an empty separator.
+    Separator,
+    /// `iso_utc` of a time outside years 0000 to 9999.
+    IsoRange,
 }
 
 impl Stop {
@@ -72,6 +80,13 @@ impl Stop {
             Stop::Index => msg.starts_with("index ") && bounds,
             Stop::Slice => msg.starts_with("slice ") && bounds,
             Stop::Boundary => msg.starts_with("slice ") && msg.ends_with(" is not on a character boundary"),
+            Stop::Unwrap => {
+                msg.starts_with("called `unwrap` on ") || msg.starts_with("called `unwrap_err` on an `Ok` value")
+            }
+            // The program's own text: the span (the call's) tells it apart.
+            Stop::Expect => true,
+            Stop::Separator => msg.starts_with("`split` needs a non-empty separator"),
+            Stop::IsoRange => msg.starts_with("iso_utc of ") && msg.ends_with(": outside years 0000 to 9999"),
         }
     }
 
@@ -82,6 +97,9 @@ impl Stop {
             Stop::Index => "index in bounds",
             Stop::Slice => "slice in bounds",
             Stop::Boundary => "slice on character boundaries",
+            Stop::Unwrap | Stop::Expect => "unwrap succeeds",
+            Stop::Separator => "split separator not empty",
+            Stop::IsoRange => "iso_utc in range",
         }
     }
 }
@@ -139,6 +157,9 @@ pub struct Obligation {
     pub why: Vec<(String, Refusal)>,
     /// For a `Vacuity` query, what each named assertion states; empty for the others.
     pub blame: Vec<Source>,
+    /// The built-ins the query applies (H95), by method name, in first-use order: a model's
+    /// result for one need not be the built-in's, so a counterexample may not replay.
+    pub builtins: Vec<String>,
     pub query: String,
     /// The query of its facts alone, without its path and goal (empty for `Vacuity`): `sat` when
     /// what it assumes holds together, whatever the function's other facts.
@@ -327,6 +348,16 @@ type Ctor = (String, Vec<String>);
 #[derive(PartialEq)]
 enum FunKey {
     Call(FuncId),
+    /// An allowlisted built-in (H95) at its receiver's and arguments' types.
+    Builtin(Builtin, Vec<Ty>),
+}
+
+/// A closure or function value (H95): a closure's lifted function and its captures' values at
+/// its creation, or a program function. Held in a frame as a token `#k<n>`, never in a query.
+#[derive(Clone)]
+enum FnVal {
+    Closure(FuncId, Vec<String>),
+    Named(FuncId),
 }
 
 struct Enc<'a> {
@@ -344,10 +375,19 @@ struct Enc<'a> {
     items: Vec<Item>,
     /// Each defined term, to its name.
     defs: HashMap<(String, String), String>,
+    /// Each defined name, to its term: a constructor test or selector of a constructor or `ite`
+    /// term is folded by SMT's own identities (`fold`).
+    terms: HashMap<String, String>,
+    /// Each fold made, by its term.
+    folds: HashMap<String, String>,
     sorts: Vec<(Ty, String)>,
     /// Each datatype's constructors and their selectors.
     ctors: Vec<(Ty, Vec<Ctor>)>,
     funs: Vec<(FunKey, String)>,
+    /// Each built-in function's name, its line in the obligation's identity, its method name.
+    builtins: Vec<(String, String, String)>,
+    /// The closure and function values made so far, by token number.
+    fnvals: Vec<FnVal>,
     /// Terms of values that exist wherever their names do (parameters, call results, `result`
     /// once returned, their parts): an `Int` part of one is in range, in a clause too.
     real: HashSet<String>,
@@ -370,9 +410,13 @@ impl<'a> Enc<'a> {
             why: Vec::new(),
             items: Vec::new(),
             defs: HashMap::new(),
+            terms: HashMap::new(),
+            folds: HashMap::new(),
             sorts: Vec::new(),
             ctors: Vec::new(),
             funs: Vec::new(),
+            builtins: Vec::new(),
+            fnvals: Vec::new(),
             real: HashSet::new(),
             n: 0,
             seq: 0,
@@ -536,10 +580,53 @@ impl<'a> Enc<'a> {
     fn sel(&mut self, t: &Ty, i: u32, j: usize, x: &str) -> (String, Ty) {
         self.sort(t);
         let (_, cs) = self.ctors.iter().find(|(x, _)| x == t).expect("a datatype");
-        let s = cs[i as usize].1[j].clone();
+        let (c, s) = (cs[i as usize].0.clone(), cs[i as usize].1[j].clone());
         let ty = self.variants(t).expect("a datatype")[i as usize][j].clone();
         let sort = self.sort(&ty);
-        (self.def(&sort, format!("({s} {x})")), ty)
+        (self.fold(&format!("({s} {x})"), &sort, (&c, Some(j))), ty)
+    }
+
+    /// Whether `x`, a value of datatype `t`, is variant `i`.
+    fn is(&mut self, t: &Ty, i: u32, x: &str) -> String {
+        let c = self.ctor(t, i);
+        self.fold(&format!("((_ is {c}) {x})"), "Bool", (&c, None))
+    }
+
+    /// `term`, a test of constructor `c` (`j` `None`) or its selector `j` applied to the last
+    /// name in `term`, with SMT's identities: of `c`'s own term its argument, of another
+    /// constructor's `false`, of `(ite b p q)` the `ite` of each. Exact, so a query means the
+    /// same with or without it; it saves the solver unfolding a value it was handed whole.
+    fn fold(&mut self, term: &str, sort: &str, (c, j): (&str, Option<usize>)) -> String {
+        if let Some(v) = self.folds.get(term) {
+            return v.clone();
+        }
+        let x = term[..term.len() - 1]
+            .rsplit(' ')
+            .next()
+            .expect("an operand")
+            .to_string();
+        let shape = match self.terms.get(&x) {
+            Some(t) => parts(t),
+            None if self.ctors.iter().any(|(_, cs)| cs.iter().any(|(k, _)| *k == x)) => vec![x.clone()],
+            None => Vec::new(),
+        };
+        let head = &term[..term.len() - 1 - x.len()];
+        let v = match (shape.first().map(String::as_str), j) {
+            (Some("ite"), _) if shape.len() == 4 => {
+                let a = self.fold(&format!("{head}{})", shape[2]), sort, (c, j));
+                let b = self.fold(&format!("{head}{})", shape[3]), sort, (c, j));
+                self.chain(&[shape[1].clone()], &[a, b], sort)
+            }
+            (Some(k), None) if self.is_ctor(k) => (k == c).to_string(),
+            (Some(k), Some(j)) if k == c => shape[1 + j].clone(),
+            _ => self.def(sort, term.to_string()),
+        };
+        self.folds.insert(term.to_string(), v.clone());
+        v
+    }
+
+    fn is_ctor(&self, k: &str) -> bool {
+        self.ctors.iter().any(|(_, cs)| cs.iter().any(|(c, _)| c == k))
     }
 
     fn unit(&mut self) -> String {
@@ -563,6 +650,7 @@ impl<'a> Enc<'a> {
             decl: Decl::Value(format!("(define-fun {v} () {sort} {})", key.1)),
             tag: None,
         });
+        self.terms.insert(v.clone(), key.1.clone());
         self.defs.insert(key, v.clone());
         v
     }
@@ -983,47 +1071,22 @@ impl<'a> Enc<'a> {
             ExprKind::Block(b) => return self.block(fr, b),
             ExprKind::Call(g, args) => {
                 let vals = self.exprs(fr, args)?;
-                let m = self.m;
-                let callee = &m.funcs[g.0 as usize];
-                let body = fr.mode == Mode::Body;
-                if body && self.h.callees.contains(g) {
-                    return Some(self.call(fr, *g, args, vals, &e.ty, e.span));
-                }
-                let (unfold, why) = match body {
-                    true => (&self.h.inline, &self.h.opaque_body),
-                    false => (&self.h.unfold, &self.h.opaque_why),
-                };
-                let mut why = why.iter().find(|(h, _)| h == g).map(|(_, r)| r.clone());
-                if unfold.contains(g) {
-                    if self.spent < BUDGET {
-                        return Some(self.unfold(fr, *g, vals));
-                    }
-                    why = Some(Refusal {
-                        span: e.span,
-                        why: SPENT.to_string(),
-                        hint: crate::SPENT_HINT.to_string(),
-                        scope: Scope::Body,
-                        inner: None,
-                    });
-                }
-                if let Some(r) = why.filter(|_| !self.why.iter().any(|(n, _)| *n == callee.name)) {
-                    self.why.push((callee.name.clone(), r));
-                }
-                // A body call runs: every later obligation rests on its returning, its result
-                // used or not.
-                if body {
-                    let call = callee.name.clone();
-                    self.event(Assumption::Opaque { call });
-                }
-                self.apply(*g, args, vals, &e.ty)
+                let tys: Vec<Ty> = args.iter().map(|a| a.ty.clone()).collect();
+                self.call_fn(fr, *g, &tys, vals, &e.ty, e.span)
             }
+            ExprKind::Closure(g, captured) => {
+                let caps = captured
+                    .iter()
+                    .map(|l| fr.env[l.0 as usize].clone().expect("assigned before use"));
+                self.fnval(FnVal::Closure(*g, caps.collect()))
+            }
+            ExprKind::FnRef(g) => self.fnval(FnVal::Named(*g)),
             ExprKind::Builtin(b, recv, args) => {
                 let r = self.expr(fr, recv)?;
+                let mut tys = vec![recv.ty.clone()];
+                tys.extend(args.iter().map(|a| a.ty.clone()));
                 let args = self.exprs(fr, args)?;
-                let test = |s: &mut Self, i| {
-                    let c = s.ctor(&recv.ty, i);
-                    s.def("Bool", format!("((_ is {c}) {r})"))
-                };
+                let test = |s: &mut Self, i| s.is(&recv.ty, i, &r);
                 match b {
                     Builtin::IntAbs => self.op(fr, format!("(ite (< {r} 0) (- {r}) {r})"), (e.span, e.span)),
                     Builtin::IntMin => self.def("Int", format!("(ite (<= {r} {0}) {r} {0})", args[0])),
@@ -1069,6 +1132,45 @@ impl<'a> Enc<'a> {
                         }
                         self.def("String", format!("(str.substr {r} {a} (- {z} {a}))"))
                     }
+                    // H95: each as the `match` it abbreviates; a function argument runs only on
+                    // its variant's path, any other argument was evaluated above, on every path.
+                    b if crate::applies(*b).is_some() => self.combinator(fr, *b, &recv.ty, &r, &args[0], &e.ty, e.span),
+                    Builtin::OptionUnwrapOr | Builtin::ResultUnwrapOr => {
+                        let i = if matches!(recv.ty, Ty::Option(_)) { 1 } else { 0 };
+                        let (is, v) = self.unpack(fr, &recv.ty, &r, i);
+                        self.ite(&e.ty, &is, v.expect("a payload"), args[0].clone())
+                    }
+                    Builtin::OptionOkOr => {
+                        let (is, v) = self.unpack(fr, &recv.ty, &r, 1);
+                        let ok = self.construct(&e.ty, 0, v.into_iter().collect());
+                        let err = self.construct(&e.ty, 1, vec![args[0].clone()]);
+                        self.ite(&e.ty, &is, ok, err)
+                    }
+                    Builtin::ResultOk | Builtin::ResultErr => {
+                        let i = if *b == Builtin::ResultOk { 0 } else { 1 };
+                        let (is, v) = self.unpack(fr, &recv.ty, &r, i);
+                        self.option(&e.ty, &is, v.expect("a payload"))
+                    }
+                    // An O2 that the value is the variant unwrapped, then its payload.
+                    Builtin::OptionUnwrap
+                    | Builtin::OptionExpect
+                    | Builtin::ResultUnwrap
+                    | Builtin::ResultExpect
+                    | Builtin::ResultUnwrapErr => {
+                        let i = match b {
+                            Builtin::OptionUnwrap | Builtin::OptionExpect | Builtin::ResultUnwrapErr => 1,
+                            _ => 0,
+                        };
+                        let stop = match b {
+                            Builtin::OptionExpect | Builtin::ResultExpect => Stop::Expect,
+                            _ => Stop::Unwrap,
+                        };
+                        let is = self.is(&recv.ty, i, &r);
+                        let pc = fr.pc.clone();
+                        self.guard(fr, &pc, is, (e.span, e.span), stop);
+                        self.unpack(fr, &recv.ty, &r, i).1.expect("a payload")
+                    }
+                    b if crate::uninterpreted(*b) => self.builtin_fun(fr, *b, &tys, &r, &args, &e.ty, e.span),
                     _ => unreachable!("refused by the fragment"),
                 }
             }
@@ -1153,8 +1255,7 @@ impl<'a> Enc<'a> {
                     Ty::Option(_) => (1, 0),
                     _ => (0, 1),
                 };
-                let c = self.ctor(&x.ty, ok);
-                let is_ok = self.def("Bool", format!("((_ is {c}) {v})"));
+                let is_ok = self.is(&x.ty, ok, &v);
                 let not_ok = self.not(&is_ok);
                 let ret = self.m.funcs[fr.f.0 as usize].ret.clone();
                 let back = match x.ty {
@@ -1173,6 +1274,187 @@ impl<'a> Enc<'a> {
             }
             _ => unreachable!("refused by the fragment: {:?}", e.kind),
         })
+    }
+
+    /// A closure or function value's token.
+    fn fnval(&mut self, v: FnVal) -> String {
+        self.fnvals.push(v);
+        format!("#k{}", self.fnvals.len() - 1)
+    }
+
+    /// Whether `r` (an `Option` or `Result`, `ty`) is variant `i`, and its payload when that
+    /// variant has one: a part of `r`, a kio value on the path where it is that variant.
+    fn unpack(&mut self, fr: &Frame, ty: &Ty, r: &str, i: u32) -> (String, Option<String>) {
+        let is = self.is(ty, i, r);
+        if self.variants(ty).expect("a datatype")[i as usize].is_empty() {
+            return (is, None);
+        }
+        let (p, pty) = self.sel(ty, i, 0, r);
+        let path = self.and(&fr.pc, &is);
+        self.part(&Frame::new(fr.f, Vec::new(), fr.mode, path), r, &p, &pty);
+        (is, Some(p))
+    }
+
+    /// `a` where `c`, else `b`, of type `ty`.
+    fn ite(&mut self, ty: &Ty, c: &str, a: String, b: String) -> String {
+        if a == b {
+            return a;
+        }
+        let sort = self.sort(ty);
+        self.def(&sort, format!("(ite {c} {a} {b})"))
+    }
+
+    /// `r.b(f)` (H95), `r` of type `ty` and `f` a closure or function value's token, the result of
+    /// type `out`: the `match` it abbreviates, `f` applied on its variant's path only, so its
+    /// operators' obligations and facts are on that path.
+    #[allow(clippy::too_many_arguments)]
+    fn combinator(&mut self, fr: &Frame, b: Builtin, ty: &Ty, r: &str, f: &str, out: &Ty, span: Span) -> String {
+        use Builtin as B;
+        let k: usize = f
+            .strip_prefix("#k")
+            .and_then(|n| n.parse().ok())
+            .expect("a function value");
+        let fv = self.fnvals[k].clone();
+        // The variant `f` runs on: `Some`, `Ok`, `Err`, `None`.
+        let run = match b {
+            B::OptionMap | B::OptionAndThen | B::ResultMapErr | B::ResultUnwrapOrElse => 1,
+            _ => 0,
+        };
+        let (is, v) = self.unpack(fr, ty, r, run);
+        let path = self.and(&fr.pc, &is);
+        let y = self.apply_fn(fr, &fv, v.into_iter().collect(), path, span);
+        let other = |s: &mut Self, i: u32| s.unpack(fr, ty, r, i).1.expect("a payload");
+        let (then, els) = match b {
+            B::OptionMap => (self.construct(out, 1, vec![y]), self.construct(out, 0, vec![])),
+            B::OptionAndThen => (y, self.construct(out, 0, vec![])),
+            B::ResultMap => {
+                let e = other(self, 1);
+                (self.construct(out, 0, vec![y]), self.construct(out, 1, vec![e]))
+            }
+            B::ResultAndThen => {
+                let e = other(self, 1);
+                (y, self.construct(out, 1, vec![e]))
+            }
+            B::ResultMapErr => {
+                let x = other(self, 0);
+                (self.construct(out, 1, vec![y]), self.construct(out, 0, vec![x]))
+            }
+            B::OptionUnwrapOrElse => (y, other(self, 1)),
+            _ => (y, other(self, 0)),
+        };
+        self.ite(out, &is, then, els)
+    }
+
+    /// `fv(vals)` on `path` (within `fr`'s, in its mode): a closure's body inlined with its
+    /// captures' values, a function called as a call at `span` is.
+    fn apply_fn(&mut self, fr: &Frame, fv: &FnVal, vals: Vec<String>, path: String, span: Span) -> String {
+        let m = self.m;
+        match fv {
+            FnVal::Named(g) => {
+                let callee = &m.funcs[g.0 as usize];
+                let tys: Vec<Ty> = callee.locals[..callee.params as usize]
+                    .iter()
+                    .map(|l| l.ty.clone())
+                    .collect();
+                let view = Frame::new(fr.f, Vec::new(), fr.mode, path);
+                self.call_fn(&view, *g, &tys, vals, &callee.ret, span)
+            }
+            FnVal::Closure(g, caps) => {
+                let lifted = &m.funcs[g.0 as usize];
+                let mut env = vec![None; lifted.locals.len()];
+                for (slot, v) in env.iter_mut().zip(caps.iter().cloned().chain(vals)) {
+                    *slot = Some(v);
+                }
+                let mut h = Frame::new(*g, env, fr.mode, path);
+                if let Some(v) = self.block(&mut h, &lifted.body) {
+                    h.rets.push((h.pc.clone(), v));
+                }
+                self.merge(h.rets, &lifted.ret).1
+            }
+        }
+    }
+
+    /// Allowlisted built-in `b` (H95) of receiver `r` and `args` (types `tys`, the receiver's
+    /// first), result type `ty`: an uninterpreted function of them, a kio value; first, each way
+    /// it stops as an obligation (`split`'s empty separator, `iso_utc` out of range).
+    #[allow(clippy::too_many_arguments)]
+    fn builtin_fun(
+        &mut self,
+        fr: &Frame,
+        b: Builtin,
+        tys: &[Ty],
+        r: &str,
+        args: &[String],
+        ty: &Ty,
+        span: Span,
+    ) -> String {
+        let pc = fr.pc.clone();
+        match b {
+            Builtin::StrSplit => {
+                let goal = self.def("Bool", format!("(not (= {} \"\"))", args[0]));
+                self.guard(fr, &pc, goal, (span, span), Stop::Separator);
+            }
+            Builtin::IntIsoUtc => {
+                let (lo, hi) = (int(lang::conv::ISO_MIN_MS), int(lang::conv::ISO_MAX_MS));
+                let goal = self.def("Bool", format!("(<= {lo} {r} {hi})"));
+                self.guard(fr, &pc, goal, (span, span), Stop::IsoRange);
+            }
+            _ => {}
+        }
+        let key = FunKey::Builtin(b, tys.to_vec());
+        let new = !self.funs.iter().any(|(k, _)| *k == key);
+        let f = self.fun(key, tys, ty, None);
+        if new {
+            let ps: Vec<String> = tys.iter().map(|t| show(self.m, t)).collect();
+            let line = format!("builtin {b:?}({}) -> {}\n", ps.join(", "), show(self.m, ty));
+            self.builtins.push((f.clone(), line, crate::method(&format!("{b:?}"))));
+        }
+        let mut all = vec![r.to_string()];
+        all.extend(args.iter().cloned());
+        let sort = self.sort(ty);
+        let v = self.def(&sort, format!("({f} {})", all.join(" ")));
+        if let Some(fact) = self.kind_of(&v, ty) {
+            self.always(fact);
+        }
+        v
+    }
+
+    /// The call `g(vals)` (argument types `tys`, result `ty`) at `span` on `fr`'s path: in the body
+    /// through `g`'s contract when it has one; else unfolded within the budget, or opaque.
+    fn call_fn(&mut self, fr: &Frame, g: FuncId, tys: &[Ty], vals: Vec<String>, ty: &Ty, span: Span) -> String {
+        let m = self.m;
+        let callee = &m.funcs[g.0 as usize];
+        let body = fr.mode == Mode::Body;
+        if body && self.h.callees.contains(&g) {
+            return self.call(fr, g, tys, vals, ty, span);
+        }
+        let (unfold, why) = match body {
+            true => (&self.h.inline, &self.h.opaque_body),
+            false => (&self.h.unfold, &self.h.opaque_why),
+        };
+        let mut why = why.iter().find(|(h, _)| *h == g).map(|(_, r)| r.clone());
+        if unfold.contains(&g) {
+            if self.spent < BUDGET {
+                return self.unfold(fr, g, vals);
+            }
+            why = Some(Refusal {
+                span,
+                why: SPENT.to_string(),
+                hint: crate::SPENT_HINT.to_string(),
+                scope: Scope::Body,
+                inner: None,
+            });
+        }
+        if let Some(r) = why.filter(|_| !self.why.iter().any(|(n, _)| *n == callee.name)) {
+            self.why.push((callee.name.clone(), r));
+        }
+        // A body call runs: every later obligation rests on its returning, its result
+        // used or not.
+        if body {
+            let call = callee.name.clone();
+            self.event(Assumption::Opaque { call });
+        }
+        self.apply(g, tys, vals, ty)
     }
 
     /// `g(vals)` with `g`'s body run at the call in `fr`'s mode (a body's: each operator an O2 of
@@ -1210,8 +1492,7 @@ impl<'a> Enc<'a> {
 
     /// The term `g(vals)`: an uninterpreted function of the arguments, a kio value. A
     /// callee the body calls is assumed to meet its contract, any other to return.
-    fn apply(&mut self, g: FuncId, args: &[Expr], vals: Vec<String>, ty: &Ty) -> String {
-        let tys: Vec<Ty> = args.iter().map(|a| a.ty.clone()).collect();
+    fn apply(&mut self, g: FuncId, tys: &[Ty], vals: Vec<String>, ty: &Ty) -> String {
         let tag = if self.h.callees.contains(&g) {
             self.contract(g)
         } else {
@@ -1219,7 +1500,7 @@ impl<'a> Enc<'a> {
                 call: self.m.funcs[g.0 as usize].name.clone(),
             }
         };
-        let f = self.fun(FunKey::Call(g), &tys, ty, Some(tag));
+        let f = self.fun(FunKey::Call(g), tys, ty, Some(tag));
         let sort = self.sort(ty);
         let v = if vals.is_empty() {
             f
@@ -1241,14 +1522,14 @@ impl<'a> Enc<'a> {
     /// obligation may use `g`'s `ensures` only where it shows the `requires` itself. `g`'s body is
     /// not read. The checker puts contracts on pure functions only, so `g(vals)` is a function
     /// of its arguments.
-    fn call(&mut self, fr: &Frame, g: FuncId, args: &[Expr], vals: Vec<String>, ty: &Ty, span: Span) -> String {
+    fn call(&mut self, fr: &Frame, g: FuncId, tys: &[Ty], vals: Vec<String>, ty: &Ty, span: Span) -> String {
         let m = self.m;
         let callee = &m.funcs[g.0 as usize];
         let c = callee
             .contract
             .as_ref()
             .expect("the fragment admits contracted callees only");
-        let result = self.apply(g, args, vals.clone(), ty);
+        let result = self.apply(g, tys, vals.clone(), ty);
         let mut env = vec![None; callee.locals.len()];
         for (slot, v) in env.iter_mut().zip(vals) {
             *slot = Some(v);
@@ -1373,11 +1654,10 @@ impl<'a> Enc<'a> {
                 (self.def("Bool", format!("(= {t} {v})")), vec![])
             }
             Pat::Variant(i, ps) => {
-                let c = self.ctor(ty, *i);
                 let mut cond = if self.variants(ty).expect("a datatype").len() == 1 {
                     "true".to_string()
                 } else {
-                    self.def("Bool", format!("((_ is {c}) {t})"))
+                    self.is(ty, *i, t)
                 };
                 let mut binds = Vec::new();
                 for (j, sub) in ps.iter().enumerate() {
@@ -1596,6 +1876,16 @@ impl<'a> Enc<'a> {
         for a in &assumes {
             bytes.extend_from_slice(identity(self.m, a).as_bytes());
         }
+        // Each built-in the query applies, by name: two of one signature are one query text.
+        let mut builtins = Vec::new();
+        for it in &kept {
+            if let Some((_, line, name)) = self.builtins.iter().find(|(f, ..)| *f == it.names[0]) {
+                bytes.extend_from_slice(line.as_bytes());
+                if !builtins.contains(name) {
+                    builtins.push(name.clone());
+                }
+            }
+        }
         bytes.push(b'\n');
         bytes.extend_from_slice(query.as_bytes());
         Obligation {
@@ -1608,6 +1898,7 @@ impl<'a> Enc<'a> {
             assumes,
             why,
             blame,
+            builtins,
             hash: sha256(&bytes),
             query,
             names,
@@ -1683,6 +1974,33 @@ fn body_text(m: &Module, b: &Block) -> String {
         }
     }
     out.push_str(rest);
+    out
+}
+
+/// A term's head and operands, each a name, an atom or a parenthesized term: `(ite b p q)` is
+/// `[ite, b, p, q]`; a bare name is itself alone.
+fn parts(t: &str) -> Vec<String> {
+    let Some(inner) = t.strip_prefix('(').and_then(|t| t.strip_suffix(')')) else {
+        return vec![t.to_string()];
+    };
+    let (mut out, mut depth, mut cur) = (Vec::new(), 0, String::new());
+    for ch in inner.chars() {
+        match ch {
+            ' ' if depth == 0 => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                continue;
+            }
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        cur.push(ch);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
     out
 }
 

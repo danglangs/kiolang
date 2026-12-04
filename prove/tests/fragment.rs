@@ -16,7 +16,9 @@ const EQ: &str =
 const EQ_HINT: &str = "keep it tested; compare the fields that matter";
 const CONTENTS: &str = "contents are not in the fragment";
 const CONTENTS_HINT: &str = "move the text work into a contracted helper and use its `ensures`";
-const FIRST_HINT: &str = "`match` instead of `unwrap`; keep closures in tested helpers";
+const FIRST_HINT: &str = "pass a closure or function only to `map`, `and_then`, `map_err` or `unwrap_or_else` on an `Option` or `Result`; keep other uses in tested helpers";
+const BUILTIN: &str = "not among the built-ins a proof reads";
+const BUILTIN_HINT: &str = "keep it in a tested helper whose `ensures` states what the function needs; the built-ins a proof reads are W3's list in contracts.md \"Widening the fragment\" W.2";
 
 /// `files` checked and lowered, with function `name` as the entry.
 fn module(files: &[(&str, &str)], name: &str) -> (Module, FuncId) {
@@ -140,8 +142,8 @@ fn h(x: Float) -> Float { x + 1.0 }
 
 #[test]
 fn str_and_list_contents_outside_h94_are_refused() {
-    // `+`, `len`, indexing, `find` and `slice` are encoded (H94); `trim`, `rfind`, `to_str`,
-    // `List.slice`, `push` on a field and `contains` on floats are not.
+    // `+`, `len`, indexing, `find` and `slice` are encoded (H94), `trim` and `rfind` uninterpreted
+    // (H95); `Bytes.to_str`, `List.slice`, `push` on a field and `contains` on floats are not.
     let src = "struct R { xs: List<Int> }
 
 #[requires(xs.len() > 0)]
@@ -160,16 +162,14 @@ fn f(s: Str, t: Str, xs: List<Int>, b: Bytes, fs: List<Float>) -> Int {
     assert_eq!(
         refused(src, "f"),
         [
-            row(6, 13, "u.trim()", "`.trim()` on `Str`", CONTENTS, CONTENTS_HINT),
-            row(7, 13, "s.rfind(t)", "`.rfind()` on `Str`", CONTENTS, CONTENTS_HINT),
-            row(8, 13, "b.to_str()", "`.to_str()` on `Bytes`", CONTENTS, CONTENTS_HINT),
+            row(8, 13, "b.to_str()", "`.to_str()` on `Bytes`", BUILTIN, BUILTIN_HINT),
             row(
                 9,
                 14,
                 "xs.slice(0, 1)",
                 "`.slice()` on `List<Int>`",
-                CONTENTS,
-                CONTENTS_HINT
+                BUILTIN,
+                BUILTIN_HINT
             ),
             row(11, 5, "r.xs.push(1)", "`.push()`", CONTENTS, CONTENTS_HINT),
             row(
@@ -192,13 +192,11 @@ fn f(n: Int) -> Int {
     add(n)
 }
 ";
+    // H95: the closure is refused where it is used other than by a combinator.
     let why = "not in the first fragment";
     assert_eq!(
         refused(src, "f"),
-        [
-            row(3, 15, "|x: Int| x + 1", "a closure", why, FIRST_HINT),
-            row(4, 5, "add(n)", "a call through a function value", why, FIRST_HINT),
-        ]
+        [row(4, 5, "add(n)", "a call through a function value", why, FIRST_HINT)]
     );
 }
 

@@ -254,7 +254,9 @@ fn g(a: List<Float>, x: Float) -> Bool { a.contains(x) }
 }
 
 #[test]
-fn rfind_split_trim_and_to_str_stay_refused() {
+fn bytes_to_str_stays_refused() {
+    // H95 reads `rfind`, `split`, `trim`, `replace` and `to_lowercase` as uninterpreted functions
+    // (combinators.rs); the UTF-8 check stays out (open_questions 976).
     let src = "#[ensures(true)]
 fn f(s: Str, b: Bytes) -> Int {
     let a = s.rfind(\"x\");
@@ -270,18 +272,7 @@ fn f(s: Str, b: Bytes) -> Int {
     let (m, f) = module(src, "f");
     let rs = fragment(&m, f).expect_err("refused");
     let forms: Vec<&str> = rs.iter().map(|r| r.why.split(':').next().unwrap()).collect();
-    assert_eq!(
-        forms,
-        [
-            "`.rfind()` on `Str`",
-            "`.split()` on `Str`",
-            "`.trim()` on `Str`",
-            "`.to_str()` on `Bytes`",
-            "`.try_to_str()` on `Bytes`",
-            "`.replace()` on `Str`",
-            "`.to_lowercase()` on `Str`",
-        ]
-    );
+    assert_eq!(forms, ["`.to_str()` on `Bytes`", "`.try_to_str()` on `Bytes`"]);
 }
 
 #[test]

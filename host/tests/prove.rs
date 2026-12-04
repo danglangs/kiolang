@@ -1201,3 +1201,118 @@ fn reviewed_lengths_clause_stops_and_a_requires_that_always_stops() {
         "{out}"
     );
 }
+
+/// H95: combinators as the `match` they abbreviate (a function argument run only on its
+/// variant's path, any other argument on every path), unwraps and the built-ins' stops as
+/// obligations, the built-ins themselves uninterpreted; each refutation replayed.
+const COMBS: &str = "#[requires(x.is_some())]
+fn eager(x: Option<Int>, a: Int, b: Int) -> Int { x.unwrap_or(a + b) }
+
+#[requires(x.is_some())]
+fn lazy(x: Option<Int>, a: Int, b: Int) -> Int { x.unwrap_or_else(|| a + b) }
+
+#[ensures(result == Some(5))]
+fn kept() -> Option<Int> {
+    let mut k = 1;
+    let f = |x: Int| x + k;
+    k = 5;
+    Some(0).map(f)
+}
+
+#[ensures(true)]
+fn none(x: Option<Int>) -> Int { x.unwrap() }
+
+#[ensures(true)]
+fn named(x: Result<Int, Str>) -> Int { x.expect(\"named\") }
+
+#[ensures(result)]
+fn lower(s: Str) -> Bool { s.to_lowercase() == s }
+
+#[ensures(true)]
+fn parts(s: Str, sep: Str) -> List<Str> { s.split(sep) }
+
+#[ensures(true)]
+fn first(s: Str) -> Str { s.split(\";\")[0] }
+
+#[ensures(true)]
+fn when(ms: Int) -> Str { ms.iso_utc() }
+
+#[test]
+fn t() { none(Some(1)); named(Ok(1)); }
+
+fn main() {}
+";
+
+#[test]
+fn combinators_and_built_ins_refute_by_kios_semantics() {
+    let Some(z3) = z3() else { return };
+    let (code, out, t) = prove(COMBS, &z3);
+    assert_eq!(code, 1, "{out}");
+    // `unwrap_or`'s argument runs on `Some` too: its overflow is a real stop.
+    let b = block(&out, "eager");
+    assert_eq!(b[1], "  refuted       no overflow at prog.kio:2:65", "{out}");
+    assert!(b[5].starts_with("                values: x = Some("), "{out}");
+    // `unwrap_or_else`'s closure runs only on `None`.
+    assert!(
+        block(&out, "lazy")[1].starts_with("  proved        no overflow at prog.kio:5:72"),
+        "{out}"
+    );
+    // The capture is copied when the closure is made: `Some(1)`, never `Some(5)`.
+    assert!(
+        block(&out, "kept").contains(&"  refuted       ensures 1 `result == Some(5)` at prog.kio:7:1"),
+        "{out}"
+    );
+    let b = block(&out, "none");
+    assert_eq!(b[1], "  refuted       unwrap succeeds at prog.kio:16:34", "{out}");
+    assert_eq!(b[5], "                values: x = None", "{out}");
+    assert_eq!(
+        b[6],
+        "                hint: use `match`, `?` or `unwrap_or`, or add a `requires` that the value is the variant unwrapped"
+    );
+    let b = block(&out, "named");
+    assert_eq!(b[1], "  refuted       unwrap succeeds at prog.kio:19:40", "{out}");
+    assert!(b[5].starts_with("                values: x = Err("), "{out}");
+    // Nothing is known of `to_lowercase` but that it is a function: never proved, and the
+    // model's choice for it does not replay.
+    let b = block(&out, "lower");
+    assert_eq!(
+        b[1],
+        "  unknown       ensures 1 `result` at prog.kio:21:1: counterexample did not replay: it needs a result of `to_lowercase` the proof does not know (a built-in is known only as a function of its values)",
+        "{out}"
+    );
+    let b = block(&out, "parts");
+    assert_eq!(
+        b[1], "  refuted       split separator not empty at prog.kio:25:43",
+        "{out}"
+    );
+    assert!(b[5].contains("sep = \"\""), "{out}");
+    // Nothing says `split` returns an element.
+    let b = block(&out, "first");
+    assert!(b[1].starts_with("  proved        split separator not empty"), "{out}");
+    assert!(b[2].starts_with("  unknown       index in bounds at prog.kio:28:27: counterexample did not replay: it needs a result of `split`"), "{out}");
+    let b = block(&out, "when");
+    assert_eq!(b[1], "  refuted       iso_utc in range at prog.kio:31:27", "{out}");
+    // Each pasted test fails under `kio test` on its stop.
+    let tests: Vec<String> = ["eager", "none", "named", "parts", "when"]
+        .iter()
+        .map(|f| {
+            let b = block(&out, f);
+            let i = b.iter().position(|l| l.contains("test (paste it")).expect(&out);
+            let end = b[i + 1..].iter().position(|l| l.trim() == "}").expect(&out) + i + 2;
+            (b[i + 1..end].iter().map(|l| &l[18..])).collect::<Vec<_>>().join("\n")
+        })
+        .collect();
+    let with = format!("{COMBS}\n{}\n", tests.join("\n\n"));
+    std::fs::write(t.path().join("prog.kio"), with).unwrap();
+    let (code, out, err) = kio(t.path(), &["test", "prog.kio"], None);
+    assert_eq!(code, 1, "{out}{err}");
+    for want in [
+        "Int overflow",
+        "called `unwrap` on `None`",
+        "named: ",
+        "`split` needs a non-empty separator",
+        "outside years 0000 to 9999",
+    ] {
+        assert!(out.contains(want) || err.contains(want), "{want}\n{out}{err}");
+    }
+}

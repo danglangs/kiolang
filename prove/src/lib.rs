@@ -6,7 +6,7 @@
 //! (H93) is unfolded when its body is in the fragment and it does not recurse, else opaque.
 
 use lang::ir::BinOp::*;
-use lang::ir::{Block, Builtin, Expr, ExprKind, FuncId, Module, Mut, PlaceStep, Stmt, StmtKind, Ty, UnOp};
+use lang::ir::{Block, Builtin, Expr, ExprKind, FuncId, LocalId, Module, Mut, PlaceStep, Stmt, StmtKind, Ty, UnOp};
 use lang::Span;
 
 mod solver;
@@ -76,7 +76,12 @@ const CONTENTS: (&str, &str) = (
 );
 const FIRST: (&str, &str) = (
     "not in the first fragment",
-    "`match` instead of `unwrap`; keep closures in tested helpers",
+    "pass a closure or function only to `map`, `and_then`, `map_err` or `unwrap_or_else` on an `Option` or `Result`; keep other uses in tested helpers",
+);
+/// A built-in outside H95's allowlist (contracts.md W.2, W3).
+const BUILTIN: (&str, &str) = (
+    "not among the built-ins a proof reads",
+    "keep it in a tested helper whose `ensures` states what the function needs; the built-ins a proof reads are W3's list in contracts.md \"Widening the fragment\" W.2",
 );
 const SELF_CLAUSE: &str = "the clause restates the function it specifies";
 const EMPTY: &str = "a type with no values is not a solver sort, and a proof over it says nothing";
@@ -322,6 +327,9 @@ struct Walk<'a> {
     callees: Vec<(FuncId, Span)>,
     /// The uncontracted functions the body calls (unfolded or opaque), at each call.
     plain: Vec<(FuncId, Span)>,
+    /// Each `let` local bound to a closure or function value (H95): usable as a combinator's
+    /// argument only.
+    fns: Vec<(LocalId, Expr)>,
     out: Vec<Refusal>,
 }
 
@@ -335,6 +343,7 @@ impl<'a> Walk<'a> {
             calls: Vec::new(),
             callees: Vec::new(),
             plain: Vec::new(),
+            fns: Vec::new(),
             out: Vec::new(),
         }
     }
@@ -390,6 +399,10 @@ impl<'a> Walk<'a> {
 
     fn stmt(&mut self, s: &Stmt) {
         match &s.kind {
+            // A closure or function value bound by `let` is read where a combinator applies it.
+            StmtKind::Let(l, e) if matches!(e.kind, ExprKind::Closure(..) | ExprKind::FnRef(_)) => {
+                self.fns.push((*l, e.clone()));
+            }
             StmtKind::Let(_, e) | StmtKind::Return(Some(e)) | StmtKind::Expr(e) => self.expr(e),
             StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
             StmtKind::Assign(place, op, e) => {
@@ -437,12 +450,9 @@ impl<'a> Walk<'a> {
 
     fn expr(&mut self, e: &Expr) {
         match &e.kind {
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Str(_)
-            | ExprKind::Unit
-            | ExprKind::Local(_) => {}
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Unit => {}
+            ExprKind::Local(_) if matches!(e.ty, Ty::Fn(..)) => self.refuse(e.span, "a function value", FIRST),
+            ExprKind::Local(_) => {}
             ExprKind::Unary(op, x) => {
                 if *op == UnOp::FNeg {
                     self.refuse(e.span, "a `Float` operation", FLOAT_EQ);
@@ -493,7 +503,9 @@ impl<'a> Walk<'a> {
             ExprKind::FnRef(_) => self.refuse(e.span, "a function value", FIRST),
             ExprKind::CallValue(c, args) => {
                 self.refuse(e.span, "a call through a function value", FIRST);
-                self.expr(c);
+                if !matches!(c.kind, ExprKind::Local(_)) {
+                    self.expr(c);
+                }
                 self.exprs(args);
             }
             ExprKind::Closure(..) => self.refuse(e.span, "a closure", FIRST),
@@ -504,7 +516,10 @@ impl<'a> Walk<'a> {
             ExprKind::Builtin(b, recv, args) => {
                 self.builtin(*b, e.span, &recv.ty);
                 self.expr(recv);
-                self.exprs(args);
+                match applies(*b) {
+                    Some(n) => self.fn_arg(&args[0], n),
+                    None => self.exprs(args),
+                }
             }
             ExprKind::Mutate(place, mu, args) => {
                 // H94: `push` on a local, as a concatenation.
@@ -597,6 +612,36 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// A combinator's function argument `a`, applied to `n` values (H95): a closure, a function,
+    /// or a `let` local bound to one; the closure's body is read here, in this walk's context
+    /// (its calls by the body or clause rules), a function as a call to it. Anything else is
+    /// refused.
+    fn fn_arg(&mut self, a: &Expr, n: usize) {
+        let bound = match &a.kind {
+            ExprKind::Local(l) => self.fns.iter().rev().find(|(x, _)| x == l).map(|(_, e)| e.clone()),
+            _ => Some(a.clone()),
+        };
+        let (g, captured) = match bound.map(|b| b.kind) {
+            Some(ExprKind::Closure(g, caps)) => (g, caps.len()),
+            Some(ExprKind::FnRef(g)) if self.m.funcs[g.0 as usize].params as usize == n => return self.call(g, a.span),
+            _ => return self.expr(a),
+        };
+        if self.m.funcs[g.0 as usize].params as usize != captured + n {
+            return self.refuse(a.span, "a closure", FIRST);
+        }
+        let mut w = Walk::new(self.m, self.f, self.clause, self.scope);
+        w.locals(g);
+        w.block(&self.m.funcs[g.0 as usize].body);
+        self.out.append(&mut w.out);
+        self.calls.append(&mut w.calls);
+        self.plain.append(&mut w.plain);
+        for c in w.callees {
+            if !self.callees.iter().any(|(h, _)| *h == c.0) {
+                self.callees.push(c);
+            }
+        }
+    }
+
     fn builtin(&mut self, b: Builtin, span: Span, recv: &Ty) {
         use Builtin::*;
         let name = match format!("{b:?}") {
@@ -607,6 +652,12 @@ impl<'a> Walk<'a> {
         let row = match b {
             IntAbs | IntMin | IntMax | OptionIsSome | OptionIsNone | ResultIsOk | ResultIsErr | StrLen | BytesLen
             | ListLen => return,
+            // H95: combinators as the `match` they abbreviate, unwraps with their stop.
+            OptionMap | OptionAndThen | ResultMap | ResultMapErr | ResultAndThen | OptionUnwrapOrElse
+            | ResultUnwrapOrElse | OptionUnwrapOr | ResultUnwrapOr | OptionOkOr | ResultOk | ResultErr
+            | OptionUnwrap | OptionExpect | ResultUnwrap | ResultExpect | ResultUnwrapErr => return,
+            // H95: uninterpreted functions of their values.
+            b if uninterpreted(b) => return,
             // H94: contents as byte strings and sequences.
             StrContains | StrStartsWith | StrEndsWith | StrFind | BytesFind | StrStripPrefix | StrStripSuffix
             | StrToBytes | StrSlice | BytesSlice => return,
@@ -626,24 +677,64 @@ impl<'a> Walk<'a> {
             | FloatSqrt | FloatIsNan | FloatIsFinite | FloatIsInfinite | FloatMin | FloatMax => {
                 return self.refuse(span, format!("{form}, a `Float` operation"), FLOAT_EQ);
             }
-            OptionMap | OptionAndThen | ResultMap | ResultMapErr | ResultAndThen | ListMap | ListFilter | ListAny
-            | ListAll | BytesAny | BytesAll | OptionUnwrapOrElse | ResultUnwrapOrElse | OptionUnwrap | OptionExpect
-            | ResultUnwrap | ResultExpect | ResultUnwrapErr => FIRST,
+            ListMap | ListFilter | ListAny | ListAll | BytesAny | BytesAll => FIRST,
             _ => match recv {
                 Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Map(..) | Ty::HashMap(..) => {
                     let form = format!("{form} on `{}`", show(self.m, recv));
-                    return self.refuse(span, form, CONTENTS);
+                    return self.refuse(span, form, BUILTIN);
                 }
-                _ => OTHER,
+                _ => BUILTIN,
             },
         };
         self.refuse(span, form, row);
     }
 }
 
+/// For a combinator that applies its function argument (H95), how many values it passes.
+pub(crate) fn applies(b: Builtin) -> Option<usize> {
+    use Builtin::*;
+    match b {
+        OptionMap | OptionAndThen | ResultMap | ResultMapErr | ResultAndThen | ResultUnwrapOrElse => Some(1),
+        OptionUnwrapOrElse => Some(0),
+        _ => None,
+    }
+}
+
+/// The built-ins a proof reads as uninterpreted functions of their receiver and arguments (H95,
+/// contracts.md W3): deterministic functions of their values, so the same arguments give the same
+/// result and nothing more is known; `split` and `iso_utc` stop, each an obligation.
+pub(crate) fn uninterpreted(b: Builtin) -> bool {
+    use Builtin::*;
+    matches!(
+        b,
+        StrToLowercase
+            | StrToUppercase
+            | StrTrim
+            | StrSplit
+            | StrReplace
+            | StrRfind
+            | StrChars
+            | StrUrlEncode
+            | StrParseInt
+            | BytesSha256
+            | BytesToHex
+            | BytesToBase64Url
+            | IntToStr
+            | IntIsoUtc
+            | JsonGet
+            | JsonGetStr
+            | JsonAt
+            | JsonAsInt
+            | JsonAsStr
+            | JsonAsList
+            | MapGet
+            | ListJoin
+    )
+}
+
 /// A built-in's method name from its variant, without the receiver's type: `StrStripPrefix` is
 /// `strip_prefix`.
-fn method(variant: &str) -> String {
+pub(crate) fn method(variant: &str) -> String {
     let i = variant[1..]
         .find(|c: char| c.is_ascii_uppercase())
         .map_or(variant.len(), |i| i + 1);
