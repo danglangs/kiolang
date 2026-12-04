@@ -2,6 +2,8 @@
 
 Harness and evidence: ~/kio-g3 (local). Rules: product-todo.md G3. Gates: kio `policy-frozen-g3` (1d8826a), Python `py-policy-frozen-g3` (v2 after the pilot's harness fix).
 
+Status (2026-12-04): G3-G10 done, results below; G11, a fresh set with contracts, waits on the maintainer (product-todo.md G11).
+
 ## Pilot (5 changes x 2 arms; excluded from the 40)
 
 | | kio | Python |

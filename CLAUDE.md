@@ -60,14 +60,15 @@ tools/capgen  generates lang/src/caps_gen.rs from caps.wit
 
 ```
 rustup target add wasm32-unknown-unknown
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && tools/test.sh   # quick loop (~2 min)
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && tools/test.sh   # quick loop (~2 min; first lints docs/upgrading.md)
 KIO_FULL=1 cargo test                   # full loop: the heavy suites at CI's counts
 KIO=target/release/kio libs/check.sh --changed   # changed libraries, a third of the mutants; KIO_FULL=1: all
 cargo clippy -p runtime --target wasm32-unknown-unknown --features test-heap -- -D warnings
 cargo build --release -p kio            # target/release/kio
 KIO_TEST_HEAP=1 cargo test ...          # compiled code on the test-heap runtime (poisoned frees, checked counts)
-KIO_Z3=$(tools/install-z3.sh) cargo test ...   # the prover's solver tests: skipped without the pinned z3, failed under CI
+KIO_Z3=$(tools/install-z3.sh) cargo test ...   # the prover's solver tests (and the surface golden's proof keys): skipped without the pinned z3, failed under CI
 KIO_Z3=$(tools/install-z3.sh) cargo test -p prove   # the solver's answers (skipped without KIO_Z3; CI requires it)
+KIO_BLESS=1 KIO_Z3=$(tools/install-z3.sh) cargo test -p kio --test surface   # record an added flag or key in host/tests/surface.golden; a removed one needs a `Breaking [TAG]` line in upgrading.md
 ```
 
 kio-web (github.com/danglangs/kio-web) has its own tests: `KIO=path/to/kio ./test.sh`.
