@@ -1484,7 +1484,7 @@ fn bind(path: &str, g: &str, extra: &[String]) -> i32 {
     };
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
     match read_program(path) {
-        Ok(prog) => run_program(&prog, &flags, grants_file.as_deref(), true, None, None, false),
+        Ok(prog) => run_program(&prog, &flags, grants_file.as_ref(), true, None, None, false),
         Err(code) => code,
     }
 }

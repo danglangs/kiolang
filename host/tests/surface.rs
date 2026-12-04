@@ -512,6 +512,18 @@ fn generate(z3: Option<&str>) -> Surface {
 
     let lines: Vec<String> = grants.chunks(2).map(|f| format!("{} {}\n", f[0], f[1])).collect();
     write(&run, &[("all.grants", &lines.concat())]);
+    // The same run from a grants file: `grants_sha256` a string (REL6).
+    let args = [
+        "run",
+        "all.kio",
+        "--grants",
+        "all.grants",
+        "--audit",
+        "b.jsonl",
+        "--json",
+    ];
+    json(&run, "run", &args, &mut s);
+    audit(&run.join("b.jsonl"), &mut s);
     for args in [
         &["check", "all.kio", "--json"][..],
         &["check", "all.kio", "--all", "--json"],

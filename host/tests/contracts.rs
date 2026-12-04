@@ -522,15 +522,11 @@ fn main() -> Int { half(4) }
             .to_string()
     };
     assert!(
-        start("off.log").ends_with(r#","contracts":"off"}"#),
+        start("off.log").contains(r#","contracts":"off","#),
         "{}",
         start("off.log")
     );
-    assert!(
-        start("on.log").ends_with(r#","contracts":"on"}"#),
-        "{}",
-        start("on.log")
-    );
+    assert!(start("on.log").contains(r#","contracts":"on","#), "{}", start("on.log"));
     for (flags, used) in [(&["--json"][..], "off"), (&["--json", "--contracts"][..], "on")] {
         let mut args = vec!["run", "prog.kio"];
         args.extend(flags);

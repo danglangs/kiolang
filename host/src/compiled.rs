@@ -631,6 +631,8 @@ pub struct Kio {
     contracts: bool,
     /// The `kio mcp` tool the runs are calls of, for the audit start line (H59).
     tool: Option<String>,
+    /// The sha256 of the grants file the runs were given, for the audit start line (REL6).
+    grants_sha256: Option<String>,
     /// Test only: a `(parameter, method)` pair to leave out of the authority report.
     #[cfg(feature = "test-hooks")]
     hidden: Option<(String, String)>,
@@ -701,6 +703,7 @@ impl Kio {
             keep: false,
             contracts: true,
             tool: None,
+            grants_sha256: None,
             #[cfg(feature = "test-hooks")]
             hidden: None,
             #[cfg(feature = "test-hooks")]
@@ -727,6 +730,11 @@ impl Kio {
     /// Name the runs' `kio mcp` tool on the audit start line (`"tool":NAME`, H59).
     pub fn tool(&mut self, name: &str) {
         self.tool = Some(name.to_string());
+    }
+
+    /// The sha256 of the grants file's bytes, for the audit start line (REL6); `None`: no file.
+    pub fn grants_sha256(&mut self, sha: Option<String>) {
+        self.grants_sha256 = sha;
     }
 
     /// Compile the next runs with profiling hooks (`--fuel-profile`, P10): each run's fuel per
@@ -1089,6 +1097,7 @@ impl Kio {
         let mut bound_ok = false;
         let mut store = new_store(&self.engine, &self.limits)?;
         store.data_mut().tool = self.tool.clone();
+        store.data_mut().grants_sha256 = self.grants_sha256.clone();
         store.data_mut().contracts = self.contracts;
         #[cfg(feature = "test-hooks")]
         {
@@ -1422,6 +1431,8 @@ pub struct Server {
     header: Option<Vec<(String, &'static str, Option<String>)>>,
     /// Whether `start` ran `init`, or there is none.
     started: bool,
+    /// The sha256 of the grants file, for the audit start line (REL6).
+    grants_sha256: Option<String>,
 }
 
 /// Requests `--listen` runs at once by default (`ListenLimits::workers`): two per core.
@@ -1529,7 +1540,13 @@ impl Server {
             deps: vec![],
             header: None,
             started: false,
+            grants_sha256: None,
         }))
+    }
+
+    /// The sha256 of the grants file's bytes, for the audit start line (REL6); before `audit`.
+    pub fn grants_sha256(&mut self, sha: Option<String>) {
+        self.grants_sha256 = sha;
     }
 
     /// Write one audit log (H8) for the server to `out`: the header now, then each request's calls
@@ -1548,7 +1565,15 @@ impl Server {
         } else {
             write_line(
                 &out,
-                &audit_header(&self.program.files, &self.deps, &self.limits, &grants, None, false),
+                &audit_header(
+                    &self.program.files,
+                    &self.deps,
+                    &self.limits,
+                    &grants,
+                    None,
+                    false,
+                    self.grants_sha256.as_deref(),
+                ),
             )?;
         }
         self.audit = Some(out);
@@ -1582,7 +1607,8 @@ impl Server {
         let audit = self.audit.is_some();
         let run = on_run_stack(|| k.run_init(&files, copies, self.https.clone(), Some(0), audit)).map_err(cannot)?;
         if let (Some(out), Some(grants)) = (&self.audit, self.header.take()) {
-            let header = audit_header(&files, &self.deps, &self.limits, &grants, Some(&run.audit), false);
+            let sha = self.grants_sha256.as_deref();
+            let header = audit_header(&files, &self.deps, &self.limits, &grants, Some(&run.audit), false, sha);
             let written = write_line(out, &header).and_then(|()| {
                 let mut out = out.lock().unwrap_or_else(PoisonError::into_inner);
                 out.write_all(&run.audit.lines)?;

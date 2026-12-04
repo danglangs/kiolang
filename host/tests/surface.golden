@@ -211,11 +211,14 @@ audit start grants[] object
 audit start grants[].kind string
 audit start grants[].name string
 audit start grants[].target null|string
+audit start grants_sha256 null|string
 audit start init object
 audit start init.fuel number
 audit start init.ms number
 audit start init.value_bytes number
 audit start init.value_sha256 string
+audit start kio string
+audit start kio_sha256 string
 audit start limits object
 audit start limits.body number
 audit start limits.calls number
@@ -251,6 +254,7 @@ cli grants --http-header
 cli grants --http-methods
 cli grants --http-record
 cli grants --io
+cli grants --kio
 cli grants --kv
 cli grants --kv-mb
 cli grants --listen
@@ -262,6 +266,7 @@ cli grants --stack
 cli grants --timeout
 cli grants --value
 cli grants --ws-origin
+cli kio --sha256
 cli kio --version
 cli mcp --audit
 cli mcp --tools
@@ -295,6 +300,7 @@ cli run --http-header
 cli run --http-methods
 cli run --io
 cli run --json
+cli run --kio
 cli run --kv
 cli run --kv-mb
 cli run --listen
@@ -800,7 +806,10 @@ json run used.contracts string
 json run used.engine string
 json run used.fuel number
 json run used.fuel_model number
+json run used.grants_sha256 null|string
 json run used.io number
+json run used.kio string
+json run used.kio_sha256 string
 json run used.ms number
 json run used.peak_memory number
 json run used.wasmtime string

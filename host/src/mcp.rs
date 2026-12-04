@@ -344,7 +344,9 @@ fn bind(program: &lang::Program, text: &str, files: &[(String, String)], shown: 
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
     let kept = std::mem::take(&mut *lines());
-    let (flags, out) = captured(true, || crate::grants_flags(text, "grants", &[]));
+    // A `--kio` pin is checked against this kio, as `kio check --grants` checks it (REL6).
+    let parsed = || crate::grants_flags(text, "grants", &[]).and_then(|f| crate::pinned(f, true));
+    let (flags, out) = captured(true, parsed);
     *lines() = kept;
     let flags = flags.map_err(|_| vec![row("grants", &tools::first_error(&out))])?;
     let report = lang::report(program);

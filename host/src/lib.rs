@@ -1502,6 +1502,8 @@ pub struct State {
     pub(crate) tool: Option<String>,
     /// Whether this run checks contract clauses (`kio run --contracts`, H73), for the start line.
     pub(crate) contracts: bool,
+    /// The sha256 of the grants file's bytes as read (REL6), for the start line.
+    pub(crate) grants_sha256: Option<String>,
     table: ResourceTable,
 }
 
@@ -1549,6 +1551,7 @@ impl State {
             outbox: None,
             tool: None,
             contracts: false,
+            grants_sha256: None,
             table: ResourceTable::new(),
         }
     }
@@ -4504,6 +4507,48 @@ fn on_run_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     })
 }
 
+/// This kio's version, as `kio --version` prints it and a `--kio` pin names it (REL6).
+pub const KIO_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The running kio's executable, opened once: on Linux `/proc/self/exe`, the file the process
+/// runs even when its path was replaced since; elsewhere `std::env::current_exe`'s path, so
+/// open it at process start (`open_own_exe`): a file renamed over that path before then, or a
+/// file written over in place, is what gets hashed.
+static OWN_EXE: std::sync::OnceLock<std::result::Result<std::fs::File, String>> = std::sync::OnceLock::new();
+
+/// Open the running kio's executable now, for `kio_sha256` to hash later. Call first in `main`.
+pub fn open_own_exe() {
+    OWN_EXE.get_or_init(|| {
+        let path = match cfg!(target_os = "linux") {
+            true => PathBuf::from("/proc/self/exe"),
+            false => std::env::current_exe().map_err(|e| e.to_string())?,
+        };
+        std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))
+    });
+}
+
+/// The sha256 of the running kio's executable in hex (REL6), read and hashed once a process.
+pub fn kio_sha256() -> std::result::Result<&'static str, String> {
+    static HASH: std::sync::OnceLock<std::result::Result<String, String>> = std::sync::OnceLock::new();
+    let hash = HASH.get_or_init(|| {
+        use sha2::{Digest, Sha256};
+        open_own_exe();
+        let mut f = OWN_EXE.get().unwrap().as_ref().map_err(String::clone)?;
+        let mut sha = Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => sha.update(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    });
+    hash.as_deref().map_err(String::clone)
+}
+
 /// SHA-256 of the program as 64 hex digits; lengths keep file boundaries in the hash.
 pub fn program_hash(files: &[(String, String)]) -> String {
     use sha2::{Digest, Sha256};
@@ -4816,7 +4861,7 @@ fn start_audit(
         })
         .collect();
     let out: SharedLog = Arc::new(Mutex::new(out));
-    let mut header = audit_header(files, deps, l, &grants, init, s.contracts);
+    let mut header = audit_header(files, deps, l, &grants, init, s.contracts, s.grants_sha256.as_deref());
     if let Some(tool) = &s.tool {
         header.insert_str(header.len() - 1, &format!(r#","tool":{}"#, json(tool)));
     }
@@ -4832,13 +4877,14 @@ fn start_audit(
 
 /// The audit header: the program's hash, its dependencies, each `(name, kind, target)` grant,
 /// the limits, and what fuel is counted under (H40).
-fn audit_header(
+pub(crate) fn audit_header(
     files: &[(String, String)],
     deps: &[Dep],
     l: &Limits,
     grants: &[(String, &str, Option<String>)],
     init: Option<&InitAudit>,
     contracts: bool,
+    grants_sha256: Option<&str>,
 ) -> String {
     let grant_json: Vec<String> = grants
         .iter()
@@ -4860,7 +4906,7 @@ fn audit_header(
     let init_field = init.map_or(String::new(), |i| format!(r#","init":{}"#, i.field));
     let contracts = if contracts { "on" } else { "off" };
     format!(
-        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{},"body":{},"spool":{},"spool_out":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}","contracts":"{contracts}"{init_field}}}"#,
+        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{},"body":{},"spool":{},"spool_out":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}","contracts":"{contracts}"{init_field},"kio":"{KIO_VERSION}","kio_sha256":{},"grants_sha256":{}}}"#,
         program_hash(files),
         dep_json.join(","),
         grant_json.join(","),
@@ -4874,7 +4920,9 @@ fn audit_header(
         l.spool,
         l.spool,
         json(WASMTIME_VERSION),
-        engine_hash()
+        engine_hash(),
+        kio_sha256().map_or("null".into(), json),
+        grants_sha256.map_or("null".into(), json),
     )
 }
 

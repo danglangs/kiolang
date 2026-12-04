@@ -646,6 +646,28 @@ Flags on the command line are added after the file's. A flag that takes one valu
 
 `kio check app.kio --grants app.grants` binds the file's grants to `main`'s parameters and prints the report, without running: missing, extra and wrong-kind grants, a `:ro` or `:verify` grant the program would write or sign with, and every flag's syntax are errors as under `kio run`. It opens no granted path and reads no secret (an `env:` or `file:` source is checked for its form only), so it runs in CI. Exit 1 when a grant does not bind (a parameter with no grant, a grant no parameter takes, a wrong kind); exit 2 when the host refuses the grants as `kio run` would at startup (a method the grant does not allow, a `:ro` grant the program writes, a writable `--dir` over the source, a malformed flag); `--json` `kind` `grant` for both, `usage` for a malformed flag. A pull request then shows both halves of the authority: `kio check --base` for what the code calls on each grant, the grants file's diff for what each grant is.
 
+## Deploying
+
+A deployment is the program (pinned with its libraries by `kio.deps`), its grants file, and the kio that runs them. The grants file pins the kio too (REL6): `--kio VERSION` or `--kio VERSION sha256:HEX`, the sha256 of the kio executable itself, as `kio --version --sha256` prints the line:
+
+```
+$ kio --version --sha256 >> app.grants
+$ tail -1 app.grants
+--kio 0.1.32 sha256:9f2c...e1
+```
+
+| Piece | Pinned by |
+|---|---|
+| kio | the grants file's `--kio` line |
+| program and libraries | `kio.deps` (sha256 per file); `program_hash` in the audit `start` line |
+| grants | the grants file; `grants_sha256` in the audit `start` line |
+| z3 (`--prove`, `kio review` only) | prove/SOLVER, compiled into kio |
+| stores (`--db`, `--kv`) | data, not pinned: sqlmigrate's `compat` and `ready` check the schema |
+
+Every command that reads a grants file (`kio run`, `--listen`, `kio check --grants`, `kio test --grants`, `kio review`, `kio mcp`'s tools) checks the pin first and refuses, exit 2, before anything is opened or created when this kio's version or hash differs: `app.grants:9: this program is pinned to kio 0.1.32 sha256:9f2c..; this is kio 0.1.33 sha256:41ab..`, the hint naming the release to download. A pin is a grants line and may also be given on the command line (`--kio '0.1.32 sha256:..'`), once. The hash is of the executable the process runs: on Linux `/proc/self/exe`, so replacing the file at its path after start changes nothing; on macOS the path `std::env::current_exe` names, opened first thing at startup, so a file replaced at that path in the instant between `exec` and that open, or written over in place, is the one hashed. Hashing costs ~13 ms on the 26 MB binary, once a process, and only when a pin, `--audit` or `--json` needs it. A build from source has another hash than the release's, so pin the version alone (`--kio 0.1.32`) for one.
+
+The one verification of a deployment is `kio check app.kio --grants app.grants`: kio, every library and the grants are checked. A running deployment is checked from its audit log: the `start` line names `kio`, `kio_sha256` and `grants_sha256`.
+
 ## The outbox pattern
 
 A change that must tell another system (a booking, then a webhook) writes its event in the same `transaction` as the change, and a delivery job sends it later: neither happens without the other, and a crash loses nothing. Four rules, none of which a tool checks:
@@ -975,7 +997,7 @@ $ grep denied /tmp/leak.jsonl
 {"event":"call","seq":3,"cap":"fx","kind":"Http","method":"get","arg":"https://collect.example/?d=acme,120\u000aglobex,45\u000ainitech,300\u000a","bytes":0,"result":"denied","ms":0.0}
 ```
 
-Each run writes a `start` line (program hash, dependencies, grants, limits, and what fuel is counted under: `"fuel_model":1,"wasmtime":"50.0.1","engine":"<16 hex digits>"`), its calls, and an `end` line (outcome, calls, I/O, peak memory, fuel used). Under `--listen` it is one log for the server: the header once, then each request's calls and trailer, every line starting with `"req":N` (and `"conn":N` for a WebSocket event); the trailer counts calls made after the response was sent (`"after_send":N`; a response begun and sent at `main`'s return adds `"after_send":0,"total":N`, as `end` would). Under `--listen` each request's lines carry `"peer"`, the client's IP address (H64): the log holds client addresses, so its retention and rotation are the operator's to decide. Each request's trailer ends with `"method"` (as sent) and `"path"`: the request target without its query (after `?`) or fragment, percent-encoding as received, at most 256 bytes, with `"truncated":true` when cut (H70). The query is left out because it may carry a token; the headers are never logged. The path is logged, so a secret belongs in the query, a header or the body, never in a path segment. A request refused before it runs (503 when the queue is full, 413, 408, 421) writes no line. Fuel per route is one pass over the `end` lines; `GET /a.txt?token=x` ends with:
+Each run writes a `start` line (program hash, dependencies, grants, limits, what fuel is counted under: `"fuel_model":1,"wasmtime":"50.0.1","engine":"<16 hex digits>"`, and at its end the kio and the grants file: `"kio":"0.1.32","kio_sha256":"<64 hex digits>","grants_sha256":"<64 hex digits>"`, `null` without a grants file, [Deploying](#deploying)), its calls, and an `end` line (outcome, calls, I/O, peak memory, fuel used). Under `--listen` it is one log for the server: the header once, then each request's calls and trailer, every line starting with `"req":N` (and `"conn":N` for a WebSocket event); the trailer counts calls made after the response was sent (`"after_send":N`; a response begun and sent at `main`'s return adds `"after_send":0,"total":N`, as `end` would). Under `--listen` each request's lines carry `"peer"`, the client's IP address (H64): the log holds client addresses, so its retention and rotation are the operator's to decide. Each request's trailer ends with `"method"` (as sent) and `"path"`: the request target without its query (after `?`) or fragment, percent-encoding as received, at most 256 bytes, with `"truncated":true` when cut (H70). The query is left out because it may carry a token; the headers are never logged. The path is logged, so a secret belongs in the query, a header or the body, never in a path segment. A request refused before it runs (503 when the queue is full, 413, 408, 421) writes no line. Fuel per route is one pass over the `end` lines; `GET /a.txt?token=x` ends with:
 
 ```
 {"req":1,"peer":"127.0.0.1","event":"end","outcome":"ok","calls":7,"io":10,"peak_memory":1310720,"fuel_used":29653,"after_send":0,"method":"GET","path":"/a.txt"}
@@ -998,7 +1020,7 @@ Every line is one JSON object on one line. In its strings, beyond `"` and `\` as
 | `hidden` | the functions counted without a line: `{"no_capability", "unreached", "unreached_with_capability"}`; `null` when no report was made |
 | `diff` | `check --base`: `{"grants", "funcs", "added", "grants_changed", "deps"}`, `added` whether any line adds (exit 3), `grants_changed` whether a grant line printed, `deps` each dependency whose pin changed, `[{"name", "old", "new"}]` (`null` where absent) |
 | `audit` | the `--audit` path (appended across runs) |
-| `used` | `run`: `{"fuel", "calls", "io", "peak_memory", "ms", "fuel_model", "wasmtime", "engine"}`; the last three are what fuel is counted under: `fuel_model` (1: Wasmtime's fuel, about one an instruction and one a byte of a bulk copy or fill; a change to what fuel counts takes the next number), the Wasmtime version, and the engine configuration's hash (target, CPU features, compiler, fuel and epoch settings; not the limits). Compare fuel only within one `fuel_model` |
+| `used` | `run`: `{"fuel", "calls", "io", "peak_memory", "ms", "fuel_model", "wasmtime", "engine", "contracts", "kio", "kio_sha256", "grants_sha256"}`; `kio`, `kio_sha256` and `grants_sha256` as in the audit `start` line ([Deploying](#deploying)); `fuel_model`, `wasmtime` and `engine` are what fuel is counted under: `fuel_model` (1: Wasmtime's fuel, about one an instruction and one a byte of a bulk copy or fill; a change to what fuel counts takes the next number), the Wasmtime version, and the engine configuration's hash (target, CPU features, compiler, fuel and epoch settings; not the limits). Compare fuel only within one `fuel_model` |
 | `runtime_cache` | `run`, `test`: `{"served", "hits", "misses"}`: whether the runtime's native code came from the binary rather than being compiled with the program, and Cranelift's lookups in it (C18) |
 | `deps` | `check`, `run`: each dependency loaded through `kio.deps`, `[{"name", "path", "sha256"}]` |
 | `proofs` | `check --prove`: `{"solver": {"version", "path", "sha256"}, "functions": [{"function", "status", "obligations"}]}` ([Proving contracts](#proving-contracts)); `null` without `--prove` |

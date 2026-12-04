@@ -212,7 +212,7 @@ fn tools_are_listed_and_called_under_the_operators_grants() {
 /// A tools.json the server cannot serve stops it before it answers anything, naming the tool.
 #[test]
 fn a_tool_that_cannot_be_served_stops_the_server() {
-    let cases: [(&str, &str, &str); 11] = [
+    let cases: [(&str, &str, &str); 12] = [
         (
             r#"[{"name": "w", "program": "write.kio", "grants": "writes.grants", "description": "d"}]"#,
             "fn main(out: Dir) {}\n",
@@ -264,6 +264,11 @@ fn a_tool_that_cannot_be_served_stops_the_server() {
             "tool `w`: missing.kio: cannot read",
         ),
         (
+            r#"[{"name": "w", "program": "write.kio", "grants": "pinned.grants", "description": "d"}]"#,
+            "fn main() {}\n",
+            "tool `w`: pinned.grants:1: this program is pinned to kio 0.0.1; this is kio ",
+        ),
+        (
             r#"{"name": "w"}"#,
             "fn main() {}\n",
             "tools.json: not a JSON array",
@@ -277,6 +282,7 @@ fn a_tool_that_cannot_be_served_stops_the_server() {
         write(d, "listen.grants", "--listen 127.0.0.1:0\n");
         write(d, "value.grants", "--value args=x\n");
         write(d, "writes.grants", "--dir out=.\n");
+        write(d, "pinned.grants", "--kio 0.0.1\n");
         let path = d.join("tools.json");
         let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
         let (r, code, err) = session(&["--tools", path.to_str().unwrap()], &[ping]);

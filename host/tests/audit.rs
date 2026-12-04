@@ -110,9 +110,11 @@ fn primer_log_has_header_two_calls_and_trailer() {
     assert_eq!(hash.find('"'), Some(64));
     assert!(lines[0].starts_with(r#"{"event":"start","program_hash":""#));
     let identity = format!(
-        r#","fuel_model":1,"wasmtime":"{}","engine":"{}","contracts":"on"}}"#,
+        r#","fuel_model":1,"wasmtime":"{}","engine":"{}","contracts":"on","kio":"{}","kio_sha256":"{}","grants_sha256":null}}"#,
         kio_host::WASMTIME_VERSION,
-        kio_host::engine_hash()
+        kio_host::engine_hash(),
+        kio_host::KIO_VERSION,
+        kio_host::kio_sha256().unwrap()
     );
     assert!(lines[0].ends_with(&identity), "{}", lines[0]);
     assert!(lines[0].contains(
