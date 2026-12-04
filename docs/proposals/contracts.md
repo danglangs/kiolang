@@ -1,6 +1,6 @@
 # Checked contracts on pure functions (PROP-CT)
 
-Status (2026-12-04): stage 1 released in v0.1.30 (L54, C30, H73, C32); stages 3-4 released in v0.1.31, done to their milestone (H78-H85, H87: "Stages 3-4 plan", "Stages 3-4 result"); stage 2: replays G9 and G10 done (CT1-CT8 kept per 2.6, 0 incorrect accepted; [g3-hybrid.md](g3-hybrid.md)), a fresh set G11 waits on the maintainer's spend; H88, H89 released in v0.1.31, H92 (contracts of a program's own modules proved) released in v0.1.32, H90 pinned; the fragment widened in v0.1.32 (H93-H99, W1-W6 done, "Widening the fragment"): G10's R1 from 0 to 31 of 72 `ensures` proved, 10 of 26 contracts wholly, 1 refuted; stage 5 not planned. Sections before "Stages 3-4 plan" are the proposal as written; where a later plan differs, the later plan holds.
+Status (2026-12-04): stage 1 released in v0.1.30 (L54, C30, H73, C32); stages 3-4 released in v0.1.31, done to their milestone (H78-H85, H87: "Stages 3-4 plan", "Stages 3-4 result"); stage 2: replays G9 and G10 done (CT1-CT8 kept per 2.6, 0 incorrect accepted; [g3-hybrid.md](g3-hybrid.md)), a fresh set G11 waits on the maintainer's spend; H88, H89 released in v0.1.31, H92 (contracts of a program's own modules proved) released in v0.1.32, H90 pinned; the fragment widened in v0.1.32 (H93-H99, W1-W6 done, "Widening the fragment"): G10's R1 from 0 to 31 of 72 `ensures` proved, 10 of 26 contracts wholly, 1 refuted; beyond it ("Beyond the fragment"): H100, LIB69, H101 pinned, predicted 46, loop invariants (D12) after; stage 5 not planned. Sections before "Stages 3-4 plan" are the proposal as written; where a later plan differs, the later plan holds.
 
 Proposal, 2026-12-03, for the maintainer (roadmap "Order of work" 4; product-todo PROP-CT). Direction approved 2026-12-03; stage 1 was built after the prototype [PROP-CT-P1](../product-todo.md) ("P1 result"). Evidence: G5's two false accepts were weakened named tests, and G6 caught them only by scanning test bodies for the requirement's literals ([g3-hybrid.md](g3-hybrid.md) "G5 scored set", "G6 replay"); trust.md's open row "is it right on any input?".
 
@@ -820,3 +820,105 @@ What this changed for W4-W6: after H95 the binding limit on R1 was the solver's 
 W1 first: it is the reason in the most contracts and alone unblocks five, needs no new theory, and every later step leans on unfolding. W2 before W3, as greedy says (LIST is the next step), and because W3's gain shows only once `Str` content exists (`settings`' prefix, `served_type`'s `contains`). W4-W6 came after H95's and H96's measured results.
 
 The ceiling without loop invariants is 35 of 72 `ensures` (11 of 26 contracts) and the one refutation. The other 36: 20 need a loop's meaning (their own `for` over bytes in `display_name` 5, `disposition` 4, `extension` 2, `valid_type`, `valid_slug`; `backoff_ms` 4 through jobqueue's `backoff`, `secure` 2 through router's `header_in`, `states` 1 through `parse_state`), 9 a library function behind loops (`url::parse_http`/`normalize` for `link_url` 4 and `shortlinks::settings` 2, log's line for `access` 3), 7 a built-in model (`when` 3 `iso_utc`, `slug_of` 3 base64url, `stored_name` 1 `to_hex`). Stage 4 reaches some without a loop invariant: a contract on the library function (`router::with_header` ensuring what `res_header` then reads, `url::parse_http`'s scheme), tested, and the caller proved through it; `backoff_ms` ensures 1 proves through libs/jobqueue's H84 contract on `backoff` once kio-web vendors it.
+
+## Beyond the fragment (2026-12-04)
+
+W1-W6 are done and R1 stands at 31 of 72 `ensures` proved. This section measures what would prove each of the other 41, weighs the options against trust.md's test (what independently establishes the result), and pins the first tasks: H100, H101 ([guest-host-todo.md](../guest-host-todo.md)), LIB69 ([product-todo.md](../product-todo.md)). Doors D11-D13 and one two-way decision: open_questions 1039-1042.
+
+### B.1 What would prove each clause (measured)
+
+`kio check ROOT --prove --json` (v0.1.32's commit 1b2e1cb, z3 4.15.3, `rlimit` 5,000,000) on a scratch copy of R1 (`~/kio-g5` g10/r1/apps at b272fc2, the four roots of W.1). Baseline as H99 measured: 31 proved, 1 refuted, 27 `unknown`, 13 in 5 functions refused whole (a body loop); wall 14 s board, 8 s filedrop, 1 s flow, 21 s shortlinks. libs: 3 of 4 `ensures` (jobqueue `after_failure` 3, `backoff` unknown).
+
+Each clause not proved was read against the code and, where a library contract or a model was the candidate, tried on a scratch variant: **R1+L** is R1 with the vendored copy of a library carrying the new clauses (pins updated, app files untouched); the z3 probes are hand-written queries of a built-in's facts.
+
+| Class | What proves it | `ensures` |
+|---|---|---|
+| (a) a library contract the caller proves through | the library states it (tested or proved there); the app is proved from it (stage 4) | 15: 10 reached by B.3's steps, 5 stop (B.4) |
+| (b) a loop's meaning | an invariant on the loop (a new form) | 14: 5 with an invariant alone, 8 also need `chars`/`split`/`rfind` models, 1 order of headers |
+| (c) a model of a built-in the app calls directly | an axiom about `iso_utc`, `to_hex`, `replace`, `to_lowercase` | 5 |
+| (d) solver cost | each query is already `unsat`; the function's vacuity query (are its assumptions satisfiable?) hits `rlimit`, so every line reads "could not tell whether its assumptions hold together" | 5 |
+| (e) a false clause | the app's author fixes it | 2 |
+
+Per clause (the step that reaches it in B.3; "stop" in B.4):
+
+| Contract | `ensures` | Class | What (measured where marked) | Step |
+|---|---|---|---|---|
+| board `site::access` | 1, 2 | a | `log::with` keeps `format`, `min`, `redact`; `log::line` is `Some` exactly when `enabled`, a logfmt line starts `level=<level> `. R1+L: both proved (`rlimit` 2,076 and 100,917); `line` 1 proved in log (131), the rest tested (loops) | LIB69 |
+| board `site::access` | 3 | e | false: `client = "x?y"`, `query = "y"` puts `client=x?y` in the line (a pasted test fails `kio test`); the prover's model chose a non-`Str` and did not replay | app |
+| board `site::secure` | 1 | a | element-wise contracts on `router::with_header` and `res_header` (`any`/`all` over headers). R1+L: z3 reaches its 512 MB cap (exit 101) on all three `secure` clauses and `access` 2, losing `secure` 3 | stop |
+| board `site::secure` | 2 | b | `res_header` returns the first match, so equality needs the headers' order kept: a loop's meaning no loop-free clause states | stop |
+| board `board::when` | 1-3 | c | `iso_utc`'s shape, `replace` on it, the minute floor. Probe: z3 answers `unknown` for `replace_all` over the shape (269,386) | stop |
+| filedrop `stored_name` | 1 | d | `unsat` at 1,423; vacuity unknown (`extension`'s `chars().all` quantifier) | H100 |
+| filedrop `stored_name` | 2 | c | `to_hex`'s alphabet and length. Probe: z3 times out (20 s, no `rlimit`) on `h in [0-9a-f]* and h contains "/"` | stop |
+| filedrop `valid_type` | 1 | b | its `for` over bytes, and `split`/`chars` in the clause | stop |
+| filedrop `display_name` | 1, 2 | b | two loops: `out.len() <= 255`, no `/` or `\` after `start` | loops |
+| filedrop `display_name` | 3-5 | b | the loops, and `chars`/`split`/`replace` in the clause | stop |
+| filedrop `extension` | 1, 2 | b | its `for`, and `chars`/`rfind` in the clause | stop |
+| filedrop `disposition` | 1, 3, 4 | b | its `for` pushing bytes (`ascii.len() == i`), `Bytes.to_str` as identity with its UTF-8 stop | loops |
+| filedrop `disposition` | 2 | b | the loop and `chars` | stop |
+| flow `backoff_ms` | 1, 2 | a | jobqueue's H84 `backoff` contract (R1's vendored jobqueue predates it) and `attempts > 1 \|\| result == q.backoff_ms`. R1+L: both proved (3,585, 2,766) | LIB69 |
+| flow `backoff_ms` | 3, 4 | a | `backoff`'s doubling clause, and a clause unfolding `backoff_ms` at `attempts - 1` whose body calls contracted functions (refused today) | LIB69 + H101 |
+| flow `states` | 2 | a | `parse_state`'s contract, read where a clause calls it (a clause call to a contracted function is opaque today) | LIB69 + H101 |
+| shortlinks `settings` | 1, 4, 5 | d | `unsat` (1: 34,469; 4, 5: second attempt); vacuity unknown. Dropping `origin`'s false clause changes none (measured), so H96's guess that it was `origin`'s contract is wrong: it is the unfolded `config`/`url` bodies | H100 |
+| shortlinks `settings` | 2 | c | `normalize`'s `to_lowercase` of a scheme known to be `http` or `https`; the query is at `rlimit` too | stop |
+| shortlinks `settings` | 3 | a | a round trip: `parse_http` of a printed origin | stop |
+| shortlinks `origin` | 2 | e | refuted (H95): false for a `Url` not from `parse_http` | app |
+| shortlinks `link_url` | 1, 2 | a | round trips: `parse_http(to_str(normalize(u)))`, and `link_url` idempotent | stop |
+| shortlinks `link_url` | 3 | a | `url::parse`: the scheme is `s`'s lowercased text before `:`. R1+L: proved (307,821), but takes ensures 4's second attempt from `unsat` to the limit, so a net 0 once H100 proves 4 | stop |
+| shortlinks `link_url` | 4 | d | `unsat` (second attempt, 668,436); vacuity unknown | H100 |
+| shortlinks `valid_slug` | 1 | b | its `for`, and `chars` in the clause | stop |
+| shortlinks `slug_of` | 1, 2 | a | `encoding::base64url`'s length `(len * 4 + 2) / 3` and alphabet (`chars().all`), tested in encoding. R1+L: both proved (951, 15,428) | LIB69 |
+| shortlinks `slug_of` | 3 | a | the same, and `valid_slug`'s contract where the clause calls it | LIB69 + H101 |
+
+Totals: (a) 15 (10 reached: `access` 1-2, `backoff_ms` 1-4, `states` 2, `slug_of` 1-3; stop: `secure` 1, the round trips `settings` 3 and `link_url` 1-2, and `link_url` 3, proved on R1+L but at the cost of ensures 4), (b) 14, (c) 5, (d) 5, (e) 2; 41 in all. W.3's split (20 loop, 9 library, 7 built-in) moves: `backoff_ms`, `states`, `slug_of` go to (a) because a library contract reaches them without a loop or an axiom; `access` 3 is false.
+
+Library contracts the reachable (a) rows need, all `ensures`, no new `requires`:
+
+| Library function | Clause | Proved in the library? |
+|---|---|---|
+| `jobqueue::backoff` | `attempts > 1 \|\| result == q.backoff_ms` | no (its `for`): tested |
+| `jobqueue::backoff` | `attempts <= 1 \|\| result == q.max_backoff_ms \|\| result == 2 * backoff(q, attempts - 1)` | no (W5 refuses a loop body in its own clause): tested |
+| `jobqueue::parse_state` | `result.map(\|st\| state_str(st) == s).unwrap_or(true)`; `result.is_some() == states().any(\|st\| state_str(st) == s)` | no (its `for`): tested |
+| `log::with` | `result.format == l.format && result.min == l.min && result.redact == l.redact` | no (its `for`; a loop as havoc would prove it): tested |
+| `log::line` | `result.is_some() == enabled(l, level)` | yes (measured, 131) |
+| `log::line` | `l.format != Format::Logfmt \|\| result.map(\|s\| s.starts_with("level=" + level_str(level) + " ")).unwrap_or(true)` | predicted yes, through `logfmt_line`'s |
+| `log::logfmt_line` | `result.starts_with("level=" + level_str(level) + " msg=")` | no (`extend`, its `for`): tested |
+| `encoding::base64url` | `result.len() == (b.len() * 4 + 2) / 3`; `result.chars().all(\|c\| B64URL.contains(c))` | no (a built-in): tested. A library's tested contract is how a built-in's fact reaches a proof without an axiom |
+
+### B.2 The options
+
+| Option | Cost | R1 `ensures` | Trust: what establishes it |
+|---|---|---|---|
+| 1. A run witnesses the assumptions (H100) | host only: when the vacuity query is `unknown`, draw the function's inputs (the replay generator, fixed seed) and run it with contracts on; a run that returns is a model | +5 | an interpreter run, independent of z3; the facts hold on every real run by the encoding's own soundness, the premise of every `proved`; the witness's values are printed |
+| 2. Library contracts (LIB69) | clauses, a property and written mutants per function in 3 libraries; no prover change | +6 | each clause runs in the library's tests and in every caller's tests; mutants must break a clause; the caller's line says `assumes log::with's contract (tested)` |
+| 3. A clause reads a callee's contract (H101, W7) | prover: a clause call to a contracted function assumes its contract, its `requires` an O4; W5's unfold may hold contracted calls | +4 | the assumption a body call already makes; the clause's facts stay in its own obligations; the contract joins the vacuity query |
+| 4. Loops: havoc, then `#[invariant]` | a language form (parser, checker, interpreter checks each iteration under contracts, compiler erases or checks), inductive obligations, review shows invariant changes | +5 if R1's authors wrote invariants (they wrote none); libraries' tested contracts become proved | the interpreter checks the invariant in every test; the solver proves it initial and preserved; a non-inductive invariant's counterexample does not replay and says "strengthen the invariant" |
+| 5. Built-in axioms | one stated fact each, tested against the interpreter | +1 on z3 4.15.3: two length facts (`iso_utc` is 24 bytes in range, `replace` of one byte by one keeps the length) reach `when` 1; alphabet facts time out and `replace_all` over the shape is `unknown` | a hand-written fact must match the runtime: a new trusted base under the word `proved` |
+
+`#[invariant]`, when it comes (D12): `#[invariant(expr)]` on a `while` or `for` statement, more than one allowed, as Creusot writes them (an attribute, so programs still parse as Rust). Meaning: true before each iteration's test, with a `for i in a..b` loop's `i` the next value (`b` at exit); `for x in xs` is refused (hint: `for i in 0..xs.len()`), since its progress has no name. Checked like a clause: by the interpreter at each iteration head in tests and under `--contracts`, erased otherwise. Proved: O5 initial (on the path into the loop), O6 preserved (assume it, the guard, every assigned local fresh; run the body once; it holds at the end and at each `continue`), then after the loop it and the exit condition are the facts (a `break` carries its path). A loop with no invariant is havoc: its assigned locals fresh after it, unassigned ones unchanged (sound, and enough for `log::with`). Errors teach: `invariant 1 does not hold on entry: at s = ""`; `invariant 1 is not preserved: from out.len() = 255, i = 3 the body makes out.len() = 256` with "a state the loop may never reach: strengthen the invariant or add one" when the model does not replay. Tasks (L, C, H) are pinned after H101 is measured.
+
+### B.3 Order and predicted gains
+
+R1 (R1+L from LIB69 on), cumulative; nothing proved before may be lost at any step:
+
+| After | `ensures` proved (of 72) | Contracts wholly proved (of 26) | Adds |
+|---|---|---|---|
+| now (H99) | 31 | 10 | |
+| H100 witness | 36 | 10 | `settings` 1, 4, 5; `link_url` 4; `stored_name` 1 (each query already `unsat`) |
+| LIB69 library contracts | 42 | 10 | `access` 1, 2; `backoff_ms` 1, 2; `slug_of` 1, 2 (measured on R1+L) |
+| H101 clause calls through contracts | 46 | 13 | `backoff_ms` 3, 4; `states` 2; `slug_of` 3 (`backoff_ms`, `states`, `slug_of` wholly) |
+| loops (D12), invariants written into R1+L | 51 | 13 | `display_name` 1, 2; `disposition` 1, 3, 4; libraries: `log::with`, `jobqueue::backoff` 1-2, `parse_state` proved instead of tested |
+
+H100 first: smallest change, no door, and it is what decides whether a function's `unsat` lines count. LIB69 next: no prover change, and the library evidence is useful tested even where nothing proves through it. H101 needs LIB69's clauses to show its gain. Loops last: the largest cost, the only one-way door with a language form, and on R1 the smallest gain per unit of work; its case is the libraries (every tested contract above stands on a loop) and programs written with invariants in mind.
+
+### B.4 Where to stop
+
+The 21 left after loops stay `tested`; proving them buys less than it costs in trusted base or solver time:
+
+- **Round trips** (`settings` 3, `link_url` 1-3): a parse of a printed value is a lemma about two loops; the property tests state it exactly and run in milliseconds. `link_url` 3 is reachable, but its clause on `url::parse` costs ensures 4 its proof (measured), so LIB69 leaves it out.
+- **Header order** (`secure` 1-2): element-wise router contracts exhaust z3's memory and lose two proofs (measured); first-match equality needs a recursive spec (D3's `#[spec]`), which buys this one clause.
+- **Text built from `chars`, `split`, `rfind`, `replace`** (`valid_type`, `display_name` 3-5, `extension`, `disposition` 2, `valid_slug`, `when`): a model of a list-producing built-in is a quantified axiom, and z3 4.15.3 cannot use even a regular-expression alphabet against `contains` (probe above). Revisit only with a second solver (D2's option (D)) and a corpus that needs it.
+- **Built-in facts** (`stored_name` 2, `settings` 2): no axioms (D13). A fact a program needs from a built-in comes as a tested library contract (as `encoding::base64url`), or stays tested.
+- **False clauses** (`access` 3, `origin` 2) are the app's to fix; the prover's part ends at saying so. `access` 3 shows a limit worth keeping in view: its model did not replay, so the prover said `unknown`, and a two-line test found it.
+
+The milestone for this stage is therefore 46 of 72 without new syntax or axioms (H100, LIB69, H101), and 51 with loop invariants written; R1's ceiling without models of list-producing built-ins is about 51.
