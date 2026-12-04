@@ -169,6 +169,8 @@ Each clause's status: `proved` (stage 3 only: discharged with stated assumptions
 
 ## Stage 2: what a G7+ gate reads
 
+Superseded by "Stage 2 plan (2026-12-04)" below (its CT1-CT8 replace these).
+
 The gate's expectations come from the requirement, written by the evaluator before any patch, as G6's case lists do; never from matching the delivered `ensures` text, which can be equivalent and spelled differently, or present and vacuous (a `requires` that excludes the hard inputs).
 
 A requirement block names a function, its cases and what must hold, in the requirement's words and literals:
@@ -491,7 +493,7 @@ An obligation's identity hashes the verification semantics' version, `f`'s lower
 | a callee's body changed, its contract and the caller's obligations not | `proved  kept: after_failure (backoff's body changed, its contract did not)` | unchanged |
 | newly `proved` | `proved  + ...` | unchanged |
 
-`--json`: `contracts[].clauses[].status` gains `"proved"`, `"refuted"` and `"contradictory"` (`"tested"`, `"not checked"` as H73); a new `proof` object per clause and per O1/O2/O4 obligation: `{status: "proved"|"unknown"|"refuted"|"vacuous", reason, span, hint, assumes: [{kind: "contract"|"opaque", name, status}], obligation: "<sha256>", solver, rlimit, values, test}`; `contracts[].kept[]`. The gate (stage 2's CT rules) reads them: CT3 accepts `proved`; a requirement block may say `proof: required` for a function, escalating unless every obligation is `proved` and no assumed callee is below `tested`; a lost proof (exit 3 above) escalates as CT4 does. Those gate rules are pinned with stage 2's gate work, not here.
+`--json`: `contracts[].clauses[].status` gains `"proved"`, `"refuted"` and `"contradictory"` (`"tested"`, `"not checked"` as H73); a new `proof` object per clause and per O1/O2/O4 obligation: `{status: "proved"|"unknown"|"refuted"|"vacuous", reason, span, hint, assumes: [{kind: "contract"|"opaque", name, status}], obligation: "<sha256>", solver, rlimit, values, test}`; `contracts[].kept[]`. The gate (stage 2's CT rules) reads them: CT3 accepts `proved`; a requirement block may say `proof: required` for a function, escalating unless every obligation is `proved` and no assumed callee is below `tested`; a lost proof (exit 3 above) escalates as CT4 does. Those gate rules are pinned with stage 2's gate work, not here ("Stage 2 plan": CT4, CT7).
 
 ### 3.6 Milestone
 
@@ -542,3 +544,140 @@ Planted on scratch copies (`kio check ROOT --prove`, exit 1 for each bug):
 Replacements (`kio review new/flow.kio --base old/flow.kio`, exit 0, nothing lost): `backoff` as a `while` loop: every `after_failure` and `retry_at` obligation byte-identical, the page `proved  kept: jobqueue::after_failure (`jobqueue::backoff`'s body changed, its contract did not)`; `after_failure` as a `match`: its 6 obligations changed and proved again (`proved  ~ .. proved again: its obligation changed`), `retry_at`'s byte-identical, `proved  kept: retry_at (`jobqueue::after_failure`'s body changed, its contract did not)`.
 
 Spec added: jobqueue 4 lines (`limits_ok`, `MAX_MS`) and two `requires` edited; flow 4 clauses and the queue as a literal (3 lines for 1); no proof lines (TR1's Truss version: 21). Effort: jobqueue 2 runs (the finding, then the bound), `retry_at` proved on its first run, against TR1's ~38 calls for Truss v1 (with TR1's familiarity bias). Stays `tested` only: anything inside `backoff` (TR1's B2, over the cap, and B4, a wrong delay under it) and a value bug inside a proved bound: `after_failure` with `backoff(q, attempts - 1)` keeps all 6 proofs and fails 3 tests and the model property. A proof discharges the clause, not the requirement.
+
+## Stage 2 plan (2026-12-04)
+
+Plans the gate reading contracts. Supersedes "Stage 2: what a G7+ gate reads" above (its CT1-CT5) and 3.5's last paragraph. Tasks: H88-H90 in [guest-host-todo.md](../guest-host-todo.md), G9-G11 in [product-todo.md](../product-todo.md). Doors in 2.8, taken on recommendation (open_questions 928-930); two-way choices in 931-934.
+
+### 2.1 What the saved sets can show
+
+No change of G5's 42 or G7's 48 carries a contract (kio 0.1.29). From the saved `kio review --json`, the G8 replay records and the NEW trees (a function is pure when no parameter has a capability type or a struct holding one):
+
+| | G7's 48 | G5's 42 |
+|---|---|---|
+| changes adding lines to a pure function (a sampled mutant on a NEW line) | 31 (15 correct, 16 incorrect) | 25 (13 / 12) |
+| ESCALATE with M4 deciding (correct / incorrect) | 20 (10 / 10) | 17 (8 / 9) |
+| of those, every kept survivor in a pure function | 1 (g7s22, correct: `shortlinks::read`) | 3 (g5s06, g5s29 correct; g5s31 incorrect, its defect in `site::login`, a `Db` function) |
+| of those, some kept survivors in a pure function | 4 (g7s02, g7s10, g7s14 correct; g7s36 incorrect) | 2 (g5s30 correct; g5s01 incorrect) |
+| behaviour bugs whose defect is in a pure function | 1 of 6 (g7s28 `site::me`, added by the change) | 2 of 6 (g5s14 `site::shown`, added; g5s32 `site::page_of`) |
+| requirements whose cases call a function directly | 2 of 48 (g7s11, g7s21) | 2 of 42 (G6's lists: g5s01, g5s43) |
+
+The changes do touch pure helpers (rendering, parsing, deciding), but what keeps the gate from accepting sits in capability-taking functions (15 of G7's 20 M4 escalations have no kept survivor in a pure function), most defects do too, and the requirements state HTTP cases, so a block naming a function has little to attach to. A replay measures safety (the rules move nothing they should not; planted contract changes are caught), not value. Value needs requirements that name a pure decision function, as flow's `retry_at` is (3.6): a fresh set, which is spend (G11).
+
+One hazard is already live: kio since H73/H83 exits 3 on any contract change, lost proof or new assumption, and G8's X3 REJECTs an exit 3 it cannot explain. The first change carrying a contract to reach the G8 gate is rejected for it. G9 fixes that first.
+
+### 2.2 What a requirement states
+
+A `contracts` key in the `json gate` block, written by the evaluator from the prose before any patch exists, as G6's case lists are:
+
+~~~
+```json gate
+{"authorized_grants": {..}, "tests": {..}, "checks": ["test.sh"],
+ "contracts": {"flow::retry_at": {
+   "must": "a job at its limit gets no retry time; any other gets one no earlier than now",
+   "cases": [{"case": "attempts 3 of limit 3: none", "call": "flow::retry_at(3, 1000, 3)", "expect": "None"},
+             {"case": "attempts 1 of limit 3: a time at or after now", "call": "flow::retry_at(1, 1000, 3).is_some()", "expect": "true"}],
+   "evidence": "tested",
+   "min_cases": 100,
+   "change": [{"kind": "requires", "change": "added"}]}}}
+```
+~~~
+
+| Field | Rule (B8 otherwise) |
+|---|---|
+| key | the function as `kio review --json` spells it (H76: `module::name`, `PROG: name`); occurs in the prose as a whole word |
+| `must` | a verbatim quote of the prose: what the reviewer compares the clause with; the gate never reads it |
+| `cases[]` | `case` verbatim in the prose; `call` a kio expression calling the key's function over literals and the app's public constructors and constants; `expect` a kio expression of the same type. Each literal of `call` and `expect` occurs in `case` (as T6's fragments must) |
+| `evidence` | `tested` or `proved`: what CT4 demands |
+| `min_cases` | property cases that must evaluate the function (default 100) |
+| `change` | the contract changes the requirement authorizes on that function, as `(kind, change)` pairs from review's `contracts.changes[]` vocabulary (`added`, `removed`, `changed`); never clause text |
+
+The gate never compares a delivered clause's text with anything: an equivalent clause can be spelled differently, and a present clause can be vacuous. What counts is that the evaluator's cases run through the delivered contract (CT2, CT3) and the clause's evidence (CT4). Whether the clause means `must` stays the reviewer's (g5s41's "in order" has no literal).
+
+### 2.3 What the gate reads
+
+From `kio review --json` (H73, H83) and `kio test --json` (H73):
+
+| Field | Rules |
+|---|---|
+| `contracts.functions[]`: `function`, `status`, `why`, `discarded[]` (`clause`, `cases`, `of`) | CT1, CT4, CT8 |
+| `contracts.functions[].clauses[]`: `kind`, `index`, `status` (`tested`, `not checked`, `proved`, `refuted`, `contradictory`), `why`, `cases`, `proof` (`status`, `assumes[]` `{kind, name, status}`, `obligation`) | CT1, CT4, CT6, CT8 |
+| `contracts.functions[].obligations[]` (O1, O2, O4, vacuity): `kind`, `status` | CT4, CT6, CT8 |
+| `contracts.changes[]` `{function, change, kind, index}` | CT5, X3 |
+| `contracts.proof_changes[]` `{function, change: lost, assumes, assumes_weaker, refuted, gained, changed}` | CT6, CT7, X3 |
+| `contracts.not_run`, `identity.solver` | CT4 (`proved` needs a solver run) |
+| review exit (1 on `refuted`, 3 on any contract change or lost proof) | E1, X3 |
+| `kio test --json` on the gate's case file: per test pass, or `error.kind` (`contract` with `clause`, `call_site`; `assert`; runtime) | CT2, CT3 |
+
+New in kio, pinned (2.7): H88 `exit.reasons[]` (why review exits 1 or 3, so X3 does not go stale with each new section); H89 `clauses[].evaluated` and `tests_evaluating` (run-time counts from the profiled rerun H73 already makes; `cases` is static reach today, row 814, so a property that reaches a function only through an untaken branch reads `tested by 100 cases`); H90 a surviving body mutant of a contracted function checked by the prover, killed when refuted and replayed.
+
+### 2.4 The rules
+
+Fail-closed (they decide from G9 on):
+
+| Id | Class | Fires when |
+|---|---|---|
+| X3 (fixed) | REJECT | review exits 3 and neither the G8 causes nor a `contracts.changes[]` row nor a `proof_changes[]` row `lost`/`assumes`/`assumes_weaker` explains it (H88's `reasons` replace the reconstruction when present) |
+| CT1 presence | ESCALATE | a function the block names is absent from `contracts.functions[]`, or has no `ensures` clause |
+| CT2 a stated case fails | REJECT | the gate's case file (below) fails a case by `assert_eq` (`wrong`), by an `ensures` of the named function, or by a `requires` whose call site is not in the case file (the body made an invalid call) |
+| CT3 a stated case does not run | ESCALATE | a case stops at the named function's own `requires` (the precondition excludes an input the requirement states), a clause stops, a runtime error, or the case file does not check (the function's name or signature changed) |
+| CT4 evidence | ESCALATE | `tested`: an `ensures` of the function with status other than `tested`/`proved`, fewer than `min_cases` property cases (H89's `evaluated` once present), or a property marked weak. `proved`: an `ensures` or obligation not `proved`, an assumption whose status is not `proved` or `tested`, or `contracts.not_run` set |
+| CT5 contract change | ESCALATE | a `contracts.changes[]` row on any function, unless it is on a function the block names and is `added` (the requirement asked for the contract) or its `(kind, change)` is in that function's `change` |
+| CT6 refuted | REJECT | any clause, obligation or `proof_changes[]` row `refuted` in NEW (review also exits 1: CT6 names the cause on the page) |
+| CT7 lost proof | ESCALATE | a `proof_changes[]` row `lost`, `assumes` or `assumes_weaker`, on any function; no discharge in stage 2 |
+| CT8 vacuous | ESCALATE | on a named function: an `ensures` `not checked` as vacuous, anything `contradictory`, or a `requires` discarding more than half its property cases (`discarded[].cases / of`) |
+
+Invariant U: `unknown` is never evidence. No rule discharges on a clause that is `not checked` or whose proof is `unknown`, and `unknown` alone escalates nothing unless the block asks for `proved` (CT4).
+
+**CT2/CT3 mechanism.** Per named function, the gate writes one `#[test]` per case (`assert_eq(CALL, EXPECT)`) into a file beside NEW's test root on a scratch copy of NEW, importing as the app's suite does, and runs `kio test FILE --json` (tests check contracts; no grant: the function is pure). As T6's expectation mutants, it costs one `kio test` per change (~1 s).
+
+Deciding order: G1 G2 **CT6** E1 E2 X3 X0 A1* Q1 K2 **CT2** T1 M2 M3 P1 P2 P3 | A3 A4 A5 D1 T2 T3 T4 T5 T6 **CT1 CT3 CT4 CT5 CT7 CT8** M4 M5 N1 N2 N3 Q2 K3 P4 P5 P6 P7.
+
+Shadow (computed and recorded per change, never deciding, until G11 measures them on labels nobody designed them from):
+
+| Id | Would discharge | Condition |
+|---|---|---|
+| S-DIR | CT5 on a row | the row is an `ensures` `added` or a `requires` `removed` (a conjunct added to the promise, or one dropped from the demand: stronger by construction, not by reading text) |
+| S-M4 | M4 survivors inside a named function | CT1-CT8 silent for it, `evidence: proved`, and every survivor there is, under H90, `holds` (the contract and every stated case accept the mutant: the requirement as written does not tell it apart) |
+
+Less review rather than no review: the reviewer brief gains one line for an escalated change: a function that passed CT1-CT4 is listed as "its contract holds on the requirement's cases with the stated evidence; read each clause against `must`, not the body". G11 measures it by lines read and tokens per review.
+
+### 2.5 Replay plan
+
+Each step reports as G8's replay did: per set, the decision before and after, correct and incorrect accepted with Clopper-Pearson intervals, each moved change by id with its rule; labels from `results.json` only, the saved trees verified by hash.
+
+| Step | What runs | Predicted on G7's 48 (G5's 42) | Cost |
+|---|---|---|---|
+| R0 current kio (G9) | `kio review` of today's kio over the 90 saved trees under G8's rules plus the X3 fix and CT1-CT8; the requirements' blocks unchanged (no `contracts`) | CT rules move 0 of 48 (0 of 42): no tree has a contract. kio drift: H76 clears N1 on g7s41 and g5s45 (both correct, N1 their only rule): G7 10 -> 11 of 25 correct accepted, G5 7 -> 8 of 23; 0 incorrect. Any other move is drift, named with its cause | CPU only: 90 gate runs, ~1.5-3 h wall under `nice -n 10`, one at a time |
+| R1 contracted base (G10) | an evaluator agent writes contracts on the four base apps' pure functions (app files only: a vendored file would move its `kio.deps` pin and fire D1), at each set's base commit (its CONFIG.json), from the base code and README alone, before reading any of the 90 requirements; each saved patch applied on that base (`git apply --3way`; a conflict is "not replayable", listed); G9's gate on each | at most g7s22 (g5s06, g5s29) moves to ACCEPT, if a clause on `read` kills its survivors; of the incorrect changes at most g5s32 is caught by a base contract (the one defect in a pure function that a base already had: `page_of`'s lost lower bound); a correct change whose requirement changes a contracted promise moves to ESCALATE or REJECT, each named: the cost a `change` field would have authorized | one agent, ~3 M tokens; CPU as R0 |
+| R2 scripted plants (G10) | on R1's tree of each correct change that reaches a contracted function, scripted edits, one at a time: an `ensures` removed; a `requires` added that excludes a stated case; an `ensures` replaced by a vacuous one; a clause's operator changed; a body bug (`>=` to `>`) with the `ensures` it breaks removed; a callee's `ensures` dropped so a caller's proof is lost. A `contracts` block per contracted function, written by the R1 evaluator from the README before its clauses, gives CT1-CT4 their cases | every plant ESCALATE or REJECT by the rule its kind names; 0 accepted | no agent; CPU per plant as one gate run |
+| R3 fresh set (G11) | 24 new changes whose requirements name a contracted pure function; S-DIR and S-M4 judged against its labels | not predicted: no saved change resembles them | ~40 M tokens: waits on the maintainer (spend) |
+
+### 2.6 What would justify keeping it
+
+| Kept | When |
+|---|---|
+| CT1-CT8 and the X3 fix (fail-closed) | R0: the CT rules move 0 of the 90; R1: no correct change newly rejected except where its requirement changed a contracted promise (each named); R2: 0 plants accepted, each stopped by its own rule. Failing any, the rule is revised and the step re-run before G11 |
+| stage 2 as approval evidence (G11) | on the fresh set's changes whose requirement names a contract: 0 incorrect accepted by the gate and 0 merged with review; every incorrect change whose defect is inside a contracted function stopped by a gate rule, not by the reviewer; and either gate-alone correct accepts at least 3 above G8's policy on the same set, or reviewer lines read per escalated change at most 70% of G7's (~480) |
+| a shadow rule | its recomputed decisions over G11 accept 0 incorrect changes |
+
+If G11 shows neither gain, stage 2 stays fail-closed only and this section records "no approval value shown": contracts then help the reviewer (3.3's page), not the gate.
+
+### 2.7 Where each part lives
+
+| kio (host) | gate policy (~/kio-g5 harness) |
+|---|---|
+| the Contracts section and its `--json` fields (H73, H83): statuses, proofs, changes, exits | the `contracts` block, its B8 checks, CT1-CT8, the X3 fix, the deciding order, the shadow rules |
+| H88: `--json` `exit: {code, reasons: [{section, kind, function?, what}]}` | the case file CT2/CT3 write and run; reading `kio test --json` errors |
+| H89: per-clause run-time counts; `tested` means evaluated | thresholds (`min_cases`, the 50% discard bound) |
+| H90: mutants killed by proof (`killed_by: "proof: .."`, `how: "refuted"`) or `proof: "holds"` | B4's key list regenerated over today's kio (the `contracts` shapes) |
+| no new rule about requirements: kio never reads a requirement block | the reviewer brief line; the replays R0-R2; the fresh set |
+
+### 2.8 Doors
+
+| Door | Options | Tradeoff | Recommendation |
+|---|---|---|---|
+| D6 review's exit reasons (H88; published `--json`) | a `reasons` list; or gates reconstruct causes from fields | reconstructing went stale once already (2.1's hazard); a list is one more field to keep exact | **the list**, one entry per cause of the exit, tested per cause |
+| D7 a mutant killed by a proof (H90; changes what `killed` means) | killed only when the counterexample replays on the mutant in the interpreter; or no proof kills | a replayed counterexample is a failing input as a test's is; it can kill a mutant no test reached | **kill on replay only**, labelled `how: "refuted"` with the values; `holds` and `unknown` stay survivors |
+| D8 what `tested` means (H89) | run-time evaluations; or static reach (today) | static reach calls a clause on an untaken branch `tested by 100 cases`; counts cost the profiled rerun H73 already makes | **run-time**: a clause evaluated 0 times is `not checked (no test evaluated it)`; static reach stays in `cases` |
+| spend: G11's fresh set | ~24 changes (~40 M tokens at G7's 1.7 M a change); 48 (~80 M); none | without it the replays show safety only (2.1) | **24, after G9 and G10 pass**; waits on the maintainer as spend |
