@@ -1142,10 +1142,10 @@ fn passed_in(p: &Program, e: &Edges, uses: &Uses, grant: &str) -> BTreeSet<(Stri
         }
         for c in e.calls.iter().filter(|c| c.from == fd.0) {
             for (to, _) in c.map.iter().filter(|(_, from)| *from == fd.1) {
-                let leaf = match uses.contains_key(&(c.to.clone(), to.clone())) {
-                    true => to.clone(),
-                    // `c.key` of a `c: C` fixed to a capability struct (L57) reaches `c`.
-                    false => to.rsplit_once('.').map_or(to.as_str(), |(c, _)| c).to_string(),
+                // `c.key` of a `c: C` fixed to a capability struct (L57) reaches `c`.
+                let leaf = match to.split_once('.') {
+                    Some((c_leaf, _)) if cap_param(p, &c.to, c_leaf) => c_leaf.to_string(),
+                    _ => to.clone(),
                 };
                 todo.push((c.to.clone(), leaf));
                 for u in uses_at(uses, &c.to, to).iter().flatten() {
@@ -1349,6 +1349,14 @@ fn uses(p: &Program, e: &Edges) -> Uses {
         }
     }
     uses
+}
+
+/// Whether `name` is a parameter of function `f` of type `C`, a type parameter `C: Cap` (L57).
+fn cap_param(p: &Program, f: &str, name: &str) -> bool {
+    let (Some(func), Some(sig)) = (p.funcs.get(f), p.sigs.get(f)) else {
+        return false;
+    };
+    (func.params.iter().zip(&sig.params)).any(|(q, t)| q.name == name && matches!(t, Ty::CapParam(_)))
 }
 
 /// The uses of leaf `leaf` of function (or closure) `f`. A leaf `c.key` that `f` does not have

@@ -505,3 +505,41 @@ fn main(input: Dir, out: Dir) -> Int {
         ]
     );
 }
+
+/// "cannot infer" suggests a capability for a `C: Cap`: the one already fixed, else `Dir`;
+/// `Int` for the other parameters, as before.
+#[test]
+fn cannot_infer_suggests_a_capability_for_c() {
+    let (msg, hint, _) = reject("fn g<C: Cap>(n: Int) -> Int { n }\nfn main() -> Int { g(1) }");
+    assert_eq!(msg, "cannot infer `C`");
+    assert_eq!(hint, "write `g::<Dir>(..)`");
+    let src = "fn h<A, C: Cap>(c: C, op: fn(C) -> Int) -> List<A> { let _n = op(c); [] }
+fn main(d: Dir) -> Int { h(d, |x: Dir| 1).len() }";
+    let (msg, hint, _) = reject(src);
+    assert_eq!(msg, "cannot infer `A`");
+    assert_eq!(hint, "write `h::<Int, Dir>(..)`");
+}
+
+/// The struct-field fallback (a generic's `c: C` reached through `c.key`) is for a `C` only: a
+/// concrete callee's unused field is its own leaf, reached and reported as before.
+#[test]
+fn a_concrete_struct_field_unused_is_its_own_leaf() {
+    let src = r#"
+struct Pair { a: Dir, b: Dir }
+fn reads(p: Pair) -> Int { match p.a.read("x") { Ok(b) => b.len(), Err(_) => 0 } }
+fn main(input: Dir, out: Dir) -> Int { reads(Pair { a: input, b: out }) }"#;
+    let p = checked(src);
+    assert_eq!(report(&p), "main  : input read\nreads : p.a read");
+    let o = origins(&p);
+    let from = |leaf: &str| o.get(&("reads".to_string(), leaf.to_string())).cloned();
+    assert_eq!(
+        from("p.a").map(|s| s.into_iter().collect::<Vec<_>>()),
+        Some(vec!["input".to_string()])
+    );
+    assert_eq!(
+        from("p.b").map(|s| s.into_iter().collect::<Vec<_>>()),
+        Some(vec!["out".to_string()])
+    );
+    assert_eq!(from("p"), None);
+    assert_eq!(users(&p, "out", &["read"]), Vec::<String>::new());
+}

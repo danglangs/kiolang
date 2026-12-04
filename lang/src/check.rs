@@ -1216,7 +1216,15 @@ fn cannot_infer(span: Span, (written, sig): Generic, binds: &[Option<Bound>], ca
         let msg = format!("cannot infer `{}` for `{what}`", sig.tparams[i]);
         return err(span, msg, Some(&format!("add a type: `{example}`")));
     }
-    let placeholders = vec!["Int"; sig.tparams.len()].join(", ");
+    // A `C: Cap` needs a capability (L57): the one already fixed, else `Dir`.
+    let placeholders: Vec<String> = (sig.bounds.iter().zip(binds))
+        .map(|(b, bind)| match (b, bind) {
+            (Some(TBound::Cap), Some(bind)) => bind.ty.to_string(),
+            (Some(TBound::Cap), None) => "Dir".to_string(),
+            _ => "Int".to_string(),
+        })
+        .collect();
+    let placeholders = placeholders.join(", ");
     let args = if call { "(..)" } else { "" };
     err(
         span,
