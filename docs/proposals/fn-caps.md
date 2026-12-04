@@ -168,4 +168,131 @@ It keeps rule 1's shape (what carries authority is a parameter, received, passed
 
 ### Not in this proposal
 
-(c)'s `Cap` bound; (b2)'s stored handlers; attenuated capabilities (a caps.wit question); block-argument syntax.
+(c)'s `Cap` bound (taken later: "Guards whose capabilities the caller chooses", below); (b2)'s stored handlers; attenuated capabilities (a caps.wit question); block-argument syntax.
+
+## Guards whose capabilities the caller chooses (rows 221, 222; 2026-12-04)
+
+Option (c) below taken on recommendation (open_questions 900); pinned as L57 ([lang-todo.md](../lang-todo.md)), LIB67 and LIB68 ([product-todo.md](../product-todo.md)).
+
+### Where it stands
+
+`router::dispatch_as`'s guard is `fn(Kv, Request) -> Result<(), Response>`: L53 fixed one capability type (open_questions 765). kio-web's two guards need others:
+
+| App | The guard needs | Today (LIB64, `dispatch_checked`) | Report today |
+|---|---|---|---|
+| shortlinks | `jwt::verify(key: Hmac, clock: Clock, ..)`, then role `admin` | `handle` calls `caller(key, clock, s, r)` on every request; `matched` passes a closure over the `Option<Caller>` | `site::caller : key verify, clock now_ms`; no line for the guard |
+| board | the site's Origin and a live session (`session::load`: `Kv`, `Clock`), then the form token (`csrf::check`: `Hmac`, `Clock`) | the session is loaded before routing; the closure over `Loaded` checks Origin and liveness; the form token is `guard(env.csrf, env.clock, ..)`, called by hand in `serve` after the `/login` branch | `site::guard : key verify, clock now_ms`; no line for the guard |
+
+LIB63's misreport (`dispatch_as : tokens via authorize` with the `Kv` unused) went with LIB64. What is left:
+
+- the router's rule "a `protected` route is answered only if its guard passes" covers only checks that need no capability; board's form-token check, the one a new POST route most needs, is a hand call in `serve` (row 46's shape, once per app);
+- the report shows that check's authority on a helper, not as the guard's.
+
+Two findings bound what any option buys:
+
+- Both apps need the computed data on routes that are not protected: shortlinks' caller picks the rate-limit bucket and the access log's client on every route; board's session renders every page and names the log's client. So `caller` and `session::load` run before routing in every option. Only board's form-token check (`Hmac`, `Clock`, protected POSTs only) is a guard whose capabilities the router cannot name today.
+- `router::Matched` already carries `protected`, so an app can guard in its own code with no change anywhere (option g).
+
+### Options
+
+**(c) A generic capability parameter, `C: Cap`, monomorphized.** `Cap` joins `Eq` and `Ord` as a bound on a function's type parameter. A `C` is a capability in every respect of rule 1, and opaque: received as a parameter, passed whole (to a `C` parameter of a generic, or into a `fn(.., C, ..)` value's call), nothing else. The caller fixes it to a capability type or a capability struct.
+
+```
+// router, before
+pub fn dispatch_as<A>(routes: List<Route<A>>, r: Request, tokens: Kv, authorize: fn(Kv, Request) -> Result<(), Response>) -> Result<Matched<A>, Response>
+pub fn around(s: Stack, r: Request, tokens: Kv, next: fn(Kv, Request) -> Response) -> Response
+// router, after
+pub fn dispatch_as<A, C: Cap>(routes: List<Route<A>>, r: Request, caps: C, authorize: fn(C, Request) -> Result<(), Response>) -> Result<Matched<A>, Response>
+pub fn around<C: Cap>(s: Stack, r: Request, caps: C, next: fn(C, Request) -> Response) -> Response
+
+// board, after: the form-token check moves into the router's guard
+pub struct Csrf { key: Hmac, clock: Clock }
+fn post_guard(c: Csrf, st: Startup, loaded: session::Loaded, r: router::Request) -> Result<(), router::Response> {
+  live_session(st, loaded, r)?;
+  let session::Loaded::Live(x) = loaded else { return Err(fail(st, 403, "no session: load the form first")); };
+  let f = if r.body.len() == 0 { [] } else { router::form(r)? };
+  csrf::check(c.key, x.id, csrf::submitted(r, f).unwrap_or(""), c.clock.now_ms(), st.s.csrf_max_age_s * 1000).map_err(|e| refused(st, e))
+}
+pub fn matched(table: List<router::Route<Act>>, r: router::Request, st: Startup, loaded: session::Loaded, c: Csrf) -> Result<router::Matched<Act>, router::Response> {
+  router::dispatch_as(table, r, c, |g: Csrf, q: router::Request| post_guard(g, st, loaded, q))
+}
+// handle: matched(routes(), r2, st, loaded, Csrf { key: env.csrf, clock: env.clock })
+// serve:  `guard(env.csrf, env.clock, st, loaded, r)?` becomes `posted(loaded, r)?` (pure: session and fields)
+
+// shortlinks: unchanged (`dispatch_checked`); its caller is needed on every route. Possible, not taken:
+router::dispatch_as(table, r, Verifier { key: key, clock: clock }, |v: Verifier, q: router::Request| admin_only(v, s, q))
+```
+
+```
+router::dispatch_as : caps via authorize          (router/authority.txt; was `tokens via authorize`)
+router::around      : caps via next
+site::matched       : c.key verify, c.clock now_ms (board; new: today no capability)
+site::post_guard    : c.key verify, c.clock now_ms (board; `site::guard : key verify, clock now_ms` goes)
+main, site::handle, site::serve: unchanged in both apps
+site::admin_only    : v.key verify, v.clock now_ms (shortlinks, only if it moved)
+```
+
+Checker: the rules and diagnostics below. Door: rule 1's "a type parameter is never a capability" gains "unless declared `Cap`", which programs then rely on. Cost: checker ~150 lines (bound, positions, operations, instantiation, a capability struct literal as a `C` argument), report ~50 (a `C` parameter is one leaf; at a call edge the instance's type argument makes it a capability or a capability struct, then L53's maps apply), lowering 0-20 (an instance substitutes `C`, then flattens a struct as any signature), interpreter 0 (it runs the lowered IR), codegen and host 0. Existing `dispatch_as(routes, r, tokens, ..)` calls keep checking (`C` = `Kv`).
+
+**(B) A capability bundle as a type argument, no bound.** A capability struct may fix any type parameter: `dispatch_as<A, G>(.., caps: G, authorize: fn(G, Request) -> ..)`. The generic body sees `G` as a plain type, so rule 1 must be checked another way:
+
+- B1, per instance: each instance's body is checked again under rule 1 (C++ templates). A library with `let keep = caps;` checks clean alone; the error appears when an app instantiates it, at the library's span. A new checking pass over instances; messages point into code the caller did not write.
+- B2, eligibility inferred: `G` may be a capability struct when the body only passes `G` values whole. A library edit that stores `caps` silently makes `G` ineligible and breaks every caller; the signature no longer says what a caller may pass.
+
+Both restrict `G` to structs, so a single capability is wrapped (`Tokens { kv: tokens }`) and today's `dispatch_as(routes, r, tokens, ..)` breaks. Report lines as (c). Door: any type parameter may be a capability struct, undeclared. Cost: (c)'s plus a per-instance pass (B1) or an inference over bodies (B2).
+
+**(keep) Today's workaround, the docs fixed.** Router unchanged. README "Which guard" and the apps' comments say: a guard whose capability work every route needs is computed first and captured as data; read the pre-computation's line (`site::caller`), and the guard is pure. Report lines as today (above). Checker, door: none. Cost: docs. Board's form-token check stays a hand call in `serve`.
+
+**(f) Fixed arities in the router.** `dispatch_as2<A>(routes, r, a: Hmac, b: Clock, authorize: fn(Hmac, Clock, Request) -> Result<(), Response>)`; board `router::dispatch_as2(table, r, env.csrf, env.clock, |k: Hmac, c: Clock, q: router::Request| post_guard(k, c, st, loaded, q))`. Report `router::dispatch_as2 : a via authorize, b via authorize`, `site::post_guard : key verify, clock now_ms`. Checker, door: none. Cost: one router function per combination (13 capability types); each new app's combination is a router release.
+
+**(g) The app guards over `Matched.protected`.** No change anywhere:
+
+```
+pub fn matched(key: Hmac, clock: Clock, table: List<router::Route<Act>>, r: router::Request, st: Startup, loaded: session::Loaded) -> Result<router::Matched<Act>, router::Response> {
+  let m = router::route(table, r)?;
+  if m.protected { post_guard(key, clock, st, loaded, r)?; }
+  Ok(m)
+}
+```
+
+Report `site::matched : key verify, clock now_ms`, `site::post_guard : key verify, clock now_ms`. Checker, door: none. Cost: two lines per app; the rule "protected means guarded" lives in each app's `matched`, and each app's tests must kill the mutant that drops the `if` (both apps have that test since LIB63).
+
+Not options: attenuated capabilities (a caps.wit change per kind, "Not in this proposal"); a guard result type (row 222's second idea, `Result<S, Response>` out of `dispatch_as`): orthogonal, it changes `dispatch_as`'s return for every caller, and board's `posted` re-parses a form of at most 32 KB, pure.
+
+| | report exact | "protected means guarded" enforced by | board's form token | checker | interp / codegen | one-way door |
+|---|---|---|---|---|---|---|
+| (c) | yes, `caps via authorize` | router (its tests, mutants) | in the router's guard | ~150 + report ~50 | 0 / 0 (instances exist) | `T: Cap` |
+| (B1) | yes | router | in the router's guard | (c) + per-instance pass | 0 / 0 | struct type arguments, undeclared |
+| (B2) | yes | router | in the router's guard | (c) + inference | 0 / 0 | the same, inferred |
+| (keep) | yes; the guard shows nothing | router, for capability-free checks only | hand call in `serve` | 0 | 0 / 0 | none |
+| (f) | yes | router, for named arities | in the router's guard | 0 | 0 / 0 | none (an API per arity) |
+| (g) | yes | each app's `matched` | in the app's `matched` | 0 | 0 / 0 | none |
+
+### Recommendation: (c)
+
+L53 put "a protected route is answered only if its guard passes" in the router so no app can forget it (row 46), then fixed the guard's capability to `Kv`, and both real guards fell out of that guarantee (rows 221, 222; open_questions 765 named this undo). (c) puts them back with nothing new in the report's grammar or the lowered program: `caps via authorize` is L53's `via`, the instance is a generic copy lowering already makes, and the checker's work is rule 1 applied to one more kind of parameter. The bound is declared, so the library's signature says what a caller may pass and the library's own check catches a body that would store it (B1 and B2 do neither). The same change makes `around` and, when a library asks, retry's `attempt` capability-agnostic, where (f) and (g) answer the router only. The gain for today's apps is narrow, and said plainly: board's form-token check moves into the router's guard; shortlinks stays on `dispatch_checked`, since its caller is needed on every route. (g) is available now, with no change, to any app that prefers it; it is the fallback if (c) is reversed.
+
+### Rules for (c)
+
+**Declaring.** `C: Cap` on a function's type parameter only, never with another bound; not on `main`, `init` or a test (none is generic). `Cap` holds for a capability type and a capability struct, nothing else.
+
+**Inside the body.** A parameter `c: C` is a capability parameter: called with no method, read for no field, bound to no local, captured by no closure, compared and displayed never. It is passed whole: to a parameter of type `C` (or of a generic's `D: Cap`, fixed to `C`), or as an argument of a call `op(.., c, ..)` of a `fn(.., C, ..)` parameter. `C` may be the whole type of a parameter, and a parameter type of a capability-taking `fn` type (L53's rules apply to it); anywhere else (a local, field, payload, `List<C>`, `Option<C>`, a return, a type argument of an unbounded or `Eq`/`Ord` parameter) it is refused.
+
+**At a call.** `C` is inferred from its argument, or written (`::<Kv>`). The argument is a capability parameter, a capability struct's field (`env.csrf`), a capability struct parameter passed whole, or a capability struct literal written as the argument (`Csrf { key: env.csrf, clock: env.clock }`): rule 1's literal rule, with `C` as the parameter's type. Each distinct `C` is one instance (at most 64, as for any generic).
+
+**Report.** A `C` parameter is one leaf; a generic's line is the same for every instance (`dispatch_as : caps via authorize`). At a call edge the instance's `C` makes the argument a leaf or a struct of leaves, mapped to the caller's leaves as for a concrete parameter; `via` resolves as L53. Contracts: a function with a `C` parameter is not pure.
+
+**Lowering.** Each instance substitutes `C`; a capability struct `C` flattens to its fields in the instance's signature and its `fn` types (L53's `Ids::flat`). No new IR, runtime or host code.
+
+| Case | Message (at the span) | Hint |
+|---|---|---|
+| `struct Box<C: Cap>`, `enum E<C: Cap>` | ``` `Cap` bounds only a function's type parameter ``` | ``a struct of capabilities is a capability struct: `struct Guard { key: Hmac }`, built as the argument`` |
+| `C: Cap + Eq` | ``a `Cap` type parameter takes no other bound`` | `capabilities have no equality or order` |
+| `T: Clone` (parse) | ``only `Eq`, `Ord` and `Cap` bounds exist`` | today's |
+| `caps.get(k)`, `caps.key` | ``` `caps` has type `C`, a capability `dispatch_as` does not know: no methods or fields ``` | ``pass `caps` to a function that takes `C`, such as `authorize`; the caller's function chooses the calls`` |
+| `let x = caps;`, `[caps]`, `Some(caps)`, a closure capturing `caps`, `caps == caps` | rule 1's messages for a capability (``capability `caps` bound to local `x` ``, ..) | rule 1's hints |
+| `List<C>`, a field, a local's type, `-> C`, `Option<C>` | ``` `C` is a capability (`C: Cap`): it may be only a parameter's type ``` | `capabilities are parameters only (rule 1)` |
+| `id(caps)` with `id<T>` unbounded | ``` `T` cannot be `C`: capabilities are parameters only ``` | ``declare `T: Cap` on `id` if it only passes `T` on`` |
+| `dispatch_as(t, r, 5, ..)` | ``` `Int` is not `Cap`: `router::dispatch_as` needs `C: Cap` ``` | ``pass a granted capability, or a capability struct written as the argument: `Guard { key: key, clock: clock }` `` |
+| `keep(d)` with `keep<T>` unbounded, `d: Dir` | today's ``` `T` cannot be `Dir`: capabilities are parameters only ``` | today's, plus ``; or declare `T: Cap` on `keep` if it only passes `T` on`` |
+| `#[requires(..)]` on `f<C: Cap>(c: C, ..)` | ``a contract goes on a pure function: `f` takes `c: C` `` | today's |
