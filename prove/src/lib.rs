@@ -3,7 +3,9 @@
 //! proof can state. Every form outside it is a `Refusal` with its span, why, fix and scope. A call
 //! in the body to a contracted function is used through its contract (3.4, H82): the callee's
 //! clauses must be in the fragment, its body is never read. A call to an uncontracted function
-//! (H93) is unfolded when its body is in the fragment and it does not recurse, else opaque.
+//! (H93) is unfolded when its body is in the fragment and it does not recurse, else opaque. A
+//! function named in its own clause at other arguments than its parameters is unfolded there
+//! (H98), never read through its own contract.
 
 use lang::ir::BinOp::*;
 use lang::ir::{Block, Builtin, Expr, ExprKind, FuncId, LocalId, Module, Mut, PlaceStep, Stmt, StmtKind, Ty, UnOp};
@@ -149,6 +151,7 @@ pub(crate) fn walk(m: &Module, f: FuncId) -> (Helpers, Vec<Refusal>) {
         c.body(*g);
     }
     let mut calls = Vec::new();
+    let mut selfs = Vec::new();
     if let Some(k) = &func.contract {
         let clauses = (k.requires.iter().enumerate()).map(|(i, cl)| (Scope::Requires(i as u32), cl));
         let clauses = clauses.chain((k.ensures.iter().enumerate()).map(|(i, cl)| (Scope::Ensures(i as u32), cl)));
@@ -156,31 +159,40 @@ pub(crate) fn walk(m: &Module, f: FuncId) -> (Helpers, Vec<Refusal>) {
             let mut w = Walk::new(m, f, true, scope);
             w.expr(&cl.cond);
             out.append(&mut w.out);
+            selfs.append(&mut w.selfs);
             calls.extend(w.calls.into_iter().map(|(g, span)| (g, span, scope)));
         }
     }
     for (g, span, scope) in calls {
         let name = &m.funcs[g.0 as usize].name;
-        if !c.out.callees.contains(&g) && (g == f || reaches(m, g, f)) {
-            let form = if g == f {
-                format!("a call to `{name}` in its own clause")
-            } else {
-                format!("a call to `{name}`, which calls `{}`", func.name)
+        let form = if g == f {
+            // H98 (W5): at other arguments than its parameters `f` is unfolded there when its
+            // body can be; never read through its own contract.
+            let why = match selfs.contains(&span) {
+                true => Some(String::new()),
+                false => c.unfolds(f).map(|r| format!(" (its body has {r})")),
             };
-            let hint = format!(
-                "state the math in the clause, or in a helper that does not call `{}`",
-                func.name
-            );
-            out.push(Refusal {
-                span,
-                why: format!("{form}: {SELF_CLAUSE}"),
-                hint,
-                scope,
-                inner: None,
-            });
+            match why {
+                Some(r) => format!("a call to `{name}` in its own clause{r}"),
+                None => continue,
+            }
+        } else if !c.out.callees.contains(&g) && reaches(m, g, f) {
+            format!("a call to `{name}`, which calls `{}`", func.name)
         } else {
             c.clause(g);
-        }
+            continue;
+        };
+        let hint = format!(
+            "state the math in the clause, or in a helper that does not call `{}`",
+            func.name
+        );
+        out.push(Refusal {
+            span,
+            why: format!("{form}: {SELF_CLAUSE}"),
+            hint,
+            scope,
+            inner: None,
+        });
     }
     // The helpers of the callees' clauses (a callee's own proof checks they do not call it back).
     let mut i = 0;
@@ -274,6 +286,26 @@ impl Classify<'_> {
         }
     }
 
+    /// Whether contracted `f`, called in its own clause at other arguments (H98), is unfolded there
+    /// as a clause helper: `None` when it is (its body in the fragment, calling no contracted
+    /// function, so not itself); else the form that keeps it from it. Never opaque: the call
+    /// is then refused.
+    fn unfolds(&mut self, f: FuncId) -> Option<String> {
+        let w = walk_body(self.m, f);
+        let form = |r: &Refusal| r.why.split_once(": ").map_or(r.why.clone(), |(f, _)| f.to_string());
+        let why = w.out.first().map(form).or_else(|| {
+            let (c, _) = w.callees.first()?;
+            Some(format!(
+                "a call to `{}` through its contract",
+                self.m.funcs[c.0 as usize].name
+            ))
+        });
+        if why.is_none() {
+            self.clause(f);
+        }
+        why
+    }
+
     /// `g`, called from a clause: opaque when the body calls it through its contract; else
     /// unfolded, or opaque with the first refusal in its body or its first contracted call.
     fn clause(&mut self, g: FuncId) {
@@ -327,6 +359,10 @@ struct Walk<'a> {
     f: FuncId,
     /// Walking a clause: calls are collected in `calls` (unfolded or opaque), not refused.
     clause: bool,
+    /// The expressions walked read `f`'s own locals (not a closure's).
+    own: bool,
+    /// Each call to `f` in its own clause at exactly its parameters, in order (H98): refused.
+    selfs: Vec<Span>,
     /// Where the refusals are.
     scope: Scope,
     calls: Vec<(FuncId, Span)>,
@@ -346,6 +382,8 @@ impl<'a> Walk<'a> {
             m,
             f,
             clause,
+            own: true,
+            selfs: Vec::new(),
             scope,
             calls: Vec::new(),
             callees: Vec::new(),
@@ -508,6 +546,13 @@ impl<'a> Walk<'a> {
             }
             ExprKind::Block(b) => self.block(b),
             ExprKind::Call(g, args) => {
+                let params = self.m.funcs[g.0 as usize].params as usize;
+                let at = args.len() == params
+                    && (args.iter().enumerate())
+                        .all(|(i, a)| matches!(a.kind, ExprKind::Local(l) if l.0 as usize == i));
+                if self.clause && self.own && *g == self.f && at {
+                    self.selfs.push(e.span);
+                }
                 self.call(*g, e.span);
                 self.exprs(args);
             }
@@ -643,6 +688,7 @@ impl<'a> Walk<'a> {
             return self.refuse(a.span, "a closure", FIRST);
         }
         let mut w = Walk::new(self.m, self.f, self.clause, self.scope);
+        w.own = false;
         w.locals(g);
         w.block(&self.m.funcs[g.0 as usize].body);
         self.out.append(&mut w.out);

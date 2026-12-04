@@ -1511,3 +1511,85 @@ fn a_swapped_closure_is_refuted_and_each_elements_test_has_its_own_name() {
     assert_eq!(code, 1, "{out}{err}");
     assert_eq!(out.matches("FAIL two_refuted_").count(), 2, "{out}{err}");
 }
+
+/// H98 (W5): a function named in its own clause at other arguments is unfolded there, never read
+/// through its own contract; at its parameters the call stays refused. Each refutation replays:
+/// `f`'s false relation, `g`'s unfolded `+` at `MAX - 1`, `h`'s step a contract would assume.
+const OWN: &str = "#[requires(x > -1000 && x < 1000)]
+#[ensures(result == f(x - 1) + 1)]
+fn f(x: Int) -> Int { x * 2 }
+
+#[requires(x < 9223372036854775807)]
+#[ensures(g(x + 1) > result)]
+fn g(x: Int) -> Int { x + 1 }
+
+#[requires(x > -1000 && x < 1000)]
+#[ensures(result == 0)]
+#[ensures(h(x + 1) == 0)]
+fn h(x: Int) -> Int { if x == 5 { 1 } else { 0 } }
+
+#[ensures(k(x) == result)]
+#[ensures(result == k(x - 1) + 1)]
+fn k(x: Int) -> Int { x }
+
+fn main() {}
+";
+
+#[test]
+fn a_function_in_its_own_clause_is_unfolded_and_refutes_by_replay() {
+    let Some(z3) = z3() else { return };
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("prog.kio"), OWN).unwrap();
+    let (code, out, err) = kio(
+        t.path(),
+        &["check", "prog.kio", "--prove", "--all", "--solver", &z3],
+        None,
+    );
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(code, 1, "{out}");
+    let find = |f: &str, start: &str| {
+        let b = block(&out, f);
+        let at = b.iter().position(|l| l.starts_with(start)).expect(&out);
+        b[at..].iter().map(|l| l.to_string()).collect::<Vec<_>>()
+    };
+    let b = find("f", "  refuted       ensures 1 ");
+    assert!(
+        b.contains(&"                assumes `f`'s body (unfolded)".to_string()),
+        "{out}"
+    );
+    assert!(b[4].starts_with("                values: x = "), "{out}");
+    let b = find("g", "  refuted       no overflow in ensures 1 at prog.kio:7:25");
+    assert_eq!(b[4], "                values: x = 9223372036854775806", "{out}");
+    assert!(
+        !find("g", "  proved        ensures 1 `g(x + 1) > result`").is_empty(),
+        "{out}"
+    );
+    // Its own contract at `x + 1` would prove ensures 2; the body says `h(4) == 1`.
+    let b = find("h", "  refuted       ensures 2 ");
+    assert_eq!(b[4], "                values: x = 4", "{out}");
+    let b = block(&out, "k");
+    let refused = "  unknown       ensures 1 `k(x) == result` at prog.kio:14:11: not in fragment: a call to `k` in its own clause: the clause restates the function it specifies";
+    assert!(b.contains(&refused), "{out}");
+    assert!(b.iter().any(|l| l.starts_with("  proved        ensures 2 ")), "{out}");
+    // The interpreter agrees: each pasted test fails.
+    let tests: Vec<String> = ["f", "g", "h"]
+        .iter()
+        .flat_map(|f| {
+            let b: Vec<String> = block(&out, f).iter().map(|l| l.to_string()).collect();
+            (b.iter().enumerate())
+                .filter(|(_, l)| l.contains("test (paste it"))
+                .map(|(i, _)| {
+                    let end = b[i + 1..].iter().position(|l| l.trim() == "}").expect(&out) + i + 2;
+                    (b[i + 1..end].iter().map(|l| &l[18..])).collect::<Vec<_>>().join("\n")
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(tests.len(), 4, "{out}");
+    let with = format!("{OWN}\n{}\n", tests.join("\n\n"));
+    std::fs::write(t.path().join("prog.kio"), with).unwrap();
+    let (code, out, err) = kio(t.path(), &["test", "prog.kio"], None);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(out.matches("FAIL ").count(), 4, "{out}{err}");
+    assert!(out.contains("Int overflow"), "{out}{err}");
+}
