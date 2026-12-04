@@ -289,3 +289,33 @@ recorded) and by G8's rules alone over the same evidence. Requirements unchanged
   (a loop in the body) ESCALATE CT7; a refuted body REJECT CT6. G8's rules: REJECT X3 on the first three, E1 on the
   last. The fixture needed one example test at the backoff cap, else M3 rejects two pairs first.
 - Cost: 2,674 s wall, 20,207 s CPU for the 90 runs (13-263 s, 52-1,423 s each; board the slowest).
+
+## G10 replay (2026-12-04): names through H76's prefix, R1 (a contracted base), R2 (scripted plants)
+
+~/kio-g5 branch `g10` (ee02f0b; g10/policy-g10.md, g10/results.md). kio 0.1.31 + H91 (2fc3823), z3 4.15.3, harness
+sandbox, two runs at a time.
+
+| step | set | correct accepted | incorrect accepted | moved |
+|---|---|---|---|---|
+| R0, prefix read (D-T4, N1) | G5's 42 | 8 of 23 (CI 16-57%; G9 6) | 0 of 19 | g5s21, g5s45 to ACCEPT; g5s31 T4 -> M4 |
+| | G7's 48 | 11 of 25 (CI 24-65%; G9 9) | 0 of 23 | g7s04, g7s26 to ACCEPT; g7s11, g7s27 T4 -> T6, M4 |
+| R1, contracted base | G5's 37 replayable | 7 of 20 (CI 15-59%; R0 7) | 0 of 17 (CI 0-20%) | none |
+| | G7's 45 replayable | 11 of 24 (CI 26-67%; R0 11) | 0 of 21 (CI 0-16%) | g7s22 REJECT E1, g7s14 BLOCKED B4 |
+
+- R0: H91 alone clears g5s45's N1; nothing moves beyond G9's counterfactual.
+- R1: one evaluator (Opus, base code and READMEs only, transcript checked) wrote 26 `contracts` blocks first
+  (committed and hashed), then 26 contracted functions with one property each; all `tested` (every contract is in a
+  module file and `--prove` takes up root functions: no proof). 8 patches conflict with the clauses or properties
+  (5 correct, 3 incorrect): not replayable. No CT rule or X3 fires on the 82. g7s22's requirement raises
+  `auth.ttl_s`'s ceiling, which a base `ensures` states: its test stops on the clause (E1), the cost 2.6 names.
+  g7s14 extends `site::Caller`, which a base property constructs: NEW does not check and the gate's key check of
+  `authority` blocks (B4; a gap, fail-closed). 2.5's predicted gains did not occur (no survivor of g7s22, g5s06,
+  g5s29 lies in a contracted function; `page_of` is private and uncontracted).
+- R2: on the 29 correct changes reaching a contracted function, 114 plants (ensures removed 29, requires excluding a
+  stated case 16, vacuous `ensures` 29, operator flipped 29, body bug with its broken clauses removed 11), each with
+  the evaluator's block: 0 accepted. Own rule fires on 108 and in no control: CT5/CT1, CT3, CT8 (CT4 decides
+  first), CT5 (E1 usually decides: the flipped clause fails the app's tests), CT2. The six others: g7s14's three
+  (does not check) and three body bugs in `disposition` that no clause or case states, rejected by E1.
+- 2.6 for CT1-CT8: kept, no rule revised. For G11's freeze: B4 on a side that does not check should reach E1/E2;
+  a base with a proved pair is needed before the proof-loss plant (CT7) can be replayed.
+- Cost: 315 gate runs, 12,317 s wall, 93,813 s CPU; evaluator ~0.4 M tokens of the ~3 M approved.
