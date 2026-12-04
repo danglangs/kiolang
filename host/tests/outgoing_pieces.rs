@@ -193,6 +193,7 @@ fn main_returning_after_begin_sends_what_was_begun() {
                 headers: vec![("x-a".into(), "1".into())],
                 body: b"hello world".to_vec(),
                 spool: None,
+                head_len: None,
             })
         );
         // No `end` call: the hand-off is at the run's end, and the trailer says so as `end`
@@ -293,6 +294,7 @@ fn begin_refuses_what_send_would_and_the_framing_headers() {
                 headers: vec![],
                 body: vec![],
                 spool: None,
+                head_len: None,
             })
         );
     }
@@ -324,6 +326,7 @@ fn a_response_past_the_spool_budget_is_a_503_from_the_host() {
                 headers: vec![("retry-after".into(), "1".into())],
                 body: vec![],
                 spool: None,
+                head_len: None,
             })
         );
         let second = lines

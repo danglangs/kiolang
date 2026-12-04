@@ -618,6 +618,11 @@ fn respond(r: Response, drain: &Drain) -> Out {
     // or header it rejects is the guest's fault: 500. A spooled response is the connection's
     // last (H75 review H1, L1): its drain deadline replaced the connection's cap, so no
     // keep-alive request may follow under it.
+    // H77: a `HEAD` response in pieces kept no body; its head carries the length written, as
+    // hyper sends a `HEAD` response's own length without the body.
+    if let Some(n) = r.head_len {
+        out = out.header("content-length", n);
+    }
     let body = match r.spool {
         Some(spool) => {
             out = out.header("connection", "close");

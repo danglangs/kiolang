@@ -2293,3 +2293,126 @@ fn a_busy_keep_alive_connection_is_cut_at_the_lifetime_cap() {
     assert!(answered >= 5, "{answered}");
     assert!(took >= limits::ms(900) && took < limits::ms(2000), "{took:?}");
 }
+
+/// H77: a 25 MB file served to `HEAD` in 1 MB pieces spools nothing. Under a responses' budget of
+/// 2 MB (one worker, one queued, 1 MB bodies) `HEAD` is 200 with `content-length: 26214400` and
+/// no body, no spool held at any point, `--io` charged every byte read and written as for `GET`,
+/// and the `end` call line carries `"head":true`; `GET` of the same file is 503 as before, past
+/// the budget.
+#[test]
+fn head_in_pieces_spools_nothing() {
+    let _spools = SPOOLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("files");
+    std::fs::create_dir(&files).unwrap();
+    std::fs::write(files.join("big.bin"), pattern(25 << 20)).unwrap();
+    let log = dir.path().join("audit.log");
+    let limits = kio_host::Limits {
+        body: 1 << 20,
+        fuel: 3_000_000_000,
+        ..kio_host::Limits::web()
+    };
+    let mut server = kio_host::Server::new(vec![("app.kio".into(), DOWNLOAD.into())], limits)
+        .unwrap()
+        .unwrap();
+    server.audit(std::fs::File::create(&log).unwrap(), vec![]).unwrap();
+    let files = cap_std::fs::Dir::open_ambient_dir(&files, cap_std::ambient_authority()).unwrap();
+    let listen = ListenLimits {
+        workers: 1,
+        queued: 1,
+        ..ListenLimits::default()
+    };
+    assert_eq!(listen.spool_budget(1 << 20), 2 << 20);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let bind = "127.0.0.1:0".parse().unwrap();
+        let _ = kio_host::listen::serve_with(server, vec![("files".into(), files)], bind, listen, |a| {
+            tx.send(a.port()).unwrap()
+        });
+    });
+    let port = rx.recv().unwrap();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watching = done.clone();
+    let watcher = std::thread::spawn(move || {
+        let mut most = 0;
+        while !watching.load(std::sync::atomic::Ordering::Relaxed) {
+            most = most.max(kio_host::spooled_bytes());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        most
+    });
+    let (status, head, got) = fetch(port, "HEAD", "/", b"");
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(watcher.join().unwrap(), 0);
+    assert_eq!((status, got.len()), (200, 0), "{head}");
+    assert!(head.contains("content-length: 26214400\r\n"), "{head}");
+    assert!(head.contains("content-type: application/octet-stream\r\n"), "{head}");
+    let lines = wait_ends(&log, 1);
+    let end = lines.last().unwrap();
+    assert_eq!((&end["outcome"], &end["io"]), (&json("ok"), &json(2 * (25 << 20))));
+    let fin = lines.iter().find(|l| l["method"] == "end").unwrap();
+    assert_eq!(
+        (&fin["total"], &fin["head"], &fin["result"]),
+        (&json(25 << 20), &json(true), &json("ok"))
+    );
+    assert_eq!(lines.iter().filter(|l| l["method"] == "write").count(), 25);
+    let (status, head, got) = fetch(port, "GET", "/", b"");
+    assert_eq!((status, got.len()), (503, 0), "{head}");
+    spools_released();
+    assert_eq!(spool_entries(), Vec::<String>::new());
+}
+
+/// H77 on both paths, outside `--listen` (no spool budget at all): `HEAD` written in pieces past
+/// 1 MB is sent with its length and no body, `GET` is refused 503 as before.
+#[test]
+fn head_in_pieces_agrees_on_both_paths() {
+    let _spools = SPOOLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let src = r#"fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> {
+        res.begin(200, ["x-a"], ["1"])?;
+        let mut i = 0;
+        while i < 3 { res.write("x".repeat(1048576).to_bytes())?; i += 1; }
+        res.write("tail".to_bytes())?;
+        res.end()
+    }"#;
+    let request = |method: &str| kio_host::Request {
+        method: method.into(),
+        target: "/".into(),
+        header_names: vec![],
+        header_values: vec![],
+        body: vec![],
+        spool: None,
+        peer: String::new(),
+    };
+    let run = |compiled: bool, method: &str| {
+        let limits = kio_host::Limits::default();
+        assert_eq!(limits.spool, 0);
+        if compiled {
+            kio_host::Kio::new(limits)
+                .unwrap()
+                .run_request(src, vec![], request(method))
+        } else {
+            kio_host::Interp::new(limits)
+                .unwrap()
+                .run_request(src, vec![], request(method))
+        }
+    };
+    for compiled in [false, true] {
+        let (r, sent) = run(compiled, "HEAD");
+        assert_eq!(r.unwrap().unwrap().value, "Ok(())", "compiled {compiled}");
+        assert_eq!(
+            sent,
+            Some(kio_host::Response {
+                status: 200,
+                headers: vec![("x-a".into(), "1".into())],
+                body: vec![],
+                spool: None,
+                head_len: Some(3 * (1 << 20) + 4),
+            }),
+            "compiled {compiled}"
+        );
+        let (r, sent) = run(compiled, "GET");
+        assert!(!matches!(r, Ok(Ok(_))), "compiled {compiled}");
+        assert_eq!(sent.map(|s| s.status), Some(503), "compiled {compiled}");
+    }
+    assert_eq!(kio_host::spooled_bytes(), 0);
+}

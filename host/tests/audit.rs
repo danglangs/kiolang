@@ -607,3 +607,69 @@ fn a_response_sent_at_return_is_in_the_trailer() {
         }
     }
 }
+
+/// H77: a response in pieces to `HEAD` keeps no body; its `end` line, or the trailer when `main`
+/// returns without `end`, carries `"head":true` beside the total; `--io` is charged as for `GET`.
+#[test]
+fn a_head_response_in_pieces_is_marked() {
+    let src = |end: &str| {
+        format!(
+            r#"fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> {{
+        res.begin(200, [], [])?;
+        res.write("hello".to_bytes())?;
+        {end}
+    }}"#
+        )
+    };
+    let request = kio_host::Request {
+        method: "HEAD".into(),
+        target: "/".into(),
+        header_names: vec![],
+        header_values: vec![],
+        body: vec![],
+        spool: None,
+        peer: String::new(),
+    };
+    for compiled in [false, true] {
+        for end in ["res.end()", "Ok(())"] {
+            let log = Log::default();
+            let sent = if compiled {
+                let mut c = Kio::new(Limits::default()).unwrap();
+                c.audit(log.clone(), vec![]);
+                c.run_web(&src(end), vec![], request.clone()).unwrap().1
+            } else {
+                let mut k = Interp::new(Limits::default()).unwrap();
+                k.audit(log.clone(), vec![]);
+                k.run_web(&src(end), vec![], request.clone()).unwrap().1
+            };
+            let sent = sent.expect("a response");
+            assert_eq!((sent.head_len, sent.body.len()), (Some(5), 0));
+            let lines = log.lines();
+            assert_eq!(
+                lines[2],
+                r#"{"event":"call","seq":2,"cap":"res","kind":"Outgoing","method":"write","arg":"write","bytes":5,"result":"ok"}"#
+            );
+            let last = lines.last().unwrap();
+            if end == "res.end()" {
+                assert_eq!(
+                    lines[3],
+                    r#"{"event":"call","seq":3,"cap":"res","kind":"Outgoing","method":"end","arg":"end","bytes":0,"result":"ok","total":5,"head":true}"#,
+                    "compiled {compiled}"
+                );
+                assert!(
+                    last.contains(r#""after_send":0}"#) || last.contains(r#""after_send":0,"#),
+                    "{last}"
+                );
+            } else {
+                assert!(
+                    last.contains(r#""after_send":0,"total":5,"head":true"#),
+                    "compiled {compiled}: {last}"
+                );
+            }
+            assert!(
+                last.starts_with(r#"{"event":"end","outcome":"ok","#) && last.contains(r#""io":5,"#),
+                "{last}"
+            );
+        }
+    }
+}

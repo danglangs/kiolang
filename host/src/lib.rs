@@ -3041,6 +3041,9 @@ pub struct Response {
     /// A body written in pieces (H75) that outgrew `SPOOL_MEMORY`, in a file the host owns; the
     /// connection reads it as the client takes it.
     pub spool: Option<Spool>,
+    /// A response to `HEAD` written in pieces (H77): the `content-length` its head carries. The
+    /// pieces were counted and charged, never kept, so `body` is empty and `spool` `None`.
+    pub head_len: Option<u64>,
 }
 
 impl Response {
@@ -3065,22 +3068,32 @@ impl Response {
             headers: vec![("retry-after".into(), "1".into())],
             body: vec![],
             spool: None,
+            head_len: None,
         }
     }
 }
 
 /// A response begun and not yet ended (H75): its head, and the body so far, in memory to
-/// `SPOOL_MEMORY` and past that in a spool the host owns (`body` is then empty).
+/// `SPOOL_MEMORY` and past that in a spool the host owns (`body` is then empty). For a `HEAD`
+/// request (H77) only the bytes written are counted, in `head`.
 struct Pending {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
     spool: Option<Spool>,
+    head: Option<u64>,
 }
 
 impl Pending {
     fn total(&self) -> u64 {
-        self.spool.as_ref().map_or(self.body.len() as u64, Spool::len)
+        self.head
+            .unwrap_or_else(|| self.spool.as_ref().map_or(self.body.len() as u64, Spool::len))
+    }
+
+    /// The audit fields of the sent response: its `"total"`, and `"head":true` for `HEAD`.
+    fn audit(&self) -> String {
+        let head = if self.head.is_some() { r#","head":true"# } else { "" };
+        format!(r#","total":{}{head}"#, self.total())
     }
 
     fn into_response(self) -> Response {
@@ -3089,6 +3102,7 @@ impl Pending {
             headers: self.headers,
             body: self.body,
             spool: self.spool,
+            head_len: self.head,
         }
     }
 }
@@ -3099,6 +3113,8 @@ impl Pending {
 pub(crate) struct Outbox {
     deliver: Option<Deliver>,
     pending: Option<Pending>,
+    /// The request is a `HEAD` (H77): a response in pieces keeps none of its body.
+    head: bool,
     /// The host answered 503 itself: a response spool was refused (H75 review L4).
     pub(crate) refused: bool,
 }
@@ -3125,6 +3141,7 @@ fn web_grants(s: &mut State, request: Request, deliver: Deliver, names: (&str, &
     let sent: Sent = Arc::new(Mutex::new(Outbox {
         deliver: Some(deliver),
         pending: None,
+        head: request.method == "HEAD",
         refused: false,
     }));
     s.outbox = Some(sent.clone());
@@ -3367,6 +3384,7 @@ impl State {
             headers: header_names.into_iter().zip(header_values).collect(),
             body: Vec::new(),
             spool: None,
+            head: slot.head.then_some(0),
         });
         Ok(Ok(()))
     }
@@ -3392,6 +3410,12 @@ impl State {
             };
             return Ok(Err(e));
         };
+        // H77: a `HEAD` response's body is never sent, so it is counted (and charged to `--io`
+        // above) but not kept: no memory, no spool, nothing against the spool budget.
+        if let Some(n) = pending.head.as_mut() {
+            *n += chunk.len() as u64;
+            return Ok(Ok(()));
+        }
         if pending.spool.is_none() && pending.body.len() + chunk.len() <= SPOOL_MEMORY {
             pending.body.extend_from_slice(&chunk);
             return Ok(Ok(()));
@@ -3444,7 +3468,7 @@ impl State {
             };
             return Ok(Err(e));
         };
-        self.audit_extra = format!(r#","total":{}"#, pending.total());
+        self.audit_extra = pending.audit();
         // The receiver may be gone (the client left); `main` runs on either way.
         if let Some(deliver) = slot.deliver.take() {
             let _ = deliver.send(pending.into_response());
@@ -3484,6 +3508,7 @@ impl State {
                 headers,
                 body,
                 spool: None,
+                head_len: None,
             });
         }
         self.sent_at = Some(self.calls);
@@ -4747,10 +4772,10 @@ fn end_audit_with(d: &mut State, fuel_used: u64, outcome: &str, extra: &str) -> 
         o.pending
             .as_ref()
             .filter(|_| outcome == "ok" && o.deliver.is_some())
-            .map(Pending::total)
+            .map(Pending::audit)
     });
     let after = match (begun, d.sent_at) {
-        (Some(total), _) => format!(r#","after_send":0,"total":{total}"#),
+        (Some(sent), _) => format!(r#","after_send":0{sent}"#),
         (None, Some(n)) => format!(r#","after_send":{}"#, d.calls - n),
         (None, None) => String::new(),
     };
@@ -4790,6 +4815,7 @@ impl Response {
             headers: vec![],
             body: vec![],
             spool: None,
+            head_len: None,
         }
     }
 }
