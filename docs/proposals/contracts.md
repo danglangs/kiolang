@@ -1,6 +1,6 @@
 # Checked contracts on pure functions (PROP-CT)
 
-Status (2026-12-04): stage 1 released in v0.1.30 (L54, C30, H73, C32); stages 3-4 released in v0.1.31, done to their milestone (H78-H85, H87: "Stages 3-4 plan", "Stages 3-4 result"); stage 2: replays G9 and G10 done (CT1-CT8 kept per 2.6, 0 incorrect accepted; [g3-hybrid.md](g3-hybrid.md)), a fresh set G11 waits on the maintainer's spend; H88, H89 released in v0.1.31, H92 (contracts of a program's own modules proved) released in v0.1.32, H90 pinned; the fragment widened in v0.1.32 (H93-H99, W1-W6 done, "Widening the fragment"): G10's R1 from 0 to 31 of 72 `ensures` proved, 10 of 26 contracts wholly, 1 refuted; beyond it ("Beyond the fragment"): H100 done (R1 36 of 72), LIB69 and H101 done (R1+L 46 of 72, 13 wholly, as predicted), loop invariants (D12) after; stage 5 not planned. Sections before "Stages 3-4 plan" are the proposal as written; where a later plan differs, the later plan holds.
+Status (2026-12-04): stage 1 released in v0.1.30 (L54, C30, H73, C32); stages 3-4 released in v0.1.31, done to their milestone (H78-H85, H87: "Stages 3-4 plan", "Stages 3-4 result"); stage 2: replays G9 and G10 done (CT1-CT8 kept per 2.6, 0 incorrect accepted; [g3-hybrid.md](g3-hybrid.md)), a fresh set G11 waits on the maintainer's spend; H88, H89 released in v0.1.31, H92 (contracts of a program's own modules proved) released in v0.1.32, H90 pinned; the fragment widened in v0.1.32 (H93-H99, W1-W6 done, "Widening the fragment"): G10's R1 from 0 to 31 of 72 `ensures` proved, 10 of 26 contracts wholly, 1 refuted; beyond it ("Beyond the fragment"): H100 done (R1 36 of 72), LIB69 and H101 done (R1+L 46 of 72, 13 wholly, as predicted), loop invariants (D12) pinned: L58, C33, L58b, H102, LIB70 ("Beyond the fragment" B.5); stage 5 not planned. Sections before "Stages 3-4 plan" are the proposal as written; where a later plan differs, the later plan holds.
 
 Proposal, 2026-12-03, for the maintainer (roadmap "Order of work" 4; product-todo PROP-CT). Direction approved 2026-12-03; stage 1 was built after the prototype [PROP-CT-P1](../product-todo.md) ("P1 result"). Evidence: G5's two false accepts were weakened named tests, and G6 caught them only by scanning test bodies for the requirement's literals ([g3-hybrid.md](g3-hybrid.md) "G5 scored set", "G6 replay"); trust.md's open row "is it right on any input?".
 
@@ -895,7 +895,7 @@ Library contracts the reachable (a) rows need, all `ensures`, no new `requires`:
 | 4. Loops: havoc, then `#[invariant]` | a language form (parser, checker, interpreter checks each iteration under contracts, compiler erases or checks), inductive obligations, review shows invariant changes | +5 if R1's authors wrote invariants (they wrote none); libraries' tested contracts become proved | the interpreter checks the invariant in every test; the solver proves it initial and preserved; a non-inductive invariant's counterexample does not replay and says "strengthen the invariant" |
 | 5. Built-in axioms | one stated fact each, tested against the interpreter | +1 on z3 4.15.3: two length facts (`iso_utc` is 24 bytes in range, `replace` of one byte by one keeps the length) reach `when` 1; alphabet facts time out and `replace_all` over the shape is `unknown` | a hand-written fact must match the runtime: a new trusted base under the word `proved` |
 
-`#[invariant]`, when it comes (D12): `#[invariant(expr)]` on a `while` or `for` statement, more than one allowed, as Creusot writes them (an attribute, so programs still parse as Rust). Meaning: true before each iteration's test, with a `for i in a..b` loop's `i` the next value (`b` at exit); `for x in xs` is refused (hint: `for i in 0..xs.len()`), since its progress has no name. Checked like a clause: by the interpreter at each iteration head in tests and under `--contracts`, erased otherwise. Proved: O5 initial (on the path into the loop), O6 preserved (assume it, the guard, every assigned local fresh; run the body once; it holds at the end and at each `continue`), then after the loop it and the exit condition are the facts (a `break` carries its path). A loop with no invariant is havoc: its assigned locals fresh after it, unassigned ones unchanged (sound, and enough for `log::with`). Errors teach: `invariant 1 does not hold on entry: at s = ""`; `invariant 1 is not preserved: from out.len() = 255, i = 3 the body makes out.len() = 256` with "a state the loop may never reach: strengthen the invariant or add one" when the model does not replay. Tasks (L, C, H) are pinned after H101 is measured.
+`#[invariant]`, when it comes (D12): `#[invariant(expr)]` on a `while` or `for` statement, more than one allowed, as Creusot writes them (an attribute, so programs still parse as Rust). Meaning: true before each iteration's test, with a `for i in a..b` loop's `i` the next value (`b` at exit); `for x in xs` is refused (hint: `for i in 0..xs.len()`), since its progress has no name. Checked like a clause: by the interpreter at each iteration head in tests and under `--contracts`, erased otherwise. Proved: O5 initial (on the path into the loop), O6 preserved (assume it, the guard, every assigned local fresh; run the body once; it holds at the end and at each `continue`), then after the loop it and the exit condition are the facts (a `break` carries its path). A loop with no invariant is havoc: its assigned locals fresh after it, unassigned ones unchanged (sound, and enough for `log::with`). Errors teach: `invariant 1 does not hold on entry: at s = ""`; `invariant 1 is not preserved: from out.len() = 255, i = 3 the body makes out.len() = 256` with "a state the loop may never reach: strengthen the invariant or add one" when the model does not replay. Tasks pinned in B.5.
 
 ### B.3 Order and predicted gains
 
@@ -907,7 +907,7 @@ R1 (R1+L from LIB69 on), cumulative; nothing proved before may be lost at any st
 | H100 witness | 36 | 10 | `settings` 1, 4, 5; `link_url` 4; `stored_name` 1 (each query already `unsat`) |
 | LIB69 library contracts | 42 | 10 | `access` 1, 2; `backoff_ms` 1, 2; `slug_of` 1, 2 (measured on R1+L) |
 | H101 clause calls through contracts | 46 | 13 | `backoff_ms` 3, 4; `states` 2; `slug_of` 3 (`backoff_ms`, `states`, `slug_of` wholly) |
-| loops (D12), invariants written into R1+L | 51 | 13 | `display_name` 1, 2; `disposition` 1, 3, 4; libraries: `log::with`, `jobqueue::backoff` 1-2, `parse_state` proved instead of tested |
+| loops (D12: L58, C33, L58b, H102), invariants written into R1+L (LIB70) | 51 | 13 | `display_name` 1, 2; `disposition` 1, 3, 4; libraries: `log::with`, `jobqueue::backoff` 1-2, `parse_state` proved instead of tested |
 
 H100 first: smallest change, no door, and it is what decides whether a function's `unsat` lines count. LIB69 next: no prover change, and the library evidence is useful tested even where nothing proves through it. H101 needs LIB69's clauses to show its gain. Loops last: the largest cost, the only one-way door with a language form, and on R1 the smallest gain per unit of work; its case is the libraries (every tested contract above stands on a loop) and programs written with invariants in mind.
 
@@ -922,3 +922,19 @@ The 21 left after loops stay `tested`; proving them buys less than it costs in t
 - **False clauses** (`access` 3, `origin` 2) are the app's to fix; the prover's part ends at saying so. `access` 3 shows a limit worth keeping in view: its model did not replay, so the prover said `unknown`, and a two-line test found it.
 
 The milestone for this stage is therefore 46 of 72 without new syntax or axioms (H100, LIB69, H101), and 51 with loop invariants written; R1's ceiling without models of list-producing built-ins is about 51.
+
+### B.5 Loop invariants: tasks (2026-12-04)
+
+Pinned after H101 measured 46 (D12; decisions open_questions 1057-1071):
+
+```
+L58 language + interpreter ─► C33 compiled ─► L58b kio test / review ─► H102 prover ─► LIB70 R1+L+I measured
+```
+
+| Task | What | Where |
+|---|---|---|
+| L58 | `#[invariant(e)]` before `while` / `for i in a..b`; checked at every head (entry, each back edge, the final test) where a call's contract is; `, on entry` / `, after iteration K` in the violation; refusals with hints (`for x in xs`, `loop`, capabilities, L54's purity list) | [lang-todo.md](../lang-todo.md) |
+| C33 | the same check compiled at the loop head under contracts, erased otherwise (byte-identical module) | [compiler-todo.md](../compiler-todo.md) |
+| L58b | `tested` counts (H89), review rows, changes exit 3 (H73), mutant sites | [lang-todo.md](../lang-todo.md) |
+| H102 | O5 on entry, O6 over one iteration from a havoc state under the invariant and the condition, exit `inv ∧ ¬cond` joined with each `break`; no invariant is havoc; a `proved` resting on a loop needs that loop proved; the hash holds the invariant's text; termination not proved | [guest-host-todo.md](../guest-host-todo.md) |
+| LIB70 | invariants written into a scratch R1+L; predicted 51 of 72 and three library contracts proved; the risks named there (`backoff`'s doubling clause, `parse_state` 2, `disposition` 3-4) | [product-todo.md](../product-todo.md) |
