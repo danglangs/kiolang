@@ -262,9 +262,10 @@ fn f(x: Int, y: Int) -> Int { x / y }
 fn g(a: Int, b: Int, m: Int) -> Int { a * b % m }
 ";
     answer(find(&obs(src, "f"), Kind::Ensures(0), Stop::Overflow), "unsat");
-    // True, but past the limit: `answer` runs it twice and asserts the two runs agree.
-    answer(
-        find(&obs(src, "g"), Kind::Ensures(0), Stop::Overflow),
-        "unknown: rlimit",
-    );
+    // True and nonlinear: z3's macOS build gives up at the limit, its Linux build proves it (the
+    // rlimit count differs between builds). Either is sound; `pinned::answer` runs it twice and
+    // asserts the two runs agree.
+    if let Some(a) = pinned::answer(find(&obs(src, "g"), Kind::Ensures(0), Stop::Overflow)) {
+        assert!(a.starts_with("unsat") || a.starts_with("unknown: rlimit"), "{a}");
+    }
 }
