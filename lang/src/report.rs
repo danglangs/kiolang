@@ -810,7 +810,8 @@ pub fn match_leaves(old: &[(String, String)], new: &[(String, String)]) -> Vec<(
 /// Every capability method with the methods that cover it: a gained method that a covering
 /// one already reached on the same grant (or function parameter) in the base is not new
 /// authority (P6, open_questions #208). Every caps.wit method is listed; `[]` is standalone
-/// (`create_dir` too: no other method makes a directory, H43).
+/// (`create_dir` too: no other method makes a directory, H43; `rename` too: it removes one name
+/// and makes another, which no one method covers, H86).
 /// An `Http` method carries its verb (P7, #219): a verb is covered by the same verb or `*` on
 /// a covering method, and by `*` on its own; `*` only by `*`. `get` is `GET`.
 pub const COVERS: &[(&str, &str, &[&str])] = &[
@@ -824,6 +825,7 @@ pub const COVERS: &[(&str, &str, &[&str])] = &[
     ("Dir", "create_dir", &[]),
     ("Dir", "read_range", &["read"]),
     ("Dir", "stat", &["read"]),
+    ("Dir", "rename", &[]),
     ("Http", "get", &["send", "send_all"]),
     ("Http", "send", &["send_all"]),
     ("Http", "send_all", &["send"]),

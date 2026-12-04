@@ -25,6 +25,9 @@ interface fs {
     // `len` over 10 MB is too-large with nothing read; a negative argument stops the run.
     read-range: func(path: string, offset: s64, len: s64) -> result<list<u8>, io-err>;
     stat: func(path: string) -> result<file-stat, io-err>;               // a regular file; a directory is denied
+    // One regular file `from` gets the name `to`, atomically, only if no entry has it (`exists`);
+    // both names inside this directory, never a copy.
+    rename: func(%from: string, to: string) -> result<_, io-err>;
   }
 }
 

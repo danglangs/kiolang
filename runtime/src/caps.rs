@@ -251,6 +251,13 @@ pub unsafe extern "C" fn rt_cap_dir_create_dir(ret: u32, h: u32, path: u32) -> u
     result(ret, in_place(|| d.create_dir(path)), unit, io_err)
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn rt_cap_dir_rename(ret: u32, h: u32, from: u32, to: u32) -> u32 {
+    // SAFETY: the contract above.
+    let (d, from, to) = unsafe { (handle(h, Dir::from_handle), text(from), text(to)) };
+    result(ret, in_place(|| d.rename(from, to)), unit, io_err)
+}
+
 /// The guest checked `offset` and `len` (codegen's `arg_check`).
 #[no_mangle]
 pub unsafe extern "C" fn rt_cap_dir_read_range(ret: u32, h: u32, path: u32, offset: i64, len: i64) -> u32 {

@@ -88,6 +88,11 @@ pub fn v0() -> CapTable {
                             Box::new(Ty::Enum("IoErr".into(), vec![])),
                         ),
                     ),
+                    method(
+                        "rename",
+                        vec![Ty::Str, Ty::Str],
+                        Ty::Result(Box::new(Ty::Unit), Box::new(Ty::Enum("IoErr".into(), vec![]))),
+                    ),
                 ],
             },
             CapType {

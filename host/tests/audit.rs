@@ -198,7 +198,7 @@ fn dir_methods_are_logged() {
         d.write(\"f\", \"abc\".to_bytes())?; let n = d.list(\"\")?; d.remove(\"f\")?; let e = d.exists(\"f\"); \
         d.create_dir(\"new\")?; let x = d.create_dir(\"new\"); \
         d.write(\"g\", \"0123456789\".to_bytes())?; let st = d.stat(\"g\")?; let r = d.read_range(\"g\", 2, 4)?; \
-        let big = d.read_range(\"g\", 0, 10485761); e }";
+        let big = d.read_range(\"g\", 0, 10485761); d.rename(\"g\", \"h\")?; e }";
     let t = tempfile::tempdir().unwrap();
     std::fs::create_dir(t.path().join("sub")).unwrap();
     let run = |hide: Option<&str>| {
@@ -240,8 +240,23 @@ fn dir_methods_are_logged() {
         lines[10],
         call(10, "read_range", "g", 0).replace(r#""ok"}"#, r#""too-large","offset":0,"len":10485761}"#)
     );
-    for m in ["list", "write", "remove", "exists", "create_dir", "stat", "read_range"] {
+    // H86: `rename` adds its `to`.
+    assert_eq!(
+        lines[11],
+        call(11, "rename", "g", 0).replace(r#""ok"}"#, r#""ok","to":"h"}"#)
+    );
+    for m in [
+        "list",
+        "write",
+        "remove",
+        "exists",
+        "create_dir",
+        "stat",
+        "read_range",
+        "rename",
+    ] {
         let _ = std::fs::remove_dir(t.path().join("new"));
+        let _ = std::fs::remove_file(t.path().join("h"));
         let (lines, stopped) = run(Some(m));
         assert!(stopped, "{m}");
         assert!(

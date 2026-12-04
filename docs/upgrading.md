@@ -4,7 +4,7 @@ What a program, a grants file or a script must change for each release, newest f
 
 ## Unreleased
 
-None yet.
+- `Dir.rename(from, to)` (H86) is a new method: one regular file gets a new name inside the grant, atomically; an existing `to` is `Exists`, never replaced. On a `:ro` grant it is refused as `write` is. A program adding it shows `~ out: Dir (+rename)` in `kio check --base` (no other method covers it). `rename` is now a capability method of `Dir`, so a `Dir` value's `rename` is the host's; nothing else is reserved, and no program changes.
 
 ## 0.1.30
 

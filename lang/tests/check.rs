@@ -1132,7 +1132,7 @@ fn capability_methods_are_typed() {
         (msg.as_str(), hint.as_str()),
         (
             "no method `delete` on Dir",
-            "Dir has: read, create, list, write, remove, exists, append, create_dir, read_range, stat"
+            "Dir has: read, create, list, write, remove, exists, append, create_dir, read_range, stat, rename"
         )
     );
     for m in ["mkdir", "make_dir", "create_dir_all"] {
@@ -1156,6 +1156,16 @@ fn capability_methods_are_typed() {
         ("len", "use `stat(path)?.size`"),
         ("metadata", "use `stat(path)?.size`"),
         ("file_size", "use `stat(path)?.size`"),
+        // H86.
+        ("mv", "use `rename(from, to)`, which never replaces an existing file"),
+        (
+            "move_file",
+            "use `rename(from, to)`, which never replaces an existing file",
+        ),
+        (
+            "rename_file",
+            "use `rename(from, to)`, which never replaces an existing file",
+        ),
     ] {
         let (msg, hint, _) = reject_cap(&format!("fn main(d: Dir) {{ d.{m}(\"x\"); }}"));
         assert_eq!((msg, hint.as_str()), (format!("no method `{m}` on Dir"), want));
@@ -1164,6 +1174,12 @@ fn capability_methods_are_typed() {
     assert_eq!(msg, "`read` takes 1 arguments, found 0");
     assert_eq!(hint, "`Dir.read` is declared as `read(Str) -> Result<Bytes, IoErr>`");
     assert_rejected("fn main(d: Dir) { d.read(1); }", "expected Str, found Int", "", "1");
+    let (msg, hint, _) = reject_cap("fn main(d: Dir) { d.rename(\"a\"); }");
+    assert_eq!(msg, "`rename` takes 2 arguments, found 1");
+    assert_eq!(
+        hint,
+        "`Dir.rename` is declared as `rename(Str, Str) -> Result<(), IoErr>`"
+    );
 }
 
 #[test]

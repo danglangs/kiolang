@@ -287,6 +287,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | TR1 | kio and Truss on flow's `after_failure`/`backoff` ([truss-comparison.md](proposals/truss-comparison.md)): both caught the planted bugs; kio 3 tool calls against ~38, Truss proved for all inputs; for stage 3: model functions, refusals that say why, fuel beside termination |
 | L56 | `ir::ExprKind::Binary` (and the AST's) carries the operator token's span; prove/ refuses `/`, `%`, `==` on a `Map` and the rest at the operator itself, not the gap between operands (open_questions 835); no other diagnostic moved |
 | D12 | language.md lists the reserved type names (a test ties the list to the checker) and the self-referential variant (FRICTION 205, 206) |
+| H86 | `Dir.rename(from, to)` (FRICTION 223; open_questions 865): one regular file renamed within the grant, atomically, never replacing (`RENAME_NOREPLACE`/`RENAME_EXCL`, else link + unlink, never a copy); both names under write's path rules in the host; `Exists`, `NotFound`, `Denied` on `:ro`; audit adds `"to"`; both paths. kio-web filedrop follow-up pending |
 
 ## Next
 

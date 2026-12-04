@@ -4215,6 +4215,8 @@ impl<'a> Checker<'a> {
             } else if matches!((&recv_ty, name), (Ty::Cap(c), "size" | "len" | "metadata" | "file_size") if c == "Dir")
             {
                 "use `stat(path)?.size`".to_string()
+            } else if matches!((&recv_ty, name), (Ty::Cap(c), "mv" | "move_file" | "rename_file") if c == "Dir") {
+                "use `rename(from, to)`, which never replaces an existing file".to_string()
             } else if matches!((&recv_ty, name), (Ty::Bytes, "from_utf8_lossy")) {
                 "use `to_str_lossy()`".to_string()
             } else if matches!((&recv_ty, name), (Ty::Struct(k, _), "digest" | "sum" | "hexdigest") if k == "Sha256") {

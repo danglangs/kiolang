@@ -427,6 +427,7 @@ fn call(ty: &str, m: &str) -> String {
         ("Dir", "create" | "write" | "append") => r#""a", "x".to_bytes()"#,
         ("Dir", "list") => r#""""#,
         ("Dir", "read_range") => r#""a", 0, 1"#,
+        ("Dir", "rename") => r#""a", "b""#,
         ("Dir", _) => r#""a""#,
         ("Incoming", "body_range") => "0, 1",
         ("Incoming", _) => "",

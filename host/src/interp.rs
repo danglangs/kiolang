@@ -468,6 +468,10 @@ impl lang::Caps for Native<'_> {
                 let r = HostDir::create_dir(s, own(rep), p.to_string()).map_err(stop)?;
                 result(r.map(unit).map_err(io_err))
             }
+            ("Dir", "rename", [Value::Str(from), Value::Str(to)]) => {
+                let r = HostDir::rename(s, own(rep), from.to_string(), to.to_string()).map_err(stop)?;
+                result(r.map(unit).map_err(io_err))
+            }
             ("Dir", "read_range", [Value::Str(p), Value::Int(o), Value::Int(n)]) => {
                 let r = HostDir::read_range(s, own(rep), p.to_string(), *o, *n).map_err(stop)?;
                 result(r.map(bytes).map_err(io_err))

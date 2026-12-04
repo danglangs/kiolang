@@ -1,4 +1,4 @@
-//! H27: `--dir name=path:ro` refuses `write`, `create`, `remove` and `create_dir` in the host (`denied`), on
+//! H27: `--dir name=path:ro` refuses `write`, `create`, `remove`, `create_dir` and `rename` in the host (`denied`), on
 //! both paths; `kio run`, `--listen` and `kio check --grants` refuse a program that can write it.
 use kio_host::{Interp, Kio, Limits, RunResult, Sources};
 use std::io::Write;
@@ -55,6 +55,7 @@ fn writes_are_denied_and_reads_work_on_both_paths() {
             ("remove", r#"d.remove("a")"#),
             ("create_dir", r#"d.create_dir("c")"#),
             ("create_dir", r#"d.create_dir("a")"#),
+            ("rename", r#"d.rename("a", "c")"#),
         ] {
             let src = format!("fn main(d: Dir) -> Result<(), IoErr> {{ {call} }}");
             let (value, log) = run(&src, t.path(), compiled);
@@ -95,9 +96,10 @@ fn a_program_that_can_write_is_refused_at_start() {
     std::fs::create_dir(&input).unwrap();
     std::fs::write(input.join("a"), "hi").unwrap();
     let ro = format!("input={}:ro", input.to_str().unwrap());
-    for m in ["write", "create", "remove", "create_dir"] {
+    for m in ["write", "create", "remove", "create_dir", "rename"] {
         let call = match m {
             "remove" => r#"input.remove("a")"#.to_string(),
+            "rename" => r#"input.rename("a", "b")"#.to_string(),
             "create_dir" => r#"input.create_dir("b")"#.to_string(),
             _ => format!(r#"input.{m}("b", "x".to_bytes())"#),
         };

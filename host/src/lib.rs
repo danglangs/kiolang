@@ -1692,6 +1692,70 @@ fn link_new(dir: &RealDir, temp: &str, name: &str, rename: bool) -> io::Result<(
     }
 }
 
+/// The directory holding `path`'s last name, opened beneath the root (an escape, through `..`, a
+/// symlink or a leading `/`, is `invalid-path`), and that name. `a/` is `denied`, as for `write`;
+/// a last name of `.` or `..` is answered here by `dot` with what it names (a directory).
+fn parent_of<'a>(
+    dir: &RealDir,
+    path: &'a str,
+    dot: impl FnOnce(Option<cap_std::fs::FileType>) -> IoErr,
+) -> Result<(RealDir, &'a str), IoErr> {
+    let (parent, name) = path.rsplit_once('/').unwrap_or((".", path));
+    match name {
+        "" => return Err(IoErr::Denied),
+        "." | ".." => return Err(dot(kind(dir, path)?)),
+        _ => {}
+    }
+    let parent = dir
+        .open_dir(if parent.is_empty() { "/" } else { parent })
+        .map_err(|e| io_err(&e))?;
+    Ok((parent, name))
+}
+
+/// `Dir.rename` (H86): the regular file `from` gets the name `to`, only if no entry has `to`,
+/// atomically. Each parent is opened beneath the root, so both names are single components of a
+/// handle inside it and the kernel follows no symlink at either (`renameat` moves a symlink
+/// itself). A missing `from` is `not-found`, anything but a regular file `denied`, an existing
+/// `to` (a dangling symlink too) `exists`. The rename never replaces (Linux `RENAME_NOREPLACE`,
+/// macOS `RENAME_EXCL`); on a filesystem without one, a hard link of `from` as `to`, which fails
+/// on an existing name too and does not follow a symlink, then an unlink of `from`; if that
+/// unlink fails, `to` is unlinked again and the call fails. Never a copy: across filesystems
+/// (`EXDEV`) is `denied`. `native` false (tests only) takes the fallback.
+fn rename_file(dir: &RealDir, from: &str, to: &str, native: bool) -> Result<(), IoErr> {
+    use rustix::{fs::AtFlags, io::Errno};
+    let (src, from) = parent_of(dir, from, |_| IoErr::Denied)?;
+    let (dst, to) = parent_of(dir, to, |t| t.map_or(IoErr::NotFound, |_| IoErr::Exists))?;
+    match src.symlink_metadata(from) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return Err(IoErr::Denied),
+        Err(e) => return Err(io_err(&e)),
+    }
+    // A cheap early answer; the exclusive rename or link below still decides.
+    if dst.symlink_metadata(to).is_ok() {
+        return Err(IoErr::Exists);
+    }
+    let err = |e: Errno| match e {
+        Errno::EXIST => IoErr::Exists,
+        e => io_err(&io::Error::from_raw_os_error(e.raw_os_error())),
+    };
+    let renamed = match native {
+        true => rustix::fs::renameat_with(&src, from, &dst, to, rustix::fs::RenameFlags::NOREPLACE),
+        false => Err(Errno::NOSYS),
+    };
+    match renamed {
+        // A guard, not a pattern: on Linux `NOTSUP` and `OPNOTSUPP` are one value.
+        Err(e) if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&e) => {
+            rustix::fs::linkat(&src, from, &dst, to, AtFlags::empty()).map_err(err)?;
+            if let Err(e) = rustix::fs::unlinkat(&src, from, AtFlags::empty()) {
+                let _ = rustix::fs::unlinkat(&dst, to, AtFlags::empty());
+                return Err(err(e));
+            }
+            Ok(())
+        }
+        r => r.map_err(err),
+    }
+}
+
 /// The audit log (H8): one JSON line per host call. Sizes only, never contents. Under `--listen`
 /// every request writes to one shared log, and `tag` (`"req":3,"conn":1,`) names the request and
 /// its WebSocket connection at the start of each of its lines.
@@ -1934,7 +1998,7 @@ impl State {
     }
 
     /// Whether the directory behind a guest handle is granted `:ro`: `write`, `create`, `append`,
-    /// `remove` and `create_dir` are then `denied` (`read_range` and `stat` read).
+    /// `remove`, `create_dir` and `rename` are then `denied` (`read_range` and `stat` read).
     fn read_only(&self, h: &Resource<kio::caps::fs::Dir>) -> bool {
         let g = self.table.get(&Resource::<Granted>::new_borrow(h.rep()));
         g.is_ok_and(|g| g.1)
@@ -2144,6 +2208,23 @@ impl kio::caps::fs::HostDir for State {
             })
         };
         self.call(d.rep(), "stat", &arg, |s| s.on_dir(&d, path, work), outcome)
+    }
+
+    fn rename(&mut self, d: Resource<kio::caps::fs::Dir>, from: String, to: String) -> Result<Result<(), IoErr>> {
+        let arg = from.clone();
+        // Set before the call, so a call the quota stops logs its `to` too.
+        self.audit_extra = format!(r#","to":{}"#, json(&to.chars().take(256).collect::<String>()));
+        #[cfg(feature = "test-hooks")]
+        let native = !self.link_fallback;
+        #[cfg(not(feature = "test-hooks"))]
+        let native = true;
+        // After a timeout the worker may still rename the file, as `create` may make one.
+        let rename = |s: &mut Self| match (s.read_only(&d), check_path(&to)) {
+            (true, _) => Ok(Err(IoErr::Denied)),
+            (false, Err(e)) => Ok(Err(e)),
+            (false, Ok(())) => s.on_dir(&d, from, move |dir, from| rename_file(dir, from, &to, native)),
+        };
+        self.call(d.rep(), "rename", &arg, rename, outcome)
     }
 
     fn drop(&mut self, d: Resource<kio::caps::fs::Dir>) -> Result<()> {
@@ -3835,11 +3916,11 @@ impl ValueText {
     }
 }
 
-/// The first write (`write`, `create`, `append`, `remove`, `create_dir`) an authority report's
+/// The first write (`write`, `create`, `append`, `remove`, `create_dir`, `rename`) an authority report's
 /// `main` line shows on the `Dir` `name`: a `:ro` grant of `name` is then refused (H27).
 pub fn dir_write_in_report(report: &str, name: &str) -> Option<&'static str> {
     let calls = entry_calls(report);
-    ["write", "create", "append", "remove", "create_dir"]
+    ["write", "create", "append", "remove", "create_dir", "rename"]
         .into_iter()
         .find(|m| calls.contains(&(name.to_string(), m.to_string())))
 }

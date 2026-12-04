@@ -63,7 +63,7 @@ Errors (exit 2): a malformed line (`kio.deps:3: ... is not a dependency line`: a
 
 | Type | Flag | Grants |
 |---|---|---|
-| `Dir` | `--dir name=path`, `name=path:ro` | a directory: `read`, `read_range`, `stat`, `create`, `list`, `write`, `append`, `remove`, `exists`, `create_dir` |
+| `Dir` | `--dir name=path`, `name=path:ro` | a directory: `read`, `read_range`, `stat`, `create`, `list`, `write`, `append`, `remove`, `exists`, `create_dir`, `rename` |
 | `Http` | `--http name=host[,host..]`, `--http-methods name=POST,..`, `--http-header name=Header:env:VAR` | one host over HTTPS, GET unless more methods are granted; `--http name=http://127.0.0.1:9000` plain HTTP, for local testing; `--http name=a.example,b.example` a set of up to 256 origins, each request naming one in its URL |
 | `Kv` | `--kv name=path`, `name=path:ro`, `name=:memory:` | a key-value store |
 | `Db` | `--db name=path`, `name=path:ro`, `name=:memory:` | a SQLite database: `query` (reads), `exec`, `exec_rows`, `transaction`, `transaction_rows` |
@@ -86,6 +86,30 @@ error: IoErr::InvalidPath
 ```
 
 `write` replaces a file atomically (a reader sees the old or the new file), and `create(path, data)` adds a new one atomically: a reader sees no file or all of it, a name already there (a file, a directory, a symlink, even a dangling one) is `Err(IoErr::Exists)` and stays as it was, and a call that fails leaves no `path`, so a retry is not refused. Both write a temporary file beside `path` first, named `.kio-`, 16 hex digits and `.tmp`; `list` never shows one and every method refuses such a name as a path (`InvalidPath`). `create` links its temporary file into place with a rename that never replaces (Linux `RENAME_NOREPLACE`, macOS `RENAME_EXCL`); on a filesystem without one (NFS, some FUSE) it makes a hard link and removes the temporary name, and on one without hard links either (FAT, exFAT) `create` is `Denied`. A temporary file can stay behind, hidden, when the host is killed mid-call, when `--timeout` stops the run during a `create` or `write` (the host's worker may finish after the run ends; it removes its file on failure but nothing removes one it never reached), or, on the hard-link path, when removing the temporary name fails (the file then has two names, so `append` to it is `Denied`). The host never sweeps them; the operator may delete `.kio-*.tmp` files when no run is using the directory. `append(path, data)` creates the file if missing and adds `data` at its end in one `O_APPEND` write, so the concurrent requests of a `--listen` server never interleave within a call (a log file). Both charge `data` to `--io`; `append` on a directory, a symlink or a path ending in `/` is `Denied`, as `write` is.
+
+`rename(from, to)` gives the regular file `from` the name `to`, atomically, and never replaces: both names are inside the grant (another directory of it too), and an existing `to` (a file, a directory, a symlink, even a dangling one, or `from` itself) is `Err(IoErr::Exists)` with both names as they were. A missing `from` (or a missing parent of `to`) is `NotFound`; `from` a directory or a symlink, or either name ending in `/`, is `Denied`; `..`, an absolute path or a symlink out is `InvalidPath` for either name, as for every method. The host renames with no replacing (Linux `RENAME_NOREPLACE`, macOS `RENAME_EXCL`), or, on a filesystem without one, hard-links `to` and removes `from`; it never copies, so across a mount inside the grant `rename` is `Denied`. Each call is one `--calls` and no `--io`; its audit line adds `"to"`. A file assembled in pieces lands whole under its final name, and of two uploads racing for one name, one wins and the other learns it:
+
+```
+// Store `pieces` as `stored`, whole or not at all; false if another upload stored it first.
+fn land(files: Dir, part: Str, stored: Str, pieces: List<Bytes>) -> Result<Bool, IoErr> {
+  files.create(part, "".to_bytes())?;
+  for p in pieces { files.append(part, p)?; }
+  match files.rename(part, stored) {
+    Ok(_) => Ok(true),
+    Err(IoErr::Exists) => { files.remove(part)?; Ok(false) },
+    Err(e) => Err(e),
+  }
+}
+
+fn main(files: Dir) -> Result<Str, IoErr> {
+  let pieces = ["hello ".to_bytes(), "world".to_bytes()];
+  let first = land(files, "up-1.part", "stored.txt", pieces)?;
+  let second = land(files, "up-2.part", "stored.txt", pieces)?;
+  Ok(first.to_str() + " " + second.to_str() + " " + files.read("stored.txt")?.to_str())
+}
+```
+
+prints `Ok("true false hello world")` and leaves `stored.txt` alone in the directory.
 
 **A `Dir` with a `Db`.** No lock, transaction or compare-and-swap spans a `Dir` and a `Db`: a `db transaction` rolls back rows, not files. A program that keeps a file and a row in step orders its writes so that a crash, an error or a race leaves an orphan file (harmless: nothing points at it, a sweep can list and remove it) and never a row whose file is gone (a download that fails):
 
@@ -141,7 +165,7 @@ fn main(logs: Dir, state: Kv) -> Result<Int, Str> {
 
 A partial last line is left for the next run; a file truncated after `stat` reads short or empty, and the next run's `stat` sees `size < offset`; a rotation after `stat` can read the old file's tail under the new name only if the new file is longer than the cursor, which the next run's inode check corrects. A line longer than `CHUNK` stalls the cursor (`end == 0` on a full chunk): raise `CHUNK`, or skip to the next `\n`. `Bytes` has `find`, `rfind`, `split` and `lines` (as `Str`'s, over bytes) and `to_str_lossy()` (each invalid sequence U+FFFD), so a log need not be valid UTF-8 as a whole.
 
-`path:ro` is read-only: `write`, `create`, `append`, `remove` and `create_dir` are `Err(IoErr::Denied)` (audited `denied`), and a program whose report shows any of them on that grant is refused at startup, under `--listen` and by `kio check --grants`. The audit header shows the grant as `path:ro`.
+`path:ro` is read-only: `write`, `create`, `append`, `remove`, `create_dir` and `rename` are `Err(IoErr::Denied)` (audited `denied`), and a program whose report shows any of them on that grant is refused at startup, under `--listen` and by `kio check --grants`. The audit header shows the grant as `path:ro`.
 
 A writable `--dir` that contains the program's own source (the root file or a module file, also through any link of a symlink chain or a symlinked directory) is refused by `kio run`, `--listen` and `kio check --grants`: the program could rewrite itself for the next run. Keep the program outside every granted directory, or grant that directory `:ro`. A source file that changes between being read and being checked (`app.kio` changed while kio was starting) is refused too; run again.
 
