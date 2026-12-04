@@ -162,15 +162,19 @@ def self_test(path):
     def with_new(section):
         return head + "\n## Unreleased\n\n" + section + "\n## " + rest
 
+    # Planted sections use the version after the newest real one, so the test never ages out.
+    newest = re.search(r"^(\d+)\.(\d+)\.(\d+)$", rest.split("\n", 1)[0])
+    v = f"{newest[1]}.{newest[2]}.{int(newest[3]) + 1}"
+
     cases = [
-        ("tagged", "## 0.1.32\n\n- a change.\n\nBreaking [json] for a script matching `x`.\n", None),
-        ("none", "## 0.1.32\n\n- a change.\n\nNone breaking.\n", None),
-        ("untagged", "## 0.1.32\n\n- a change.\n\nBreaking for a script matching `x`.\n", "without a surface tag"),
-        ("inline", "## 0.1.32\n\n- a change. Breaking for a script.\n\nNone breaking.\n", "without a surface tag"),
-        ("unknown tag", "## 0.1.32\n\nBreaking [text] for a page line.\n", "unknown surface `text`"),
-        ("neither", "## 0.1.32\n\n- a change.\n", "neither Breaking lines nor"),
-        ("both", "## 0.1.32\n\nBreaking [cli] x.\n\nNone breaking.\n", "and has Breaking lines"),
-        ("bad heading", "## v0.1.32\n\nNone breaking.\n", "is not a release heading"),
+        ("tagged", f"## {v}\n\n- a change.\n\nBreaking [json] for a script matching `x`.\n", None),
+        ("none", f"## {v}\n\n- a change.\n\nNone breaking.\n", None),
+        ("untagged", f"## {v}\n\n- a change.\n\nBreaking for a script matching `x`.\n", "without a surface tag"),
+        ("inline", f"## {v}\n\n- a change. Breaking for a script.\n\nNone breaking.\n", "without a surface tag"),
+        ("unknown tag", f"## {v}\n\nBreaking [text] for a page line.\n", "unknown surface `text`"),
+        ("neither", f"## {v}\n\n- a change.\n", "neither Breaking lines nor"),
+        ("both", f"## {v}\n\nBreaking [cli] x.\n\nNone breaking.\n", "and has Breaking lines"),
+        ("bad heading", f"## v{v}\n\nNone breaking.\n", "is not a release heading"),
         ("order", "## 0.1.30\n\nNone breaking.\n", "` follows `## 0.1.30`"),
     ]
     planted = real[:real.index("## Unreleased")].count("\n") + 1
@@ -186,9 +190,11 @@ def self_test(path):
         if not ok:
             failed += 1
             print(f"FAIL {name}: {errors}", file=sys.stderr)
-    sections, _ = check(with_new("## 0.1.32\n\nBreaking [cli] x.\n\nBreaking [cli] y.\n"))
+    base = table(check(real)[0])
+    had, of = map(int, re.search(r"(\d+) of (\d+) releases", base).groups())
+    sections, _ = check(with_new(f"## {v}\n\nBreaking [cli] x.\n\nBreaking [cli] y.\n"))
     t = table(sections)
-    if not re.search(r"^cli +2  0\.1\.32 \(2\)$", t, re.M) or "20 of 27 releases" not in t:
+    if not re.search(rf"^cli +\d+  .*{re.escape(v)} \(2\)$", t, re.M) or f"{had + 1} of {of + 1} releases" not in t:
         failed += 1
         print("FAIL counts:\n" + t, file=sys.stderr)
     print(f"{len(cases) + 1 - failed} of {len(cases) + 1} passed")
