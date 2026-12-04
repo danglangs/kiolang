@@ -1,29 +1,70 @@
 //! The solver run (contracts.md 3.2, H80): one obligation's query to the pinned z3 (prove/SOLVER)
-//! as a child process. The query goes on stdin, the environment is cleared, memory is capped and
-//! z3's deterministic resource count (`rlimit`), one value for every obligation, decides
-//! `unknown`; a wall cap only stops a child that hangs. `Unsat` needs the first line exactly
-//! `unsat` and a clean exit.
+//! as a child process. Only the binary whose sha256 is this platform's pin runs, from a private
+//! copy of the bytes that were hashed. The query goes on stdin, the environment is cleared, memory
+//! is capped and z3's deterministic resource count (`rlimit`), one value for every obligation,
+//! decides `unknown`; a wall cap only stops a child that hangs. `Unsat` needs the first line
+//! exactly `unsat` and a clean exit.
 
 use crate::{Kind, Name, Obligation, Source};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 const SOLVER: &str = include_str!("../SOLVER");
 const MEMORY_MB: u32 = 512;
-/// Kills a child that runs past it: `Unknown("wall cap")`.
-pub const WALL: Duration = Duration::from_secs(10);
+/// Kills a child that runs past it: `Unknown("wall cap")`. Far above what `rlimit` allows on a
+/// slow machine, so `rlimit`, not the machine, decides `unknown`.
+pub const WALL: Duration = Duration::from_secs(60);
 /// The fix for either of `find`'s errors.
 pub const FIND_HINT: &str = "tools/install-z3.sh, or --solver PATH";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Solver {
+    /// Where it was found.
     pub path: PathBuf,
     pub version: String,
-    /// Hex sha256 of the binary at `path`.
+    /// Hex sha256 of the binary at `path`: this platform's pin.
     pub binary_sha256: String,
+    /// The bytes hashed, in a private file: what every run executes.
+    exe: Arc<Exe>,
+}
+
+/// A private copy of the verified binary, in a 0700 directory of its own, removed on drop.
+#[derive(Debug, PartialEq, Eq)]
+struct Exe {
+    /// `None` for `unpinned`'s, which is not a copy.
+    dir: Option<PathBuf>,
+    path: PathBuf,
+}
+
+impl Drop for Exe {
+    fn drop(&mut self) {
+        if let Some(d) = &self.dir {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
+impl Exe {
+    fn new(bytes: &[u8]) -> std::io::Result<Exe> {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)).map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("kio-z3-{}-{nanos}-{n}", std::process::id()));
+        // `create`, not `create_all`: a directory already there (planted) is an error.
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let exe = Exe {
+            path: dir.join("z3"),
+            dir: Some(dir),
+        };
+        let mut f = (std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700)).open(&exe.path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(exe)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,8 +106,26 @@ pub fn rlimit() -> u64 {
     pinned("rlimit").parse().expect("prove/SOLVER's rlimit is a number")
 }
 
-/// The solver at `path`, else `z3` on `PATH`; it must be the pinned release. An `Err` is the
-/// message; `FIND_HINT` is its fix.
+/// This platform's pinned binary sha256 (prove/SOLVER's `sha256` line for its release asset);
+/// `None` where kio pins no build.
+pub fn pinned_sha256() -> Option<&'static str> {
+    let asset = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "arm64-osx"
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        "x64-glibc"
+    } else {
+        return None;
+    };
+    SOLVER.lines().filter_map(|l| l.strip_prefix("sha256 ")).find_map(|l| {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        (w.len() == 3 && w[0].starts_with(asset)).then_some(w[2])
+    })
+}
+
+/// The solver at `path`, else `z3` on `PATH`; its bytes must hash to this platform's pin, and
+/// every run executes a private copy of those bytes. Nothing found is never run before it is
+/// verified. An `Err` is the message (`no solver: ..` when none is found, else why the one found
+/// is refused); `FIND_HINT` is its fix.
 pub fn find(path: Option<&Path>) -> Result<Solver, String> {
     let v = version();
     let path = match path {
@@ -76,30 +135,45 @@ pub fn find(path: Option<&Path>) -> Result<Solver, String> {
             .and_then(|dirs| std::env::split_paths(&dirs).map(|d| d.join("z3")).find(|p| p.is_file()))
             .ok_or_else(|| format!("no solver: z3 {v} not found"))?,
     };
-    let out = Command::new(&path)
-        .env_clear()
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("no solver: {} does not run: {e}", path.display()))?;
-    // `Z3 version 4.15.3 - 64 bit`
-    let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.lines().next().unwrap_or("").trim();
-    let found = line.strip_prefix("Z3 version ").and_then(|r| r.split(' ').next());
-    if found != Some(v) {
-        return Err(format!("z3 {} is not the pinned {v}", found.unwrap_or(line)));
-    }
     let bytes = std::fs::read(&path).map_err(|e| format!("no solver: cannot read {}: {e}", path.display()))?;
-    let binary_sha256 = lang::digest::sha256(&bytes)
+    let found: String = lang::digest::sha256(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
+    let Some(pin) = pinned_sha256() else {
+        return Err(format!(
+            "kio pins no z3 build for this platform, so {} cannot be checked",
+            path.display()
+        ));
+    };
+    if found != pin {
+        return Err(format!(
+            "{} is not the pinned z3 {v} build (sha256 {found}, pinned {pin})",
+            path.display()
+        ));
+    }
+    let exe = Exe::new(&bytes).map_err(|e| format!("no solver: cannot copy {}: {e}", path.display()))?;
     Ok(Solver {
         path,
         version: v.to_string(),
-        binary_sha256,
+        binary_sha256: found,
+        exe: Arc::new(exe),
     })
+}
+
+/// A solver run as it is, without the pin: for prove's own tests of how output becomes an answer
+/// (fake solvers). The host uses `find` only.
+#[doc(hidden)]
+pub fn unpinned(path: &Path) -> Solver {
+    Solver {
+        path: path.to_path_buf(),
+        version: version().to_string(),
+        binary_sha256: String::new(),
+        exe: Arc::new(Exe {
+            dir: None,
+            path: path.to_path_buf(),
+        }),
+    }
 }
 
 /// `o`'s answer under resource limit `rlimit`.
@@ -109,13 +183,19 @@ pub fn solve(s: &Solver, o: &Obligation, rlimit: u64) -> Answer {
 
 /// `solve`, with the unsat core and the resource count.
 pub fn run(s: &Solver, o: &Obligation, rlimit: u64) -> Run {
+    run_capped(s, o, rlimit, WALL)
+}
+
+/// `run` under wall cap `wall`.
+#[doc(hidden)]
+pub fn run_capped(s: &Solver, o: &Obligation, rlimit: u64, wall: Duration) -> Run {
     let unknown = |why: String| Run {
         answer: Answer::Unknown(why),
         core: Vec::new(),
         rlimit: None,
         calls: Vec::new(),
     };
-    let child = Command::new(&s.path)
+    let child = Command::new(&s.exe.path)
         .env_clear()
         .args([
             "-in",
@@ -152,7 +232,7 @@ pub fn run(s: &Solver, o: &Obligation, rlimit: u64) -> Run {
             }
         }
     });
-    let deadline = Instant::now() + WALL;
+    let deadline = Instant::now() + wall;
     let next = || lines.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     let _ = to_child.send(o.query.clone());
     let first = match next() {

@@ -6,7 +6,10 @@ mod pinned;
 use lang::ir::{FuncId, Module};
 use lang::lower::lower_entry;
 use lang::{check_files_for_tests, CapTable};
-use prove::{find, obligations, rlimit, run, solve, version, Answer, Kind, Name, Obligation, Solver, Source};
+use prove::{
+    find, obligations, pinned_sha256, rlimit, run, run_capped, solve, unpinned, version, Answer, Kind, Name,
+    Obligation, Solver, Source,
+};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -45,7 +48,8 @@ fn fakes() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("h80-fakes")
 }
 
-/// The fake z3 `name` of `FAKES`: `--version` prints the pinned release, a run its script.
+/// The fake z3 `name` of `FAKES`, run without the pin (`find` refuses it): `--version` prints the
+/// pinned release, a run its script.
 fn fake(name: &str) -> Solver {
     // All are written before any runs, so none is executed while open for writing.
     static WRITTEN: OnceLock<()> = OnceLock::new();
@@ -54,7 +58,7 @@ fn fake(name: &str) -> Solver {
         std::fs::create_dir_all(fakes()).unwrap();
         for (n, body) in FAKES {
             let p = fakes().join(n);
-            let v = if n == "old" { "4.8.17" } else { version() };
+            let v = version();
             let s = format!(
                 "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Z3 version {v} - 64 bit'; exit 0; fi\n{body}\n"
             );
@@ -62,11 +66,11 @@ fn fake(name: &str) -> Solver {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
     });
-    find(Some(&fakes().join(name))).unwrap_or_else(|e| panic!("{name}: {e}"))
+    unpinned(&fakes().join(name))
 }
 
 /// Each fake's script after the `--version` line; builtins only, as the environment is empty.
-const FAKES: [(&str, &str); 8] = [
+const FAKES: [(&str, &str); 7] = [
     ("unsat", "echo unsat"),
     ("upper", "echo UNSAT"),
     ("garbage", "echo '(error \"line 1: oops\")'"),
@@ -78,7 +82,6 @@ const FAKES: [(&str, &str); 8] = [
         "model",
         "while read -r l; do [ \"$l\" = '(get-model)' ] && break; [ \"$l\" = '(check-sat)' ] && echo sat; done\nwhile read -r l; do echo \"$l\"; done < \"${0%/*}/model.txt\"",
     ),
-    ("old", ""),
 ];
 
 #[test]
@@ -104,11 +107,12 @@ fn a_killed_or_failing_child_is_never_unsat() {
 #[test]
 fn the_wall_cap_kills_a_child_that_runs_past_it() {
     let o = add_o2();
+    let wall = std::time::Duration::from_secs(2);
     let t = std::time::Instant::now();
-    let a = solve(&fake("slow"), &o, 1);
+    let a = run_capped(&fake("slow"), &o, 1, wall).answer;
     assert_eq!(a, Answer::Unknown("wall cap".into()));
     let took = t.elapsed();
-    assert!(took >= prove::WALL && took < prove::WALL * 2, "{took:?}");
+    assert!(took >= wall && took < wall * 2, "{took:?}");
 }
 
 #[test]
@@ -141,17 +145,37 @@ fn a_model_maps_back_to_parameter_paths() {
 }
 
 #[test]
-fn find_names_a_missing_path_and_a_wrong_version() {
+fn find_names_a_missing_path_and_refuses_any_binary_but_the_pinned_build() {
     let v = version();
     let missing = Path::new("/nonexistent/z3");
     assert_eq!(
         find(Some(missing)),
         Err(format!("no solver: z3 {v} not found at /nonexistent/z3"))
     );
+    // A script printing the pinned version is not the pinned build: refused unrun.
     fake("unsat");
-    let p = fakes().join("old");
-    assert_eq!(find(Some(&p)), Err(format!("z3 4.8.17 is not the pinned {v}")));
+    let p = fakes().join("unsat");
+    let sha: String = (lang::digest::sha256(&std::fs::read(&p).unwrap()).iter())
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let pin = pinned_sha256().expect("CI's platforms are pinned");
+    assert_eq!(
+        find(Some(&p)),
+        Err(format!(
+            "{} is not the pinned z3 {v} build (sha256 {sha}, pinned {pin})",
+            p.display()
+        ))
+    );
     assert_eq!(prove::FIND_HINT, "tools/install-z3.sh, or --solver PATH");
+}
+
+#[test]
+fn the_pinned_z3_runs_from_a_private_copy() {
+    let Some(z3) = pinned::z3() else { return };
+    assert_eq!(Some(z3.binary_sha256.as_str()), pinned_sha256());
+    // Each `find` copies the verified bytes; the copy goes with the last clone.
+    let s = find(Some(&z3.path)).unwrap();
+    assert_eq!(solve(&s, &add_o2(), rlimit()), solve(z3, &add_o2(), rlimit()));
 }
 
 #[test]

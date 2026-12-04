@@ -3,7 +3,8 @@
 //! callee's `requires` at its calls, a function's overflow obligations together) by the hashes of
 //! its obligations: `kept` (the same hashes, proved on both sides), re-proved, newly proved, or
 //! lost (exit 3, as a removed test); a proof resting on an assumption OLD's did not make exits 3;
-//! a `refuted` obligation in NEW is an `error`, exit 1.
+//! a `refuted` obligation in NEW is an `error`, exit 1. A claim the solver's wall cap stopped is
+//! not compared: a machine's answer, not the proof's.
 use super::*;
 use crate::proofs::{self, Line, Status};
 
@@ -64,6 +65,20 @@ fn status(ls: &[&Line]) -> Status {
 /// The first line not proved: why the claim is not.
 fn first_unproved<'a>(ls: &[&'a Line]) -> Option<&'a Line> {
     ls.iter().copied().find(|l| l.status != Status::Proved)
+}
+
+/// The first line the wall cap made `unknown`, when nothing in the claim is refuted.
+fn walled<'a>(ls: &[&'a Line]) -> Option<&'a Line> {
+    (status(ls) != Status::Refuted)
+        .then(|| ls.iter().copied().find(|l| l.wall))
+        .flatten()
+}
+
+/// What the proved lines of `ls` assume.
+fn proved(ls: &[Line]) -> impl Iterator<Item = &proofs::Assumed> {
+    ls.iter()
+        .filter(|l| l.status == Status::Proved)
+        .flat_map(|l| &l.assumes)
 }
 
 fn hashes(ls: &[&Line]) -> Vec<String> {
@@ -129,6 +144,14 @@ pub(super) fn compare(
             json!({"function": f, "program": entry, "change": change, "what": what,
                 "status": status.map(Status::word), "reason": reason, "obligations": obl})
         };
+        // A claim the wall cap stopped in NEW is not compared.
+        let not_compared = |shown: &str, l: &Line, out: &mut Compared| {
+            let why = l.reason.as_deref().unwrap_or("");
+            out.rows
+                .push(("not checked", format!("~ {f}: {shown} not compared: {why}")));
+            out.changes
+                .push(change("not_compared", shown, Some(l.status), Some(why), Vec::new()));
+        };
         // Each claim OLD proved: kept, re-proved, or lost.
         let mut all_kept = !nc.is_empty() && oc.len() == nc.len();
         for (key, ls) in &oc {
@@ -137,6 +160,11 @@ pub(super) fn compare(
                 continue;
             }
             let shown = what(key, ls);
+            if let Some(w) = nc.get(key).and_then(|d| walled(d)) {
+                all_kept = false;
+                not_compared(&shown, w, out);
+                continue;
+            }
             let lost = |reason: String, hint: Option<&str>, out: &mut Compared| {
                 out.rows
                     .push(("not checked", format!("~ {f}: {shown} no longer proved: {reason}")));
@@ -150,8 +178,8 @@ pub(super) fn compare(
             match nc.get(key) {
                 Some(d) if status(d) == Status::Proved && hashes(d) == hashes(ls) => {
                     let because: Vec<&String> = (d.iter().flat_map(|l| &l.assumes))
-                        .filter(|(kind, g, _)| *kind == "contract" && changed.contains(g))
-                        .map(|(_, g, _)| g)
+                        .filter(|x| x.kind == "contract" && changed.contains(&x.name))
+                        .map(|x| &x.name)
                         .collect::<BTreeSet<_>>()
                         .into_iter()
                         .collect();
@@ -194,6 +222,42 @@ pub(super) fn compare(
                 }
             }
         }
+        // A call OLD did not make, not proved, in a function whose every call's `requires` OLD
+        // proved: a call replaced by another (`g` by `h`) loses the evidence the old one had.
+        let calls = |c: &BTreeMap<String, Vec<&Line>>| -> Vec<Status> {
+            (c.iter())
+                .filter(|(k, _)| k.starts_with("call "))
+                .map(|(_, ls)| status(ls))
+                .collect()
+        };
+        let old_calls = calls(&oc);
+        if !old_calls.is_empty() && old_calls.iter().all(|s| *s == Status::Proved) {
+            for (key, ls) in nc
+                .iter()
+                .filter(|(k, _)| k.starts_with("call ") && !oc.contains_key(*k))
+            {
+                let shown = what(key, ls);
+                if let Some(w) = walled(ls) {
+                    not_compared(&shown, w, out);
+                    continue;
+                }
+                let Some(l) = first_unproved(ls).filter(|l| l.status != Status::Refuted) else {
+                    continue;
+                };
+                all_kept = false;
+                let reason = format!("{}: {}", l.status.word(), l.reason.as_deref().unwrap_or(""));
+                out.rows.push((
+                    "not checked",
+                    format!("~ {f}: {shown} not proved, where every call's `requires` was in OLD: {reason}"),
+                ));
+                if let Some(h) = &l.hint {
+                    out.rows.push(("", format!("    hint: {h}")));
+                }
+                out.changes
+                    .push(change("lost", &shown, Some(l.status), Some(&reason), hashes(ls)));
+                out.escalate = true;
+            }
+        }
         // Each claim NEW proves that OLD did not.
         for (key, ls) in &nc {
             let before = oc.get(key).map(|o| status(o));
@@ -208,26 +272,41 @@ pub(super) fn compare(
         let n_all = n.map_or(&[][..], |n| n.as_slice());
         let o_all = o.map_or(&[][..], |o| o.as_slice());
         let mut seen = BTreeSet::new();
-        for (kind, g, s) in (n_all.iter().filter(|l| l.status == Status::Proved)).flat_map(|l| &l.assumes) {
-            if !seen.insert((*kind, g)) {
+        for x in proved(n_all) {
+            if !seen.insert((x.kind, &x.name)) {
                 continue;
             }
-            let before = (o_all.iter().flat_map(|l| &l.assumes)).find(|(ok, og, _)| ok == kind && og == g);
-            let a = assumption(kind, g);
+            // What OLD's proofs assumed: an assumption of an unproved obligation proved nothing.
+            let before = proved(o_all).find(|o| o.kind == x.kind && o.name == x.name);
+            let a = assumption(x.kind, &x.name);
+            let now = x.standing();
             let (line, c) = match before {
                 None => (format!("+ {f} assumes {a}"), "assumes"),
-                Some((_, _, Some(Status::Proved))) if *s != Some(Status::Proved) => {
-                    let now = s.map_or("unknown", Status::word);
-                    (format!("~ {f} assumes {a}, now {now} (was proved)"), "assumes_weaker")
+                Some(o) if o.standing() == Some(Status::Proved) && now != Some(Status::Proved) => {
+                    // A callee the wall cap stopped is not compared.
+                    let callee = |g: &str| new.lines.get(g).is_some_and(|ls| ls.iter().any(|l| l.wall));
+                    if callee(&x.name) || x.rests.iter().any(|(g, _)| callee(g)) {
+                        continue;
+                    }
+                    let word = now.map_or("unknown", Status::word);
+                    let shown = match x.weakest() {
+                        Some((g, w)) => format!("rests on `{g}`'s contract: {}", w.word()),
+                        None => word.to_string(),
+                    };
+                    (format!("~ {f} assumes {a}, now {shown} (was proved)"), "assumes_weaker")
                 }
                 Some(_) => continue,
             };
             all_kept = false;
             out.rows.push(("not checked", line));
             out.changes
-                .push(json!({"function": f, "program": entry, "change": c, "kind": kind,
-                "name": g, "status": s.map(Status::word)}));
+                .push(json!({"function": f, "program": entry, "change": c, "kind": x.kind,
+                "name": x.name, "status": now.map(Status::word)}));
             out.escalate = true;
+        }
+        // A proof resting on a contract refuted here is not shown `kept`.
+        if (n_all.iter().flat_map(|l| &l.assumes)).any(|x| x.standing() == Some(Status::Refuted)) {
+            all_kept = false;
         }
         // Every refuted obligation of NEW, with its values and the test that shows it.
         for l in n_all.iter().filter(|l| l.status == Status::Refuted) {
@@ -245,6 +324,9 @@ pub(super) fn compare(
                     .push(("", "    test (paste it; `kio test` fails on it):".into()));
                 out.rows.extend(t.lines().map(|x| ("", format!("      {x}"))));
             }
+            if let Some(w) = &l.no_test {
+                out.rows.push(("", format!("    no test: {w}")));
+            }
             out.changes.push(
                 json!({"function": f, "program": entry, "change": "refuted", "what": l.what,
                 "status": "refuted", "obligations": l.hash.iter().collect::<Vec<_>>()}),
@@ -256,8 +338,8 @@ pub(super) fn compare(
         // assumed callee's changed.
         if all_kept && o.is_some() {
             let callees: BTreeSet<&String> = (n_all.iter().flat_map(|l| &l.assumes))
-                .filter(|(kind, g, _)| *kind == "contract" && changed.contains(g))
-                .map(|(_, g, _)| g)
+                .filter(|x| x.kind == "contract" && changed.contains(&x.name))
+                .map(|x| &x.name)
                 .collect();
             let why = match (callees.is_empty(), changed.contains(k)) {
                 (false, _) => {
@@ -275,5 +357,50 @@ pub(super) fn compare(
                 out.rows.push(("proved", format!("kept: {f} ({w})")));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn side(status: Status, wall: bool) -> Side {
+        let mut l = Line::new(
+            "ensures",
+            "ensures 1 `result > x`".into(),
+            lang::Span::default(),
+            status,
+        );
+        l.text = Some("result > x".into());
+        l.hash = Some("h".into());
+        if wall {
+            l.reason = Some("the solver took over 60 s".into());
+            l.wall = true;
+        }
+        Side {
+            src: vec![("app.kio".into(), String::new())],
+            lines: BTreeMap::from([("f".to_string(), vec![l])]),
+        }
+    }
+
+    #[test]
+    fn a_proof_the_wall_cap_stopped_is_not_compared_and_not_lost() {
+        let (old, new) = (side(Status::Proved, false), side(Status::Unknown, true));
+        let mut out = Compared::default();
+        compare("", None, Some(&old), &new, &BTreeSet::new(), &mut out);
+        assert!(!out.escalate && !out.refuted);
+        assert_eq!(
+            out.rows,
+            [(
+                "not checked",
+                "~ f: ensures 1 `result > x` not compared: the solver took over 60 s".to_string()
+            )]
+        );
+        assert_eq!(out.changes[0]["change"], "not_compared");
+        // The same `unknown` from the `rlimit` is lost.
+        let new = side(Status::Unknown, false);
+        let mut out = Compared::default();
+        compare("", None, Some(&old), &new, &BTreeSet::new(), &mut out);
+        assert!(out.escalate);
     }
 }

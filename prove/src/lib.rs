@@ -10,7 +10,9 @@ use lang::Span;
 
 mod solver;
 mod vc;
-pub use solver::{find, rlimit, run, solve, version, Answer, Run, Solver, FIND_HINT, WALL};
+pub use solver::{
+    find, pinned_sha256, rlimit, run, run_capped, solve, unpinned, version, Answer, Run, Solver, FIND_HINT, WALL,
+};
 pub use vc::{identity, obligations, Assumption, Kind, Name, Obligation, Source};
 
 /// A form outside the fragment: where, why (the form, then the reason), and the fix.

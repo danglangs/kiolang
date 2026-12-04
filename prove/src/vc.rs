@@ -80,10 +80,16 @@ pub struct Obligation {
     pub function: String,
     pub kind: Kind,
     pub span: Span,
+    /// Where a run reports this obligation's stop or violation: an operator's whole expression
+    /// (the interpreter points there, L56), else `span`.
+    pub at: Span,
     pub assumes: Vec<Assumption>,
     /// For a `Vacuity` query, what each named assertion states; empty for the others.
     pub blame: Vec<Source>,
     pub query: String,
+    /// The query of its facts alone, without its path and goal (empty for `Vacuity`): `sat` when
+    /// what it assumes holds together, whatever the function's other facts.
+    pub facts: String,
     /// The parameters, constructors and call results among the query's names, in first-use order.
     pub names: Vec<(String, Name)>,
     /// sha256 of `"kio-vc 2\n"`, one line per assumption naming the function it trusts and its
@@ -133,6 +139,7 @@ pub fn obligations(m: &Module, f: FuncId) -> Result<Vec<Obligation>, Vec<Refusal
             e.pending.push(Pending {
                 kind: Kind::Ensures(i as u32),
                 span: cl.span,
+                at: cl.span,
                 group,
                 point: e.seq,
                 path: returned.clone(),
@@ -184,6 +191,7 @@ struct Fact {
 struct Pending {
     kind: Kind,
     span: Span,
+    at: Span,
     group: Group,
     point: u32,
     path: String,
@@ -333,7 +341,7 @@ impl<'a> Enc<'a> {
 
     /// An obligation `goal` on path `path`, unless the same one is already pending (a helper
     /// unfolded twice with the same arguments in one clause).
-    fn obligation(&mut self, kind: Kind, span: Span, path: String, goal: String) {
+    fn obligation(&mut self, kind: Kind, (span, at): (Span, Span), path: String, goal: String) {
         let same = |p: &Pending| p.kind == kind && p.span == span && p.path == path && p.goal == goal;
         if self.pending.iter().any(same) {
             return;
@@ -341,6 +349,7 @@ impl<'a> Enc<'a> {
         self.pending.push(Pending {
             kind,
             span,
+            at,
             group: self.group,
             point: self.seq,
             path,
@@ -557,7 +566,8 @@ impl<'a> Enc<'a> {
     /// range (O2 in the body, O4 in a clause or a helper it unfolds; none in a callee's clause,
     /// whose O4s are the callee's), and in the body only, the fact that it is. A clause's
     /// operator is not evaluated without `--contracts`, so its range is never a fact.
-    fn op(&mut self, fr: &Frame, term: String, span: Span) -> String {
+    /// `span` is the operator's, `at` where a run reports its stop.
+    fn op(&mut self, fr: &Frame, term: String, (span, at): (Span, Span)) -> String {
         let v = self.def("Int", term);
         let goal = range(&v);
         let kind = match fr.mode {
@@ -565,7 +575,7 @@ impl<'a> Enc<'a> {
             Mode::Clause(requires, index) => Kind::ClauseStop { requires, index },
             Mode::Callee => return v,
         };
-        self.obligation(kind, span, fr.pc.clone(), goal.clone());
+        self.obligation(kind, (span, at), fr.pc.clone(), goal.clone());
         if fr.mode == Mode::Body {
             self.fact(implies(&fr.pc, &goal), None);
         }
@@ -679,7 +689,7 @@ impl<'a> Enc<'a> {
                             BinOp::Sub => "-",
                             _ => unreachable!("refused by the fragment: only `+=` and `-=`"),
                         };
-                        self.op(fr, format!("({sym} {old} {v})"), s.span)
+                        self.op(fr, format!("({sym} {old} {v})"), (s.span, s.span))
                     }
                 };
                 let root = place.root.0 as usize;
@@ -752,7 +762,7 @@ impl<'a> Enc<'a> {
             ExprKind::Unary(op, x) => {
                 let x = self.expr(fr, x)?;
                 match op {
-                    UnOp::Neg => self.op(fr, format!("(- {x})"), e.span),
+                    UnOp::Neg => self.op(fr, format!("(- {x})"), (e.span, e.span)),
                     UnOp::Not => self.not(&x),
                     UnOp::FNeg => unreachable!("refused by the fragment"),
                 }
@@ -774,7 +784,7 @@ impl<'a> Enc<'a> {
                     _ => unreachable!("refused by the fragment"),
                 };
                 match op {
-                    BinOp::Add | BinOp::Sub | BinOp::Mul => self.op(fr, format!("({sym} {x} {y})"), *at),
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => self.op(fr, format!("({sym} {x} {y})"), (*at, e.span)),
                     BinOp::Ne => {
                         let eq = self.def("Bool", format!("(= {x} {y})"));
                         self.not(&eq)
@@ -827,7 +837,7 @@ impl<'a> Enc<'a> {
                     s.def("Bool", format!("((_ is {c}) {r})"))
                 };
                 match b {
-                    Builtin::IntAbs => self.op(fr, format!("(ite (< {r} 0) (- {r}) {r})"), e.span),
+                    Builtin::IntAbs => self.op(fr, format!("(ite (< {r} 0) (- {r}) {r})"), (e.span, e.span)),
                     Builtin::IntMin => self.def("Int", format!("(ite (<= {r} {0}) {r} {0})", args[0])),
                     Builtin::IntMax => self.def("Int", format!("(ite (>= {r} {0}) {r} {0})", args[0])),
                     Builtin::OptionIsNone | Builtin::ResultIsOk => test(self, 0),
@@ -976,7 +986,7 @@ impl<'a> Enc<'a> {
                 callee: callee.name.clone(),
                 index: i as u32,
             };
-            self.obligation(kind, span, fr.pc.clone(), goal.clone());
+            self.obligation(kind, (span, span), fr.pc.clone(), goal.clone());
             given = self.and(&given, &goal);
         }
         let mut holds = "true".to_string();
@@ -1132,7 +1142,15 @@ impl<'a> Enc<'a> {
             tail.push(p.path.clone());
         }
         tail.push(format!("(not {})", p.goal));
-        self.assemble(function, p.kind.clone(), p.span, facts, tail, false)
+        let mut o = self.assemble(function, p.kind.clone(), p.span, facts, tail, false);
+        let facts = (self.facts.iter())
+            .filter(|f| f.group != Group::Always && before((f.group, f.seq), (p.group, p.point)))
+            .collect();
+        o.facts = self
+            .assemble(function, p.kind.clone(), p.span, facts, Vec::new(), false)
+            .query;
+        o.at = p.at;
+        o
     }
 
     /// `Kind::Vacuity` (contracts.md 3.3): every fact an obligation may take on trust, the
@@ -1274,6 +1292,8 @@ impl<'a> Enc<'a> {
             function: function.to_string(),
             kind,
             span,
+            at: span,
+            facts: String::new(),
             assumes,
             blame,
             hash: sha256(&bytes),

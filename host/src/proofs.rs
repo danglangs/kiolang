@@ -1,15 +1,17 @@
 //! `kio check --prove` (H81, contracts.md 3.3): every obligation of each contracted function of
-//! the root file, from prove/'s queries and the pinned solver, as `proved`, `refuted`,
-//! `contradictory` or `unknown`. `proved` only on `unsat` with the function's assumptions
-//! consistent; `refuted` only when the model, replayed as a call in the interpreter with
-//! contracts on, shows that violation or stop; otherwise `unknown`, with its reason and the fix.
+//! the root file, and of each function whose contract their proofs rest on, from prove/'s
+//! queries and the pinned solver, as `proved`, `refuted`, `contradictory` or `unknown`. `proved`
+//! only on `unsat` with the obligation's own assumptions consistent; `refuted` only when the
+//! model, replayed as a call in the interpreter with contracts on, shows that violation or stop at
+//! that operator or call; otherwise `unknown`, with its reason and the fix. An assumed contract
+//! shows its own status and the weakest of what it rests on, transitively.
 
 use lang::eval::{run_module, Caps, RunErr, Value, CLAUSE_STOPPED, CONTRACT_VIOLATED};
 use lang::ir::{EnumRef, FuncId, Module, Ty};
 use lang::prop::{case_entry, debug_literal, generate, size_of_case, Rng};
 use lang::Span;
 use prove::{Answer, Assumption, Kind, Obligation, Solver, Source};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The seed and the number of draws for the parts of a model a replay cannot take from it.
 const SEED: u64 = 1;
@@ -26,6 +28,16 @@ pub enum Status {
 }
 
 impl Status {
+    /// Weakest first: `refuted`, `contradictory`, `unknown`, `proved`.
+    fn rank(self) -> u8 {
+        match self {
+            Status::Refuted => 0,
+            Status::Contradictory => 1,
+            Status::Unknown => 2,
+            Status::Proved => 3,
+        }
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             Status::Proved => "proved",
@@ -52,16 +64,48 @@ pub struct Line {
     pub status: Status,
     pub reason: Option<String>,
     pub hint: Option<String>,
-    /// `(contract|opaque, function, its own status)`.
-    pub assumes: Vec<(&'static str, String, Option<Status>)>,
+    pub assumes: Vec<Assumed>,
     pub hash: Option<String>,
     pub rlimit: Option<u64>,
     pub values: Vec<(String, String)>,
     pub test: Option<String>,
+    /// Why a refuted line has no `test`: no test in the root can call the function.
+    pub no_test: Option<String>,
+    /// `unknown` because the solver ran past the wall cap, not its `rlimit`: a machine's answer,
+    /// which review does not compare.
+    pub wall: bool,
+}
+
+/// What an obligation takes on trust: a callee's contract or an opaque call's result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assumed {
+    /// `contract` or `opaque`.
+    pub kind: &'static str,
+    pub name: String,
+    /// A contract's function's own status (its proof summary).
+    pub status: Option<Status>,
+    /// Every contract that function's proofs rest on, transitively, each with its own status, in
+    /// the order first met.
+    pub rests: Vec<(String, Status)>,
+}
+
+impl Assumed {
+    /// The first of the weakest contracts it rests on, when weaker than its own status.
+    pub fn weakest(&self) -> Option<&(String, Status)> {
+        let own = self.status?;
+        (self.rests.iter())
+            .filter(|(_, s)| s.rank() < own.rank())
+            .min_by_key(|(_, s)| s.rank())
+    }
+
+    /// What it stands on: its own status, or the weakest it rests on.
+    pub fn standing(&self) -> Option<Status> {
+        self.weakest().map(|w| w.1).or(self.status)
+    }
 }
 
 impl Line {
-    fn new(kind: &'static str, what: String, span: Span, status: Status) -> Line {
+    pub(crate) fn new(kind: &'static str, what: String, span: Span, status: Status) -> Line {
         Line {
             kind,
             what,
@@ -77,6 +121,8 @@ impl Line {
             rlimit: None,
             values: Vec::new(),
             test: None,
+            no_test: None,
+            wall: false,
         }
     }
 }
@@ -94,8 +140,11 @@ pub fn summary(lines: &[Line]) -> Status {
 pub struct Prover<'a> {
     /// The program lowered; `None` when every contracted function is generic.
     lowered: Option<Module>,
-    /// The generic contracted functions, refused whole.
+    /// The generic contracted functions, refused whole, and their instances with them.
     generic: Vec<(String, Span)>,
+    /// The functions a test in the root can call: its own, and the `pub` ones of the modules it
+    /// declares.
+    callable: HashSet<String>,
     solver: &'a Solver,
     src: &'a [(String, String)],
     done: HashMap<String, Vec<Line>>,
@@ -128,9 +177,25 @@ impl<'a> Prover<'a> {
         // Every non-generic function is lowered whichever is the entry.
         let entry = plain.first().map_or("", |(f, _)| f.as_str());
         let lowered = (!plain.is_empty()).then(|| lang::lower::lower_entry(p, &lang::CapTable::v0(), entry));
+        let root = src.first().map_or("", |(_, t)| t.as_str());
+        let mods: Vec<String> = (lang::parse::parse_all(root, 0).items.into_iter())
+            .filter_map(|i| match i {
+                lang::ast::Item::Mod(name, _) => Some(name),
+                _ => None,
+            })
+            .collect();
+        let callable = (plain.iter())
+            .map(|(f, _)| f)
+            .filter(|f| match f.rsplit_once("::") {
+                None => true,
+                Some((m, _)) => mods.iter().any(|d| d == m) && p.public(f),
+            })
+            .cloned()
+            .collect();
         Some(Prover {
             lowered,
             generic,
+            callable,
             solver,
             src,
             done: HashMap::new(),
@@ -146,7 +211,9 @@ impl<'a> Prover<'a> {
         if let Some(l) = self.done.get(name) {
             return l.clone();
         }
-        let generic = self.generic.iter().find(|(f, _)| f == name).map(|(_, s)| *s);
+        // An instance (`id<Int>`) is refused as its generic function is, callee or not.
+        let base = name.split('<').next().unwrap_or(name);
+        let generic = self.generic.iter().find(|(f, _)| f == base).map(|(_, s)| *s);
         let at = (self.lowered.as_ref()).and_then(|m| m.funcs.iter().position(|f| f.name == name));
         let lines = match (generic, at) {
             (Some(span), _) => {
@@ -162,6 +229,27 @@ impl<'a> Prover<'a> {
         };
         self.done.insert(name.to_string(), lines.clone());
         lines
+    }
+
+    /// Every function whose contract the proofs of `roots` rest on, transitively, that is not a
+    /// root, with the first function found assuming it, in the order found.
+    pub fn reached(&mut self, roots: &[String]) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut queue: Vec<String> = roots.to_vec();
+        let mut i = 0;
+        while i < queue.len() {
+            let f = queue[i].clone();
+            i += 1;
+            for a in self.function(&f).iter().flat_map(|l| l.assumes.clone()) {
+                // An instance of a root generic function is refused under the root's line.
+                let base = a.name.split('<').next().unwrap_or(&a.name).to_string();
+                if a.kind == "contract" && !roots.contains(&base) && !out.iter().any(|(g, _)| *g == a.name) {
+                    out.push((a.name.clone(), f.clone()));
+                    queue.push(a.name);
+                }
+            }
+        }
+        out
     }
 
     fn prove(&mut self, f: FuncId) -> Vec<Line> {
@@ -186,6 +274,7 @@ impl<'a> Prover<'a> {
         let mut out = Vec::new();
         // The function's assumptions together: `Err` names why no obligation can be `proved`.
         let mut consistent: Result<(), String> = Ok(());
+        // They contradict: an obligation's `unsat` then counts only when its own facts hold together.
         let mut contradictory = false;
         for o in os.iter().filter(|o| o.kind == Kind::Vacuity) {
             let r = prove::run(self.solver, o, rlimit);
@@ -208,29 +297,43 @@ impl<'a> Prover<'a> {
             let mut l = self.line(f, o);
             l.hash = Some(hex(&o.hash));
             l.assumes = self.assumes(o);
-            if contradictory {
-                l.status = Status::Contradictory;
-                l.reason = Some("its assumptions contradict (above)".into());
-                out.push(l);
-                continue;
-            }
             let r = prove::run(self.solver, o, rlimit);
             l.rlimit = r.rlimit;
+            let unsure = |l: &mut Line, why: &str| {
+                l.status = Status::Unknown;
+                l.reason = Some(format!(
+                    "the solver could not tell whether its assumptions hold together: {}",
+                    because(why)
+                ));
+                l.hint = Some(limit_hint(why));
+                l.wall = why == WALL_CAP;
+            };
             match r.answer {
+                // Facts before the contradiction (an operator before the call) may still hold.
+                Answer::Unsat if contradictory => {
+                    let own = Obligation {
+                        query: o.facts.clone(),
+                        names: Vec::new(),
+                        ..o.clone()
+                    };
+                    match prove::run(self.solver, &own, rlimit).answer {
+                        Answer::Sat(_) => l.status = Status::Proved,
+                        Answer::Unsat => {
+                            l.status = Status::Contradictory;
+                            l.reason = Some("its assumptions contradict (above)".into());
+                        }
+                        Answer::Unknown(why) => unsure(&mut l, &why),
+                    }
+                }
                 Answer::Unsat => match &consistent {
                     Ok(()) => l.status = Status::Proved,
-                    Err(why) => {
-                        l.status = Status::Unknown;
-                        l.reason = Some(format!(
-                            "the solver could not tell whether its assumptions hold together: {why}"
-                        ));
-                        l.hint = Some(limit_hint(why));
-                    }
+                    Err(why) => unsure(&mut l, why),
                 },
                 Answer::Unknown(why) => {
                     l.status = Status::Unknown;
                     l.hint = Some(limit_hint(&why));
-                    l.reason = Some(why);
+                    l.reason = Some(because(&why));
+                    l.wall = why == WALL_CAP;
                 }
                 Answer::Sat(model) => self.replay(f, o, &model, &r.calls, &mut l),
             }
@@ -249,7 +352,7 @@ impl<'a> Prover<'a> {
                 text = Some(c.ensures[*i as usize].text.clone());
                 (
                     "ensures",
-                    format!("ensures {} `{}`", i + 1, c.ensures[*i as usize].text),
+                    format!("ensures {} `{}`", i + 1, shown(&c.ensures[*i as usize].text)),
                     Some(i + 1),
                     None,
                 )
@@ -257,10 +360,10 @@ impl<'a> Prover<'a> {
             Kind::CallRequires { callee, index } => {
                 let g = self.m().funcs.iter().find(|g| g.name == *callee);
                 text = (g.and_then(|g| g.contract.as_ref())).map(|k| k.requires[*index as usize].text.clone());
-                let shown = text.as_ref().map_or(String::new(), |t| format!(" `{t}`"));
+                let clause = text.as_ref().map_or(String::new(), |t| format!(" `{}`", shown(t)));
                 (
                     "call_requires",
-                    format!("call to `{callee}`: requires {}{shown}", index + 1),
+                    format!("call to `{callee}`: requires {}{clause}", index + 1),
                     Some(index + 1),
                     Some(callee.clone()),
                 )
@@ -282,14 +385,33 @@ impl<'a> Prover<'a> {
         l
     }
 
-    fn assumes(&mut self, o: &Obligation) -> Vec<(&'static str, String, Option<Status>)> {
+    fn assumes(&mut self, o: &Obligation) -> Vec<Assumed> {
         (o.assumes.iter())
             .map(|a| match a {
                 Assumption::Contract { function } => {
-                    let s = summary(&self.function(function));
-                    ("contract", function.clone(), Some(s))
+                    let ls = self.function(function);
+                    let mut rests: Vec<(String, Status)> = Vec::new();
+                    for x in ls.iter().flat_map(|l| &l.assumes).filter(|x| x.kind == "contract") {
+                        let own = (x.name.clone(), x.status.unwrap_or(Status::Unknown));
+                        for (g, s) in std::iter::once(own).chain(x.rests.iter().cloned()) {
+                            if g != *function && !rests.iter().any(|(h, _)| *h == g) {
+                                rests.push((g, s));
+                            }
+                        }
+                    }
+                    Assumed {
+                        kind: "contract",
+                        name: function.clone(),
+                        status: Some(summary(&ls)),
+                        rests,
+                    }
                 }
-                Assumption::Opaque { call } => ("opaque", call.clone(), None),
+                Assumption::Opaque { call } => Assumed {
+                    kind: "opaque",
+                    name: call.clone(),
+                    status: None,
+                    rests: Vec::new(),
+                },
             })
             .collect()
     }
@@ -319,6 +441,7 @@ impl<'a> Prover<'a> {
         let mut entry = self.m().clone();
         entry.main = f;
         let mut met = false;
+        let mut stopped = None;
         for i in 0..TRIES {
             let mut d = Draw {
                 rng: Rng::for_case(SEED, i),
@@ -337,14 +460,25 @@ impl<'a> Prover<'a> {
             let r = run_module(&entry, &mut NoCaps(0));
             entry.funcs.pop();
             entry.main = f;
+            let values = || -> Vec<(String, String)> {
+                (model.iter())
+                    .map(|(p, v)| (p.clone(), at(self.m(), &params, &args, p).unwrap_or_else(|| v.clone())))
+                    .collect()
+            };
             match r {
+                // A stack or step limit says nothing of the contracts: the replay cannot settle it.
+                Err(e) if e.limit => {
+                    stopped = Some((e.msg, values()));
+                    break;
+                }
                 Err(e) if self.shows(f, o, &e) => {
                     l.status = Status::Refuted;
-                    l.values = (model.iter())
-                        .map(|(p, v)| (p.clone(), at(self.m(), &params, &args, p).unwrap_or_else(|| v.clone())))
-                        .collect();
+                    l.values = values();
                     l.hint = Some(refuted_hint(self.m(), f, o, self.src));
-                    l.test = Some(test_text(self.m(), f, o, &args, self.src));
+                    match self.callable.contains(&func.name) {
+                        true => l.test = Some(test_text(self.m(), f, o, &args, self.src)),
+                        false => l.no_test = Some(self.no_test(&func.name)),
+                    }
                     return;
                 }
                 Err(e) if self.own_requires(f, &e) => {}
@@ -355,6 +489,16 @@ impl<'a> Prover<'a> {
             }
         }
         l.status = Status::Unknown;
+        let tested = "keep the function `tested`; its tests show what the proof could not";
+        if let Some((msg, vs)) = stopped {
+            let vs: Vec<String> = vs.iter().map(|(p, v)| format!("{p} = {v}")).collect();
+            l.reason = Some(format!(
+                "counterexample did not replay: the replay stopped at a limit ({msg}) on {}",
+                vs.join(", ")
+            ));
+            l.hint = Some(tested.into());
+            return;
+        }
         let contracts: Vec<&(String, String)> = (calls.iter())
             .filter(|(g, _)| o.assumes.contains(&Assumption::Contract { function: g.clone() }))
             .collect();
@@ -362,7 +506,6 @@ impl<'a> Prover<'a> {
             .filter(|(g, _)| o.assumes.contains(&Assumption::Opaque { call: g.clone() }))
             .collect();
         let base = "counterexample did not replay";
-        let tested = "keep the function `tested`; its tests show what the proof could not";
         if !opaque.is_empty() && (!met || contracts.is_empty()) {
             // The model chose what an opaque clause call returns; the real call may not.
             let (text, names) = needs(&opaque);
@@ -407,16 +550,26 @@ impl<'a> Prover<'a> {
                     return false;
                 };
                 let Some(k) = &g.contract else { return false };
-                violated(&g.name, "requires", &k.requires[*index as usize])
-                    && e.call_site.is_some_and(|s| within(o.span, s) || within(s, o.span))
+                violated(&g.name, "requires", &k.requires[*index as usize]) && e.call_site == Some(o.span)
             }
-            Kind::NoStop => e.msg == "Int overflow" && (within(o.span, e.span) || within(e.span, o.span)),
+            Kind::NoStop => e.msg == "Int overflow" && e.span == o.at,
             Kind::ClauseStop { requires, index } => {
                 let cl = if *requires { &c.requires } else { &c.ensures };
                 e.span == cl[*index as usize].span && e.msg == format!("{CLAUSE_STOPPED}Int overflow")
             }
             Kind::Vacuity => false,
         }
+    }
+
+    /// Why a test in the root cannot call `g`.
+    fn no_test(&self, g: &str) -> String {
+        let root = self.src.first().map_or("the root", |(n, _)| n.as_str());
+        let m = g.rsplit_once("::").map_or("", |(m, _)| m);
+        let why = match self.src.first() {
+            Some((_, t)) if !declares(t, m) => format!("{root} does not declare `mod {m};`"),
+            _ => format!("`{g}` is not `pub`"),
+        };
+        format!("{why}, so a test in {root} cannot call it; `kio test` on a file holding one shows it")
     }
 
     /// Whether `e` is `f`'s own `requires` false: the drawn values did not meet it.
@@ -440,9 +593,32 @@ fn needs<'x>(xs: &[&'x (String, String)]) -> (String, Vec<&'x str>) {
     (parts.join(" and "), seen)
 }
 
-/// Whether `inner` lies within `outer`.
-fn within(inner: Span, outer: Span) -> bool {
-    inner.file == outer.file && outer.start <= inner.start && inner.end <= outer.end
+/// Whether source `text` declares `mod m;`.
+fn declares(text: &str, m: &str) -> bool {
+    (lang::parse::parse_all(text, 0).items.iter()).any(|i| matches!(i, lang::ast::Item::Mod(n, _) if n == m))
+}
+
+/// What `Answer::Unknown` says when the wall cap stopped the solver.
+const WALL_CAP: &str = "wall cap";
+
+/// An `unknown`'s reason as shown: the wall cap as the time it took.
+fn because(why: &str) -> String {
+    match why {
+        WALL_CAP => format!("the solver took over {} s", prove::WALL.as_secs()),
+        _ => why.to_string(),
+    }
+}
+
+/// Program text on one line, ASCII, as review's clause rows show it: no newline or control
+/// character reaches the terminal.
+pub fn shown(t: &str) -> String {
+    (t.split_whitespace().collect::<Vec<_>>().join(" ").chars())
+        .map(|c| match c {
+            '\\' => "\\\\".to_string(),
+            ' '..='~' => c.to_string(),
+            c => format!("\\u{{{:02x}}}", c as u32),
+        })
+        .collect()
 }
 
 fn hex(h: &[u8; 32]) -> String {
@@ -457,7 +633,9 @@ pub fn loc(src: &[(String, String)], span: Span) -> String {
 }
 
 fn limit_hint(why: &str) -> String {
-    if why.starts_with("rlimit") || why == "wall cap" {
+    if why == WALL_CAP {
+        "the solver hung far past its `rlimit`'s usual time: a fault of the machine or the solver, not of the proof; run it again".into()
+    } else if why.starts_with("rlimit") {
         "the solver gave up within its limit: split the function, simplify the clause, or keep it `tested`".into()
     } else {
         "keep the function `tested`; its tests show what the proof could not".into()
@@ -494,11 +672,15 @@ fn test_text(m: &Module, f: FuncId, o: &Obligation, args: &[Value], src: &[(Stri
     let name = &m.funcs[f.0 as usize].name;
     let what = match &o.kind {
         Kind::Ensures(i) => format!("ensures_{}", i + 1),
-        Kind::CallRequires { callee, index } => format!("requires_{}_of_{}", index + 1, callee.replace("::", "_")),
-        Kind::NoStop | Kind::ClauseStop { .. } => {
-            let (_, text) = &src[(o.span.file as usize).min(src.len() - 1)];
-            format!("overflow_line_{}", lang::line_col(text, o.span.start).0)
+        Kind::CallRequires { callee, index } => {
+            format!(
+                "requires_{}_of_{}_{}",
+                index + 1,
+                callee.replace("::", "_"),
+                place(src, o.span)
+            )
         }
+        Kind::NoStop | Kind::ClauseStop { .. } => format!("overflow_{}", place(src, o.span)),
         Kind::Vacuity => String::new(),
     };
     let args: Vec<String> = args.iter().map(|v| debug_literal(m, v)).collect();
@@ -507,6 +689,13 @@ fn test_text(m: &Module, f: FuncId, o: &Obligation, args: &[Value], src: &[(Stri
         name.replace("::", "_"),
         args.join(", ")
     )
+}
+
+/// `line_L_col_C` of `span`'s start: one name per operator or call.
+fn place(src: &[(String, String)], span: Span) -> String {
+    let (_, text) = &src[(span.file as usize).min(src.len() - 1)];
+    let (line, col) = lang::line_col(text, span.start);
+    format!("line_{line}_col_{col}")
 }
 
 /// The value at `path` (`q.backoff_ms`) of the arguments, as a literal.
@@ -700,9 +889,15 @@ impl Caps for NoCaps {
 /// Each line's assumptions, as the human output names them.
 fn assumed(l: &Line) -> Vec<String> {
     (l.assumes.iter())
-        .map(|(kind, name, status)| match (*kind, status) {
-            ("contract", Some(s)) => format!("`{name}`'s contract ({})", s.word()),
-            _ => format!("`{name}(..)` returns"),
+        .map(|a| match (a.kind, a.status, a.weakest()) {
+            ("contract", Some(s), None) => format!("`{}`'s contract ({})", a.name, s.word()),
+            ("contract", Some(s), Some((g, w))) => format!(
+                "`{}`'s contract ({}; rests on `{g}`'s contract: {})",
+                a.name,
+                s.word(),
+                w.word()
+            ),
+            _ => format!("`{}(..)` returns", a.name),
         })
         .collect()
 }
@@ -745,6 +940,9 @@ pub fn human(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<S
             out.push(format!("{IND}test (paste it; `kio test` fails on it):"));
             out.extend(t.lines().map(|x| format!("{IND}  {x}")));
         }
+        if let Some(w) = &l.no_test {
+            out.push(format!("{IND}no test: {w}"));
+        }
         let a = assumed(l);
         if !a.is_empty() {
             out.push(format!("{IND}assumes {}", a.join(", ")));
@@ -782,7 +980,12 @@ pub fn json(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<se
             let (name, text) = &src[(l.span.file as usize).min(src.len() - 1)];
             let (line, col) = lang::line_col(text, l.span.start);
             let assumes: Vec<_> = (l.assumes.iter())
-                .map(|(k, n, s)| json!({"kind": k, "name": n, "status": s.map(Status::word)}))
+                .map(|a| {
+                    let rests: Vec<_> = (a.rests.iter())
+                        .map(|(g, s)| json!({"name": g, "status": s.word()}))
+                        .collect();
+                    json!({"kind": a.kind, "name": a.name, "status": a.status.map(Status::word), "rests_on": rests})
+                })
                 .collect();
             let values: serde_json::Map<String, serde_json::Value> =
                 (l.values.iter()).map(|(p, v)| (p.clone(), json!(v))).collect();
@@ -801,6 +1004,7 @@ pub fn json(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<se
                 "rlimit": l.rlimit,
                 "values": if l.status == Status::Refuted { json!(values) } else { serde_json::Value::Null },
                 "test": l.test,
+                "no_test": l.no_test,
             })
         })
         .collect()

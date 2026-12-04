@@ -130,6 +130,11 @@ impl Program {
         self.sigs.get(key).is_some_and(|s| !s.tparams.is_empty())
     }
 
+    /// Whether function `key` is `pub`.
+    pub fn public(&self, key: &str) -> bool {
+        self.funcs.get(key).is_some_and(|f| f.public)
+    }
+
     /// What the checker warns about without refusing the program, in source order.
     pub fn warnings(&self) -> &[Diag] {
         &self.warnings

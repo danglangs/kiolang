@@ -10,7 +10,7 @@ case "$(uname -s) $(uname -m)" in
 "Darwin arm64") asset=arm64-osx-13.7.6 ;;
 "Linux x86_64") asset=x64-glibc-2.39 ;;
 *)
-    echo "no pinned z3 for $(uname -s) $(uname -m): build z3 $version and pass --solver PATH" >&2
+    echo "no pinned z3 for $(uname -s) $(uname -m): kio proves only with the builds prove/SOLVER pins" >&2
     exit 1
     ;;
 esac

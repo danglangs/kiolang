@@ -318,7 +318,8 @@ fn is_ident(name: &str) -> bool {
 }
 
 /// `kio check PATH --prove [--all] [--solver Z3]` (H81): the check, then each contracted
-/// function's proofs under its line; exit 1 when an obligation is `refuted`.
+/// function's proofs under its line, and those of the contracts they rest on; exit 1 when an
+/// obligation is `refuted`.
 fn check_prove(path: &str, flags: &[&str]) -> i32 {
     let (mut all, mut solver) = (false, None);
     let mut it = flags.iter();
@@ -344,8 +345,9 @@ fn check_prove(path: &str, flags: &[&str]) -> i32 {
     }
 }
 
-/// `kio check`'s report, with `prove`'s blocks under their functions' lines (H81). Exit 1 when
-/// an obligation is `refuted`.
+/// `kio check`'s report, with `prove`'s blocks under their functions' lines (H81), then those of
+/// each function whose contract their proofs rest on. Exit 1 when an obligation of any is
+/// `refuted`.
 fn print_report(prog: &Program, p: &lang::Program, text: &str, prove: Option<&prove::Solver>) -> i32 {
     let Some(solver) = prove else {
         if !json_out() {
@@ -356,18 +358,23 @@ fn print_report(prog: &Program, p: &lang::Program, text: &str, prove: Option<&pr
     let src: Vec<(String, String)> = (0..prog.files.len())
         .map(|i| (prog.shown(i), prog.files[i].1.clone()))
         .collect();
-    let mut funcs: Vec<(String, Vec<proofs::Line>)> = Vec::new();
+    // Each function proved, with the function whose proof assumed it (`None`: a root).
+    let mut funcs: Vec<(String, Option<String>, Vec<proofs::Line>)> = Vec::new();
     if let Some(mut pr) = proofs::Prover::new(p, solver, &src) {
-        for (f, _) in proofs::roots(p) {
-            let lines = pr.function(&f);
-            funcs.push((f, lines));
+        let roots: Vec<String> = proofs::roots(p).into_iter().map(|(f, _)| f).collect();
+        for f in &roots {
+            funcs.push((f.clone(), None, pr.function(f)));
+        }
+        for (g, by) in pr.reached(&roots) {
+            let lines = pr.function(&g);
+            funcs.push((g, Some(by), lines));
         }
     }
-    let refuted = (funcs.iter()).any(|(_, ls)| ls.iter().any(|l| l.status == proofs::Status::Refuted));
+    let refuted = (funcs.iter()).any(|(_, _, ls)| ls.iter().any(|l| l.status == proofs::Status::Refuted));
     if json_out() {
         let fs: Vec<_> = (funcs.iter())
-            .map(|(f, ls)| {
-                json!({"function": f, "status": proofs::summary(ls).word(), "obligations": proofs::json(&src, solver, ls)})
+            .map(|(f, by, ls)| {
+                json!({"function": f, "assumed_by": by, "status": proofs::summary(ls).word(), "obligations": proofs::json(&src, solver, ls)})
             })
             .collect();
         let j = json!({"solver": {"version": solver.version, "path": solver.path.display().to_string(), "sha256": solver.binary_sha256}, "functions": fs});
@@ -378,15 +385,21 @@ fn print_report(prog: &Program, p: &lang::Program, text: &str, prove: Option<&pr
     for line in text.lines() {
         println!("{line}");
         let name = line.split_once(" : ").map(|(n, _)| n.trim());
-        if let Some(i) = funcs.iter().position(|(f, _)| Some(f.as_str()) == name) {
-            proofs::human(&src, solver, &funcs[i].1)
+        if let Some(i) = funcs
+            .iter()
+            .position(|(f, by, _)| by.is_none() && Some(f.as_str()) == name)
+        {
+            proofs::human(&src, solver, &funcs[i].2)
                 .iter()
                 .for_each(|l| println!("{l}"));
             shown[i] = true;
         }
     }
-    for ((f, ls), _) in funcs.iter().zip(&shown).filter(|(_, s)| !**s) {
-        println!("{f} : not reached from `main` or a test");
+    for ((f, by, ls), _) in funcs.iter().zip(&shown).filter(|(_, s)| !**s) {
+        match by {
+            None => println!("{f} : not reached from `main` or a test"),
+            Some(by) => println!("{f} : its contract is assumed by `{by}`'s proof"),
+        }
         proofs::human(&src, solver, ls).iter().for_each(|l| println!("{l}"));
     }
     if funcs.is_empty() {

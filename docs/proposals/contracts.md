@@ -445,14 +445,14 @@ Each obligation is one query, `assumptions and path and not goal`: `unsat` is `p
 | (C) a decision procedure written in Rust (linear integers, uninterpreted functions, datatypes) | none | thousands of new lines carrying the strongest label kio prints | yes |
 | (D) (A) now, a second solver on the same text later as a cross-check | as (A) | (A), then two solvers agreeing | as (A) |
 
-**Recommendation: (A), z3 at one exact release** (D2), path from `--solver` or `z3` on `PATH`, `z3 --version` matched exactly. (C) puts `proved` on the least-reviewed code in the tree; (B) builds a C++ engine into the security boundary's binary for no gain over a child process. The child reads only stdin (the query) and writes only stdout; it gets no grant, file or network from kio, runs under its own memory cap, and its answer is trusted only as far as the label: `proved` on `unsat`, nothing on `sat` until replayed. `lang` is unchanged; the solver joins Wasmtime as a component the review names (version and binary hash on the Identity line). A proof is recomputed on every run, never stored (stage 5 binds it to `kio.deps`). Pinned (H80): z3 4.15.3 and `rlimit` 5000000 in prove/SOLVER, installed by `tools/install-z3.sh`.
+**Recommendation: (A), z3 at one exact release** (D2), path from `--solver` or `z3` on `PATH`, the binary's sha256 matched to the platform's pin in prove/SOLVER and a private copy of the checked bytes run. (C) puts `proved` on the least-reviewed code in the tree; (B) builds a C++ engine into the security boundary's binary for no gain over a child process. The child reads only stdin (the query) and writes only stdout; it gets no grant, file or network from kio, runs under its own memory cap, and its answer is trusted only as far as the label: `proved` on `unsat`, nothing on `sat` until replayed. `lang` is unchanged; the solver joins Wasmtime as a component the review names (version and binary hash on the Identity line). A proof is recomputed on every run, never stored (stage 5 binds it to `kio.deps`). Pinned (H80): z3 4.15.3 and `rlimit` 5000000 in prove/SOLVER, installed by `tools/install-z3.sh`.
 
 ### 3.3 Statuses
 
 | Status | When | Shown with |
 |---|---|---|
 | `proved` | the solver returned `unsat` for the obligation, and `sat` for its function's vacuity query | the solver and version, the `rlimit` used, and every assumption: each callee whose contract was used with that callee's own status (`assumes backoff's contract (tested)`), each opaque clause call (`check(q) returns`). These two are the only assumptions an obligation carries (`Assumption::{Contract, Opaque}`); a helper's arithmetic is an O4, not an assumption |
-| `contradictory` | the function's vacuity query is `unsat`: its `requires` and the contracts it assumes contradict, so every obligation's `unsat` says nothing | each clause the solver's unsat core names (`requires 1 and requires 3 contradict`, `backoff's contract at 172:44`), hint "a contradiction proves anything: fix the clause"; never the word `proved` |
+| `contradictory` | the function's vacuity query is `unsat`: its `requires` and the contracts it assumes contradict; an obligation is `contradictory` when its own facts (what ran before it) contradict, so its `unsat` says nothing; one before the contradicting call is solved on its own facts | each clause the solver's unsat core names (`requires 1 and requires 3 contradict`, `backoff's contract at 172:44`), hint "a contradiction proves anything: fix the clause"; never the word `proved` |
 | `tested` | not proved; reached by tests (H73's status, unchanged) | cases, discards, seed |
 | `unknown` | not in fragment, a call to an uncontracted function, `rlimit` or wall cap, no solver, or a counterexample that did not replay | the reason, the span, the hint; never the word `proved` |
 | `refuted` | `sat`, and the model's values, replayed as a test in the interpreter with contracts on, show that violation (or that stop, for O2/O4) | the values as a property's minimal input, and the test to paste |
@@ -526,7 +526,7 @@ Recorded: obligations and their solver time and `rlimit`, lines of spec and of h
 | jobqueue `after_failure` | O1 `backoff`'s `requires`, O2, ensures 1-3, O4 | 6 proved, assuming `backoff`'s contract | 9,450 | 0.09 s (whole file) |
 | jobqueue `backoff` | | `unknown` (its `for`); `tested` in review (2 properties, 1 example) | | |
 | flow `schema::queue` | ensures 1 (`limits_ok` unfolded on the literal) | proved | 152 | 0.06 s |
-| flow `retry_at` | O1 `after_failure`'s `requires`, ensures 1-2, O4 | 4 proved, assuming `queue`'s and `after_failure`'s contracts (both proved) | 10,951 | 0.13 s |
+| flow `retry_at` | O1 `after_failure`'s `requires`, ensures 1-2, O4 | 4 proved, assuming `queue`'s contract (proved) and `after_failure`'s (proved, resting on `backoff`'s: unknown, its loop, and tested) | 10,951 | 0.13 s |
 
 Planted on scratch copies (`kio check ROOT --prove`, exit 1 for each bug):
 

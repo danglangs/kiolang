@@ -41,6 +41,17 @@ impl Sides {
         Sides { dir }
     }
 
+    /// `files` (`app.kio` first) on each side.
+    fn files(old: &[(&str, &str)], new: &[(&str, &str)]) -> Sides {
+        let s = Sides::new(old[0].1, new[0].1);
+        for (side, fs) in [("old", old), ("new", new)] {
+            for (name, src) in &fs[1..] {
+                std::fs::write(s.dir.path().join(side).join(name), src).unwrap();
+            }
+        }
+        s
+    }
+
     /// `kio review new/app.kio --base old/app.kio --mutants 0 ARGS`, with no z3 on `PATH`.
     fn review(&self, args: &[&str]) -> (i32, String, String) {
         let tmp = self.dir.path().join("tmp");
@@ -340,6 +351,7 @@ fn the_json_fields() {
         "clause",
         "hint",
         "kind",
+        "no_test",
         "obligation",
         "reason",
         "rlimit",
@@ -365,7 +377,7 @@ fn the_json_fields() {
     assert_eq!(ensures["proof"]["obligation"].as_str().unwrap().len(), 64);
     assert_eq!(
         ensures["proof"]["assumes"],
-        serde_json::json!([{"kind": "contract", "name": "grow", "status": "proved"}])
+        serde_json::json!([{"kind": "contract", "name": "grow", "status": "proved", "rests_on": []}])
     );
     let o = &twice["obligations"][0];
     assert_eq!(keys(o), proof);
@@ -394,4 +406,128 @@ fn the_json_fields() {
         );
     }
     assert!(Path::new(c["solver"]["path"].as_str().unwrap()).is_file());
+}
+
+/// `f` calls `g`, then `h`; `k`'s contract gives `g`'s `requires`, not `h`'s.
+const SWITCH: &str = "#[ensures(result >= 0)]
+fn k(x: Int) -> Int { 1 }
+#[requires(x >= 0)]
+fn g(x: Int) -> Int { 0 }
+#[requires(x > 0)]
+fn h(x: Int) -> Int { 0 }
+#[ensures(result == 0)]
+fn f(x: Int) -> Int { g(k(x)) }
+#[test]
+fn t() { assert(f(3) == 0, \"f\"); }
+fn main() -> Int { f(1) + h(1) }
+";
+
+#[test]
+fn a_call_switched_to_a_callee_whose_requires_is_not_proved_loses_the_proof() {
+    let Some(z3) = z3() else { return };
+    let s = Sides::new(SWITCH, &SWITCH.replace("{ g(k(x)) }", "{ h(k(x)) }"));
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 3, "{out}");
+    has(
+        &lines,
+        "  not checked  ~ f: call to `h`: requires 1 `x > 0` not proved, where every call's `requires` was in OLD: unknown: counterexample did not replay: it needs `k` to return 0, which its contract allows",
+        &out,
+    );
+    // A call removed with nothing in its place loses nothing (`g` is still proved where called).
+    let s = Sides::new(SWITCH, &SWITCH.replace("{ g(k(x)) }", "{ 0 }"));
+    let (code, _, out) = s.contracts(&z3);
+    assert_eq!(code, 0, "{out}");
+}
+
+const UTIL_OLD: &str = "#[requires(x < 1000)]
+#[ensures(result > x)]
+fn h(x: Int) -> Int { x + 1 - 1 + 1 }
+#[requires(x < 1000)]
+#[ensures(result > x)]
+pub fn g(x: Int) -> Int { h(x) }
+";
+
+#[test]
+fn a_proof_resting_on_a_contract_refuted_on_the_page_is_not_kept() {
+    // `util::h` rewritten so its `ensures` is false: `util::g`'s and `f`'s obligations are the
+    // same, but what they rest on is refuted, so no `kept` row, and the page names it.
+    let Some(z3) = z3() else { return };
+    let app = "mod util;
+#[requires(x < 1000)]
+#[ensures(result > x)]
+fn f(x: Int) -> Int { util::g(x) }
+fn main() -> Int { f(1) }
+";
+    let new_util = UTIL_OLD.replace("{ x + 1 - 1 + 1 }", "{ x }");
+    let s = Sides::files(
+        &[("app.kio", app), ("util.kio", UTIL_OLD)],
+        &[("app.kio", app), ("util.kio", &new_util)],
+    );
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 1, "{out}");
+    assert!(!lines.iter().any(|l| l.contains("kept:")), "{out}");
+    has(
+        &lines,
+        "  not checked  ~ f assumes `util::g`'s contract, now rests on `util::h`'s contract: refuted (was proved)",
+        &out,
+    );
+    has(
+        &lines,
+        "                     assumes `util::g`'s contract (proved; rests on `util::h`'s contract: refuted)",
+        &out,
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("  error        util::h: ensures 1 `result > x` refuted at ")),
+        "{out}"
+    );
+    has(
+        &lines,
+        "                   no test: `util::h` is not `pub`, so a test in new/app.kio cannot call it; `kio test` on a file holding one shows it",
+        &out,
+    );
+}
+
+#[test]
+fn an_assumption_only_an_unproved_old_obligation_made_is_new() {
+    // OLD's `f` assumed `g`'s contract in an obligation it could not prove; NEW's proof rests on
+    // it: a new assumption.
+    let Some(z3) = z3() else { return };
+    let old = "#[ensures(result >= 0)]
+fn g(x: Int) -> Int { 1 }
+#[ensures(result > 0)]
+fn f(x: Int) -> Int { g(x) }
+fn main() -> Int { f(1) }
+";
+    let s = Sides::new(old, &old.replace("#[ensures(result >= 0)]", "#[ensures(result > 0)]"));
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 3, "{out}");
+    has(&lines, "  not checked  + f assumes `g`'s contract", &out);
+}
+
+#[test]
+fn a_z3_on_path_that_is_not_the_pinned_build_is_no_solver() {
+    let s = Sides::new(OLD, OLD);
+    let fake = s.dir.path().join("tmp/z3");
+    let script =
+        "#!/bin/sh\ncase \"$1\" in --version) echo \"Z3 version 4.15.3 - 64 bit\"; exit 0;; esac\necho unsat\n";
+    std::fs::write(&fake, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (code, out, err) = s.review(&[]);
+    assert_eq!(code, 0, "{out}{err}");
+    let lines = section(&out, "Contracts");
+    let line = lines
+        .iter()
+        .find(|l| l.contains("no solver: proofs not run"))
+        .expect(&out);
+    assert!(
+        line.contains(&format!(
+            ": {} is not the pinned z3 4.15.3 build (sha256 ",
+            fake.display()
+        )),
+        "{line}"
+    );
+    assert!(!out.contains("  proved "), "{out}");
 }

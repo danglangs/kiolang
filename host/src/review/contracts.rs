@@ -141,27 +141,45 @@ pub(super) fn section(
         };
         // A callee's best evidence, as an assumption names it: its proof when `proved` or
         // `refuted`, else `tested` when its tests reached it, else its proof's status.
+        let tested = |g: &str| keys.iter().any(|k| *k == g) && why_of(&g.to_string()).is_none();
         let evidence = |g: &str, s: Option<Status>| -> &'static str {
             match s {
                 Some(st @ (Status::Proved | Status::Refuted)) => st.word(),
-                _ if keys.iter().any(|k| *k == g) && why_of(&g.to_string()).is_none() => "tested",
+                _ if tested(g) => "tested",
                 _ => s.map_or("unknown", Status::word),
             }
         };
         let assumes_row = |l: &Line| -> Option<Row> {
             let a: Vec<String> = (l.assumes.iter())
-                .map(|(kind, g, st)| match *kind {
-                    "contract" => format!("`{g}`'s contract ({})", evidence(g, *st)),
-                    _ => format!("`{g}(..)` returns"),
+                .map(|x| match (x.kind, x.weakest()) {
+                    ("contract", None) => format!("`{}`'s contract ({})", x.name, evidence(&x.name, x.status)),
+                    // What it rests on, weakest first: its proof's word, and `tested` beside it.
+                    ("contract", Some((g, w))) => {
+                        let also = match *w {
+                            Status::Proved | Status::Refuted => "",
+                            _ if tested(g) => ", tested",
+                            _ => "",
+                        };
+                        format!(
+                            "`{}`'s contract ({}; rests on `{g}`'s contract: {}{also})",
+                            x.name,
+                            evidence(&x.name, x.status),
+                            w.word()
+                        )
+                    }
+                    _ => format!("`{}(..)` returns", x.name),
                 })
                 .collect();
             (!a.is_empty()).then(|| ("", format!("      assumes {}", a.join(", "))))
         };
         let proof_json = |l: &Line, src: &[(String, String)], solver: &prove::Solver| {
             let mut v = crate::proofs::json(src, solver, std::slice::from_ref(l)).remove(0);
-            for (j, (_, g, st)) in v["assumes"].as_array_mut().into_iter().flatten().zip(&l.assumes) {
+            for (j, x) in v["assumes"].as_array_mut().into_iter().flatten().zip(&l.assumes) {
                 if j["kind"] == "contract" {
-                    j["status"] = json!(evidence(g, *st));
+                    j["status"] = json!(evidence(&x.name, x.status));
+                    for (r, (g, s)) in j["rests_on"].as_array_mut().into_iter().flatten().zip(&x.rests) {
+                        r["status"] = json!(evidence(g, Some(*s)));
+                    }
                 }
             }
             v
@@ -446,5 +464,5 @@ fn fuel_per_call(t: &Tests, names: &BTreeSet<String>) -> BTreeMap<String, u64> {
 
 /// Program text as the page shows it: one line, ASCII.
 fn shown(t: &str) -> String {
-    ascii_chars(&t.split_whitespace().collect::<Vec<_>>().join(" "))
+    crate::proofs::shown(t)
 }

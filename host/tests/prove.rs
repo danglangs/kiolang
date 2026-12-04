@@ -117,7 +117,7 @@ fn an_overflow_is_refuted_with_its_values_and_the_pasted_test_fails() {
         "                hint: add a `requires` bounding the operands, or use `checked_add`"
     );
     assert_eq!(b[7], "                test (paste it; `kio test` fails on it):");
-    assert_eq!(b[9], "                  fn add_refuted_overflow_line_3() {");
+    assert_eq!(b[9], "                  fn add_refuted_overflow_line_3_col_35() {");
     // The values overflow: a + b past i64.
     let (_, j) = proofs(OVERFLOW, &z3);
     let o = &j["functions"][0]["obligations"][0];
@@ -130,7 +130,7 @@ fn an_overflow_is_refuted_with_its_values_and_the_pasted_test_fails() {
     std::fs::write(t.path().join("prog.kio"), src).unwrap();
     let (code, out, err) = kio(t.path(), &["test", "prog.kio"], None);
     assert_eq!(code, 1, "{out}{err}");
-    assert!(out.contains("FAIL add_refuted_overflow_line_3"), "{out}");
+    assert!(out.contains("FAIL add_refuted_overflow_line_3_col_35"), "{out}");
     assert!(out.contains("prog.kio:3:33: Int overflow"), "{out}");
 }
 
@@ -344,7 +344,7 @@ fn the_json_carries_each_obligation() {
     assert_eq!(o["hint"], "strengthen `half`'s `ensures`");
     assert_eq!(
         o["assumes"],
-        serde_json::json!([{"kind": "contract", "name": "half", "status": "unknown"}])
+        serde_json::json!([{"kind": "contract", "name": "half", "status": "unknown", "rests_on": []}])
     );
     assert!(o["values"].is_null() && o["test"].is_null(), "{o}");
     let keys: Vec<&str> = o.as_object().unwrap().keys().map(String::as_str).collect();
@@ -356,6 +356,7 @@ fn the_json_carries_each_obligation() {
             "clause",
             "hint",
             "kind",
+            "no_test",
             "obligation",
             "reason",
             "rlimit",
@@ -406,4 +407,315 @@ fn without_a_solver_prove_is_an_error_naming_the_install() {
         err,
         "kio: `--solver` names the solver `--prove` runs\n  hint: kio check <prog.kio> --prove --solver PATH\n"
     );
+}
+
+/// `kio check ROOT --prove` on `files` (the root first) in a new directory: the exit and output.
+fn prove_files(files: &[(&str, &str)], z3: &str, json: bool) -> (i32, String, tempfile::TempDir) {
+    let t = tempfile::tempdir().unwrap();
+    for (name, src) in files {
+        std::fs::write(t.path().join(name), src).unwrap();
+    }
+    let mut args = vec!["check", files[0].0, "--prove", "--solver", z3];
+    if json {
+        args.push("--json");
+    }
+    let (code, out, err) = kio(t.path(), &args, None);
+    assert!(err.is_empty(), "{err}");
+    (code, out, t)
+}
+
+const UTIL: &str = "#[ensures(result > x)]
+fn h(x: Int) -> Int { x }
+#[ensures(result > x)]
+pub fn g(x: Int) -> Int { h(x) }
+";
+const APP: &str = "mod util;
+#[ensures(result > x)]
+fn f(x: Int) -> Int { util::g(x) }
+fn main() -> Int { f(1) }
+";
+
+#[test]
+fn a_proof_resting_on_a_refuted_contract_two_calls_down_names_it_and_exits_1() {
+    // `f` is proved through `util::g`'s contract, proved through `util::h`'s, which is false.
+    let Some(z3) = z3() else { return };
+    let (code, out, _t) = prove_files(&[("app.kio", APP), ("util.kio", UTIL)], &z3, false);
+    assert_eq!(code, 1, "{out}");
+    let b = block(&out, "f");
+    assert!(
+        b[1].starts_with("  proved        ensures 1 `result > x` at app.kio:2:1"),
+        "{out}"
+    );
+    assert_eq!(
+        b[2],
+        "                assumes `util::g`'s contract (proved; rests on `util::h`'s contract: refuted)"
+    );
+    let at = out
+        .find("util::h : its contract is assumed by `util::g`'s proof\n")
+        .expect(&out);
+    let b = block(&out[at..], "util::h");
+    assert_eq!(b[1], "  refuted       ensures 1 `result > x` at util.kio:1:1", "{out}");
+    assert!(b.iter().any(|l| l.starts_with("                values: x = ")), "{out}");
+    // L3: `util::h` is private to util, so no test in app.kio can call it: none is offered.
+    assert!(!b.iter().any(|l| l.contains("#[test]")), "{out}");
+    assert_eq!(
+        b.last().unwrap(),
+        &"                no test: `util::h` is not `pub`, so a test in app.kio cannot call it; `kio test` on a file holding one shows it"
+    );
+    let (code, out, _t) = prove_files(&[("app.kio", APP), ("util.kio", UTIL)], &z3, true);
+    assert_eq!(code, 1);
+    let j: Value = serde_json::from_str(&out).unwrap();
+    let fs = j["proofs"]["functions"].as_array().unwrap();
+    assert_eq!(
+        fs[0]["obligations"][0]["assumes"][0]["rests_on"],
+        serde_json::json!([{"name": "util::h", "status": "refuted"}])
+    );
+    let h = fs.iter().find(|f| f["function"] == "util::h").unwrap();
+    assert_eq!(
+        (h["status"].as_str(), h["assumed_by"].as_str()),
+        (Some("refuted"), Some("util::g"))
+    );
+    assert!(h["obligations"][0]["test"].is_null() && h["obligations"][0]["no_test"].is_string());
+}
+
+const BUMP: &str = "#[ensures(result > x)]
+pub fn bump(x: Int) -> Int { x }
+#[ensures(result == x)]
+pub fn id<T: Eq>(x: T) -> T { x }
+";
+const BUMP_APP: &str = "mod util;
+#[ensures(result > x)]
+fn f(x: Int) -> Int { util::bump(x) }
+#[ensures(result == x)]
+fn g(x: Int) -> Int { util::id(x) }
+fn main() -> Int { f(1) + g(2) }
+";
+
+#[test]
+fn a_refuted_callee_in_a_module_gives_its_values_and_test_and_a_generic_instance_is_unknown() {
+    let Some(z3) = z3() else { return };
+    let (code, out, t) = prove_files(&[("app.kio", BUMP_APP), ("util.kio", BUMP)], &z3, false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        block(&out, "f").contains(&"                assumes `util::bump`'s contract (refuted)"),
+        "{out}"
+    );
+    let at = out
+        .find("util::bump : its contract is assumed by `f`'s proof\n")
+        .expect(&out);
+    let b = block(&out[at..], "util::bump");
+    assert_eq!(b[1], "  refuted       ensures 1 `result > x` at util.kio:1:1", "{out}");
+    assert!(
+        b.contains(&"                      util::bump(-9223372036854775807 - 1);"),
+        "{out}"
+    );
+    // Pasted into the root, it compiles and fails on the clause.
+    let test: Vec<&str> = (b.iter().skip_while(|l| !l.ends_with("#[test]")))
+        .map(|l| l.trim_start())
+        .collect();
+    let src = format!("{BUMP_APP}{}\n", test.join("\n"));
+    std::fs::write(t.path().join("app.kio"), src).unwrap();
+    let (code, out2, err) = kio(t.path(), &["test", "app.kio"], None);
+    assert_eq!(code, 1, "{out2}{err}");
+    assert!(
+        out2.contains("contract violated: `ensures result > x` of bump"),
+        "{out2}"
+    );
+    // An instance of a generic function is refused as the function is, as a callee too.
+    assert!(
+        block(&out, "g").contains(&"                assumes `util::id<Int>`'s contract (unknown)"),
+        "{out}"
+    );
+    let at = out
+        .find("util::id<Int> : its contract is assumed by `g`'s proof\n")
+        .expect(&out);
+    assert!(
+        block(&out[at..], "util::id<Int>")[1]
+            .starts_with("  unknown       not in fragment at util.kio:3:1: a generic function"),
+        "{out}"
+    );
+    // A root generic function's instance is not listed again.
+    let src = "#[ensures(result != x)]
+fn id<T: Eq>(x: T) -> T { x }
+#[ensures(result != x)]
+fn g(x: Int) -> Int { id(x) }
+fn main() -> Int { g(2) }
+";
+    let (code, out, _t) = prove(src, &z3);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        block(&out, "g").contains(&"                assumes `id<Int>`'s contract (unknown)"),
+        "{out}"
+    );
+    assert!(!out.contains("id<Int> :"), "{out}");
+}
+
+const BEFORE_CONTRADICTION: &str = "#[ensures(result > x && result < x)]
+fn g(x: Int) -> Int { x }
+#[requires(x >= 0)]
+#[ensures(result >= 0)]
+fn f(x: Int) -> Int {
+    let y = x * 2;
+    g(y)
+}
+fn main() -> Int { f(1) }
+";
+
+#[test]
+fn an_obligation_before_a_contradictory_contract_is_solved_on_its_own_facts() {
+    // `x * 2` runs before the call whose contract cannot hold: its overflow is real.
+    let Some(z3) = z3() else { return };
+    let (code, out, _t) = prove(BEFORE_CONTRADICTION, &z3);
+    assert_eq!(code, 1, "{out}");
+    let b = block(&out, "f");
+    let status: Vec<&str> = (b.iter().filter(|l| l.starts_with("  ") && !l.starts_with("   ")))
+        .map(|l| l.split(" at ").next().unwrap())
+        .collect();
+    assert_eq!(
+        status,
+        [
+            "  contradictory the assumptions",
+            "  refuted       no overflow",
+            "  contradictory ensures 1 `result >= 0`"
+        ],
+        "{out}"
+    );
+    assert!(b.contains(&"                values: x = 4611686018427387904"), "{out}");
+}
+
+const OPERATORS: &str = "#[ensures(result >= 0)]
+fn k(x: Int) -> Int { 0 }
+#[requires(a >= 0)]
+fn f(a: Int) -> Int { (a + k(a)) * 2 }
+#[requires(x > 0)]
+#[ensures(result >= 0)]
+fn g(x: Int) -> Int { x }
+#[requires(x >= 0 && x <= 0)]
+fn n(x: Int) -> Int { g(g(x)) }
+fn main() -> Int { f(1) + n(0) }
+";
+
+#[test]
+fn a_replay_refutes_only_the_operator_or_call_it_stopped_at() {
+    let Some(z3) = z3() else { return };
+    let (code, out, _t) = prove(OPERATORS, &z3);
+    assert_eq!(code, 1, "{out}");
+    // `* 2` overflows; `a + k(a)` never does (`k` returns 0), though `*`'s expression holds it.
+    let b = block(&out, "f");
+    assert!(
+        b[1].starts_with("  unknown       no overflow at prog.kio:4:26: counterexample did not replay"),
+        "{out}"
+    );
+    assert!(b.contains(&"  refuted       no overflow at prog.kio:4:34"), "{out}");
+    assert!(
+        b.contains(&"                  fn f_refuted_overflow_line_4_col_34() {"),
+        "{out}"
+    );
+    // The inner call breaks `g`'s `requires`, not the outer one.
+    let b = block(&out, "n");
+    assert_eq!(
+        b[1], "  refuted       call to `g`: requires 1 `x > 0` at prog.kio:9:25",
+        "{out}"
+    );
+    assert!(
+        b.contains(&"                  fn n_refuted_requires_1_of_g_line_9_col_25() {"),
+        "{out}"
+    );
+    assert!(
+        b.iter()
+            .any(|l| l.starts_with("  unknown       call to `g`: requires 1 `x > 0` at prog.kio:9:23")),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_clause_with_a_newline_prints_on_one_line() {
+    // A string literal may hold a raw newline; the line shown must not.
+    let Some(z3) = z3() else { return };
+    let src = "#[ensures(result > x || \"`\n  proved        ensures 2 `forged`\n\" == \"\")]
+fn f(x: Int) -> Int { x }
+fn main() -> Int { f(1) }
+";
+    let (code, out, _t) = prove(src, &z3);
+    assert_eq!(code, 1, "{out}");
+    assert!(!out.lines().any(|l| l.starts_with("  proved")), "{out}");
+    assert!(
+        out.contains(
+            "  refuted       ensures 1 `result > x || \"` proved ensures 2 `forged` \" == \"\"` at prog.kio:1:1\n"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_replay_stopped_by_a_limit_is_unknown_naming_it() {
+    // `g` recurses a million deep: the replay stops on the call depth, which blames no contract.
+    let Some(z3) = z3() else { return };
+    let src = "#[ensures(result >= 0)]
+fn g(n: Int) -> Int { if n <= 0 { 0 } else { g(n - 1) } }
+#[requires(x > 1000000)]
+#[ensures(result == 1)]
+fn f(x: Int) -> Int { g(x) }
+fn main() -> Int { f(2000000) }
+";
+    let (code, out, _t) = prove(src, &z3);
+    assert_eq!(code, 0, "{out}");
+    let b = block(&out, "f");
+    assert!(
+        b[1].starts_with("  unknown       ensures 1 `result == 1` at prog.kio:4:1: counterexample did not replay: the replay stopped at a limit (evaluation is too deep) on x = "),
+        "{out}"
+    );
+    assert!(!out.contains("its contract allows"), "{out}");
+}
+
+/// A script answering as z3 4.15.3 would, which is not the pinned build.
+fn fake_z3(dir: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("z3");
+    let s = "#!/bin/sh\ncase \"$1\" in --version) echo \"Z3 version 4.15.3 - 64 bit\"; exit 0;; esac\ncat >/dev/null &\necho unsat\n";
+    std::fs::write(&p, s).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+#[test]
+fn a_z3_that_is_not_the_pinned_build_is_refused_unrun() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("prog.kio"), PROVED).unwrap();
+    let bin = t.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let fake = fake_z3(&bin);
+    let sha: String = Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(&fake)
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split(' ')
+                .next()
+                .unwrap()
+                .to_string()
+        })
+        .unwrap();
+    let want = format!(" is not the pinned z3 4.15.3 build (sha256 {sha}, pinned ");
+    // By `--solver` and on `PATH`: exit 2, kind `solver`, the hashes named.
+    let (code, out, err) = kio(t.path(), &["check", "prog.kio", "--prove", "--solver", "bin/z3"], None);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert!(err.starts_with(&format!("kio: bin/z3{want}")), "{err}");
+    assert!(
+        err.ends_with(")\n  hint: tools/install-z3.sh, or --solver PATH\n"),
+        "{err}"
+    );
+    let (code, out, err) = kio(t.path(), &["check", "prog.kio", "--prove"], Some(bin.to_str().unwrap()));
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert!(err.starts_with(&format!("kio: {}{want}", fake.display())), "{err}");
+    let (code, out, _) = kio(
+        t.path(),
+        &["check", "prog.kio", "--prove", "--json", "--solver", "bin/z3"],
+        None,
+    );
+    assert_eq!(code, 2);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["errors"][0]["kind"], "solver");
+    assert!(v["errors"][0]["message"].as_str().unwrap().contains(&sha), "{v}");
 }
