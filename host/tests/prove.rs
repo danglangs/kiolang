@@ -1462,3 +1462,52 @@ fn list_closures_refute_by_the_interpreters_order() {
     }
     assert_eq!(out.matches("Int overflow").count(), 3, "{out}{err}");
 }
+
+/// H97 review C1: a closure computing `k - y` is not the body's `x - k`; refuted, the values
+/// replayed.
+const SUB: &str = "#[requires(k >= 0 && k <= 10 && xs.all(|x| x >= 0 && x <= 10))]
+#[ensures(result == xs.map(|y| k - y))]
+fn sub(xs: List<Int>, k: Int) -> List<Int> { xs.map(|x| x - k) }
+
+#[ensures(true)]
+fn two(a: Int, b: Int) -> List<Int> { [a, b].map(|x| x + 1) }
+
+fn main() {}
+";
+
+#[test]
+fn a_swapped_closure_is_refuted_and_each_elements_test_has_its_own_name() {
+    let Some(z3) = z3() else { return };
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("prog.kio"), SUB).unwrap();
+    let (code, out, err) = kio(
+        t.path(),
+        &["check", "prog.kio", "--prove", "--all", "--solver", &z3],
+        None,
+    );
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(code, 1, "{out}");
+    let b = block(&out, "sub");
+    let at = b
+        .iter()
+        .position(|l| l.starts_with("  refuted       ensures 1 "))
+        .expect(&out);
+    assert!(b[at + 4].starts_with("                values: xs = ["), "{out}");
+    // Review L1: one test name per element; pasted together they compile and both fail.
+    let b = block(&out, "two");
+    let tests: Vec<String> = (b.iter().enumerate())
+        .filter(|(_, l)| l.contains("test (paste it"))
+        .map(|(i, _)| {
+            let end = b[i + 1..].iter().position(|l| l.trim() == "}").expect(&out) + i + 2;
+            (b[i + 1..end].iter().map(|l| &l[18..])).collect::<Vec<_>>().join("\n")
+        })
+        .collect();
+    assert_eq!(tests.len(), 2, "{out}");
+    assert!(tests[0].contains("fn two_refuted_overflow_line_6_col_56_0()"), "{out}");
+    assert!(tests[1].contains("fn two_refuted_overflow_line_6_col_56_1()"), "{out}");
+    let with = format!("{SUB}\n{}\n", tests.join("\n\n"));
+    std::fs::write(t.path().join("prog.kio"), with).unwrap();
+    let (code, out, err) = kio(t.path(), &["test", "prog.kio"], None);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(out.matches("FAIL two_refuted_").count(), 2, "{out}{err}");
+}

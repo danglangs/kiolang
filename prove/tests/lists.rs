@@ -366,3 +366,89 @@ fn inner(xss: List<List<Int>>) -> List<Bool> { xss.map(|xs| xs.all(|x| x > 0)) }
     // An inner quantifier's names are its own: the same body is the same function.
     answer(ensures(&obs(src, "inner"))[0], "unsat");
 }
+
+#[test]
+fn a_closure_key_names_the_element_and_each_capture_by_role() {
+    // Review C1: the element and a capture swapped are another function, never one.
+    let src = "#[ensures(result)]
+fn map_swap(xs: List<Int>, k: Int) -> Bool { xs.map(|x| x < k) == xs.map(|x| k < x) }
+
+#[ensures(result)]
+fn filter_swap(xs: List<Int>, k: Int) -> Bool { xs.filter(|x| x < k) == xs.filter(|x| k < x) }
+
+#[ensures(result)]
+fn nested_swap(xss: List<List<Int>>, k: Int) -> Bool {
+    xss.map(|xs| xs.map(|x| x < k)) == xss.map(|xs| xs.map(|x| k < x))
+}
+";
+    for f in ["map_swap", "filter_swap", "nested_swap"] {
+        let os = obs(src, f);
+        let o = ensures(&os)[0];
+        if let Some(a) = pinned::answer(o) {
+            assert_ne!(a, "unsat", "{f}\n{}", o.query);
+        }
+    }
+    // Two bodies that are one body up to the element's name and which values they capture (each
+    // capture an argument, numbered where it first appears) share a function; whatever is shared
+    // (a closed part such as `k * 2` is an argument too), the solver proves two equal only when
+    // they are.
+    let bodies = [
+        "|x| x - k",
+        "|y| y - k",
+        "|x| k - x",
+        "|x| x - j",
+        "|x| j - x",
+        "|x| x * 2 + k",
+        "|y| y * 2 + k",
+        "|x| k * 2 + x",
+        "|x| x + x",
+        "|x| x + k",
+        "|x| k + x",
+        "|x| k - j",
+        "|x| j - k",
+        "|x| x - k - j",
+        "|x| x - j - k",
+    ];
+    // The body with the element as `x`; with `roles`, each capture as `c0`, `c1`, ..
+    let norm = |b: &str, roles: bool| {
+        let p = &b[1..2];
+        let mut caps: Vec<&str> = Vec::new();
+        (b[4..].split(' '))
+            .map(|t| match t {
+                _ if t == p => "x".to_string(),
+                "k" | "j" if roles => {
+                    if !caps.contains(&t) {
+                        caps.push(t);
+                    }
+                    format!("c{}", caps.iter().position(|c| *c == t).unwrap())
+                }
+                _ => t.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for a in bodies {
+        for b in bodies {
+            let src =
+                format!("#[ensures(xs.map({a}) == xs.map({b}))]\nfn f(xs: List<Int>, k: Int, j: Int) -> Int {{ 0 }}\n");
+            let os = obs(&src, "f");
+            let o = ensures(&os)[0];
+            let funs = o.query.matches("(declare-fun").count();
+            if norm(a, true) == norm(b, true) {
+                assert_eq!(funs, 1, "{a} / {b}\n{}", o.query);
+            }
+            // Shared or not, never proved equal unless they are (`x + k` is `k + x`).
+            let commuted = [a, b] == ["|x| x + k", "|x| k + x"] || [b, a] == ["|x| x + k", "|x| k + x"];
+            if let Some(got) = pinned::answer(o) {
+                assert!(
+                    got != "unsat" || commuted || norm(a, false) == norm(b, false),
+                    "{a} / {b}\n{}",
+                    o.query
+                );
+                if norm(a, false) == norm(b, false) {
+                    assert_eq!(got, "unsat", "{a} / {b}\n{}", o.query);
+                }
+            }
+        }
+    }
+}

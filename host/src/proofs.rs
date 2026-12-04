@@ -366,6 +366,7 @@ impl<'a> Prover<'a> {
             l.hint = Some(r.hint);
             out.push(l);
         }
+        distinct_tests(&mut out);
         out
     }
 
@@ -780,6 +781,24 @@ fn refuted_hint(m: &Module, f: FuncId, o: &Obligation, src: &[(String, String)])
             format!("establish `{callee}`'s `requires` before the call, or add it to `{name}`'s `requires`")
         }
         Kind::Vacuity => String::new(),
+    }
+}
+
+/// Several obligations at one operator (an unrolled closure's element, an unfolded helper called
+/// twice) would paste tests of one name: each such test is named for its obligation's place among
+/// them, `_0` first (open_questions 1021).
+fn distinct_tests(lines: &mut [Line]) {
+    for i in 0..lines.len() {
+        let same = |l: &Line| (l.kind, &l.what, l.span) == (lines[i].kind, &lines[i].what, lines[i].span);
+        if lines.iter().filter(|l| same(l)).count() < 2 {
+            continue;
+        }
+        let k = lines[..i].iter().filter(|l| same(l)).count();
+        if let Some(t) = &lines[i].test {
+            let name = t.split("fn ").nth(1).and_then(|r| r.split('(').next()).unwrap_or("");
+            let renamed = t.replacen(&format!("fn {name}("), &format!("fn {name}_{k}("), 1);
+            lines[i].test = Some(renamed);
+        }
     }
 }
 

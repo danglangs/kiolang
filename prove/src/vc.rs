@@ -1719,13 +1719,10 @@ impl<'a> Enc<'a> {
                     });
                 let mut sorts = vec![self.sort(ty)];
                 sorts.extend(free.iter().map(|s| self.sort_of[s].clone()));
-                // Its own names, the inner quantifiers' and the values it reads, by position.
-                let mut local: HashSet<String> = symbols(&text)
-                    .filter(|s| self.bound.contains(*s))
-                    .map(String::from)
-                    .collect();
-                local.extend(free.iter().cloned());
-                let key = FunKey::Apply(b, sorts.join(" "), canon(&text, &local));
+                // The element, each argument and the names bound inside, each by its role (review
+                // C1: `|x| x - k` and `|x| k - x` are two functions).
+                let body = canon(&text, &x, &free, &self.bound);
+                let key = FunKey::Apply(b, format!("{} -> {}", sorts.join(" "), self.sort(out)), body);
                 let f = match self.funs.iter().find(|(k, _)| *k == key) {
                     Some((_, f)) => f.clone(),
                     None => {
@@ -2418,9 +2415,12 @@ fn implies(pc: &str, t: &str) -> String {
     }
 }
 
-/// `text` with each of the names `local` holds replaced by `#k`, `k` counting from 0 in order of
-/// first appearance: a closure body's term the same whichever names its encoding drew.
-fn canon(text: &str, local: &HashSet<String>) -> String {
+/// `text`, a closure body's term at element `x`, with each name replaced by its role: `x` by `#x`,
+/// the value passed as argument `k` (`free[k]`) by `#ak`, and every other name bound inside it
+/// (a let, an inner quantifier's) by `#bk`, `k` counting from 0 in order of first appearance. Two
+/// bodies with one text are one function of the element and the arguments, whichever names their
+/// encodings drew.
+fn canon(text: &str, x: &str, free: &[String], bound: &HashSet<String>) -> String {
     let mut seen: Vec<&str> = Vec::new();
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -2430,12 +2430,16 @@ fn canon(text: &str, local: &HashSet<String>) -> String {
             .find(|c: char| c == '(' || c == ')' || c.is_whitespace())
             .map_or(rest.len(), |j| i + 1 + j);
         let tok = &rest[i..end];
-        if local.contains(tok) {
+        if tok == x {
+            out.push_str("#x");
+        } else if let Some(k) = free.iter().position(|f| f == tok) {
+            out.push_str(&format!("#a{k}"));
+        } else if bound.contains(tok) {
             let k = seen.iter().position(|t| *t == tok).unwrap_or_else(|| {
                 seen.push(tok);
                 seen.len() - 1
             });
-            out.push_str(&format!("#{k}"));
+            out.push_str(&format!("#b{k}"));
         } else {
             out.push_str(tok);
         }
