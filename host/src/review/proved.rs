@@ -104,14 +104,6 @@ fn assumption(kind: &str, name: &str) -> String {
     }
 }
 
-/// `z3 4.15.3, rlimit N`.
-pub(super) fn solver_note(solver: &prove::Solver, l: &Line) -> String {
-    match l.rlimit {
-        Some(n) => format!("z3 {}, rlimit {n}", solver.version),
-        None => format!("z3 {}", solver.version),
-    }
-}
-
 /// A NEW function compared with OLD's: the change rows, their `--json` values, the kept claims,
 /// and the reasons to escalate (3) or fail (1).
 #[derive(Default)]

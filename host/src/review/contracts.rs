@@ -273,7 +273,7 @@ pub(super) fn section(
                         _ if c.vacuous => line += "; its proof says nothing (vacuous)",
                         Status::Proved => {
                             (status, tag) = ("proved", "proved");
-                            line += &format!("; proved ({})", proved::solver_note(solver, l));
+                            line += &format!("; proved ({})", crate::proofs::solver_note(solver, l));
                         }
                         Status::Refuted => {
                             (status, tag) = ("refuted", "error");
@@ -337,7 +337,7 @@ pub(super) fn section(
                 for l in others.iter().filter(|l| !(overflow(l) && l.status == Status::Proved)) {
                     let at = crate::proofs::loc(&n.src, l.span);
                     let (tag, said) = match l.status {
-                        Status::Proved => ("proved", format!("proved ({})", proved::solver_note(solver, l))),
+                        Status::Proved => ("proved", format!("proved ({})", crate::proofs::solver_note(solver, l))),
                         Status::Refuted => ("error", "refuted (below)".to_string()),
                         st => (
                             "not checked",

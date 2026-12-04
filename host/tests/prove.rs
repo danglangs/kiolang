@@ -360,9 +360,11 @@ fn the_json_carries_each_obligation() {
             "obligation",
             "reason",
             "rlimit",
+            "simplify_rlimit",
             "solver",
             "span",
             "status",
+            "strategy",
             "test",
             "values",
             "what"

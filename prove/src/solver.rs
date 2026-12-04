@@ -3,7 +3,8 @@
 //! copy of the bytes that were hashed. The query goes on stdin, the environment is cleared, memory
 //! is capped and z3's deterministic resource count (`rlimit`), one value for every obligation,
 //! decides `unknown`; a wall cap only stops a child that hangs. `Unsat` needs the first line
-//! exactly `unsat` and a clean exit.
+//! exactly `unsat` and a clean exit. A query that spends `rlimit` is asked once more, the same
+//! text under `(check-sat-using (then simplify smt))` and the same `rlimit` (H96).
 
 use crate::{Kind, Name, Obligation, Source};
 use std::io::{BufRead, BufReader, Write};
@@ -76,13 +77,36 @@ pub enum Answer {
     Unknown(String),
 }
 
+/// How z3 was asked when it answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Strategy {
+    /// `(check-sat)`.
+    Plain,
+    /// `(check-sat-using (then simplify smt))`, after `(check-sat)` spent `rlimit`.
+    Simplify,
+}
+
+impl Strategy {
+    pub fn word(self) -> &'static str {
+        match self {
+            Strategy::Plain => "plain",
+            Strategy::Simplify => "simplify",
+        }
+    }
+}
+
 /// One run: the answer, a `Vacuity` query's unsat core (as `Obligation::blame` entries) and the
 /// resource count z3 reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
     pub answer: Answer,
     pub core: Vec<Source>,
+    /// The `(check-sat)` run's count.
     pub rlimit: Option<u64>,
+    /// `Simplify` when the second attempt answered `sat` or `unsat`.
+    pub strategy: Strategy,
+    /// The second attempt's count, when it ran (its answer `unknown` included).
+    pub simplify_rlimit: Option<u64>,
     /// On `Sat`: the value the model gives each call result the query names (`Name::Call`), as
     /// `(callee, value)` in `Obligation::names` order, in kio's spelling.
     pub calls: Vec<(String, String)>,
@@ -186,13 +210,44 @@ pub fn run(s: &Solver, o: &Obligation, rlimit: u64) -> Run {
     run_capped(s, o, rlimit, WALL)
 }
 
-/// `run` under wall cap `wall`.
+/// `run` under wall cap `wall` (each attempt's). When `(check-sat)` spends `rlimit`, the second
+/// attempt's `sat` or `unsat` is the answer, read as the first's would be; its `unknown` keeps
+/// the first reason. Only the `check-sat` line differs, so the query's meaning is the same.
 #[doc(hidden)]
 pub fn run_capped(s: &Solver, o: &Obligation, rlimit: u64, wall: Duration) -> Run {
+    let first = attempt(s, o, &o.query, rlimit, wall);
+    if first.answer != Answer::Unknown(format!("rlimit {rlimit} reached")) {
+        return first;
+    }
+    let Some(head) = o.query.strip_suffix(PLAIN) else {
+        return first;
+    };
+    let second = attempt(s, o, &format!("{head}{SIMPLIFY}"), rlimit, wall);
+    match second.answer {
+        Answer::Sat(_) | Answer::Unsat => Run {
+            rlimit: first.rlimit,
+            strategy: Strategy::Simplify,
+            simplify_rlimit: second.rlimit,
+            ..second
+        },
+        Answer::Unknown(_) => Run {
+            simplify_rlimit: second.rlimit,
+            ..first
+        },
+    }
+}
+
+const PLAIN: &str = "(check-sat)\n";
+const SIMPLIFY: &str = "(check-sat-using (then simplify smt))\n";
+
+/// One z3 child on `query`, `o`'s text or its second attempt's.
+fn attempt(s: &Solver, o: &Obligation, query: &str, rlimit: u64, wall: Duration) -> Run {
     let unknown = |why: String| Run {
         answer: Answer::Unknown(why),
         core: Vec::new(),
         rlimit: None,
+        strategy: Strategy::Plain,
+        simplify_rlimit: None,
         calls: Vec::new(),
     };
     let child = Command::new(&s.exe.path)
@@ -234,7 +289,7 @@ pub fn run_capped(s: &Solver, o: &Obligation, rlimit: u64, wall: Duration) -> Ru
     });
     let deadline = Instant::now() + wall;
     let next = || lines.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-    let _ = to_child.send(o.query.clone());
+    let _ = to_child.send(query.to_string());
     let first = match next() {
         Ok(l) => Some(l),
         Err(mpsc::RecvTimeoutError::Disconnected) => None,
@@ -341,6 +396,8 @@ pub fn run_capped(s: &Solver, o: &Obligation, rlimit: u64, wall: Duration) -> Ru
         answer,
         core,
         rlimit: count,
+        strategy: Strategy::Plain,
+        simplify_rlimit: None,
         calls,
     }
 }

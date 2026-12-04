@@ -71,7 +71,12 @@ pub struct Line {
     pub hint: Option<String>,
     pub assumes: Vec<Assumed>,
     pub hash: Option<String>,
+    /// The `(check-sat)` run's count.
     pub rlimit: Option<u64>,
+    /// `plain` or `simplify`: how z3 was asked when it answered (`None`: no solver run).
+    pub strategy: Option<&'static str>,
+    /// The second attempt's count, when `(check-sat)` spent `rlimit` (H96).
+    pub simplify_rlimit: Option<u64>,
     pub values: Vec<(String, String)>,
     pub test: Option<String>,
     /// Why a refuted line has no `test`: no test in the root can call the function.
@@ -128,6 +133,8 @@ impl Line {
             assumes: Vec::new(),
             hash: None,
             rlimit: None,
+            strategy: None,
+            simplify_rlimit: None,
             values: Vec::new(),
             test: None,
             no_test: None,
@@ -292,7 +299,7 @@ impl<'a> Prover<'a> {
                     l.reason = Some(self.contradiction(&r.core));
                     l.hint = Some("a contradiction proves anything: fix the clause".into());
                     l.hash = Some(hex(&o.hash));
-                    l.rlimit = r.rlimit;
+                    (l.rlimit, l.strategy, l.simplify_rlimit) = (r.rlimit, Some(r.strategy.word()), r.simplify_rlimit);
                     l.assumes = self.assumes(o);
                     out.push(l);
                 }
@@ -304,7 +311,7 @@ impl<'a> Prover<'a> {
             l.hash = Some(hex(&o.hash));
             l.assumes = self.assumes(o);
             let r = prove::run(self.solver, o, rlimit);
-            l.rlimit = r.rlimit;
+            (l.rlimit, l.strategy, l.simplify_rlimit) = (r.rlimit, Some(r.strategy.word()), r.simplify_rlimit);
             let unsure = |l: &mut Line, why: &str| {
                 l.status = Status::Unknown;
                 l.reason = Some(format!(
@@ -1094,6 +1101,16 @@ pub fn uncontracted(a: &Assumed) -> String {
     }
 }
 
+/// `z3 4.15.3, rlimit N`, or with the count of the second attempt that answered `z3 4.15.3,
+/// rlimit N (simplify)`.
+pub fn solver_note(solver: &Solver, l: &Line) -> String {
+    match (l.strategy, l.simplify_rlimit, l.rlimit) {
+        (Some("simplify"), Some(n), _) => format!("z3 {}, rlimit {n} (simplify)", solver.version),
+        (_, _, Some(n)) => format!("z3 {}, rlimit {n}", solver.version),
+        _ => format!("z3 {}", solver.version),
+    }
+}
+
 /// `lines` as `kio check --prove` prints them under their function's line: per obligation its
 /// status, what it shows and where; under a status other than `proved` the source line with a
 /// caret, the reason, the values and the test to paste, the hint; then its assumptions, on a line
@@ -1105,10 +1122,7 @@ pub fn human(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<S
         let mut head = format!("  {:<13} {} at {}", l.status.word(), l.what, loc(src, l.span));
         match l.status {
             Status::Proved => {
-                head.push_str(&format!("  z3 {}", solver.version));
-                if let Some(n) = l.rlimit {
-                    head.push_str(&format!(", rlimit {n}"));
-                }
+                head.push_str(&format!("  {}", solver_note(solver, l)));
             }
             Status::Refuted => {}
             Status::Unknown | Status::Contradictory => {
@@ -1194,6 +1208,8 @@ pub fn json(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<se
                 "obligation": l.hash,
                 "solver": format!("z3 {}", solver.version),
                 "rlimit": l.rlimit,
+                "strategy": l.strategy,
+                "simplify_rlimit": l.simplify_rlimit,
                 "values": if l.status == Status::Refuted { json!(values) } else { serde_json::Value::Null },
                 "test": l.test,
                 "no_test": l.no_test,
@@ -1205,6 +1221,22 @@ pub fn json(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<se
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proof_by_the_second_attempt_names_it_and_its_count() {
+        let solver = prove::unpinned(std::path::Path::new("z3"));
+        let mut l = Line::new("ensures", "ensures 1".into(), Span::default(), Status::Proved);
+        (l.rlimit, l.strategy) = (Some(2_000), Some("plain"));
+        assert_eq!(
+            solver_note(&solver, &l),
+            format!("z3 {}, rlimit 2000", prove::version())
+        );
+        (l.rlimit, l.strategy, l.simplify_rlimit) = (Some(5_000_001), Some("simplify"), Some(259_395));
+        assert_eq!(
+            solver_note(&solver, &l),
+            format!("z3 {}, rlimit 259395 (simplify)", prove::version())
+        );
+    }
 
     fn read(t: &Ty, text: &str) -> (Option<Value>, Option<&'static str>) {
         let p = lang::check_files_for_tests(&[("main", "fn main() {}")], &lang::CapTable::v0()).unwrap();

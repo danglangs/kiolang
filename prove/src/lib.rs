@@ -12,7 +12,8 @@ use lang::Span;
 mod solver;
 mod vc;
 pub use solver::{
-    find, pinned_sha256, rlimit, run, run_capped, solve, unpinned, version, Answer, Run, Solver, FIND_HINT, WALL,
+    find, pinned_sha256, rlimit, run, run_capped, solve, unpinned, version, Answer, Run, Solver, Strategy, FIND_HINT,
+    WALL,
 };
 pub use vc::{identity, obligations, Assumption, Kind, Name, Obligation, Source, Stop};
 
@@ -96,9 +97,9 @@ const THROUGH: (&str, &str) = (
     "state what the clause needs in a helper that calls no contracted function, or in the callee's `ensures`",
 );
 /// Unfolded calls per function, chains and repeats counted (open_questions 973).
-pub const BUDGET: u32 = 64;
+pub const BUDGET: u32 = 256;
 /// Why a call past the budget is opaque.
-pub const SPENT: &str = "the unfold budget of 64 calls is spent";
+pub const SPENT: &str = "the unfold budget of 256 calls is spent";
 pub(crate) const SPENT_HINT: &str =
     "give a helper on the chain an `ensures` stating what the caller needs, so the proof stops there";
 

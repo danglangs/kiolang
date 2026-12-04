@@ -196,20 +196,48 @@ fn f(x: Int) -> Int { 1 }
 
 #[test]
 fn a_chain_past_the_budget_turns_opaque_with_the_budgets_reason() {
+    // A chain of the budget's length nests that many unfolds: more than a test thread's stack in
+    // a debug build (kio checks on a 32 MB one).
+    let t = std::thread::Builder::new().stack_size(32 << 20);
+    t.spawn(chain_past_the_budget).unwrap().join().unwrap();
+}
+
+fn chain_past_the_budget() {
+    let n = prove::BUDGET + 6;
     let mut src = String::from("#[ensures(result == x)]\nfn f(x: Int) -> Int { h1(x) }\n");
-    for i in 1..70 {
+    for i in 1..n {
         src.push_str(&format!("fn h{i}(x: Int) -> Int {{ h{}(x) }}\n", i + 1));
     }
-    src.push_str("fn h70(x: Int) -> Int { x }\n");
+    src.push_str(&format!("fn h{n}(x: Int) -> Int {{ x }}\n"));
     let os = obs(&src, "f");
     let e = &os[0];
-    let unfolded: Vec<String> = (1..=64).map(|i| format!("h{i}")).collect();
-    let mut want: Vec<Assumption> = vec![Assumption::Opaque { call: "h65".into() }];
+    let past = format!("h{}", prove::BUDGET + 1);
+    let unfolded: Vec<String> = (1..=prove::BUDGET).map(|i| format!("h{i}")).collect();
+    let mut want: Vec<Assumption> = vec![Assumption::Opaque { call: past.clone() }];
     want.extend(unfolded.iter().map(|g| unfold(g)));
     assert_eq!(e.assumes, want);
     let (g, r) = &e.why[0];
-    assert_eq!((g.as_str(), r.why.as_str()), ("h65", prove::SPENT));
-    assert_eq!(&src[r.span.start..r.span.end], "h65(x)");
+    assert_eq!((g, r.why.as_str()), (&past, prove::SPENT));
+    assert_eq!(&src[r.span.start..r.span.end], format!("{past}(x)"));
+    answer(e, "sat");
+}
+
+#[test]
+fn a_false_ensures_behind_a_100_unfold_chain_is_refuted() {
+    // H96: the budget is 256, so the whole chain is read and its last `+ 1` breaks the clause.
+    let mut src = String::from("#[requires(x < 100)]\n#[ensures(result == x)]\nfn f(x: Int) -> Int { h1(x) }\n");
+    for i in 1..100 {
+        src.push_str(&format!("fn h{i}(x: Int) -> Int {{ h{}(x) }}\n", i + 1));
+    }
+    src.push_str("fn h100(x: Int) -> Int { x + 1 }\n");
+    let os = obs(&src, "f");
+    let e = os.iter().find(|o| o.kind == Kind::Ensures(0)).unwrap();
+    assert!(
+        e.assumes.iter().all(|a| matches!(a, Assumption::Unfold { .. })),
+        "{:?}",
+        e.assumes
+    );
+    assert_eq!(e.assumes.len(), 100);
     answer(e, "sat");
 }
 

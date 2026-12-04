@@ -8,7 +8,7 @@ use lang::lower::lower_entry;
 use lang::{check_files_for_tests, CapTable};
 use prove::{
     find, obligations, pinned_sha256, rlimit, run, run_capped, solve, unpinned, version, Answer, Kind, Name,
-    Obligation, Solver, Source,
+    Obligation, Solver, Source, Strategy,
 };
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -71,8 +71,28 @@ fn fake(name: &str) -> Solver {
     unpinned(&fakes().join(name))
 }
 
+/// A fake's script answering `$plain` to `(check-sat)` and `$tactic` to the second attempt.
+macro_rules! answers {
+    ($plain:literal, $tactic:literal) => {
+        concat!(
+            "while read -r l; do case \"$l\" in\n",
+            "'(check-sat)') echo ",
+            $plain,
+            ";;\n",
+            "'(check-sat-using (then simplify smt))') echo ",
+            $tactic,
+            ";;\n",
+            "'(get-info :reason-unknown)') echo '(:reason-unknown \"canceled\")';;\n",
+            "'(get-info :rlimit)') echo '(:rlimit 7)';;\n",
+            "'(get-unsat-core)') echo '(n0)';;\n",
+            "'(get-model)') echo '()';;\n",
+            "esac; done"
+        )
+    };
+}
+
 /// Each fake's script after the `--version` line; builtins only, as the environment is empty.
-const FAKES: [(&str, &str); 7] = [
+const FAKES: [(&str, &str); 11] = [
     ("unsat", "echo unsat"),
     ("upper", "echo UNSAT"),
     ("garbage", "echo '(error \"line 1: oops\")'"),
@@ -84,6 +104,12 @@ const FAKES: [(&str, &str); 7] = [
         "model",
         "while read -r l; do [ \"$l\" = '(get-model)' ] && break; [ \"$l\" = '(check-sat)' ] && echo sat; done\nwhile read -r l; do echo \"$l\"; done < \"${0%/*}/model.txt\"",
     ),
+    // H96: `(check-sat)` answers its first word, the second attempt its second; `unknown` spends
+    // the limit (a count of 7 against the tests' `rlimit` 1); an unsat core is `(n0)`.
+    ("limit-unsat", answers!("unknown", "unsat")),
+    ("limit-unknown", answers!("unknown", "unknown")),
+    ("unsat-sat", answers!("unsat", "sat")),
+    ("sat-unsat", answers!("sat", "unsat")),
 ];
 
 #[test]
@@ -95,6 +121,44 @@ fn unsat_only_when_the_first_line_is_exactly_unsat() {
         solve(&fake("garbage"), &o, 1),
         Answer::Unknown("(error \"line 1: oops\")".into())
     );
+}
+
+#[test]
+fn a_query_at_the_limit_is_asked_once_more_with_simplify() {
+    let o = add_o2();
+    // The second attempt's `unsat` answers, its count kept apart from the first's.
+    let r = run(&fake("limit-unsat"), &o, 1);
+    assert_eq!(r.answer, Answer::Unsat);
+    assert_eq!(
+        (r.strategy, r.rlimit, r.simplify_rlimit),
+        (Strategy::Simplify, Some(7), Some(7))
+    );
+    // `unknown` both ways keeps the first reason.
+    let r = run(&fake("limit-unknown"), &o, 1);
+    assert_eq!(r.answer, Answer::Unknown("rlimit 1 reached".into()));
+    assert_eq!((r.strategy, r.simplify_rlimit), (Strategy::Plain, Some(7)));
+    assert_eq!(r, run(&fake("limit-unknown"), &o, 1));
+    // A `Vacuity` query's core under the second attempt is read as the first's.
+    let v = &obs(SRC, "two")[0];
+    let r = run(&fake("limit-unsat"), v, 1);
+    assert_eq!((r.answer, r.core), (Answer::Unsat, vec![Source::Requires(0)]));
+}
+
+#[test]
+fn the_second_attempt_never_turns_a_plain_answer_around() {
+    let o = add_o2();
+    // Only a spent limit asks again: a plain `unsat` or `sat` is the answer whatever the
+    // second attempt would say.
+    let r = run(&fake("unsat-sat"), &o, 1);
+    assert_eq!(
+        (r.answer, r.strategy, r.simplify_rlimit),
+        (Answer::Unsat, Strategy::Plain, None)
+    );
+    let r = run(&fake("sat-unsat"), &o, 1);
+    assert!(matches!(r.answer, Answer::Sat(_)), "{r:?}");
+    assert_eq!((r.strategy, r.simplify_rlimit), (Strategy::Plain, None));
+    // Nor a reason other than the limit (the fake's first line is not an answer).
+    assert_eq!(run(&fake("garbage"), &o, 1).simplify_rlimit, None);
 }
 
 #[test]
@@ -240,5 +304,6 @@ fn the_pinned_z3_finds_models_cores_and_its_limit() {
     assert_eq!(o.kind, Kind::Ensures(0));
     let a = run(z3, o, 1);
     assert_eq!(a.answer, Answer::Unknown("rlimit 1 reached".into()));
+    assert_eq!((a.strategy, a.simplify_rlimit.is_some()), (Strategy::Plain, true));
     assert_eq!(a, run(z3, o, 1));
 }
