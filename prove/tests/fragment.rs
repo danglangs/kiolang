@@ -9,8 +9,8 @@ use prove::{fragment, helpers, Refusal};
 const LOOP: &str = "a loop needs an invariant, which kio cannot state yet";
 const LOOP_HINT: &str =
     "keep the function `tested`; give it an `ensures` its callers can use (stage 4), or move the loop into a contracted helper";
-const ARITH: &str = "not encoded yet (truncating division and its zero divisor; shifts)";
-const ARITH_HINT: &str = "rewrite with `+ - *` and comparisons, or keep the function tested";
+const ARITH: &str = "not encoded yet (powers, shifts, bitwise and checked operations)";
+const ARITH_HINT: &str = "rewrite with `+ - * / %` and comparisons, or keep the function tested";
 const EQ: &str =
     "`NaN != NaN`; `Map`'s `==` ignores order while its iteration does not, so `==` is not equality to a solver";
 const EQ_HINT: &str = "keep it tested; compare the fields that matter";
@@ -98,17 +98,13 @@ fn h(n: Int) -> Int { if n > 0 { g(n - 1) } else { 0 } }
 }
 
 #[test]
-fn division_and_pow_are_refused_at_the_operator_or_method() {
+fn pow_is_refused_at_the_method_and_division_is_not() {
     let src = "#[requires(b > 0)]
 fn f(a: Int, b: Int) -> Int { a / b + a % b + a.pow(2) }
 ";
     assert_eq!(
         refused(src, "f"),
-        [
-            row(2, 33, "/", "`/`", ARITH, ARITH_HINT),
-            row(2, 41, "%", "`%`", ARITH, ARITH_HINT),
-            row(2, 47, "a.pow(2)", "`.pow()`", ARITH, ARITH_HINT),
-        ]
+        [row(2, 47, "a.pow(2)", "`.pow()`", ARITH, ARITH_HINT),]
     );
 }
 
@@ -261,13 +257,13 @@ fn two_refusals_in_one_function_are_both_reported() {
     let src = "#[requires(b != 0)]
 fn f(a: Int, b: Int) -> Int {
     for i in 0..b { }
-    a / b
+    a.pow(2)
 }
 ";
     let rs = refused(src, "f");
-    assert_eq!(rs.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(3, 5), (4, 7)]);
+    assert_eq!(rs.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(3, 5), (4, 5)]);
     assert_eq!(rs[0].3, format!("a `for` loop: {LOOP}"));
-    assert_eq!(rs[1].3, format!("`/`: {ARITH}"));
+    assert_eq!(rs[1].3, format!("`.pow()`: {ARITH}"));
 }
 
 const QUEUE: &str =

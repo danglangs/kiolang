@@ -762,6 +762,9 @@ fn refuted_hint(m: &Module, f: FuncId, o: &Obligation, src: &[(String, String)])
             lang::conv::ISO_MIN_MS,
             lang::conv::ISO_MAX_MS
         ),
+        Kind::NoStop | Kind::ClauseStop { .. } if o.stop == Stop::Divisor => {
+            "add a `requires` that the divisor is not 0, or check it before dividing".into()
+        }
         Kind::NoStop | Kind::ClauseStop { .. } => {
             let (_, text) = &src[(o.span.file as usize).min(src.len() - 1)];
             let op = text.get(o.span.start..o.span.end).unwrap_or("");
@@ -769,6 +772,9 @@ fn refuted_hint(m: &Module, f: FuncId, o: &Obligation, src: &[(String, String)])
                 Some('+') => "checked_add",
                 Some('-') => "checked_sub",
                 Some('*') => "checked_mul",
+                Some('/' | '%') => {
+                    return "only `MIN / -1` and `MIN % -1` overflow: add a `requires` that the divisor is not -1 or the dividend is not `MIN`".into();
+                }
                 _ => "",
             };
             match checked {
@@ -825,6 +831,7 @@ fn test_text(m: &Module, f: FuncId, o: &Obligation, args: &[Value], src: &[(Stri
                 Stop::Expect => "expect",
                 Stop::Separator => "split",
                 Stop::IsoRange => "iso_utc",
+                Stop::Divisor => "divisor",
             };
             format!("{stop}_{}", place(src, o.span))
         }

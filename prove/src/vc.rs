@@ -73,6 +73,8 @@ pub enum Stop {
     Separator,
     /// `iso_utc` of a time outside years 0000 to 9999.
     IsoRange,
+    /// `division by zero` (`/` or `%`).
+    Divisor,
 }
 
 impl Stop {
@@ -91,6 +93,7 @@ impl Stop {
             Stop::Expect => true,
             Stop::Separator => msg.starts_with("`split` needs a non-empty separator"),
             Stop::IsoRange => msg.starts_with("iso_utc of ") && msg.ends_with(": outside years 0000 to 9999"),
+            Stop::Divisor => msg == "division by zero",
         }
     }
 
@@ -104,6 +107,7 @@ impl Stop {
             Stop::Unwrap | Stop::Expect => "unwrap succeeds",
             Stop::Separator => "split separator not empty",
             Stop::IsoRange => "iso_utc in range",
+            Stop::Divisor => "divisor not zero",
         }
     }
 }
@@ -811,6 +815,27 @@ impl<'a> Enc<'a> {
         v
     }
 
+    /// `x / y` or `x % y` (`op`) on `Int`, truncating toward zero as `i64::checked_div` does: the
+    /// run stops first on `y == 0`, then on `MIN / -1` (`Int overflow`), each an O2 or O4 at the
+    /// operator, a fact after it in the body. SMT's `div` is Euclidean, so the quotient is built
+    /// from it on the operands' magnitudes, the remainder as `x - y * q`.
+    fn divide(&mut self, fr: &Frame, op: BinOp, x: &str, y: &str, spans: (Span, Span)) -> String {
+        self.guard(fr, &fr.pc, format!("(not (= {y} 0))"), spans, Stop::Divisor);
+        let min_by_minus_one = format!("(not (and (= {x} {MIN}) (= {y} (- 1))))");
+        self.guard(fr, &fr.pc, min_by_minus_one, spans, Stop::Overflow);
+        let q = self.def(
+            "Int",
+            format!(
+                "(ite (>= {x} 0) (ite (> {y} 0) (div {x} {y}) (- (div {x} (- {y})))) \
+                 (ite (> {y} 0) (- (div (- {x}) {y})) (div (- {x}) (- {y}))))"
+            ),
+        );
+        match op {
+            BinOp::Div => q,
+            _ => self.def("Int", format!("(- {x} (* {y} {q}))")),
+        }
+    }
+
     /// `goal`, which the run checks on path `path` (within `fr`'s) and stops with `stop` where it
     /// fails: an O2 in the body, then a fact on `fr`'s path; an O4 in a clause, never a fact; nothing
     /// in a callee's clause (its O4s are the callee's).
@@ -1076,6 +1101,9 @@ impl<'a> Enc<'a> {
                 }
                 if *op == BinOp::Concat {
                     return Some(self.def("String", format!("(str.++ {x} {y})")));
+                }
+                if matches!(op, BinOp::Div | BinOp::Rem) {
+                    return Some(self.divide(fr, *op, &x, &y, (*at, e.span)));
                 }
                 let sym = match op {
                     BinOp::Add => "+",

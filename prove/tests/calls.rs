@@ -268,7 +268,7 @@ fn g(n: Int) -> Int { f(n) }
 
 #[test]
 fn a_callee_clause_outside_the_fragment_is_refused() {
-    let src = "#[requires(n % 2 == 0)]
+    let src = "#[requires(n.pow(2) >= 0)]
 #[ensures(result >= 0)]
 fn g(n: Int) -> Int { n * n }
 
@@ -277,8 +277,8 @@ fn f(n: Int) -> Int { g(n + n) }
 ";
     let rs = refused(src, "f");
     assert_eq!(rs.len(), 1, "{rs:?}");
-    assert_eq!(line_col(src, rs[0].span.start), (1, 14));
-    assert!(rs[0].why.starts_with("`%`: "), "{}", rs[0].why);
+    assert_eq!(line_col(src, rs[0].span.start), (1, 12));
+    assert!(rs[0].why.starts_with("`.pow()`: "), "{}", rs[0].why);
 }
 
 #[test]

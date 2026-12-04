@@ -66,8 +66,8 @@ const LOOP: (&str, &str) = (
 );
 const RECURSION: (&str, &str) = ("the proof would assume what it proves", LOOP.1);
 const ARITH: (&str, &str) = (
-    "not encoded yet (truncating division and its zero divisor; shifts)",
-    "rewrite with `+ - *` and comparisons, or keep the function tested",
+    "not encoded yet (powers, shifts, bitwise and checked operations)",
+    "rewrite with `+ - * / %` and comparisons, or keep the function tested",
 );
 const FLOAT_EQ: (&str, &str) = (
     "`NaN != NaN`; `Map`'s `==` ignores order while its iteration does not, so `==` is not equality to a solver",
@@ -511,9 +511,7 @@ impl<'a> Walk<'a> {
             ExprKind::Binary(op, a, b, at) => {
                 let at = *at;
                 match op {
-                    Add | Sub | Mul | And | Or => {}
-                    Div => self.refuse(at, "`/`", ARITH),
-                    Rem => self.refuse(at, "`%`", ARITH),
+                    Add | Sub | Mul | Div | Rem | And | Or => {}
                     Lt | Le | Gt | Ge => {}
                     Eq | Ne => {
                         if let Some(held) = unequal(self.m, &a.ty, &mut Vec::new()) {

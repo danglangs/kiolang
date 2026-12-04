@@ -148,7 +148,7 @@ fn h(n: Int) -> Int { back(n) }
 #[test]
 fn a_refusal_in_an_ensures_blocks_only_that_clause() {
     let src = "#[ensures(result == x + 1)]
-#[ensures(result / 2 >= 0)]
+#[ensures(result.pow(2) >= 0)]
 fn f(x: Int) -> Int { inc(x) }
 
 fn inc(x: Int) -> Int { if x < 100 { x + 1 } else { x + 1 - 1 + 1 } }
@@ -157,7 +157,7 @@ fn inc(x: Int) -> Int { if x < 100 { x + 1 } else { x + 1 - 1 + 1 } }
     let (os, refused) = obligations(&m, f).expect("ensures 1 in the fragment");
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert_eq!(refused[0].scope, Scope::Ensures(1));
-    assert_eq!(&src[refused[0].span.start..refused[0].span.end], "/");
+    assert_eq!(&src[refused[0].span.start..refused[0].span.end], "result.pow(2)");
     // No O3 or O4 of ensures 2; ensures 1 is proved from `inc`'s body.
     assert!(os.iter().all(|o| !matches!(
         o.kind,
@@ -171,8 +171,8 @@ fn inc(x: Int) -> Int { if x < 100 { x + 1 } else { x + 1 - 1 + 1 } }
     answer(e1, "unsat");
     assert!(!e1.query.contains("div"), "{}", e1.query);
 
-    // The `/` in a `requires`: every obligation unknown.
-    let req = "#[requires(x / 2 >= 0)]\n#[ensures(result == x)]\nfn f(x: Int) -> Int { x }\n";
+    // The `pow` in a `requires`: every obligation unknown.
+    let req = "#[requires(x.pow(2) >= 0)]\n#[ensures(result == x)]\nfn f(x: Int) -> Int { x }\n";
     let (m, f) = module(req, "f");
     let rs: Vec<Refusal> = obligations(&m, f).expect_err("refused");
     assert_eq!(rs[0].scope, Scope::Requires(0));
@@ -307,7 +307,7 @@ fn every_body_call_is_an_assumption_of_what_follows_used_or_not() {
 #[test]
 fn an_opaque_callees_reason_in_another_clause_names_the_callee_at_the_call() {
     let src = "#[ensures(result == x)]
-#[ensures(result / 2 == x / 2)]
+#[ensures(result.pow(2) == x.pow(2))]
 fn k(x: Int) -> Int { x }
 
 fn w(x: Int) -> Int { k(x) }
@@ -319,9 +319,9 @@ fn h(x: Int) -> Int { w(x) }
     let hs = helpers(&m, h).expect("in the fragment");
     let (_, r) = &hs.opaque_body[0];
     assert_eq!(&src[r.span.start..r.span.end], "k(x)");
-    assert!(r.why.starts_with("calls `k`, whose clause has `/`: "), "{}", r.why);
+    assert!(r.why.starts_with("calls `k`, whose clause has `.pow()`: "), "{}", r.why);
     let inner = r.inner.expect("the form's place");
-    assert_eq!(line_col(src, inner.start), (2, 18));
+    assert_eq!(line_col(src, inner.start), (2, 11));
 }
 
 #[test]

@@ -227,7 +227,7 @@ fn a_loop_is_unknown_with_its_hint() {
 
 const WEAK: &str = "#[requires(n >= 0)]
 #[ensures(result >= 0)]
-fn half(n: Int) -> Int { n / 2 }
+fn half(n: Int) -> Int { n.pow(1) / 2 }
 #[requires(n >= 0)]
 #[ensures(result <= n)]
 fn use_half(n: Int) -> Int { half(n) }
@@ -930,7 +930,7 @@ const OPAQUE: &str = "fn g(x: Int) -> Int {
 fn f(x: Int) -> Int { g(x) }
 
 #[ensures(result == x)]
-#[ensures(result / 2 == x / 2)]
+#[ensures(result.pow(2) == x.pow(2))]
 fn k(x: Int) -> Int { x }
 
 fn main() -> Int { f(1) + k(1) }
@@ -953,7 +953,7 @@ fn an_opaque_callee_is_named_with_its_reason_and_a_refused_ensures_blocks_only_i
         .position(|l| l.starts_with("  proved        ensures 2 `result == g(x)` at prog.kio:8:1"))
         .expect(&out);
     assert_eq!(b[p + 1], opaque, "{out}");
-    // `k`: ensures 1 proved beside ensures 2, whose `/` is outside the fragment.
+    // `k`: ensures 1 proved beside ensures 2, whose `pow` is outside the fragment.
     let b = block(&out, "k");
     assert!(
         b[1].starts_with("  proved        ensures 1 `result == x` at prog.kio:11:1"),
@@ -961,7 +961,7 @@ fn an_opaque_callee_is_named_with_its_reason_and_a_refused_ensures_blocks_only_i
     );
     assert_eq!(
         b[2],
-        "  unknown       ensures 2 `result / 2 == x / 2` at prog.kio:12:18: not in fragment: `/`: not encoded yet (truncating division and its zero divisor; shifts)",
+        "  unknown       ensures 2 `result.pow(2) == x.pow(2)` at prog.kio:12:11: not in fragment: `.pow()`: not encoded yet (powers, shifts, bitwise and checked operations)",
         "{out}"
     );
     let (_, j) = proofs(OPAQUE, &z3);
@@ -1592,4 +1592,89 @@ fn a_function_in_its_own_clause_is_unfolded_and_refutes_by_replay() {
     assert_eq!(code, 1, "{out}{err}");
     assert_eq!(out.matches("FAIL ").count(), 4, "{out}{err}");
     assert!(out.contains("Int overflow"), "{out}{err}");
+}
+
+/// H99: `/` and `%` stop where the interpreter does: a zero divisor, then `MIN / -1`.
+const DIVS: &str = "#[ensures(true)]
+fn quot(x: Int, y: Int) -> Int { x / y }
+
+#[ensures(true)]
+fn rem(x: Int) -> Int { x % -1 }
+
+#[ensures(result == x / y)]
+fn clause(x: Int, y: Int) -> Int { 0 }
+
+#[requires(y != 0)]
+#[requires(x > -9223372036854775807 - 1)]
+#[ensures(x / y * y + x % y == x)]
+fn whole(x: Int, y: Int) -> Int { x % y }
+
+fn main() {}
+";
+
+#[test]
+fn division_refutes_a_zero_divisor_and_min_by_minus_one_with_replayed_values() {
+    let Some(z3) = z3() else { return };
+    let (code, out, t) = prove(DIVS, &z3);
+    assert_eq!(code, 1, "{out}");
+    let b = block(&out, "quot");
+    assert_eq!(b[1], "  refuted       divisor not zero at prog.kio:2:36", "{out}");
+    assert_eq!(b[5], "                values: y = 0", "{out}");
+    assert_eq!(
+        b[6],
+        "                hint: add a `requires` that the divisor is not 0, or check it before dividing"
+    );
+    let p = b
+        .iter()
+        .position(|l| l.starts_with("  refuted       no overflow at prog.kio:2:36"))
+        .expect(&out);
+    assert_eq!(
+        b[p + 4],
+        "                values: x = -9223372036854775807 - 1, y = -1",
+        "{out}"
+    );
+    let b = block(&out, "rem");
+    assert!(b.contains(&"  refuted       no overflow at prog.kio:5:27"), "{out}");
+    assert!(
+        b.contains(&"                values: x = -9223372036854775807 - 1"),
+        "{out}"
+    );
+    let b = block(&out, "clause");
+    assert_eq!(
+        b[1], "  refuted       divisor not zero in ensures 1 at prog.kio:7:23",
+        "{out}"
+    );
+    let b = block(&out, "whole");
+    let words: Vec<&str> = (b.iter())
+        .filter(|l| l.starts_with("  ") && !l.starts_with("   "))
+        .map(|l| l.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(words, ["proved"; 11], "{out}");
+    // Each pasted test fails under `kio test` on its stop.
+    let tests: Vec<String> = ["quot", "rem", "clause"]
+        .iter()
+        .flat_map(|f| {
+            let b = block(&out, f);
+            let starts: Vec<usize> = (b.iter().enumerate())
+                .filter(|(_, l)| l.contains("test (paste it"))
+                .map(|(i, _)| i)
+                .collect();
+            starts
+                .into_iter()
+                .map(|i| {
+                    let end = b[i + 1..].iter().position(|l| l.trim() == "}").expect(&out) + i + 2;
+                    (b[i + 1..end].iter().map(|l| &l[18..])).collect::<Vec<_>>().join("\n")
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(tests.len(), 5, "{out}");
+    let with = format!("{DIVS}\n{}\n", tests.join("\n\n"));
+    std::fs::write(t.path().join("prog.kio"), with).unwrap();
+    let (code, out, err) = kio(t.path(), &["test", "prog.kio"], None);
+    assert_eq!(code, 1, "{out}{err}");
+    let all = format!("{out}{err}");
+    assert_eq!(all.matches("division by zero").count(), 2, "{all}");
+    assert!(all.contains("Int overflow"), "{all}");
+    assert!(all.contains("5 failed") || all.contains("0 passed"), "{all}");
 }
