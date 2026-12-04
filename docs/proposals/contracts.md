@@ -1,6 +1,8 @@
 # Checked contracts on pure functions (PROP-CT)
 
-Proposal, 2026-12-03, for the maintainer (roadmap "Order of work" 4; product-todo PROP-CT). Direction approved 2026-12-03; stage 1 is not committed: one prototype task, [PROP-CT-P1](../product-todo.md), decides whether it is built. Evidence: G5's two false accepts were weakened named tests, and G6 caught them only by scanning test bodies for the requirement's literals ([g3-hybrid.md](g3-hybrid.md) "G5 scored set", "G6 replay"); trust.md's open row "is it right on any input?".
+Status (2026-12-04): stage 1 released in v0.1.30 (L54, C30, H73, C32); stages 3-4 done to their milestone on main, unreleased (H78-H85, H87: "Stages 3-4 plan", "Stages 3-4 result"); stage 2 planned ("Stage 2 plan": replays G9, G10, then a fresh set G11 on the maintainer's spend; H88, H89 done, H90 pinned); stage 5 not planned. Sections before "Stages 3-4 plan" are the proposal as written; where a later plan differs, the later plan holds.
+
+Proposal, 2026-12-03, for the maintainer (roadmap "Order of work" 4; product-todo PROP-CT). Direction approved 2026-12-03; stage 1 was built after the prototype [PROP-CT-P1](../product-todo.md) ("P1 result"). Evidence: G5's two false accepts were weakened named tests, and G6 caught them only by scanning test bodies for the requirement's literals ([g3-hybrid.md](g3-hybrid.md) "G5 scored set", "G6 replay"); trust.md's open row "is it right on any input?".
 
 ## The problem
 
@@ -156,7 +158,7 @@ Decidable classification, by clause text with tokens compared as mutants compare
 | a clause whose text differs and is paired to the other side's clause of the same kind and index | **changed**, shown `old -> new`; kio does not judge implication | `not checked`, exit 3 |
 | a contracted function reached by no test in NEW | newly unchecked | `not checked` |
 
-Each clause's status: `proved` (stage 3 only: discharged with stated assumptions), `tested` with the count of tests and property cases that reach the function (static reach, as `changed, reached by no test` counts; a run-time evaluation count waits on the same decision as H72's asserts, open_questions 784) and the configuration (seed, cases, grants), or `not checked` with why (no test reaches it; the test failed; vacuous). `--json` `contracts[]`: `{function, program, clauses: [{kind, index, text, span, status, tests, cases, change, old_text}], discarded: [{clause, cases}]}`.
+Each clause's status: `proved` (stage 3 only: discharged with stated assumptions), `tested` with the count of tests and property cases that reach the function (static reach, as `changed, reached by no test` counts; since H89, `tested` needs a passing test to have evaluated the clause, the count beside it) and the configuration (seed, cases, grants), or `not checked` with why (no test reaches it; the test failed; vacuous). `--json` `contracts[]`: `{function, program, clauses: [{kind, index, text, span, status, tests, cases, change, old_text}], discarded: [{clause, cases}]}`.
 
 **Mutants.** Body mutants are the point: one that breaks an `ensures` is killed by a property without an assert, and the kill names it (`killed by: after_failure_holds (contract: ensures 1)`). Clause mutants: each `ensures` clause is a site with the generated edit list (`<` to `<=`, `==` to `!=`, `&&` to `||`, a literal plus 1, ..); a survivor says the tests never evaluate the clause at its boundary, shown as above. `requires` clauses are not mutated: a tightened `requires` only discards cases, which no test fails on; instead each `requires` clause's discard count over the properties is shown (`requires attempts >= 1: discarded 48 of 200 cases`), which is where an over-strong precondition shows.
 
@@ -195,6 +197,8 @@ What the gate reads from `kio review --json` and decides:
 What the gate cannot see stays with the reviewer brief: whether the clause means what the prose means (g5s41's "in order" has no literal; a contract `result == sorted(xs)` would, but only if the agent wrote one).
 
 ## Stage 3: a proved fragment
+
+Superseded by "Stages 3-4 plan (2026-12-04)" below where they differ (`within`, the `kio prove` command, PR1).
 
 | | |
 |---|---|
@@ -293,7 +297,7 @@ Read: the Truss README and docs/language/09-writing-contracts.md, 12-testing.md 
 
 ## Candidate tasks (not pinned; decided from P1)
 
-Stage 1 would split as below; none is pinned until PROP-CT-P1 reports.
+Stage 1 would split as below; none is pinned until PROP-CT-P1 reports. Since done: L54, H73 and C30 in v0.1.30; PR1 became H78-H85 ("Stages 3-4 plan").
 
 | Id | Where | Content |
 |---|---|---|
@@ -378,12 +382,12 @@ Review: every contract change is shown and escalated at first (strengthened `req
 
 Out of scope until stated: persistence. A proved pure transition says nothing about the database applying it atomically; the report names that assumption until the persistence layer has its own contract.
 
-Milestone after stage 2: one flow transition and one caller, verified compositionally; planted bugs fail verification; a replacement implementation that keeps the contract keeps the caller's proof.
+Milestone (reached in H84, before stage 2: "Stages 3-4 result"): one flow transition and one caller, verified compositionally; planted bugs fail verification; a replacement implementation that keeps the contract keeps the caller's proof.
 
 
 ## Stages 3-4 plan (2026-12-04)
 
-Plans the proved fragment (stage 3) and composition (stage 4) from TR1's lessons ([truss-comparison.md](truss-comparison.md)): loops stay out, every refused form says why and names the fix, fuel stays beside any proof, a caller reads only its callees' contracts. Supersedes the "Stage 3" table above where they differ (`within`, the `kio prove` command, PR1). Tasks H78-H85 ([guest-host-todo.md](../guest-host-todo.md); H78-H80, H82, H85 done); the doors in 3.7 were taken on recommendation (open_questions 860-864), the maintainer may reverse them.
+Plans the proved fragment (stage 3) and composition (stage 4) from TR1's lessons ([truss-comparison.md](truss-comparison.md)): loops stay out, every refused form says why and names the fix, fuel stays beside any proof, a caller reads only its callees' contracts. Supersedes the "Stage 3" table above where they differ (`within`, the `kio prove` command, PR1). Tasks H78-H85, all done, and H87's output fixes ([guest-host-todo.md](../guest-host-todo.md)); the doors in 3.7 were taken on recommendation (open_questions 860-864), the maintainer may reverse them.
 
 ### 3.1 The first fragment
 
@@ -455,7 +459,7 @@ Each obligation is one query, `assumptions and path and not goal`: `unsat` is `p
 |---|---|---|
 | `proved` | the solver returned `unsat` for the obligation, and `sat` for its function's vacuity query | the solver and version, the `rlimit` used, and every assumption: each callee whose contract was used with that callee's own status (`assumes backoff's contract (tested)`), each opaque clause call (`check(q) returns`). These two are the only assumptions an obligation carries (`Assumption::{Contract, Opaque}`); a helper's arithmetic is an O4, not an assumption |
 | `contradictory` | the function's vacuity query is `unsat`: its `requires` and the contracts it assumes contradict; an obligation is `contradictory` when its own facts (what ran before it) contradict, so its `unsat` says nothing; one before the contradicting call is solved on its own facts | each clause the solver's unsat core names (`requires 1 and requires 3 contradict`, `backoff's contract at 172:44`), hint "a contradiction proves anything: fix the clause"; never the word `proved` |
-| `tested` | not proved; reached by tests (H73's status, unchanged) | cases, discards, seed |
+| `tested` | not proved; evaluated by a passing test (H73's status; evaluated rather than reached since H89) | cases, discards, seed |
 | `unknown` | not in fragment, a call to an uncontracted function, `rlimit` or wall cap, no solver, or a counterexample that did not replay | the reason, the span, the hint; never the word `proved` |
 | `refuted` | `sat`, and the model's values, replayed as a test in the interpreter with contracts on, show that violation (or that stop, for O2/O4) | the values as a property's minimal input, and the test to paste |
 
@@ -609,7 +613,7 @@ From `kio review --json` (H73, H83) and `kio test --json` (H73):
 | review exit (1 on `refuted`, 3 on any contract change or lost proof) | E1, X3 |
 | `kio test --json` on the gate's case file: per test pass, or `error.kind` (`contract` with `clause`, `call_site`; `assert`; runtime) | CT2, CT3 |
 
-New in kio, pinned (2.7): H88 `exit.reasons[]` (why review exits 1 or 3, so X3 does not go stale with each new section); H89 `clauses[].evaluated` and `tests_evaluating` (run-time counts from the profiled rerun H73 already makes; `cases` is static reach today, row 814, so a property that reaches a function only through an untaken branch reads `tested by 100 cases`); H90 a surviving body mutant of a contracted function checked by the prover, killed when refuted and replayed.
+New in kio (2.7; H88 and H89 done, H90 pinned): H88 `exit.reasons[]` (why review exits 1 or 3, so X3 does not go stale with each new section); H89 `clauses[].evaluated` and `tests_evaluating` (run-time counts from the profiled rerun H73 already makes; `cases` stays static reach, row 814, under which a property reaching a function only through an untaken branch read `tested by 100 cases`); H90 a surviving body mutant of a contracted function checked by the prover, killed when refuted and replayed.
 
 ### 2.4 The rules
 
@@ -679,5 +683,5 @@ If G11 shows neither gain, stage 2 stays fail-closed only and this section recor
 |---|---|---|---|
 | D6 review's exit reasons (H88; published `--json`) | a `reasons` list; or gates reconstruct causes from fields | reconstructing went stale once already (2.1's hazard); a list is one more field to keep exact | **the list**, one entry per cause of the exit, tested per cause |
 | D7 a mutant killed by a proof (H90; changes what `killed` means) | killed only when the counterexample replays on the mutant in the interpreter; or no proof kills | a replayed counterexample is a failing input as a test's is; it can kill a mutant no test reached | **kill on replay only**, labelled `how: "refuted"` with the values; `holds` and `unknown` stay survivors |
-| D8 what `tested` means (H89) | run-time evaluations; or static reach (today) | static reach calls a clause on an untaken branch `tested by 100 cases`; counts cost the profiled rerun H73 already makes | **run-time**: a clause evaluated 0 times is `not checked (no test evaluated it)`; static reach stays in `cases` |
+| D8 what `tested` means (H89) | run-time evaluations; or static reach (before H89) | static reach calls a clause on an untaken branch `tested by 100 cases`; counts cost the profiled rerun H73 already makes | **run-time**: a clause evaluated 0 times is `not checked (no test evaluated it)`; static reach stays in `cases` |
 | spend: G11's fresh set | ~24 changes (~40 M tokens at G7's 1.7 M a change); 48 (~80 M); none | without it the replays show safety only (2.1) | **24, after G9 and G10 pass**; waits on the maintainer as spend |

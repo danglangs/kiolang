@@ -172,9 +172,9 @@ It keeps rule 1's shape (what carries authority is a parameter, received, passed
 
 ## Guards whose capabilities the caller chooses (rows 221, 222; 2026-12-04)
 
-Option (c) below taken on recommendation (open_questions 900); landed as L57 ([lang-todo.md](../lang-todo.md); rows 909-912 record where it departs from the tables below); LIB67 done (router `dispatch_as`, `around`); LIB68 ([product-todo.md](../product-todo.md)) pending.
+Option (c) below taken on recommendation (open_questions 900); landed as L57 ([lang-todo.md](../lang-todo.md); rows 909-912 record where it departs from the tables below); LIB67 (router `dispatch_as`, `around`) and LIB68 (kio-web board's form-token check is the router's guard; [product-todo.md](../product-todo.md)) done.
 
-### Where it stands
+### Where it stood (before L57)
 
 `router::dispatch_as`'s guard is `fn(Kv, Request) -> Result<(), Response>`: L53 fixed one capability type (open_questions 765). kio-web's two guards need others:
 

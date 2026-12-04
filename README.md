@@ -266,8 +266,8 @@ Compiled to native code through Wasm, steady execution runs at 1.1-2x Rust on mo
 ## Roadmap
 
 - **Available today:** everything under [What works](#what-works), in the [latest release](https://github.com/danglangs/kiolang/releases/latest).
-- **Being evaluated:** outside developers reviewing real changes (W1 in [product-todo](docs/product-todo.md)); a deterministic evidence gate on fresh agent changes ([G7, G8](docs/proposals/g3-hybrid.md): 0 of 23 incorrect merged and 24 of 25 correct with review; the gate alone accepts 10 of 25 correct after G8's fixes); contracts checked in tests, set beside Truss's proofs ([TR1](docs/proposals/truss-comparison.md)).
-- **Next:** contracts the gate reads, then a proved fragment and composition across calls ([contracts](docs/proposals/contracts.md)); the execution model past spooled bodies (concurrency when a program needs it); a dependable release line beyond the CI upgrade test; package structure and typed JSON decoding where apps justify them. Open for the maintainer: a guard whose capabilities the caller chooses (LIB13).
+- **Being evaluated:** outside developers reviewing real changes (W1 in [product-todo](docs/product-todo.md)); a deterministic evidence gate on fresh agent changes ([G7, G8](docs/proposals/g3-hybrid.md): 0 of 23 incorrect merged and 24 of 25 correct with review; the gate alone accepts 10 of 25 correct after G8's fixes); contracts checked in tests, set beside Truss's proofs ([TR1](docs/proposals/truss-comparison.md)); on main, not yet released: contracts proved for loop-free functions, callees read through their contracts, by `kio check --prove` and in `kio review` ([guide](docs/guide.md#proving-contracts)).
+- **Next:** contracts and proofs the gate reads ([contracts](docs/proposals/contracts.md)); the execution model past spooled bodies (concurrency when a program needs it); a dependable release line beyond the CI upgrade test; package structure and typed JSON decoding where apps justify them.
 
 Where work stands: [docs/status.md](docs/status.md).
 
@@ -288,7 +288,7 @@ source ─► check + report ─► lower ─► IR ─┬─► codegen ─► 
                                          └─► interpreter (native, tests only: the reference)
 ```
 
-`lang` (parser, checker, lowering, interpreter; no dependencies), `codegen` and `runtime` (the compiler), `host` (the `kio` binary: Wasmtime, grants, limits), `prove` (contract proofs over the IR through a pinned z3; in progress, not in `kio` yet), [caps.wit](caps.wit) (the sandbox interface).
+`lang` (parser, checker, lowering, interpreter; no dependencies), `codegen` and `runtime` (the compiler), `host` (the `kio` binary: Wasmtime, grants, limits), `prove` (contract proofs over the IR through a pinned z3, for `kio check --prove` and `kio review`), [caps.wit](caps.wit) (the sandbox interface).
 
 ## Related work
 
