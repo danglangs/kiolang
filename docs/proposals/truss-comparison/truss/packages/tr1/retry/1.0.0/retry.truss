@@ -1,0 +1,47 @@
+// TR1: a failed job's next state (requirement.md). Settings are scalars: a model function call in a
+// clause takes named places, not record fields. One `ensures` per function, clauses joined by `and`.
+enum State { Retry, Dead }
+
+record Outcome { state: State, next_ms: UInt64 }
+
+contract Retry {
+    // base * 2^(attempts - 1), capped at cap.
+    model function delay(base: UInt64, cap: UInt64, attempts: UInt64) -> Integer decreases attempts {
+        if attempts <= 1 { to_natural(base) } else {
+            if 2 * delay(base, cap, attempts - 1) <= to_natural(cap) { 2 * delay(base, cap, attempts - 1) }
+            else { to_natural(cap) }
+        }
+    }
+
+    // Once the delay reaches the cap, or is zero, it stays there.
+    model lemma delay_stays(base: UInt64, cap: UInt64, first: UInt64, last: UInt64, value: UInt64) {
+        requires 1 <= first and first <= last
+        requires value == cap or value == 0
+        requires delay(base, cap, first) == to_natural(value)
+        ensures delay(base, cap, last) == to_natural(value)
+        decreases last
+        proof {
+            if first < last {
+                let smaller: UInt64 = last - 1
+                proof { apply delay_stays(base, cap, first, smaller, value) }
+                proof { assert unfold(delay(base, cap, last)) }
+            }
+        }
+    }
+
+    function backoff(base: UInt64, cap: UInt64, floor: UInt64, attempts: UInt64) -> UInt64
+        requires attempts >= 1 and base <= cap and floor <= cap and cap < 4611686018427387904
+        ensures floor <= result and result <= cap
+            and (if delay(base, cap, attempts) <= to_natural(floor) { result == floor }
+                else { to_natural(result) == delay(base, cap, attempts) })
+        terminates
+
+    function after_failure(max_attempts: UInt64, base: UInt64, cap: UInt64, floor: UInt64, attempts: UInt64, now: UInt64) -> Outcome
+        requires max_attempts >= 1 and attempts >= 1 and base <= cap and floor <= cap and cap < 4611686018427387904
+        requires now < 4611686018427387904
+        ensures match result.state { Dead => attempts >= max_attempts, Retry => attempts < max_attempts }
+            and (if delay(base, cap, attempts) <= to_natural(floor) { result.next_ms == now + floor }
+                else { to_natural(result.next_ms) == to_natural(now) + delay(base, cap, attempts) })
+            and to_natural(now) + to_natural(floor) <= to_natural(result.next_ms) and to_natural(result.next_ms) <= to_natural(now) + to_natural(cap)
+        terminates
+}

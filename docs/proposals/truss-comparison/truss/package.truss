@@ -1,0 +1,4 @@
+package "tr1-app" {
+    requires Retry from "tr1/retry" version "1.0.0"
+    bind Retry to provider "tr1/retry-loop" version "1.0.0"
+}

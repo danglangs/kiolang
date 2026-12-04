@@ -1,0 +1,37 @@
+implementation RetryLoop of Retry {
+    function backoff(base: UInt64, cap: UInt64, floor: UInt64, attempts: UInt64) -> UInt64 {
+        let d = doubled(base, cap, attempts)
+        if d < floor { floor } else { d }
+    }
+
+    private function doubled(base: UInt64, cap: UInt64, attempts: UInt64) -> UInt64
+        requires attempts >= 1 and base <= cap and cap < 4611686018427387904
+        ensures base <= result and result <= cap and to_natural(result) == delay(base, cap, attempts)
+        terminates
+    {
+        let mutable d = base
+        let mutable i: UInt64 = 1
+        proof { assert unfold(delay(base, cap, i)) }
+        while i < attempts
+            invariant 1 <= i and i <= attempts
+            invariant base <= d and d <= cap
+            invariant to_natural(d) == delay(base, cap, i)
+            decreases attempts - i
+        {
+            if d >= cap or d == 0 {
+                proof { apply delay_stays(base, cap, i, attempts, d) }
+                return d
+            }
+            let next = i + 1
+            proof { assert unfold(delay(base, cap, next)) }
+            if 2 * d <= cap { d = 2 * d } else { d = cap }
+            i = next
+        }
+        d
+    }
+
+    function after_failure(max_attempts: UInt64, base: UInt64, cap: UInt64, floor: UInt64, attempts: UInt64, now: UInt64) -> Outcome {
+        let state = if attempts >= max_attempts { Dead } else { Retry }
+        Outcome { state: state, next_ms: now + backoff(base, cap, floor, attempts) }
+    }
+}

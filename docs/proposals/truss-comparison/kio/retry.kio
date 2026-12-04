@@ -1,0 +1,45 @@
+// TR1: a failed job's next state (requirement.md), with its contract.
+pub struct Settings { max_attempts: Int, base_ms: Int, max_backoff_ms: Int, min_delay_ms: Int }
+
+pub enum State { Retry, Dead }
+
+pub struct Outcome { state: State, next_ms: Int }
+
+const LIMIT: Int = 4611686018427387904; // 2^62
+
+pub fn valid(s: Settings) -> Bool {
+    s.max_attempts >= 1 && s.base_ms >= 0 && s.base_ms <= s.max_backoff_ms && s.max_backoff_ms < LIMIT
+        && s.min_delay_ms >= 0 && s.min_delay_ms <= s.max_backoff_ms
+}
+
+// base_ms * 2^(attempts - 1), capped at max_backoff_ms; stops at the cap or at 0, so it never
+// overflows and takes at most 63 steps.
+#[requires(valid(s) && attempts >= 1)]
+#[ensures(result >= s.base_ms && result <= s.max_backoff_ms)]
+#[ensures(attempts > 1 || result == s.base_ms)]
+#[ensures(attempts == 1 || result == (2 * doubled(s, attempts - 1)).min(s.max_backoff_ms))]
+fn doubled(s: Settings, attempts: Int) -> Int {
+    let mut d = s.base_ms;
+    for _i in 1..attempts {
+        if d >= s.max_backoff_ms || d == 0 { return d; }
+        d = (2 * d).min(s.max_backoff_ms);
+    }
+    d
+}
+
+// `doubled`, raised to min_delay_ms.
+#[requires(valid(s) && attempts >= 1)]
+#[ensures(result >= s.min_delay_ms && result <= s.max_backoff_ms)]
+#[ensures(result == doubled(s, attempts).max(s.min_delay_ms))]
+pub fn backoff(s: Settings, attempts: Int) -> Int {
+    doubled(s, attempts).max(s.min_delay_ms)
+}
+
+#[requires(valid(s) && attempts >= 1 && now >= 0 && now < LIMIT)]
+#[ensures((result.state == State::Dead) == (attempts >= s.max_attempts))]
+#[ensures(result.next_ms == now + backoff(s, attempts))]
+#[ensures(result.next_ms >= now + s.min_delay_ms && result.next_ms <= now + s.max_backoff_ms)]
+pub fn after_failure(s: Settings, attempts: Int, now: Int) -> Outcome {
+    let state = if attempts >= s.max_attempts { State::Dead } else { State::Retry };
+    Outcome { state: state, next_ms: now + backoff(s, attempts) }
+}
