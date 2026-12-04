@@ -58,12 +58,13 @@ class App:
         self.audit = os.path.join(store, "audit.log")
         self.rows, self.sent, self.cookies = [], 0, {}
         self.proc = None
+        self.clock = "clock=" + CLOCK  # load.py: the system clock
 
-    def grants(self, conf_edit=None):
+    def grants(self, edits=()):
+        """The app's server.grants less OWN, with each (file, old, new) of `edits` made in its conf."""
         conf = os.path.join(self.store, "conf")
         shutil.copytree(os.path.join(self.dir, "conf"), conf)
-        if conf_edit:
-            path, old, new = conf_edit
+        for path, old, new in edits:
             text = open(os.path.join(conf, path)).read()
             if old not in text:
                 die(f"{self.name}: conf/{path} has no `{old}`: the script needs updating for this kio-web")
@@ -85,7 +86,7 @@ class App:
         kept = [l for l in open(os.path.join(self.dir, "token.grants")) if not l.startswith(OWN)]
         open(g, "w").write("".join(kept))
         args = ["token.kio", "--grants", g, "--dir", "conf=" + os.path.join(self.store, "conf") + ":ro",
-                "--clock", "clock=" + CLOCK]
+                "--clock", self.clock]
         for v in values:
             args += ["--value", v]
         return self.kio_run(args)
@@ -96,18 +97,20 @@ class App:
         out = open(os.path.join(self.store, "server.out"), "w")
         cmd = [self.kio, "run", "server.kio", "--grants", grants,
                "--dir", "conf=" + os.path.join(self.store, "conf") + ":ro", "--db", "db=" + db,
-               "--kv", "hits=:memory:", "--clock", "clock=" + CLOCK, "--rng", "rng=seed:1",
+               "--kv", "hits=:memory:", "--clock", self.clock, "--rng", "rng=seed:1",
                "--log", "out=" + os.path.join(self.store, "server.log"),
                "--audit", self.audit, "--listen", "127.0.0.1:0"] + extra
+        t0 = time.monotonic()
         self.proc = subprocess.Popen(cmd, cwd=self.dir, stdout=out, stderr=subprocess.STDOUT, env=os.environ | KEYS)
-        for _ in range(300):
+        while time.monotonic() - t0 < 30:
             m = re.search(r"^listening on .*:(\d+)$", open(out.name).read(), re.M)
             if m:
                 self.port = int(m.group(1))
+                self.startup = time.monotonic() - t0  # to the `listening on` line, within the 5 ms poll
                 return
             if self.proc.poll() is not None:
                 break
-            time.sleep(0.1)
+            time.sleep(0.005)
         die(f"{self.name}: the server did not start:\n{open(out.name).read()}")
 
     def stop(self):
@@ -179,7 +182,7 @@ def csrf_of(page):
 def board(a):
     # A thread page of 20 posts needs 20 posts and an edit from one user under a fixed clock (no
     # refill): post_burst 21, so the 22nd spend is the 429.
-    g = a.grants(("board.toml", "post_burst = 5", "post_burst = 21"))
+    g = a.grants([("board.toml", "post_burst = 5", "post_burst = 21")])
     a.start(g, ["--kv", "sessions=" + os.path.join(a.store, "sessions.kv")])
     tok = a.token("sub=alice")
     t = csrf_of(a.req("login_form", "GET", "/login", 200))
@@ -248,15 +251,29 @@ def identity(kio):
     return {k: u[k] for k in IDENTITY}
 
 
-def measure(kio, web, rev):
+def checkout(web, rev):
+    """kio-web's vendor/ and the three apps at `rev`, in a new temporary directory."""
     src = tempfile.mkdtemp(prefix="kio-apps-")
+    paths = ["vendor"] + [f"examples/{n}" for n, _ in SCRIPTS]
+    tar = subprocess.run(["git", "-C", web, "archive", rev] + paths, capture_output=True)
+    if tar.returncode != 0:
+        shutil.rmtree(src)
+        die(f"git archive {rev} in {web}: {tar.stderr.decode().strip()}\n"
+            "  hint: fetch kio-web's history (`git -C KIO_WEB fetch`), or pass --kio-web")
+    subprocess.run(["tar", "-x", "-C", src], input=tar.stdout, check=True)
+    return src
+
+
+def kio_web_commit(web, rev):
+    sha = subprocess.run(["git", "-C", web, "rev-parse", rev + "^{commit}"], capture_output=True, text=True).stdout.strip()
+    if not sha:
+        die(f"kio-web commit {rev} not found in {web}\n  hint: pass --kio-web, or fetch its history")
+    return sha
+
+
+def measure(kio, web, rev):
+    src = checkout(web, rev)
     try:
-        paths = ["vendor"] + [f"examples/{n}" for n, _ in SCRIPTS]
-        tar = subprocess.run(["git", "-C", web, "archive", rev] + paths, capture_output=True)
-        if tar.returncode != 0:
-            die(f"git archive {rev} in {web}: {tar.stderr.decode().strip()}\n"
-                "  hint: fetch kio-web's history (`git -C KIO_WEB fetch`), or pass --kio-web")
-        subprocess.run(["tar", "-x", "-C", src], input=tar.stdout, check=True)
         rows = {}
         for name, script in SCRIPTS:
             store = os.path.join(src, "store-" + name)
@@ -300,9 +317,7 @@ def main():
     if base is None and not (a.update and a.rev):
         die(f"{a.baseline} missing: run with --update --rev <kio-web commit>")
     rev = a.rev or base["kio_web"]
-    sha = subprocess.run(["git", "-C", a.kio_web, "rev-parse", rev + "^{commit}"], capture_output=True, text=True).stdout.strip()
-    if not sha:
-        die(f"kio-web commit {rev} not found in {a.kio_web}\n  hint: pass --kio-web, or fetch its history")
+    sha = kio_web_commit(a.kio_web, rev)
     ident = identity(a.kio)
     version = subprocess.run([a.kio, "--version"], capture_output=True, text=True).stdout.strip()
     if not a.update and base.get("fuel_model") != ident["fuel_model"]:

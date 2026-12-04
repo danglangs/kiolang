@@ -99,6 +99,47 @@ Setup requests are sent and not rows: filedrop's login, board's posts 3-20 (the 
 - Update: `python3 bench/apps/run.py --update` (the baseline's kio-web commit; `--rev REV` moves it), then commit `bench/apps/baseline.json`.
 - Locally: `python3 bench/apps/run.py [--kio PATH] [--kio-web PATH] [--message TEXT]`; `--kio-web` defaults to `$KIO_WEB`, else `../kio-web`.
 
+## Per release
+
+The release workflow's `load` job runs `bench/apps/load.py` at each `v*` tag and on `workflow_dispatch` (REL8, open_questions 948, 987, 988): requests a second and p99 of kio-web's board, shortlinks and filedrop under the candidate (the tag's Linux build) and the previous release (downloaded, its archive checked against its `.sha256` before it runs), on one ubuntu-latest runner. Per app a read and a write route (board index and reply, shortlinks redirect and create, filedrop download and upload of 100 KB), each at `oha -c 12` and `-c 64`: a fresh server, 3 s of warm-up, 20 s measured. Five rounds; within a round the two kios alternate on every measurement, the first swapped each round. kio-web is at the previous release's commit, on the system clock with the apps' rate limits opened (100,000 a second). Startup to listening, idle RSS and RSS after load are reported, not gated.
+
+| Gated (medians of 5 rounds, per row) | Fails when |
+|---|---|
+| req/s | under 0.90x the previous release's |
+| p99 | over 1.25x the previous release's |
+| statuses | anything but the route's status, or over 5% 429/503 (the apps' answer when a store is contended): the gate stops, exit 2 |
+
+- The report is the job summary and the `load` artifact (`load.md`, every sample in `load.json`).
+- Locally: `python3 bench/apps/load.py --old v0.1.30 --new v0.1.31 --oha "$(tools/install-oha.sh)"` (a path for either; `--old previous`; `--rounds`, `--duration`, `--apps` for a quick look). About 50 minutes for the whole run. On a loaded machine p99 moves by 2x between two runs of one binary: compare only on an idle runner.
+- Dispatch: `gh workflow run release.yml --ref BRANCH -f old=v0.1.30 -f new=v0.1.31` (both default: this run's build against the release below its version).
+
+### v0.1.31 against v0.1.30
+
+CI, release.yml `load` job (run 47347626468, 2026-12-04, ubuntu-latest): no row near the gate; startup and memory unchanged.
+
+Old: kio 0.1.30 (a858f53) (v0.1.30); new: kio 0.1.31 (a60cd5a) (v0.1.31); kio-web dd8b3725ae89; Linux x86_64, 4 CPUs; 5 rounds, oha 1.17.0, 3 s warm-up, 20 s measured; medians.
+
+| Row | c | req/s old | req/s new | ratio | p99 old | p99 new | ratio |
+|---|---|---|---|---|---|---|---|
+| board/index | 12 | 1,015 | 1,004 | 0.99x | 19.62 ms | 19.90 ms | 1.01x |
+| board/index | 64 | 1,017 | 1,009 | 0.99x | 71.39 ms | 72.29 ms | 1.01x |
+| board/reply | 12 | 799 | 805 | 1.01x | 22.53 ms | 22.69 ms | 1.01x |
+| board/reply | 64 | 798 | 801 | 1.00x | 96.24 ms | 89.57 ms | 0.93x |
+| shortlinks/redirect | 12 | 1,226 | 1,221 | 1.00x | 14.58 ms | 14.92 ms | 1.02x |
+| shortlinks/redirect | 64 | 1,233 | 1,250 | 1.01x | 59.15 ms | 58.53 ms | 0.99x |
+| shortlinks/create | 12 | 1,099 | 1,069 | 0.97x | 18.08 ms | 18.42 ms | 1.02x |
+| shortlinks/create | 64 | 1,097 | 1,089 | 0.99x | 66.87 ms | 71.43 ms | 1.07x |
+| filedrop/download_100k | 12 | 794 | 778 | 0.98x | 22.68 ms | 23.53 ms | 1.04x |
+| filedrop/download_100k | 64 | 793 | 796 | 1.00x | 89.27 ms | 88.88 ms | 1.00x |
+| filedrop/upload_100k | 12 | 584 | 589 | 1.01x | 30.85 ms | 30.02 ms | 0.97x |
+| filedrop/upload_100k | 64 | 671 | 673 | 1.00x | 118.70 ms | 105.23 ms | 0.89x |
+
+| App | startup old | startup new | idle RSS old | idle RSS new | RSS after load old | RSS after load new |
+|---|---|---|---|---|---|---|
+| board | 2675 ms | 2700 ms | 58.3 MB | 59.6 MB | 68.3 MB | 69.7 MB |
+| shortlinks | 1774 ms | 1783 ms | 44.8 MB | 46.2 MB | 55.4 MB | 56.7 MB |
+| filedrop | 1697 ms | 1711 ms | 45.8 MB | 47.1 MB | 55.9 MB | 57.3 MB |
+
 ## Interpreter guest (until C5)
 
 History: the guest, wizer and the pre-initialized checked program no longer exist (C5).

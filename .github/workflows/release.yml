@@ -1,12 +1,20 @@
 name: release
 # Builds the release archives (tools/release-build.sh), follows docs/first-job.md
 # with each, rebuilds each in another path and CARGO_HOME (`reproduce`: the Linux
-# archive and binary must match byte for byte, macOS is reported), and on a v* tag
-# uploads them to a DRAFT release. Publishing the draft is a manual step.
+# archive and binary must match byte for byte, macOS is reported), measures req/s
+# and p99 against the previous release (`load`), and on a v* tag uploads them to a
+# DRAFT release. Publishing the draft is a manual step.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      new:
+        description: "load: the kio measured, a release tag (default: this run's Linux build)"
+        default: ""
+      old:
+        description: "load: the kio compared with, a release tag (default: the release below new's version)"
+        default: ""
 jobs:
   build:
     strategy:
@@ -87,6 +95,43 @@ jobs:
             diffoscope --text - first/$T.tar.gz second/dist/$T.tar.gz | head -300 || true
             exit 1
           fi
+  load:
+    # bench/apps/load.py (REL8, docs/perf.md "Per release"): req/s and p99 of kio-web's board,
+    # shortlinks and filedrop under the candidate and the previous release, interleaved on this
+    # one runner; fails when a row's median req/s is under 0.90x or p99 over 1.25x the previous's.
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the release tags
+      - uses: actions/checkout@v4
+        with:
+          repository: danglangs/kio-web
+          path: kio-web
+          fetch-depth: 0 # kio-web at the previous release
+      - uses: actions/download-artifact@v4
+        with:
+          name: kio-x86_64-unknown-linux-musl
+          path: build
+      - run: tar -xzf build/kio-x86_64-unknown-linux-musl.tar.gz -C build
+      - run: echo "OHA=$(tools/install-oha.sh "$RUNNER_TEMP/oha")" >>"$GITHUB_ENV"
+      - run: >
+          python3 bench/apps/load.py --oha "$OHA" --kio-web kio-web
+          --new "${NEW:-build/kio-x86_64-unknown-linux-musl/kio}" --old "${OLD:-previous}"
+          --downloads "$RUNNER_TEMP/releases" --report load.md --json load.json
+        env:
+          NEW: ${{ inputs.new }}
+          OLD: ${{ inputs.old }}
+      - if: always()
+        run: if [ -f load.md ]; then cat load.md >>"$GITHUB_STEP_SUMMARY"; fi
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: load
+          path: load.*
+          if-no-files-found: ignore
   draft:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
