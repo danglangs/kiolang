@@ -304,6 +304,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | H88 | `kio review --json` `exit: {code, reasons: [{section, kind, function, what}]}`: the exit computed from the reasons, one per cause with the page row it repeats (open_questions 928) |
 | H89 | a clause is `tested` only when a passing test evaluated it: `evaluated`, `tests_evaluating` from the profiled rerun, a property's discarded cases left out; one no test evaluated is `not checked` (open_questions 930, 940) |
 | H91 | a mutant of a module function only an `--entry` program's `main` reaches is named `PROG: mod::name`, as the methods list names it (it ran in the root's program and took its name); G9's g5s45 regenerated: one spelling, same 36 draws (open_questions 941-942) |
+| H92 | `kio check --prove` proves every contract of the program's own modules (a dependency's with `--all`), under each function's report line; G10's R1 base: all 26 contracts shown (were 0), 0 proved, 0 refuted, 0 contradictory, 26 unknown (outside the fragment: `Str` contents, closures, `List` literals, body calls without a contract) (open_questions 966-968) |
 
 ## Next
 

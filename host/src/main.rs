@@ -196,11 +196,15 @@ impl Program {
     /// File `i`'s path as an error names it: as given for the root, where it was read for a
     /// dependency, its name beside the root for any other module.
     fn shown(&self, i: usize) -> String {
-        let name = &self.files[i].0;
-        match self.deps.iter().any(|d| format!("{}.kio", d.name) == *name) {
+        match self.dep(i) {
             true => self.paths[i].display().to_string(),
-            false => name.clone(),
+            false => self.files[i].0.clone(),
         }
+    }
+
+    /// Whether file `i` is a dependency: `kio.deps` loaded it.
+    fn dep(&self, i: usize) -> bool {
+        (self.deps.iter()).any(|d| format!("{}.kio", d.name) == self.files[i].0)
     }
 }
 
@@ -359,10 +363,11 @@ fn check_prove(path: &str, flags: &[&str]) -> i32 {
     }
 }
 
-/// `kio check`'s report, with `prove`'s blocks under their functions' lines (H81), then those of
-/// each function whose contract their proofs rest on. Exit 1 when an obligation of any is
-/// `refuted`.
-fn print_report(prog: &Program, p: &lang::Program, text: &str, prove: Option<&prove::Solver>) -> i32 {
+/// `kio check`'s report, with `prove`'s blocks under their functions' lines (H81): the contracted
+/// functions of the root and of its modules beside it (H92; `all`: of its dependencies too), then
+/// those of each function whose contract their proofs rest on. Exit 1 when an obligation of any
+/// is `refuted`.
+fn print_report(prog: &Program, p: &lang::Program, text: &str, all: bool, prove: Option<&prove::Solver>) -> i32 {
     let Some(solver) = prove else {
         if !json_out() {
             println!("{text}");
@@ -375,7 +380,8 @@ fn print_report(prog: &Program, p: &lang::Program, text: &str, prove: Option<&pr
     // Each function proved, with the function whose proof assumed it (`None`: a root).
     let mut funcs: Vec<(String, Option<String>, Vec<proofs::Line>)> = Vec::new();
     if let Some(mut pr) = proofs::Prover::new(p, solver, &src) {
-        let roots: Vec<String> = proofs::roots(p).into_iter().map(|(f, _)| f).collect();
+        let proved: Vec<bool> = (0..prog.files.len()).map(|i| all || !prog.dep(i)).collect();
+        let roots: Vec<String> = proofs::roots(p, &proved).into_iter().map(|(f, _)| f).collect();
         for f in &roots {
             funcs.push((f.clone(), None, pr.function(f)));
         }
@@ -416,8 +422,12 @@ fn print_report(prog: &Program, p: &lang::Program, text: &str, prove: Option<&pr
         }
         proofs::human(&src, solver, ls).iter().for_each(|l| println!("{l}"));
     }
-    if funcs.is_empty() {
-        println!("no contracted function to prove");
+    match (funcs.is_empty(), proofs::contracted(p).is_empty()) {
+        (true, true) => println!("no contracted function to prove"),
+        (true, false) => {
+            println!("no contracted function to prove outside the dependencies\n  hint: `--all` proves a dependency's contracts too")
+        }
+        _ => {}
     }
     i32::from(refuted)
 }
@@ -435,7 +445,7 @@ fn check(path: &str, all: bool, prove: Option<&prove::Solver>) -> i32 {
             .filter_map(|i| if let lang::ast::Item::Fn(f) = i { Some(f) } else { None })
     };
     if !fns().any(|f| f.name == "main") && fns().any(|f| f.public && !f.test) {
-        return check_library(&prog, prove);
+        return check_library(&prog, all, prove);
     }
     let p = match kio_host::check_program(&prog.files) {
         Ok(p) => p,
@@ -481,7 +491,7 @@ fn check(path: &str, all: bool, prove: Option<&prove::Solver>) -> i32 {
         }
         (false, false) => lang::shown_report(&p),
     };
-    let code = print_report(&prog, &p, &text, prove);
+    let code = print_report(&prog, &p, &text, all, prove);
     set_json(|o| o.deps = prog.deps.clone());
     if !json_out() && !prog.deps.is_empty() {
         println!();
@@ -490,8 +500,9 @@ fn check(path: &str, all: bool, prove: Option<&prove::Solver>) -> i32 {
     code
 }
 
-/// `kio check` on a library: the line of each `pub fn` of the root (`--all` changes nothing).
-fn check_library(prog: &Program, prove: Option<&prove::Solver>) -> i32 {
+/// `kio check` on a library: the line of each `pub fn` of the root (`--all` changes only which
+/// contracts `--prove` proves).
+fn check_library(prog: &Program, all: bool, prove: Option<&prove::Solver>) -> i32 {
     let pairs: Vec<(&str, &str)> = prog.files.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
     let p = match lang::check_files_for_tests(&pairs, &lang::CapTable::v0()) {
         Ok(p) => p,
@@ -500,7 +511,7 @@ fn check_library(prog: &Program, prove: Option<&prove::Solver>) -> i32 {
     print_warnings(prog, &p);
     let report = lang::library_report(&p);
     set_json(|o| (o.report, o.deps) = (report.lines().map(String::from).collect(), prog.deps.clone()));
-    let code = print_report(prog, &p, &report, prove);
+    let code = print_report(prog, &p, &report, all, prove);
     if !json_out() {
         if !prog.deps.is_empty() {
             println!();

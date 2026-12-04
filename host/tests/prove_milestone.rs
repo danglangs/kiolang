@@ -93,38 +93,39 @@ fn retry_at_queue_and_after_failure_are_proved_backoff_is_not() {
     let (b, words) = block(&out, "retry_at");
     assert_eq!(words, ["proved"; 4], "{out}");
     assert_eq!(b.iter().filter(|l| **l == ASSUMES).count(), 3, "{out}");
-    // Each contract the proofs rest on is shown under a line of its own, `backoff` too.
-    for (f, by, words) in [
-        ("schema::queue", "retry_at", &["proved"][..]),
-        ("jobqueue::after_failure", "retry_at", &["proved"; 6][..]),
-        ("jobqueue::backoff", "jobqueue::after_failure", &["unknown"][..]),
+    // Each contract the proofs rest on is in a module beside the root, so proved under its own
+    // report line (H92), `backoff` too.
+    for (f, words) in [
+        ("schema::queue", &["proved"][..]),
+        ("jobqueue::after_failure", &["proved"; 6][..]),
+        ("jobqueue::backoff", &["unknown"][..]),
     ] {
-        let line = format!("{f} : its contract is assumed by `{by}`'s proof");
-        assert!(out.contains(&format!("\n{line}\n")), "{out}");
-        let at = out.find(&line).unwrap();
-        assert_eq!(block(&out[at..], f).1, words, "{out}");
+        assert_eq!(block(&out, f).1, words, "{out}");
     }
+    assert!(!out.contains("assumed by"), "{out}");
     let (code, j) = {
         let (code, out) = kio(t.path(), &["check", "flow.kio", "--prove", "--solver", &z3, "--json"]);
         (code, serde_json::from_str::<serde_json::Value>(&out).unwrap())
     };
     assert_eq!(code, 0);
     let fs = j["proofs"]["functions"].as_array().unwrap();
+    assert_eq!(fs[0]["function"], "retry_at");
     let rests = &fs[0]["obligations"][1]["assumes"][1];
     assert_eq!(rests["name"], "jobqueue::after_failure", "{rests}");
     assert_eq!(
         rests["rests_on"],
         serde_json::json!([{"name": "jobqueue::backoff", "status": "unknown"}])
     );
-    let by: Vec<(&str, &str)> = (fs[1..].iter())
-        .map(|f| (f["function"].as_str().unwrap(), f["assumed_by"].as_str().unwrap()))
+    // The root's, then each module's in load order; none listed as only assumed.
+    let by: Vec<(&str, bool)> = (fs[1..].iter())
+        .map(|f| (f["function"].as_str().unwrap(), f["assumed_by"].is_null()))
         .collect();
     assert_eq!(
         by,
         [
-            ("schema::queue", "retry_at"),
-            ("jobqueue::after_failure", "retry_at"),
-            ("jobqueue::backoff", "jobqueue::after_failure")
+            ("jobqueue::backoff", true),
+            ("jobqueue::after_failure", true),
+            ("schema::queue", true)
         ]
     );
 

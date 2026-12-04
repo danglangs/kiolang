@@ -626,3 +626,52 @@ fn h88_proof_reasons() {
         .unwrap();
     assert_eq!(c["function"], "grow");
 }
+
+/// H92: a contract in each of two modules the root declares, on both sides.
+const TWO_MODS: &str = "mod good;
+mod bad;
+fn main() -> Int { good::grow(1) + bad::shrink(1) }
+";
+const GOOD: &str = "#[requires(n >= 0 && n <= 1000)]
+#[ensures(result > n)]
+pub fn grow(n: Int) -> Int { n + 1 }
+";
+const BAD: &str = "#[requires(n >= 0 && n <= 1000)]
+#[ensures(result > n)]
+pub fn shrink(n: Int) -> Int { n - 1 }
+";
+
+#[test]
+fn contracts_in_the_modules_the_root_declares_are_proved_and_refuted() {
+    let Some(z3) = z3() else { return };
+    let files = [("app.kio", TWO_MODS), ("good.kio", GOOD), ("bad.kio", BAD)];
+    let s = Sides::files(&files, &files);
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 1, "{out}");
+    has(
+        &lines,
+        "  proved         ensures 1: result > n: not checked (reached by no test); proved (z3 4.15.3, rlimit 61)",
+        &out,
+    );
+    has(
+        &lines,
+        "  error          ensures 1: result > n: not checked (reached by no test); refuted at new/bad.kio:2:1 (below)",
+        &out,
+    );
+    let at = (lines.iter())
+        .position(|l| {
+            l.starts_with("  error        bad::shrink: ensures 1 `result > n` refuted at new/bad.kio:2:1: values n = ")
+        })
+        .unwrap_or_else(|| panic!("{out}"));
+    assert_eq!(
+        lines[at + 1].trim_start(),
+        "hint: `bad::shrink` breaks this `ensures` on these values: fix the body, or the clause"
+    );
+    assert_eq!(lines[at + 4].trim_start(), "fn bad_shrink_refuted_ensures_1() {");
+    let (_, v) = s.json(&z3);
+    let refuted: Vec<&str> = (v["exit"]["reasons"].as_array().unwrap().iter())
+        .filter(|r| r["kind"] == "refuted")
+        .map(|r| r["function"].as_str().unwrap())
+        .collect();
+    assert_eq!(refuted, ["bad::shrink"]);
+}

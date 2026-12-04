@@ -1,10 +1,11 @@
 //! `kio check --prove` (H81, contracts.md 3.3): every obligation of each contracted function of
-//! the root file, and of each function whose contract their proofs rest on, from prove/'s
-//! queries and the pinned solver, as `proved`, `refuted`, `contradictory` or `unknown`. `proved`
-//! only on `unsat` with the obligation's own assumptions consistent; `refuted` only when the
-//! model, replayed as a call in the interpreter with contracts on, shows that violation or stop at
-//! that operator or call; otherwise `unknown`, with its reason and the fix. An assumed contract
-//! shows its own status and the weakest of what it rests on, transitively.
+//! the root file and of the program's own modules (H92; a dependency's with `--all`), and of each
+//! function whose contract their proofs rest on, from prove/'s queries and the pinned solver, as
+//! `proved`, `refuted`, `contradictory` or `unknown`. `proved` only on `unsat` with the
+//! obligation's own assumptions consistent; `refuted` only when the model, replayed as a call in
+//! the interpreter with contracts on, shows that violation or stop at that operator or call;
+//! otherwise `unknown`, with its reason and the fix. An assumed contract shows its own status and
+//! the weakest of what it rests on, transitively.
 
 use lang::eval::{run_module, Caps, RunErr, Value, CLAUSE_STOPPED, CONTRACT_VIOLATED};
 use lang::ir::{EnumRef, FuncId, Module, Ty};
@@ -161,12 +162,13 @@ pub fn contracted(p: &lang::Program) -> Vec<(String, Span)> {
     out
 }
 
-/// The root's contracted functions, by key, in source order.
-pub fn roots(p: &lang::Program) -> Vec<(String, Span)> {
+/// The contracted functions of the files `proved` marks (the root's, `mod::name` a module's), by
+/// key, file by file in load order, each in source order (H92).
+pub fn roots(p: &lang::Program, proved: &[bool]) -> Vec<(String, Span)> {
     let mut out: Vec<(String, Span)> = (contracted(p).into_iter())
-        .filter(|(f, s)| s.file == 0 && !f.contains("::"))
+        .filter(|(f, s)| proved.get(s.file as usize) == Some(&true) && (s.file > 0 || !f.contains("::")))
         .collect();
-    out.sort_by_key(|(_, s)| s.start);
+    out.sort_by_key(|(_, s)| (s.file, s.start));
     out
 }
 

@@ -409,20 +409,29 @@ fn without_a_solver_prove_is_an_error_naming_the_install() {
     );
 }
 
-/// `kio check ROOT --prove` on `files` (the root first) in a new directory: the exit and output.
-fn prove_files(files: &[(&str, &str)], z3: &str, json: bool) -> (i32, String, tempfile::TempDir) {
+/// `kio check ROOT --prove ARGS` on `files` (the root first) in a new directory, a `kio.deps`
+/// among them pinned first: the exit and output.
+fn prove_files(files: &[(&str, &str)], z3: &str, args: &[&str]) -> (i32, String, tempfile::TempDir) {
     let t = tempfile::tempdir().unwrap();
     for (name, src) in files {
-        std::fs::write(t.path().join(name), src).unwrap();
+        let path = t.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, src).unwrap();
     }
-    let mut args = vec!["check", files[0].0, "--prove", "--solver", z3];
-    if json {
-        args.push("--json");
+    if files.iter().any(|(n, _)| *n == "kio.deps") {
+        let (code, out, err) = kio(t.path(), &["deps", "pin", files[0].0], None);
+        assert_eq!(code, 0, "{out}{err}");
     }
-    let (code, out, err) = kio(t.path(), &args, None);
+    let mut all = vec!["check", files[0].0, "--prove", "--solver", z3];
+    all.extend(args);
+    let (code, out, err) = kio(t.path(), &all, None);
     assert!(err.is_empty(), "{err}");
     (code, out, t)
 }
+
+/// util.kio as a dependency: `kio.deps` loads it from lib/, so its contracts are proved only as
+/// its callers' proofs assume them (H92).
+const DEPS: (&str, &str) = ("kio.deps", "util  lib/util.kio\n");
 
 const UTIL: &str = "#[ensures(result > x)]
 fn h(x: Int) -> Int { x }
@@ -439,7 +448,7 @@ fn main() -> Int { f(1) }
 fn a_proof_resting_on_a_refuted_contract_two_calls_down_names_it_and_exits_1() {
     // `f` is proved through `util::g`'s contract, proved through `util::h`'s, which is false.
     let Some(z3) = z3() else { return };
-    let (code, out, _t) = prove_files(&[("app.kio", APP), ("util.kio", UTIL)], &z3, false);
+    let (code, out, _t) = prove_files(&[("app.kio", APP), ("lib/util.kio", UTIL), DEPS], &z3, &[]);
     assert_eq!(code, 1, "{out}");
     let b = block(&out, "f");
     assert!(
@@ -454,7 +463,10 @@ fn a_proof_resting_on_a_refuted_contract_two_calls_down_names_it_and_exits_1() {
         .find("util::h : its contract is assumed by `util::g`'s proof\n")
         .expect(&out);
     let b = block(&out[at..], "util::h");
-    assert_eq!(b[1], "  refuted       ensures 1 `result > x` at util.kio:1:1", "{out}");
+    assert_eq!(
+        b[1], "  refuted       ensures 1 `result > x` at lib/util.kio:1:1",
+        "{out}"
+    );
     assert!(b.iter().any(|l| l.starts_with("                values: x = ")), "{out}");
     // L3: `util::h` is private to util, so no test in app.kio can call it: none is offered.
     assert!(!b.iter().any(|l| l.contains("#[test]")), "{out}");
@@ -462,7 +474,7 @@ fn a_proof_resting_on_a_refuted_contract_two_calls_down_names_it_and_exits_1() {
         b.last().unwrap(),
         &"                no test: `util::h` is not `pub`, so a test in app.kio cannot call it; `kio test` on a file holding one shows it"
     );
-    let (code, out, _t) = prove_files(&[("app.kio", APP), ("util.kio", UTIL)], &z3, true);
+    let (code, out, _t) = prove_files(&[("app.kio", APP), ("lib/util.kio", UTIL), DEPS], &z3, &["--json"]);
     assert_eq!(code, 1);
     let j: Value = serde_json::from_str(&out).unwrap();
     let fs = j["proofs"]["functions"].as_array().unwrap();
@@ -494,7 +506,7 @@ fn main() -> Int { f(1) + g(2) }
 #[test]
 fn a_refuted_callee_in_a_module_gives_its_values_and_test_and_a_generic_instance_is_unknown() {
     let Some(z3) = z3() else { return };
-    let (code, out, t) = prove_files(&[("app.kio", BUMP_APP), ("util.kio", BUMP)], &z3, false);
+    let (code, out, t) = prove_files(&[("app.kio", BUMP_APP), ("lib/util.kio", BUMP), DEPS], &z3, &[]);
     assert_eq!(code, 1, "{out}");
     assert!(
         block(&out, "f").contains(&"                assumes `util::bump`'s contract (refuted)"),
@@ -504,7 +516,10 @@ fn a_refuted_callee_in_a_module_gives_its_values_and_test_and_a_generic_instance
         .find("util::bump : its contract is assumed by `f`'s proof\n")
         .expect(&out);
     let b = block(&out[at..], "util::bump");
-    assert_eq!(b[1], "  refuted       ensures 1 `result > x` at util.kio:1:1", "{out}");
+    assert_eq!(
+        b[1], "  refuted       ensures 1 `result > x` at lib/util.kio:1:1",
+        "{out}"
+    );
     assert!(
         b.contains(&"                      util::bump(-9223372036854775807 - 1);"),
         "{out}"
@@ -531,7 +546,7 @@ fn a_refuted_callee_in_a_module_gives_its_values_and_test_and_a_generic_instance
         .expect(&out);
     assert!(
         block(&out[at..], "util::id<Int>")[1]
-            .starts_with("  unknown       not in fragment at util.kio:3:1: a generic function"),
+            .starts_with("  unknown       not in fragment at lib/util.kio:3:1: a generic function"),
         "{out}"
     );
     // A root generic function's instance is not listed again.
@@ -548,6 +563,118 @@ fn main() -> Int { g(2) }
         "{out}"
     );
     assert!(!out.contains("id<Int> :"), "{out}");
+}
+
+/// H92: a contract in each of two modules the root declares, neither assumed by a proof of the
+/// root's, which has none.
+const TWO_MODS: &str = "mod good;
+mod bad;
+fn main() -> Int { good::grow(1) + bad::shrink(1) }
+";
+const GOOD: &str = "#[requires(n >= 0 && n <= 1000)]
+#[ensures(result > n)]
+pub fn grow(n: Int) -> Int { n + 1 }
+";
+const BAD: &str = "#[requires(n >= 0 && n <= 1000)]
+#[ensures(result > n)]
+pub fn shrink(n: Int) -> Int { n - 1 }
+";
+
+#[test]
+fn contracts_in_the_modules_the_root_declares_are_proved_and_refuted() {
+    let Some(z3) = z3() else { return };
+    let files = [("app.kio", TWO_MODS), ("good.kio", GOOD), ("bad.kio", BAD)];
+    let (code, out, t) = prove_files(&files, &z3, &[]);
+    assert_eq!(code, 1, "{out}");
+    let g = block(&out, "good::grow");
+    assert_eq!(
+        g[0], "good::grow  : none  (contract: 2 clauses, checked in tests)",
+        "{out}"
+    );
+    assert!(
+        g[1].starts_with("  proved        no overflow at good.kio:3:32  z3 4.15.3"),
+        "{out}"
+    );
+    assert!(
+        g[2].starts_with("  proved        ensures 1 `result > n` at good.kio:2:1  z3 4.15.3"),
+        "{out}"
+    );
+    let b = block(&out, "bad::shrink");
+    assert_eq!(b[2], "  refuted       ensures 1 `result > n` at bad.kio:2:1", "{out}");
+    assert!(b.iter().any(|l| l.starts_with("                values: n = ")), "{out}");
+    assert!(
+        b.contains(
+            &"                hint: `bad::shrink` breaks this `ensures` on these values: fix the body, or the clause"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("assumed by"), "{out}");
+    // `bad::shrink` is `pub` in a module the root declares: its test, pasted into the root, fails.
+    let test: Vec<&str> = (b.iter().skip_while(|l| !l.ends_with("#[test]")))
+        .map(|l| l.trim_start())
+        .collect();
+    assert_eq!(test[1], "fn bad_shrink_refuted_ensures_1() {", "{out}");
+    std::fs::write(t.path().join("app.kio"), format!("{TWO_MODS}{}\n", test.join("\n"))).unwrap();
+    let (code, out2, err) = kio(t.path(), &["test", "app.kio"], None);
+    assert_eq!(code, 1, "{out2}{err}");
+    assert!(
+        out2.contains("contract violated: `ensures result > n` of shrink"),
+        "{out2}"
+    );
+    // `--json`: both functions are roots, in report order of their files.
+    let (code, out, _t) = prove_files(&files, &z3, &["--json"]);
+    assert_eq!(code, 1);
+    let j: Value = serde_json::from_str(&out).unwrap();
+    let fs: Vec<(&str, &str, bool)> = (j["proofs"]["functions"].as_array().unwrap().iter())
+        .map(|f| {
+            (
+                f["function"].as_str().unwrap(),
+                f["status"].as_str().unwrap(),
+                f["assumed_by"].is_null(),
+            )
+        })
+        .collect();
+    assert_eq!(fs, [("good::grow", "proved", true), ("bad::shrink", "refuted", true)]);
+}
+
+#[test]
+fn a_module_beside_the_root_that_another_module_declares_is_proved_too() {
+    // `bad` is the program's own (beside the root, not in `kio.deps`), declared by `mid` only.
+    let Some(z3) = z3() else { return };
+    let app = "mod mid;\nfn main() -> Int { mid::f(1) }\n";
+    let mid = "mod bad;\npub fn f(n: Int) -> Int { bad::shrink(n) }\n";
+    let (code, out, _t) = prove_files(&[("app.kio", app), ("mid.kio", mid), ("bad.kio", BAD)], &z3, &[]);
+    assert_eq!(code, 1, "{out}");
+    let b = block(&out, "bad::shrink");
+    assert_eq!(b[2], "  refuted       ensures 1 `result > n` at bad.kio:2:1", "{out}");
+    assert_eq!(
+        b.last().unwrap(),
+        &"                no test: app.kio does not declare `mod bad;`, so a test in app.kio cannot call it; `kio test` on a file holding one shows it"
+    );
+}
+
+#[test]
+fn a_dependencys_contracts_are_proved_only_as_assumed_unless_all() {
+    let Some(z3) = z3() else { return };
+    let app = "mod util;\nfn main() -> Int { util::g(1) }\n";
+    let files = [("app.kio", app), ("lib/util.kio", UTIL), DEPS];
+    let (code, out, _t) = prove_files(&files, &z3, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("no contracted function to prove outside the dependencies\n  hint: `--all` proves a dependency's contracts too\n"),
+        "{out}"
+    );
+    let (code, out, _t) = prove_files(&files, &z3, &["--all"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        block(&out, "util::g")[1].starts_with("  proved        ensures 1 `result > x` at lib/util.kio:3:1"),
+        "{out}"
+    );
+    assert_eq!(
+        block(&out, "util::h")[1],
+        "  refuted       ensures 1 `result > x` at lib/util.kio:1:1",
+        "{out}"
+    );
 }
 
 const BEFORE_CONTRADICTION: &str = "#[ensures(result > x && result < x)]
