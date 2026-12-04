@@ -510,6 +510,134 @@ fn asserts_agree() {
     }
 }
 
+/// C32: `==` and `!=` on enums, compiled inline, agree with the interpreter: payload-free enums,
+/// every kind of payload (a `Float` NaN and `-0.0`, `Str`, objects, `()`), nested enums,
+/// `Option`/`Result`-shaped user enums, a boxed enum against a payload-free variant, operands
+/// that are temporaries (dropped after: `KIO_TEST_HEAP=1` fails a leak) and a generic `==`.
+#[test]
+fn enum_eq_agrees() {
+    let all_pairs = "fn pairs<T: Eq>(xs: List<T>) -> Str {
+           let mut s = \"\";
+           for a in xs { for b in xs { s = s + if a == b { \"1\" } else { \"0\" } + if a != b { \"x\" } else { \".\" }; } }
+           s
+         }";
+    let programs = [
+        r#"enum S { A, B, C }
+           fn is_b(s: S) -> Bool { s == S::B }
+           fn main() -> List<Bool> {
+             let a = S::A;
+             let b = S::B;
+             let xs = [S::A, S::C];
+             [a == S::A, S::A == a, a == b, a != b, S::C != xs[1], xs[0] == a, is_b(b), is_b(xs[1]), S::A == S::A, S::A != S::B]
+           }"#
+        .to_string(),
+        format!(
+            r#"struct Pt {{ x: Int, y: Str }}
+               enum V {{ N, I(Int), F(Float), B(Bool), S(Str), L(List<Int>), U(()), O(Option<Int>), P(Pt), Z }}
+               {all_pairs}
+               fn main() -> Str {{
+                 let nan = 0.0 / 0.0;
+                 pairs([V::N, V::I(1), V::I(2), V::I(0), V::F(0.0), V::F(-0.0), V::F(nan), V::F(1.5), V::B(true), V::B(false),
+                        V::S("a"), V::S("a"), V::S("ab"), V::S(""), V::L([1, 2]), V::L([1, 2]), V::L([]), V::U(()), V::O(None),
+                        V::O(Some(0)), V::O(Some(1)), V::P(Pt {{ x: 1, y: "p" }}), V::P(Pt {{ x: 1, y: "q" }}), V::Z])
+               }}"#
+        ),
+        format!(
+            r#"enum Inner {{ X, Y(Int), W(Str) }}
+               enum Outer {{ A(Inner), B(Option<Inner>), C }}
+               {all_pairs}
+               fn main() -> Str {{
+                 let o = pairs([Outer::A(Inner::X), Outer::A(Inner::Y(1)), Outer::A(Inner::Y(1)), Outer::A(Inner::W("w")),
+                                Outer::B(None), Outer::B(Some(Inner::X)), Outer::B(Some(Inner::W("w"))), Outer::C]);
+                 let n: List<Option<Option<Int>>> = [None, Some(None), Some(Some(1)), Some(Some(2)), Some(Some(1))];
+                 let r: List<Result<Option<Str>, Inner>> = [Ok(None), Ok(Some("s")), Ok(Some("s")), Err(Inner::X), Err(Inner::Y(3))];
+                 o + "|" + pairs(n) + "|" + pairs(r)
+               }}"#
+        ),
+        format!(
+            r#"enum Maybe {{ Nothing, Just(Str) }}
+               enum Res {{ Good(Int), Bad(Str) }}
+               {all_pairs}
+               fn just(s: Str) -> Maybe {{ Maybe::Just(s + "!") }}
+               fn main() -> Str {{
+                 let m = just("a");
+                 let flags = [m == Maybe::Nothing, Maybe::Nothing != m, m == just("a"), just("b") != m, just("a") == just("a"),
+                              Res::Good(1) == Res::Good(1), Res::Bad("e") != Res::Good(1)];
+                 let mut s = "";
+                 for f in flags {{ s = s + f.to_str() + " "; }}
+                 let rs: List<Result<Str, Int>> = [Ok("a"), Ok("a"), Err(0), Err(1), Ok("")];
+                 s + pairs([Maybe::Nothing, Maybe::Just("a"), Maybe::Just("b"), Maybe::Just("a")])
+                   + pairs([Res::Good(1), Res::Bad("1"), Res::Good(2), Res::Bad("1")]) + pairs(rs)
+               }}"#
+        ),
+        format!(
+            r#"enum Shape {{ Dot, Line(Int, Int), Box(Int, Str) }}
+               {all_pairs}
+               fn mk(i: Int) -> Shape {{ if i == 0 {{ Shape::Dot }} else {{ Shape::Box(i, "b" + i.to_str()) }} }}
+               fn main() -> Str {{
+                 let s = mk(1);
+                 let flags = [s == Shape::Dot, Shape::Dot != s, mk(0) == Shape::Dot, Shape::Dot == mk(2), s == mk(1)];
+                 let mut t = "";
+                 for f in flags {{ t = t + f.to_str() + " "; }}
+                 t + pairs([Shape::Dot, Shape::Line(1, 2), Shape::Line(1, 2), Shape::Box(1, "a"), Shape::Box(1, "b"), Shape::Dot])
+               }}"#
+        ),
+        r#"fn opt(i: Int) -> Option<Str> { if i > 0 { Some("s" + i.to_str()) } else { None } }
+           fn main() -> List<Bool> {
+             [opt(1) == opt(1), opt(1) != opt(2), opt(0) == opt(-1), opt(0) != opt(3), opt(2) == Some("s2")]
+           }"#
+        .to_string(),
+    ];
+    let caps = CapTable::v0();
+    for src in &programs {
+        let params = lang::check(src, &caps)
+            .unwrap_or_else(|d| panic!("{src}\n{d:?}"))
+            .main_params();
+        let (c, i) = (compiled(src, &params), interpreted(src, &params));
+        assert_eq!(c, i, "{src}");
+        value(&c);
+    }
+    assert_eq!(
+        value(&compiled(&programs[0], &[])),
+        "[true, true, false, true, false, true, true, false, true, true]"
+    );
+}
+
+/// C32: `State::Dead == x` is a tag compare, under 10 fuel; two `Option<Int>` or payload-free
+/// enum locals are compared with no call.
+#[test]
+fn enum_eq_is_a_tag_compare() {
+    let fuel = |cond: &str| {
+        let src = format!(
+            "enum State {{ Dead, Retry }}
+             fn main() -> Bool {{
+               let mut ok = false;
+               for i in 0..1000 {{
+                 let x = if i % 3 == 0 {{ State::Dead }} else {{ State::Retry }};
+                 let y = State::Retry;
+                 let p: Option<Int> = None;
+                 let mut o: Option<Int> = None;
+                 if i % 2 == 1 {{ o = Some(i); }}
+                 let flag = i % 5 == 0;
+                 ok = {cond};
+               }}
+               ok
+             }}"
+        );
+        let mut kio = Kio::new(limits()).unwrap();
+        kio.run(&src, vec![])
+            .unwrap()
+            .unwrap_or_else(|d| panic!("{}", d[0].message));
+        kio.used().unwrap().fuel
+    };
+    let base = fuel("flag");
+    for cond in ["State::Dead == x", "x != State::Dead", "o == p", "x == y"] {
+        let per = fuel(cond).saturating_sub(base) / 1000;
+        println!("{cond}: +{per} fuel over a Bool local");
+        assert!(per < 10, "{cond}: {per}");
+    }
+}
+
 /// The displayed value of a run that finished without an error.
 fn value(seen: &Seen) -> &str {
     match &seen.0 {

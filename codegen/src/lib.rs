@@ -595,6 +595,19 @@ fn slot_ptr(t: &Ty) -> bool {
     )
 }
 
+/// Whether `t` is an enum type: a user enum, `Option` or `Result`.
+fn is_enum(t: &Ty) -> bool {
+    matches!(t, Ty::Enum(_) | Ty::Option(_) | Ty::Result(..))
+}
+
+/// The variant of `e` if it is a payload-free variant written out (`State::Dead`, `None`).
+fn bare(e: &ir::Expr) -> Option<u32> {
+    match &e.kind {
+        ExprKind::Variant(_, v, args) if args.is_empty() => Some(*v),
+        _ => None,
+    }
+}
+
 /// Whether built-in `b` is a Wasm instruction or two on a scalar receiver (`scalar_builtin`).
 fn inline_builtin(b: Builtin) -> bool {
     matches!(
@@ -3173,7 +3186,21 @@ impl<'m> FuncGen<'_, 'm> {
                     self.sink().i32_eqz();
                 }
             }
-            // `==` on objects is the runtime's; unboxed enums are boxed for it (C8c1).
+            // `==` on an enum, inline (C32): against a payload-free variant written out, the other
+            // side's tag; two unboxed enums by tag, then payload.
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b)
+                if is_enum(&a.ty) && (self.sh.unboxed(&a.ty) || bare(a).or(bare(b)).is_some()) =>
+            {
+                match (bare(a), bare(b)) {
+                    (_, Some(v)) => self.tag_is(a, v),
+                    (Some(v), None) => self.tag_is(b, v),
+                    (None, None) => self.enum_eq(a, b),
+                }
+                if *op == BinOp::Ne {
+                    self.sink().i32_eqz();
+                }
+            }
+            // `==` on other objects is the runtime's; unboxed structs are boxed for it (C8c2).
             ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b) if slot_ptr(&a.ty) => {
                 let desc = self.statics.desc(&a.ty);
                 self.borrowing(&[&**a, &**b], |g, temps, borrowed| {
@@ -4874,6 +4901,87 @@ impl<'m> FuncGen<'_, 'm> {
             }
             _ => unreachable!("in place"),
         }
+    }
+
+    /// Pushes whether enum `x`'s variant is `v` (C32): its tag, read in place.
+    fn tag_is(&mut self, x: &ir::Expr, v: u32) {
+        self.borrowing(&[x], |g, temps, _| {
+            let mut s = g.sink();
+            match temps[0] {
+                Val::Two(tag, _) => s.local_get(tag),
+                Val::One(p) => s.local_get(p).i32_load(VARIANT),
+                // `!`: nothing after it runs.
+                _ => s.unreachable(),
+            };
+            s.i32_const(v as i32).i32_eq();
+        });
+    }
+
+    /// Pushes `a == b` on two unboxed enums (C32): the tags equal, then the payloads by their
+    /// variant's type, as `rt_eq` compares them. A payload-free or `()` variant's slot is 0 (an
+    /// enum of only those is its tags) and an `Int` or `Bool` payload equals by its bits, so only
+    /// `Float`, `Str`, `Bytes` and object payloads test the tag; an object is `rt_eq`'s, with no
+    /// boxing.
+    fn enum_eq(&mut self, a: &ir::Expr, b: &ir::Expr) {
+        let m = self.sh.masks(&a.ty);
+        // The payload types that do not compare by bits, each with its variants.
+        let mut groups: Vec<(Ty, u64)> = Vec::new();
+        for v in 0..m.n {
+            if m.payload >> v & 1 == 0 {
+                continue;
+            }
+            let [t] = &payload(self.m, &a.ty, v)[..] else {
+                unreachable!("one slot")
+            };
+            if matches!(t, Ty::Int | Ty::Bool | Ty::Unit | Ty::Never) {
+                continue;
+            }
+            match groups.iter_mut().find(|(u, _)| u == t) {
+                Some((_, mask)) => *mask |= 1 << v,
+                None => groups.push((t.clone(), 1 << v)),
+            }
+        }
+        let descs: Vec<u32> = groups.iter().map(|(t, _)| self.statics.desc(t)).collect();
+        let (eq, str_eq) = (self.rt.export("rt_eq"), self.rt.export("rt_str_eq"));
+        self.borrowing(&[a, b], |g, temps, _| {
+            let mut s = g.sink();
+            let (Val::Two(ta, pa), Val::Two(tb, pb)) = (temps[0], temps[1]) else {
+                // `!`: nothing after it runs.
+                s.unreachable();
+                return;
+            };
+            s.local_get(ta).local_get(tb).i32_eq();
+            if m.payload & !m.unit == 0 {
+                return;
+            }
+            if groups.is_empty() {
+                s.local_get(pa).local_get(pb).i64_eq().i32_and();
+                return;
+            }
+            s.if_(BlockType::Result(ValType::I32));
+            for ((t, mask), desc) in groups.iter().zip(&descs) {
+                in_mask(&mut s, ta, *mask);
+                s.if_(BlockType::Result(ValType::I32));
+                match t {
+                    Ty::Float => {
+                        s.local_get(pa).f64_reinterpret_i64();
+                        s.local_get(pb).f64_reinterpret_i64().f64_eq();
+                    }
+                    Ty::Str | Ty::Bytes => {
+                        s.local_get(pa).i32_wrap_i64().local_get(pb).i32_wrap_i64().call(str_eq);
+                    }
+                    _ => {
+                        s.i32_const(*desc as i32).local_get(pa).local_get(pb).call(eq);
+                    }
+                }
+                s.else_();
+            }
+            s.local_get(pa).local_get(pb).i64_eq();
+            for _ in &groups {
+                s.end();
+            }
+            s.else_().i32_const(0).end();
+        });
     }
 
     /// `match`: the scrutinee once, into a hidden local that the match owns until it ends (an

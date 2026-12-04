@@ -317,7 +317,7 @@ fn fuel(src: &str) -> u64 {
 /// The fuel a clause adds to a call (compiler-todo C30's measurement): PROP-CT-P1's
 /// `after_failure` called 1,000 times with each clause alone and with all four, against the
 /// body alone. The wrapper around a contracted body (`#[ensures(true)]`) is a fixed cost; an
-/// `Int` comparison clause adds a few fuel to it; `==` on an enum is codegen's `rt_eq` (C32);
+/// `Int` or enum comparison clause adds a few fuel to it (an enum's `==` is inline: C32);
 /// a call in a clause (`check(q)`) costs that call.
 #[test]
 fn a_clause_costs_tens_of_fuel_per_call() {
@@ -378,7 +378,7 @@ fn main() -> Int {{
             "{name}: +{per_call} fuel per call ({} over the wrapper)",
             per_call - wrapper
         );
-        if !name.contains("check(q)") && !name.contains("State::") {
+        if !name.contains("check(q)") {
             assert!(per_call - wrapper < 40, "{name}: {per_call}");
         }
         if !name.contains("check(q)") {
