@@ -1,0 +1,883 @@
+# REL4: kio's promised surfaces (docs/upgrading.md "What kio promises"), from host/tests/surface.rs.
+# `cli COMMAND FLAG`, `json COMMAND PATH TYPES`, `audit LINE PATH TYPES`. Regenerate: KIO_BLESS=1 KIO_Z3=.. cargo test -p kio --test surface
+audit call:Clock arg string
+audit call:Clock bytes number
+audit call:Clock cap string
+audit call:Clock event string
+audit call:Clock kind string
+audit call:Clock method string
+audit call:Clock ms number
+audit call:Clock now number
+audit call:Clock result string
+audit call:Clock seq number
+audit call:Clock sleep_ms number
+audit call:Db arg string
+audit call:Db bytes number
+audit call:Db cap string
+audit call:Db changes number
+audit call:Db event string
+audit call:Db hint string
+audit call:Db kind string
+audit call:Db method string
+audit call:Db ms number
+audit call:Db params number
+audit call:Db result string
+audit call:Db rows number
+audit call:Db seq number
+audit call:Db statements number
+audit call:Dir arg string
+audit call:Dir bytes number
+audit call:Dir cap string
+audit call:Dir event string
+audit call:Dir kind string
+audit call:Dir len number
+audit call:Dir method string
+audit call:Dir ms number
+audit call:Dir offset number
+audit call:Dir req number
+audit call:Dir result string
+audit call:Dir seq number
+audit call:Dir to string
+audit call:Hmac arg string
+audit call:Hmac bytes number
+audit call:Hmac cap string
+audit call:Hmac event string
+audit call:Hmac kind string
+audit call:Hmac len number
+audit call:Hmac method string
+audit call:Hmac ms number
+audit call:Hmac result string
+audit call:Hmac seq number
+audit call:Http arg string
+audit call:Http batch number
+audit call:Http bytes number
+audit call:Http cap string
+audit call:Http event string
+audit call:Http headers array
+audit call:Http headers[] string
+audit call:Http http string
+audit call:Http index number
+audit call:Http injected array
+audit call:Http injected[] string
+audit call:Http kind string
+audit call:Http method string
+audit call:Http ms number
+audit call:Http received number
+audit call:Http redirects number
+audit call:Http result string
+audit call:Http sent number
+audit call:Http seq number
+audit call:Http status number
+audit call:Http timeout_ms number
+audit call:Http to string
+audit call:Incoming arg string
+audit call:Incoming bytes number
+audit call:Incoming cap string
+audit call:Incoming event string
+audit call:Incoming kind string
+audit call:Incoming len number
+audit call:Incoming method string
+audit call:Incoming ms number
+audit call:Incoming offset number
+audit call:Incoming peer string
+audit call:Incoming req number
+audit call:Incoming result string
+audit call:Incoming seq number
+audit call:Kv after null
+audit call:Kv arg string
+audit call:Kv bytes number
+audit call:Kv cap string
+audit call:Kv count number
+audit call:Kv event string
+audit call:Kv kind string
+audit call:Kv limit number
+audit call:Kv method string
+audit call:Kv ms number
+audit call:Kv n number
+audit call:Kv result string
+audit call:Kv seq number
+audit call:Log arg string
+audit call:Log bytes number
+audit call:Log cap string
+audit call:Log event string
+audit call:Log kind string
+audit call:Log method string
+audit call:Log ms number
+audit call:Log result string
+audit call:Log seq number
+audit call:Outgoing arg string
+audit call:Outgoing bytes number
+audit call:Outgoing cap string
+audit call:Outgoing event string
+audit call:Outgoing head bool
+audit call:Outgoing kind string
+audit call:Outgoing method string
+audit call:Outgoing ms number
+audit call:Outgoing peer string
+audit call:Outgoing req number
+audit call:Outgoing result string
+audit call:Outgoing seq number
+audit call:Outgoing total number
+audit call:Rng arg string
+audit call:Rng bytes number
+audit call:Rng cap string
+audit call:Rng event string
+audit call:Rng hi number
+audit call:Rng kind string
+audit call:Rng lo number
+audit call:Rng method string
+audit call:Rng ms number
+audit call:Rng n number
+audit call:Rng result string
+audit call:Rng seq number
+audit call:Secret arg string
+audit call:Secret bytes number
+audit call:Secret cap string
+audit call:Secret event string
+audit call:Secret kind string
+audit call:Secret method string
+audit call:Secret ms number
+audit call:Secret result string
+audit call:Secret seq number
+audit call:Value arg string
+audit call:Value bytes number
+audit call:Value cap string
+audit call:Value event string
+audit call:Value kind string
+audit call:Value method string
+audit call:Value ms number
+audit call:Value result string
+audit call:Value seq number
+audit call:WsMessage arg string
+audit call:WsMessage bytes number
+audit call:WsMessage cap string
+audit call:WsMessage conn number
+audit call:WsMessage event string
+audit call:WsMessage kind string
+audit call:WsMessage method string
+audit call:WsMessage ms number
+audit call:WsMessage req number
+audit call:WsMessage result string
+audit call:WsMessage seq number
+audit call:WsSend arg string
+audit call:WsSend bytes number
+audit call:WsSend cap string
+audit call:WsSend conn number
+audit call:WsSend event string
+audit call:WsSend kind string
+audit call:WsSend method string
+audit call:WsSend ms number
+audit call:WsSend req number
+audit call:WsSend result string
+audit call:WsSend seq number
+audit end calls number
+audit end event string
+audit end fuel_used number
+audit end io number
+audit end outcome string
+audit end peak_memory number
+audit init-end calls number
+audit init-end event string
+audit init-end fuel_used number
+audit init-end io number
+audit init-end outcome string
+audit init-end peak_memory number
+audit init-end req number
+audit init-end value_bytes number
+audit init-end value_sha256 string
+audit listen-end after_send number
+audit listen-end calls number
+audit listen-end conn number
+audit listen-end event string
+audit listen-end fuel_used number
+audit listen-end io number
+audit listen-end method string
+audit listen-end outcome string
+audit listen-end path string
+audit listen-end peak_memory number
+audit listen-end peer string
+audit listen-end req number
+audit start contracts string
+audit start deps array
+audit start deps[] object
+audit start deps[].name string
+audit start deps[].path string
+audit start deps[].sha256 string
+audit start engine string
+audit start event string
+audit start fuel_model number
+audit start grants array
+audit start grants[] object
+audit start grants[].kind string
+audit start grants[].name string
+audit start grants[].target null|string
+audit start init object
+audit start init.fuel number
+audit start init.ms number
+audit start init.value_bytes number
+audit start init.value_sha256 string
+audit start limits object
+audit start limits.body number
+audit start limits.calls number
+audit start limits.fuel number
+audit start limits.io number
+audit start limits.memory number
+audit start limits.spool number
+audit start limits.spool_out number
+audit start limits.stack number
+audit start limits.timeout_secs number
+audit start program_hash string
+audit start wasmtime string
+cli check --all
+cli check --base
+cli check --detail
+cli check --grants
+cli check --json
+cli check --prove
+cli check --solver
+cli deps --check
+cli grants --audit
+cli grants --body-mb
+cli grants --calls
+cli grants --clock
+cli grants --db
+cli grants --db-mb
+cli grants --dir
+cli grants --fuel
+cli grants --hmac
+cli grants --host
+cli grants --http
+cli grants --http-header
+cli grants --http-methods
+cli grants --http-record
+cli grants --io
+cli grants --kv
+cli grants --kv-mb
+cli grants --listen
+cli grants --log
+cli grants --memory
+cli grants --rng
+cli grants --secret
+cli grants --stack
+cli grants --timeout
+cli grants --value
+cli grants --ws-origin
+cli kio --version
+cli mcp --audit
+cli mcp --tools
+cli review --base
+cli review --entry
+cli review --entry-grants
+cli review --entry-test-grants
+cli review --grants
+cli review --json
+cli review --mutants
+cli review --mutations
+cli review --requirements
+cli review --seed
+cli review --solver
+cli review --test-grants
+cli run --audit
+cli run --body-mb
+cli run --calls
+cli run --clock
+cli run --contracts
+cli run --db
+cli run --db-mb
+cli run --dir
+cli run --fuel
+cli run --fuel-profile
+cli run --grants
+cli run --hmac
+cli run --host
+cli run --http
+cli run --http-header
+cli run --http-methods
+cli run --io
+cli run --json
+cli run --kv
+cli run --kv-mb
+cli run --listen
+cli run --log
+cli run --memory
+cli run --rng
+cli run --secret
+cli run --stack
+cli run --timeout
+cli run --value
+cli run --ws-origin
+cli test --calls
+cli test --cases
+cli test --filter
+cli test --fuel
+cli test --fuel-profile
+cli test --grants
+cli test --io
+cli test --json
+cli test --memory
+cli test --seed
+cli test --stack
+cli test --timeout
+cli test --verbose
+json check audit null
+json check deps array
+json check deps[] object
+json check deps[].name string
+json check deps[].path string
+json check deps[].sha256 string
+json check deps[].via string
+json check diff null|object
+json check diff.added bool
+json check diff.bindings array
+json check diff.deps array
+json check diff.deps[] object
+json check diff.deps[].name string
+json check diff.deps[].new string
+json check diff.deps[].old string
+json check diff.deps[].via string
+json check diff.funcs array
+json check diff.funcs[] string
+json check diff.grants array
+json check diff.grants[] string
+json check diff.grants_changed bool
+json check errors array
+json check errors[] object
+json check errors[].col null|number
+json check errors[].file null|string
+json check errors[].hint string
+json check errors[].kind string
+json check errors[].line null|number
+json check errors[].message string
+json check hidden null|object
+json check hidden.no_capability number
+json check hidden.unreached number
+json check hidden.unreached_with_capability number
+json check ok bool
+json check proofs null
+json check report array
+json check report[] string
+json check report_tests array
+json check runtime_cache null
+json check used null
+json check value null
+json check warnings array
+json check warnings[] object
+json check warnings[].col number
+json check warnings[].file string
+json check warnings[].hint string
+json check warnings[].line number
+json check warnings[].message string
+json check-prove audit null
+json check-prove deps array
+json check-prove diff null
+json check-prove errors array
+json check-prove errors[] object
+json check-prove errors[].col null
+json check-prove errors[].file null
+json check-prove errors[].hint string
+json check-prove errors[].kind string
+json check-prove errors[].line null
+json check-prove errors[].message string
+json check-prove hidden null|object
+json check-prove hidden.no_capability number
+json check-prove hidden.unreached number
+json check-prove hidden.unreached_with_capability number
+json check-prove ok bool
+json check-prove proofs null|object
+json check-prove proofs.functions array
+json check-prove proofs.functions[] object
+json check-prove proofs.functions[].assumed_by null
+json check-prove proofs.functions[].function string
+json check-prove proofs.functions[].obligations array
+json check-prove proofs.functions[].obligations[] object
+json check-prove proofs.functions[].obligations[].assumes array
+json check-prove proofs.functions[].obligations[].assumes[] object
+json check-prove proofs.functions[].obligations[].assumes[].kind string
+json check-prove proofs.functions[].obligations[].assumes[].name string
+json check-prove proofs.functions[].obligations[].assumes[].rests_on array
+json check-prove proofs.functions[].obligations[].assumes[].status string
+json check-prove proofs.functions[].obligations[].callee null|string
+json check-prove proofs.functions[].obligations[].clause null|number
+json check-prove proofs.functions[].obligations[].hint null|string
+json check-prove proofs.functions[].obligations[].kind string
+json check-prove proofs.functions[].obligations[].no_test null
+json check-prove proofs.functions[].obligations[].obligation string
+json check-prove proofs.functions[].obligations[].reason null|string
+json check-prove proofs.functions[].obligations[].rlimit number
+json check-prove proofs.functions[].obligations[].solver string
+json check-prove proofs.functions[].obligations[].span object
+json check-prove proofs.functions[].obligations[].span.col number
+json check-prove proofs.functions[].obligations[].span.file string
+json check-prove proofs.functions[].obligations[].span.line number
+json check-prove proofs.functions[].obligations[].status string
+json check-prove proofs.functions[].obligations[].test null|string
+json check-prove proofs.functions[].obligations[].values null|object
+json check-prove proofs.functions[].obligations[].values{} string
+json check-prove proofs.functions[].obligations[].what string
+json check-prove proofs.functions[].status string
+json check-prove proofs.solver object
+json check-prove proofs.solver.path string
+json check-prove proofs.solver.sha256 string
+json check-prove proofs.solver.version string
+json check-prove report array
+json check-prove report[] string
+json check-prove report_tests array
+json check-prove runtime_cache null
+json check-prove used null
+json check-prove value null
+json check-prove warnings array
+json review authority object
+json review authority.added bool
+json review authority.bindings array
+json review authority.bound array
+json review authority.bound[] string
+json review authority.command_line array
+json review authority.entries array
+json review authority.entries[] object
+json review authority.entries[].added bool
+json review authority.entries[].bindings array
+json review authority.entries[].entry string
+json review authority.entries[].errors array
+json review authority.entries[].funcs array
+json review authority.entries[].gained array
+json review authority.entries[].grant_errors array
+json review authority.entries[].grants array
+json review authority.entries[].new_entry bool
+json review authority.errors array
+json review authority.funcs array
+json review authority.funcs[] string
+json review authority.gained array
+json review authority.gained[] object
+json review authority.gained[].functions array
+json review authority.gained[].functions[] string
+json review authority.gained[].grant string
+json review authority.gained[].method string
+json review authority.grant_errors array
+json review authority.grants array
+json review authority.grants[] string
+json review authority.grants_file null
+json review authority.new_entry bool
+json review contracts object
+json review contracts.changes array
+json review contracts.changes[] object
+json review contracts.changes[].change string
+json review contracts.changes[].function string
+json review contracts.changes[].index number
+json review contracts.changes[].kind string
+json review contracts.changes[].old_text null
+json review contracts.changes[].program null
+json review contracts.changes[].text string
+json review contracts.functions array
+json review contracts.functions[] object
+json review contracts.functions[].clauses array
+json review contracts.functions[].clauses[] object
+json review contracts.functions[].clauses[].cases number
+json review contracts.functions[].clauses[].cases_per_property number
+json review contracts.functions[].clauses[].change null|string
+json review contracts.functions[].clauses[].discarded null|number
+json review contracts.functions[].clauses[].evaluated number
+json review contracts.functions[].clauses[].fuel_per_call null|number
+json review contracts.functions[].clauses[].index number
+json review contracts.functions[].clauses[].kind string
+json review contracts.functions[].clauses[].old_text null
+json review contracts.functions[].clauses[].proof null|object
+json review contracts.functions[].clauses[].proof.assumes array
+json review contracts.functions[].clauses[].proof.callee null
+json review contracts.functions[].clauses[].proof.clause number
+json review contracts.functions[].clauses[].proof.hint null|string
+json review contracts.functions[].clauses[].proof.kind string
+json review contracts.functions[].clauses[].proof.no_test null
+json review contracts.functions[].clauses[].proof.obligation string
+json review contracts.functions[].clauses[].proof.reason null
+json review contracts.functions[].clauses[].proof.rlimit number
+json review contracts.functions[].clauses[].proof.solver string
+json review contracts.functions[].clauses[].proof.span object
+json review contracts.functions[].clauses[].proof.span.col number
+json review contracts.functions[].clauses[].proof.span.file string
+json review contracts.functions[].clauses[].proof.span.line number
+json review contracts.functions[].clauses[].proof.status string
+json review contracts.functions[].clauses[].proof.test null|string
+json review contracts.functions[].clauses[].proof.values null|object
+json review contracts.functions[].clauses[].proof.values{} string
+json review contracts.functions[].clauses[].proof.what string
+json review contracts.functions[].clauses[].seed number
+json review contracts.functions[].clauses[].span object
+json review contracts.functions[].clauses[].span.col number
+json review contracts.functions[].clauses[].span.file string
+json review contracts.functions[].clauses[].span.line number
+json review contracts.functions[].clauses[].status string
+json review contracts.functions[].clauses[].tests number
+json review contracts.functions[].clauses[].tests_evaluating number
+json review contracts.functions[].clauses[].text string
+json review contracts.functions[].clauses[].why string
+json review contracts.functions[].discarded array
+json review contracts.functions[].discarded[] object
+json review contracts.functions[].discarded[].cases number
+json review contracts.functions[].discarded[].clause string
+json review contracts.functions[].discarded[].of number
+json review contracts.functions[].function string
+json review contracts.functions[].obligations array|null
+json review contracts.functions[].obligations[] object
+json review contracts.functions[].obligations[].assumes array
+json review contracts.functions[].obligations[].callee null
+json review contracts.functions[].obligations[].clause null
+json review contracts.functions[].obligations[].hint null
+json review contracts.functions[].obligations[].kind string
+json review contracts.functions[].obligations[].no_test null
+json review contracts.functions[].obligations[].obligation string
+json review contracts.functions[].obligations[].reason null
+json review contracts.functions[].obligations[].rlimit number
+json review contracts.functions[].obligations[].solver string
+json review contracts.functions[].obligations[].span object
+json review contracts.functions[].obligations[].span.col number
+json review contracts.functions[].obligations[].span.file string
+json review contracts.functions[].obligations[].span.line number
+json review contracts.functions[].obligations[].status string
+json review contracts.functions[].obligations[].test null
+json review contracts.functions[].obligations[].values null
+json review contracts.functions[].obligations[].what string
+json review contracts.functions[].program null
+json review contracts.functions[].status string
+json review contracts.functions[].why string
+json review contracts.kept array
+json review contracts.mutants object
+json review contracts.mutants.killed number
+json review contracts.mutants.total number
+json review contracts.not_run null|object
+json review contracts.not_run.hint string
+json review contracts.not_run.why string
+json review contracts.note string
+json review contracts.proof_changes array
+json review contracts.proof_changes[] object
+json review contracts.proof_changes[].change string
+json review contracts.proof_changes[].function string
+json review contracts.proof_changes[].obligations array
+json review contracts.proof_changes[].obligations[] string
+json review contracts.proof_changes[].program null
+json review contracts.proof_changes[].reason null
+json review contracts.proof_changes[].status string
+json review contracts.proof_changes[].what string
+json review contracts.solver null|object
+json review contracts.solver.path string
+json review contracts.solver.sha256 string
+json review contracts.solver.version string
+json review errors array
+json review errors[] object
+json review errors[].col null
+json review errors[].file null
+json review errors[].hint string
+json review errors[].kind string
+json review errors[].line null
+json review errors[].message string
+json review exit object
+json review exit.code number
+json review exit.reasons array
+json review exit.reasons[] object
+json review exit.reasons[].function null|string
+json review exit.reasons[].kind string
+json review exit.reasons[].section string
+json review exit.reasons[].what string
+json review identity object
+json review identity.changed array
+json review identity.commit string
+json review identity.deps object
+json review identity.deps.new array
+json review identity.deps.old array
+json review identity.engine string
+json review identity.entry_grants array
+json review identity.entry_test_grants array
+json review identity.fuel_model number
+json review identity.grants object
+json review identity.grants.path string
+json review identity.grants.sha256 string
+json review identity.kio string
+json review identity.kio_deps object
+json review identity.kio_deps.new array
+json review identity.kio_deps.old array
+json review identity.mutations null
+json review identity.new array
+json review identity.new[] object
+json review identity.new[].path string
+json review identity.new[].sha256 string
+json review identity.old array
+json review identity.old[] object
+json review identity.old[].path string
+json review identity.old[].sha256 string
+json review identity.old_entry_grants array
+json review identity.old_grants null
+json review identity.old_test_fakes array
+json review identity.requirements array
+json review identity.requirements[] object
+json review identity.requirements[].path string
+json review identity.requirements[].sha256 string
+json review identity.seed number
+json review identity.solver null|object
+json review identity.solver.path string
+json review identity.solver.sha256 string
+json review identity.solver.version string
+json review identity.test_fakes array
+json review identity.test_grants null
+json review identity.unseen array
+json review identity.unseen_complete bool
+json review identity.wasmtime string
+json review not_checked object
+json review not_checked.author string
+json review not_checked.deps array
+json review not_checked.fakes array
+json review not_checked.fakes_changed array
+json review not_checked.methods array
+json review not_checked.methods[] object
+json review not_checked.methods[].changed array
+json review not_checked.methods[].changed[] string
+json review not_checked.methods[].entry null
+json review not_checked.methods[].grant string
+json review not_checked.methods[].methods array
+json review not_checked.methods[].methods[] string
+json review not_checked.methods[].type string
+json review not_checked.methods[].what string
+json review ok bool
+json review requirements object
+json review requirements.diff array
+json review requirements.diff[] string
+json review requirements.error null
+json review requirements.new string
+json review requirements.old string
+json review resources object
+json review resources.added array
+json review resources.added[] object
+json review resources.added[].fuel number
+json review resources.added[].name string
+json review resources.added[].peak_memory number
+json review resources.failed number
+json review resources.failed_old number
+json review resources.rows array
+json review resources.tests number
+json review resources.total object
+json review resources.total.fuel array
+json review resources.total.fuel[] number
+json review resources.total.name string
+json review resources.total.peak_memory array
+json review resources.total.peak_memory[] number
+json review tests object
+json review tests.added array
+json review tests.added[] string
+json review tests.changed array
+json review tests.changed[] string
+json review tests.changed_detail array
+json review tests.changed_detail[] object
+json review tests.changed_detail[].name string
+json review tests.changed_detail[].own bool
+json review tests.changed_detail[].reaches array
+json review tests.changed_detail[].reaches[] string
+json review tests.detail array
+json review tests.detail[] object
+json review tests.detail[].asserts array
+json review tests.detail[].asserts[] object
+json review tests.detail[].asserts[].call string
+json review tests.detail[].asserts[].expected null|number
+json review tests.detail[].literals array
+json review tests.detail[].literals[] number|string
+json review tests.detail[].name string
+json review tests.detail_asserts string
+json review tests.failures array
+json review tests.failures[] object
+json review tests.failures[].contracts array
+json review tests.failures[].contracts[] object
+json review tests.failures[].contracts[].clauses number
+json review tests.failures[].contracts[].function string
+json review tests.failures[].error object
+json review tests.failures[].error.col number
+json review tests.failures[].error.file string
+json review tests.failures[].error.hint null
+json review tests.failures[].error.kind string
+json review tests.failures[].error.left string
+json review tests.failures[].error.line number
+json review tests.failures[].error.message string
+json review tests.failures[].error.right string
+json review tests.failures[].fuel number
+json review tests.failures[].log string
+json review tests.failures[].ms number
+json review tests.failures[].name string
+json review tests.failures[].notes array
+json review tests.failures[].ok bool
+json review tests.failures[].peak_memory number
+json review tests.fakes array
+json review tests.fewer_cases array
+json review tests.grants null
+json review tests.mutants object
+json review tests.mutants.constants array
+json review tests.mutants.did_not_check number
+json review tests.mutants.drawn number
+json review tests.mutants.error null
+json review tests.mutants.made number
+json review tests.mutants.mutations null
+json review tests.mutants.requested number
+json review tests.mutants.rows array
+json review tests.mutants.rows[] object
+json review tests.mutants.rows[].caret number
+json review tests.mutants.rows[].clause string
+json review tests.mutants.rows[].col number
+json review tests.mutants.rows[].constant bool
+json review tests.mutants.rows[].description string
+json review tests.mutants.rows[].did_not_check_in array
+json review tests.mutants.rows[].discarded_by null
+json review tests.mutants.rows[].file string
+json review tests.mutants.rows[].from string
+json review tests.mutants.rows[].fuel number
+json review tests.mutants.rows[].function string
+json review tests.mutants.rows[].how null|string
+json review tests.mutants.rows[].in_old bool
+json review tests.mutants.rows[].killed_by null|string
+json review tests.mutants.rows[].line number
+json review tests.mutants.rows[].source string
+json review tests.mutants.rows[].stopped_by null
+json review tests.mutants.rows[].tests_run number
+json review tests.mutants.rows[].to string
+json review tests.mutants.rows[].written bool
+json review tests.mutants.seed number
+json review tests.mutants.sites number
+json review tests.mutants.skipped array
+json review tests.mutants.unmutated array
+json review tests.mutants.unmutated_changed array
+json review tests.mutants.unmutated_changed[] object
+json review tests.mutants.unmutated_changed[].function string
+json review tests.mutants.unmutated_changed[].reason string
+json review tests.new object
+json review tests.new.errors array
+json review tests.new.failed number
+json review tests.new.passed number
+json review tests.old object
+json review tests.old.errors array
+json review tests.old.failed number
+json review tests.old.passed number
+json review tests.old_failed array
+json review tests.properties array
+json review tests.properties[] object
+json review tests.properties[].cases number
+json review tests.properties[].discarded number
+json review tests.properties[].name string
+json review tests.properties[].seed number
+json review tests.properties[].weak bool
+json review tests.removed array
+json review tests.removed[] string
+json review tests.setup_error null
+json review tests.unreached_changed array
+json review tests.unreached_changed[] object
+json review tests.unreached_changed[].entry null
+json review tests.unreached_changed[].function string
+json run audit null|string
+json run deps array
+json run deps[] object
+json run deps[].name string
+json run deps[].path string
+json run deps[].sha256 string
+json run deps[].via string
+json run diff null
+json run errors array
+json run errors[] object
+json run errors[].col null|number
+json run errors[].file null|string
+json run errors[].hint string
+json run errors[].kind string
+json run errors[].line null|number
+json run errors[].message string
+json run hidden null|object
+json run hidden.no_capability number
+json run hidden.unreached number
+json run hidden.unreached_with_capability number
+json run ok bool
+json run proofs null
+json run report array
+json run report[] string
+json run report_tests array
+json run runtime_cache null|object
+json run runtime_cache.hits number
+json run runtime_cache.misses number
+json run runtime_cache.served bool
+json run used null|object
+json run used.calls number
+json run used.contracts string
+json run used.engine string
+json run used.fuel number
+json run used.fuel_model number
+json run used.io number
+json run used.ms number
+json run used.peak_memory number
+json run used.wasmtime string
+json run value null|string
+json run warnings array
+json run warnings[] object
+json run warnings[].col number
+json run warnings[].file string
+json run warnings[].hint string
+json run warnings[].line number
+json run warnings[].message string
+json test errors array
+json test errors[] object
+json test errors[].col number
+json test errors[].file string
+json test errors[].hint string
+json test errors[].kind string
+json test errors[].line number
+json test errors[].message string
+json test failed number
+json test ok bool
+json test passed number
+json test runtime_cache object
+json test runtime_cache.hits number
+json test runtime_cache.misses number
+json test runtime_cache.served bool
+json test tests array
+json test tests[] object
+json test tests[].cases number
+json test tests[].compiled number
+json test tests[].contracts array
+json test tests[].contracts[] object
+json test tests[].contracts[].clauses number
+json test tests[].contracts[].function string
+json test tests[].discarded number
+json test tests[].discards array
+json test tests[].discards[] object
+json test tests[].discards[].cases number
+json test tests[].discards[].clause string
+json test tests[].discards[].function string
+json test tests[].discards[].index number
+json test tests[].error null|object
+json test tests[].error.call_site object
+json test tests[].error.call_site.col number
+json test tests[].error.call_site.file string
+json test tests[].error.call_site.line number
+json test tests[].error.clause string
+json test tests[].error.col null|number
+json test tests[].error.file null|string
+json test tests[].error.function string
+json test tests[].error.hint null|string
+json test tests[].error.index number
+json test tests[].error.kind string
+json test tests[].error.left string
+json test tests[].error.line null|number
+json test tests[].error.message string
+json test tests[].error.right string
+json test tests[].error.span object
+json test tests[].error.span.col number
+json test tests[].error.span.file string
+json test tests[].error.span.line number
+json test tests[].error.text string
+json test tests[].error.values array
+json test tests[].error.values[] object
+json test tests[].error.values[].name string
+json test tests[].error.values[].value string
+json test tests[].fuel null|number
+json test tests[].input null|object
+json test tests[].input{} string
+json test tests[].log string
+json test tests[].ms number
+json test tests[].name string
+json test tests[].notes array
+json test tests[].notes[] string
+json test tests[].ok bool
+json test tests[].peak_memory null|number
+json test tests[].seed number
+json test tests[].shrinks number
+json test tests[].weak bool
+json test warnings array
