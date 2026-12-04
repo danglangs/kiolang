@@ -5,6 +5,8 @@
 use lang::ir::{FuncId, Module};
 use lang::lower::lower_entry;
 use lang::{check_files_for_tests, line_col, CapTable};
+mod pinned;
+
 use prove::{obligations, Assumption, Kind, Obligation};
 
 fn module(src: &str, name: &str) -> (Module, FuncId) {
@@ -310,4 +312,24 @@ fn f(n: Int) -> Int { let mut i = 0; while i < n { i = i + 1; } i }
     let (m, f) = module(src, "f");
     let rs = obligations(&m, f).expect_err("a loop");
     assert_eq!(rs, prove::fragment(&m, f).unwrap_err());
+}
+
+#[test]
+fn golden_answers() {
+    // The pinned z3's answer to each obligation, in `obligations` order (Vacuity first). `add`
+    // and `twice` overflow near 2^62 (`a + b`, `n * 2`); every other query holds.
+    let want: [(&str, &[&str]); 6] = [
+        ("add", &["sat", "sat", "unsat"]),
+        ("area", &["sat", "unsat"]),
+        ("bump", &["unsat", "unsat"]),
+        ("retry", &["sat", "unsat", "unsat", "unsat"]),
+        ("reset", &["sat", "unsat"]),
+        ("twice", &["sat", "sat", "sat", "unsat"]),
+    ];
+    for (name, want) in want {
+        let got: Option<Vec<String>> = obs(SRC, name).iter().map(pinned::answer).collect();
+        if let Some(got) = got {
+            assert_eq!(got, want, "{name}");
+        }
+    }
 }

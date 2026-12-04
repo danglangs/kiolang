@@ -61,6 +61,17 @@ pub enum Source {
     Contract { callee: String, span: Span },
 }
 
+/// What a generated name in a query stands for, so a model reads in the program's terms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Name {
+    /// A parameter of the function.
+    Param(String),
+    /// A struct's constructor: the struct and its fields, in order.
+    Struct { name: String, fields: Vec<String> },
+    /// Any other constructor: `Some`, `Ok`, `Shape::Rect`, `()`.
+    Variant(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct Obligation {
     pub function: String,
@@ -70,6 +81,8 @@ pub struct Obligation {
     /// For a `Vacuity` query, what each named assertion states; empty for the others.
     pub blame: Vec<Source>,
     pub query: String,
+    /// The parameters and constructors among the query's names, in first-use order.
+    pub names: Vec<(String, Name)>,
     /// sha256 of `"kio-vc 2\n"`, one line per assumption naming the function it trusts and its
     /// signature (`identity`), an empty line, and `query`: the obligation's identity.
     pub hash: [u8; 32],
@@ -88,7 +101,9 @@ pub fn obligations(m: &Module, f: FuncId) -> Result<Vec<Obligation>, Vec<Refusal
     let mut e = Enc::new(m, h.unfold, h.callees);
     let mut env = vec![None; func.locals.len()];
     for (p, slot) in env.iter_mut().enumerate().take(func.params as usize) {
-        *slot = Some(e.declare(&func.locals[p].ty));
+        let v = e.declare(&func.locals[p].ty);
+        e.meaning.insert(v.clone(), Name::Param(func.locals[p].name.clone()));
+        *slot = Some(v);
     }
     let no = Vec::new();
     let (requires, ensures) = func.contract.as_ref().map_or((&no, &no), |c| (&c.requires, &c.ensures));
@@ -256,6 +271,8 @@ struct Enc<'a> {
     group: Group,
     facts: Vec<Fact>,
     pending: Vec<Pending>,
+    /// Generated names a model may show: parameters and constructors.
+    meaning: HashMap<String, Name>,
 }
 
 impl<'a> Enc<'a> {
@@ -276,6 +293,7 @@ impl<'a> Enc<'a> {
             group: Group::Always,
             facts: Vec::new(),
             pending: Vec::new(),
+            meaning: HashMap::new(),
         }
     }
 
@@ -351,8 +369,9 @@ impl<'a> Enc<'a> {
         };
         // Named before the fields' sorts, so a recursive type finds itself.
         let mut cs = Vec::new();
-        for v in &variants {
+        for (i, v) in variants.iter().enumerate() {
             let c = self.fresh('c');
+            self.meaning.insert(c.clone(), self.ctor_name(t, i));
             let sels = v.iter().map(|_| self.fresh('s')).collect();
             cs.push((c, sels));
         }
@@ -393,6 +412,27 @@ impl<'a> Enc<'a> {
             Ty::Option(x) => vec![vec![], vec![(**x).clone()]],
             Ty::Result(a, b) => vec![vec![(**a).clone()], vec![(**b).clone()]],
             _ => return None,
+        })
+    }
+
+    /// What constructor `i` of datatype `t` is called in the program.
+    fn ctor_name(&self, t: &Ty, i: usize) -> Name {
+        Name::Variant(match t {
+            Ty::Struct(s) => {
+                let d = &self.m.structs[s.0 as usize];
+                let fields = d.fields.iter().map(|(f, _)| f.clone()).collect();
+                return Name::Struct {
+                    name: d.name.clone(),
+                    fields,
+                };
+            }
+            Ty::Enum(e) => {
+                let d = &self.m.enums[e.0 as usize];
+                format!("{}::{}", d.name, d.variants[i].0)
+            }
+            Ty::Option(_) => ["None", "Some"][i].into(),
+            Ty::Result(..) => ["Ok", "Err"][i].into(),
+            _ => "()".into(),
         })
     }
 
@@ -1208,7 +1248,10 @@ impl<'a> Enc<'a> {
             text.push_str(&format!("(assert {t})\n"));
         }
         text.push_str("(check-sat)\n");
-        let query = rename(&text);
+        let (query, renamed) = rename(&text);
+        let names = (renamed.into_iter())
+            .filter_map(|(old, new)| Some((new, self.meaning.get(&old)?.clone())))
+            .collect();
 
         let mut assumes = Vec::new();
         for t in kept.iter().filter_map(|it| it.tag.clone()).chain(tags) {
@@ -1230,6 +1273,7 @@ impl<'a> Enc<'a> {
             blame,
             hash: sha256(&bytes),
             query,
+            names,
         }
     }
 }
@@ -1279,9 +1323,10 @@ fn symbols(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `text` with each generated name `@<class><n>` renamed `<class><k>`, `k` counting each class
-/// from 0 in order of first appearance.
-fn rename(text: &str) -> String {
+/// from 0 in order of first appearance; and each rename, in that order.
+fn rename(text: &str) -> (String, Vec<(String, String)>) {
     let mut map: HashMap<&str, String> = HashMap::new();
+    let mut order = Vec::new();
     let mut counts: HashMap<char, u32> = HashMap::new();
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -1295,11 +1340,12 @@ fn rename(text: &str) -> String {
             let class = tok[1..].chars().next().expect("a class");
             let n = counts.entry(class).or_insert(0);
             *n += 1;
+            order.push((tok.to_string(), format!("{class}{}", *n - 1)));
             format!("{class}{}", *n - 1)
         });
         out.push_str(name);
         rest = &rest[end..];
     }
     out.push_str(rest);
-    out
+    (out, order)
 }

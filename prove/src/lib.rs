@@ -8,8 +8,10 @@ use lang::ir::BinOp::*;
 use lang::ir::{Block, Builtin, Expr, ExprKind, FuncId, Module, PlaceStep, Stmt, StmtKind, Ty, UnOp};
 use lang::Span;
 
+mod solver;
 mod vc;
-pub use vc::{identity, obligations, Assumption, Kind, Obligation, Source};
+pub use solver::{find, rlimit, run, solve, version, Answer, Run, Solver, FIND_HINT, WALL};
+pub use vc::{identity, obligations, Assumption, Kind, Name, Obligation, Source};
 
 /// A form outside the fragment: where, why (the form, then the reason), and the fix.
 #[derive(Debug, Clone, PartialEq, Eq)]

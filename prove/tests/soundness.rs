@@ -3,8 +3,11 @@
 //! `--contracts`; a helper's arithmetic is an O4 of the clause that unfolds it; contradictory
 //! assumptions are caught by the `Vacuity` query; the hash covers what an obligation trusts.
 //!
-//! Every query below is also checked by z3 when `KIO_Z3` names it (`KIO_Z3=z3 cargo test -p prove
-//! --test soundness`); without it the tests check the query text only.
+//! Every query below is also checked by the pinned z3 when `KIO_Z3` names it
+//! (`KIO_Z3=$(tools/install-z3.sh) cargo test -p prove`); without it the tests check the query
+//! text only.
+
+mod pinned;
 
 use lang::ir::{BinOp, FuncId, Module, StmtKind};
 use lang::lower::lower_entry;
@@ -56,31 +59,16 @@ fn range_facts(q: &str) -> Vec<String> {
         .collect()
 }
 
-/// z3's answer to `q`, when `KIO_Z3` names a solver.
-fn z3(q: &str) -> Option<String> {
-    use std::io::Write;
-    let solver = std::env::var_os("KIO_Z3")?;
-    let mut child = std::process::Command::new(solver)
-        .args(["-in", "-smt2"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("KIO_Z3 runs");
-    child.stdin.take().unwrap().write_all(q.as_bytes()).unwrap();
-    let out = child.wait_with_output().unwrap();
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
 /// `o` is not proved: no operator's range is assumed, and z3 (when run) answers `sat`.
 fn open(o: &Obligation) {
     assert_eq!(range_facts(&o.query), Vec::<String>::new(), "{}", o.query);
-    if let Some(a) = z3(&o.query) {
+    if let Some(a) = pinned::answer(o) {
         assert_eq!(a, "sat", "{:?}\n{}", o.kind, o.query);
     }
 }
 
 fn answer(o: &Obligation, want: &str) {
-    if let Some(a) = z3(&o.query) {
+    if let Some(a) = pinned::answer(o) {
         assert_eq!(a, want, "{:?}\n{}", o.kind, o.query);
     }
 }

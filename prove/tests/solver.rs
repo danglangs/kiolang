@@ -1,0 +1,192 @@
+//! H80: the solver run. Fake solvers (shell scripts) pin how output becomes an answer; the
+//! pinned z3 (`KIO_Z3`) the unsat core, the model's mapping and the resource limit.
+
+mod pinned;
+
+use lang::ir::{FuncId, Module};
+use lang::lower::lower_entry;
+use lang::{check_files_for_tests, CapTable};
+use prove::{find, obligations, rlimit, run, solve, version, Answer, Kind, Name, Obligation, Solver, Source};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+fn module(src: &str, name: &str) -> (Module, FuncId) {
+    let p = check_files_for_tests(&[("main", src)], &CapTable::v0()).unwrap_or_else(|d| panic!("{d:?}"));
+    let m = lower_entry(&p, &CapTable::v0(), name);
+    (m.clone(), m.main)
+}
+
+fn obs(src: &str, name: &str) -> Vec<Obligation> {
+    let (m, f) = module(src, name);
+    obligations(&m, f).unwrap_or_else(|r| panic!("{name}: {r:?}"))
+}
+
+const SRC: &str = "struct Job { id: Int, tries: Int }
+
+#[requires(a >= 0 && b >= 0)]
+#[ensures(result >= a)]
+fn add(a: Int, b: Int) -> Int { a + b }
+
+#[requires(x >= 0)]
+#[requires(x < 0)]
+fn two(x: Int) -> Int { x }
+
+fn bump(j: Job, k: Option<Int>) -> Int {
+    match k { Some(n) => j.tries + n, None => j.tries }
+}
+";
+
+/// `add`'s O2, `a + b`: `sat`.
+fn add_o2() -> Obligation {
+    obs(SRC, "add").into_iter().find(|o| o.kind == Kind::NoStop).unwrap()
+}
+
+fn fakes() -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("h80-fakes")
+}
+
+/// The fake z3 `name` of `FAKES`: `--version` prints the pinned release, a run its script.
+fn fake(name: &str) -> Solver {
+    // All are written before any runs, so none is executed while open for writing.
+    static WRITTEN: OnceLock<()> = OnceLock::new();
+    WRITTEN.get_or_init(|| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(fakes()).unwrap();
+        for (n, body) in FAKES {
+            let p = fakes().join(n);
+            let v = if n == "old" { "4.8.17" } else { version() };
+            let s = format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Z3 version {v} - 64 bit'; exit 0; fi\n{body}\n"
+            );
+            std::fs::write(&p, s).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    });
+    find(Some(&fakes().join(name))).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// Each fake's script after the `--version` line; builtins only, as the environment is empty.
+const FAKES: [(&str, &str); 8] = [
+    ("unsat", "echo unsat"),
+    ("upper", "echo UNSAT"),
+    ("garbage", "echo '(error \"line 1: oops\")'"),
+    ("slow", "/bin/sleep 30\necho unsat"),
+    ("crash", "echo unsat\nkill -9 $$"),
+    ("fails", "echo unsat\nexit 3"),
+    // `sat` at the query's end, then on `(get-model)` the model the test wrote beside it.
+    (
+        "model",
+        "while read -r l; do [ \"$l\" = '(get-model)' ] && break; [ \"$l\" = '(check-sat)' ] && echo sat; done\nwhile read -r l; do echo \"$l\"; done < \"${0%/*}/model.txt\"",
+    ),
+    ("old", ""),
+];
+
+#[test]
+fn unsat_only_when_the_first_line_is_exactly_unsat() {
+    let o = add_o2();
+    assert_eq!(solve(&fake("unsat"), &o, 1), Answer::Unsat);
+    assert_eq!(solve(&fake("upper"), &o, 1), Answer::Unknown("UNSAT".into()));
+    assert_eq!(
+        solve(&fake("garbage"), &o, 1),
+        Answer::Unknown("(error \"line 1: oops\")".into())
+    );
+}
+
+#[test]
+fn a_killed_or_failing_child_is_never_unsat() {
+    let o = add_o2();
+    let a = solve(&fake("crash"), &o, 1);
+    assert!(matches!(&a, Answer::Unknown(w) if w.contains("unsat")), "{a:?}");
+    let a = solve(&fake("fails"), &o, 1);
+    assert!(matches!(&a, Answer::Unknown(w) if w.contains("unsat")), "{a:?}");
+}
+
+#[test]
+fn the_wall_cap_kills_a_child_that_runs_past_it() {
+    let o = add_o2();
+    let t = std::time::Instant::now();
+    let a = solve(&fake("slow"), &o, 1);
+    assert_eq!(a, Answer::Unknown("wall cap".into()));
+    let took = t.elapsed();
+    assert!(took >= prove::WALL && took < prove::WALL * 2, "{took:?}");
+}
+
+#[test]
+fn a_model_maps_back_to_parameter_paths() {
+    // The fake answers `sat`, then a model in z3's layout naming the query's generated names.
+    let os = obs(SRC, "bump");
+    let o = os.iter().find(|o| o.kind == Kind::NoStop).unwrap();
+    let gen = |want: &Name| o.names.iter().find(|(_, n)| n == want).map(|(g, _)| g.clone()).unwrap();
+    let job = gen(&Name::Struct {
+        name: "Job".into(),
+        fields: vec!["id".into(), "tries".into()],
+    });
+    let some = gen(&Name::Variant("Some".into()));
+    let (j, k) = (gen(&Name::Param("j".into())), gen(&Name::Param("k".into())));
+    let model = format!(
+        "(\n  (define-fun {k} () T1\n    ({some} (- 3)))\n  (define-fun {j} () T0\n    ({job} 7 9223372036854775807))\n)\n"
+    );
+    let s = fake("model");
+    std::fs::write(fakes().join("model.txt"), &model).unwrap();
+    let want = vec![
+        ("j.id".to_string(), "7".to_string()),
+        ("j.tries".into(), "9223372036854775807".into()),
+        ("k".into(), "Some(-3)".into()),
+    ];
+    let Answer::Sat(mut got) = solve(&s, o, 1) else {
+        panic!()
+    };
+    got.sort();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn find_names_a_missing_path_and_a_wrong_version() {
+    let v = version();
+    let missing = Path::new("/nonexistent/z3");
+    assert_eq!(
+        find(Some(missing)),
+        Err(format!("no solver: z3 {v} not found at /nonexistent/z3"))
+    );
+    fake("unsat");
+    let p = fakes().join("old");
+    assert_eq!(find(Some(&p)), Err(format!("z3 4.8.17 is not the pinned {v}")));
+    assert_eq!(prove::FIND_HINT, "tools/install-z3.sh, or --solver PATH");
+}
+
+#[test]
+fn the_pinned_z3_finds_models_cores_and_its_limit() {
+    let Some(z3) = pinned::z3() else { return };
+    assert_eq!(z3.version, version());
+    assert_eq!(z3.binary_sha256.len(), 64);
+    // `a + b` past i64: the model's values overflow.
+    let Answer::Sat(m) = solve(z3, &add_o2(), rlimit()) else {
+        panic!()
+    };
+    let get = |p: &str| m.iter().find(|(k, _)| k == p).unwrap().1.parse::<i128>().unwrap();
+    assert!(
+        get("a") >= 0 && get("b") >= 0 && get("a") + get("b") > i64::MAX as i128,
+        "{m:?}"
+    );
+    // A struct's fields and an `Option`'s variant, as z3 prints them.
+    let o = obs(SRC, "bump").into_iter().find(|o| o.kind == Kind::NoStop).unwrap();
+    let Answer::Sat(m) = solve(z3, &o, rlimit()) else {
+        panic!()
+    };
+    let paths: Vec<&str> = m.iter().map(|(p, _)| p.as_str()).collect();
+    assert!(paths.contains(&"j.tries") && paths.contains(&"k"), "{m:?}");
+    let k = &m.iter().find(|(p, _)| p == "k").unwrap().1;
+    assert!(k.starts_with("Some(") && !k.contains("c0"), "{m:?}");
+    // Two contradictory `requires`: the core names both.
+    let v = &obs(SRC, "two")[0];
+    assert_eq!(v.kind, Kind::Vacuity);
+    let r = run(z3, v, rlimit());
+    assert_eq!(r.answer, Answer::Unsat);
+    assert_eq!(r.core, [Source::Requires(0), Source::Requires(1)]);
+    // A spent resource limit is `unknown`, the same on every run.
+    let o = &obs(SRC, "add")[2];
+    assert_eq!(o.kind, Kind::Ensures(0));
+    let a = run(z3, o, 1);
+    assert_eq!(a.answer, Answer::Unknown("rlimit 1 reached".into()));
+    assert_eq!(a, run(z3, o, 1));
+}

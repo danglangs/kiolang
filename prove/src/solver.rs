@@ -1,0 +1,392 @@
+//! The solver run (contracts.md 3.2, H80): one obligation's query to the pinned z3 (prove/SOLVER)
+//! as a child process. The query goes on stdin, the environment is cleared, memory is capped and
+//! z3's deterministic resource count (`rlimit`), one value for every obligation, decides
+//! `unknown`; a wall cap only stops a child that hangs. `Unsat` needs the first line exactly
+//! `unsat` and a clean exit.
+
+use crate::{Kind, Name, Obligation, Source};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const SOLVER: &str = include_str!("../SOLVER");
+const MEMORY_MB: u32 = 512;
+/// Kills a child that runs past it: `Unknown("wall cap")`.
+pub const WALL: Duration = Duration::from_secs(10);
+/// The fix for either of `find`'s errors.
+pub const FIND_HINT: &str = "tools/install-z3.sh, or --solver PATH";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Solver {
+    pub path: PathBuf,
+    pub version: String,
+    /// Hex sha256 of the binary at `path`.
+    pub binary_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Unsat,
+    /// The model's values of the parameters the query names, by path (`q.max_backoff_ms`).
+    Sat(Vec<(String, String)>),
+    /// Why: `wall cap`, `rlimit N reached`, z3's own reason, or the first line it printed.
+    Unknown(String),
+}
+
+/// One run: the answer, a `Vacuity` query's unsat core (as `Obligation::blame` entries) and the
+/// resource count z3 reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub answer: Answer,
+    pub core: Vec<Source>,
+    pub rlimit: Option<u64>,
+}
+
+fn pinned(key: &str) -> &'static str {
+    SOLVER
+        .lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix(' '))
+        .unwrap_or_else(|| panic!("prove/SOLVER has no `{key}` line"))
+        .trim()
+}
+
+/// The pinned z3 release, `4.15.3`.
+pub fn version() -> &'static str {
+    pinned("z3")
+}
+
+/// The resource limit every obligation runs under.
+pub fn rlimit() -> u64 {
+    pinned("rlimit").parse().expect("prove/SOLVER's rlimit is a number")
+}
+
+/// The solver at `path`, else `z3` on `PATH`; it must be the pinned release. An `Err` is the
+/// message; `FIND_HINT` is its fix.
+pub fn find(path: Option<&Path>) -> Result<Solver, String> {
+    let v = version();
+    let path = match path {
+        Some(p) if p.is_file() => p.to_path_buf(),
+        Some(p) => return Err(format!("no solver: z3 {v} not found at {}", p.display())),
+        None => std::env::var_os("PATH")
+            .and_then(|dirs| std::env::split_paths(&dirs).map(|d| d.join("z3")).find(|p| p.is_file()))
+            .ok_or_else(|| format!("no solver: z3 {v} not found"))?,
+    };
+    let out = Command::new(&path)
+        .env_clear()
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("no solver: {} does not run: {e}", path.display()))?;
+    // `Z3 version 4.15.3 - 64 bit`
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().next().unwrap_or("").trim();
+    let found = line.strip_prefix("Z3 version ").and_then(|r| r.split(' ').next());
+    if found != Some(v) {
+        return Err(format!("z3 {} is not the pinned {v}", found.unwrap_or(line)));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("no solver: cannot read {}: {e}", path.display()))?;
+    let binary_sha256 = lang::digest::sha256(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(Solver {
+        path,
+        version: v.to_string(),
+        binary_sha256,
+    })
+}
+
+/// `o`'s answer under resource limit `rlimit`.
+pub fn solve(s: &Solver, o: &Obligation, rlimit: u64) -> Answer {
+    run(s, o, rlimit).answer
+}
+
+/// `solve`, with the unsat core and the resource count.
+pub fn run(s: &Solver, o: &Obligation, rlimit: u64) -> Run {
+    let unknown = |why: String| Run {
+        answer: Answer::Unknown(why),
+        core: Vec::new(),
+        rlimit: None,
+    };
+    let child = Command::new(&s.path)
+        .env_clear()
+        .args([
+            "-in",
+            "-smt2",
+            &format!("-memory:{MEMORY_MB}"),
+            &format!("rlimit={rlimit}"),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => return unknown(format!("cannot run {}: {e}", s.path.display())),
+    };
+    // Threads write stdin and read stdout, so a child that neither reads nor exits cannot block
+    // the wall cap; a killed child's grandchildren may hold the pipes, so they are never joined.
+    let (to_child, commands) = mpsc::channel::<String>();
+    let mut stdin = child.stdin.take().expect("piped");
+    std::thread::spawn(move || {
+        for c in commands {
+            if stdin.write_all(c.as_bytes()).and_then(|_| stdin.flush()).is_err() {
+                return;
+            }
+        }
+    });
+    let (lines_tx, lines) = mpsc::channel::<String>();
+    let stdout = child.stdout.take().expect("piped");
+    std::thread::spawn(move || {
+        for l in BufReader::new(stdout).lines() {
+            let Ok(l) = l else { return };
+            if lines_tx.send(l).is_err() {
+                return;
+            }
+        }
+    });
+    let deadline = Instant::now() + WALL;
+    let next = || lines.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    let _ = to_child.send(o.query.clone());
+    let first = match next() {
+        Ok(l) => Some(l),
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return unknown("wall cap".into());
+        }
+    };
+    let first = first.unwrap_or_default();
+    let vacuity = o.kind == Kind::Vacuity;
+    let ask = match first.as_str() {
+        "sat" if !vacuity => "(get-model)\n",
+        "unsat" if vacuity => "(get-unsat-core)\n",
+        "unknown" => "(get-info :reason-unknown)\n",
+        _ => "",
+    };
+    if matches!(first.as_str(), "sat" | "unsat" | "unknown") {
+        let _ = to_child.send(format!("{ask}(get-info :rlimit)\n"));
+    }
+    drop(to_child);
+    let mut rest = String::new();
+    loop {
+        match next() {
+            Ok(l) => {
+                rest.push_str(&l);
+                rest.push('\n');
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return unknown("wall cap".into());
+            }
+        }
+    }
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    match status {
+        None => return unknown("wall cap".into()),
+        Some(st) if !st.success() => return unknown(format!("the solver failed ({st}): {first}")),
+        Some(_) => {}
+    }
+    let replies = parse(&rest);
+    let count = replies.iter().find_map(|x| match x {
+        Sx::List(xs) if xs.len() == 2 && xs[0] == Sx::Atom(":rlimit".into()) => match &xs[1] {
+            Sx::Atom(n) => n.parse().ok(),
+            _ => None,
+        },
+        _ => None,
+    });
+    let mut core = Vec::new();
+    let answer = match first.as_str() {
+        "unsat" => {
+            if vacuity {
+                if let Some(Sx::List(names)) = replies.first() {
+                    for n in names {
+                        let k = match n {
+                            Sx::Atom(a) => a.strip_prefix('n').and_then(|k| k.parse::<usize>().ok()),
+                            _ => None,
+                        };
+                        core.extend(k.and_then(|k| o.blame.get(k)).cloned());
+                    }
+                }
+            }
+            Answer::Unsat
+        }
+        "sat" => Answer::Sat(if vacuity { Vec::new() } else { model(o, replies.first()) }),
+        "unknown" => {
+            let why = replies.iter().find_map(|x| match x {
+                Sx::List(xs) if xs.len() == 2 && xs[0] == Sx::Atom(":reason-unknown".into()) => Some(xs[1].text()),
+                _ => None,
+            });
+            // z3 words a spent resource limit by where it stopped (`canceled`, `max. resource
+            // limit exceeded`).
+            Answer::Unknown(match why {
+                _ if count >= Some(rlimit) => format!("rlimit {rlimit} reached"),
+                Some(w) => w,
+                None => "unknown".into(),
+            })
+        }
+        _ => Answer::Unknown(first),
+    };
+    Run {
+        answer,
+        core,
+        rlimit: count,
+    }
+}
+
+/// An S-expression of z3's output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Sx {
+    Atom(String),
+    List(Vec<Sx>),
+}
+
+impl Sx {
+    /// The text, with a string atom's quotes removed.
+    fn text(&self) -> String {
+        match self {
+            Sx::Atom(a) => match a.strip_prefix('"').and_then(|a| a.strip_suffix('"')) {
+                Some(s) => s.replace("\"\"", "\""),
+                None => a.clone(),
+            },
+            Sx::List(xs) => format!("({})", xs.iter().map(Sx::text).collect::<Vec<_>>().join(" ")),
+        }
+    }
+}
+
+/// The top-level S-expressions of `text`; an unbalanced tail is dropped.
+fn parse(text: &str) -> Vec<Sx> {
+    let mut stack: Vec<Vec<Sx>> = vec![Vec::new()];
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '(' => stack.push(Vec::new()),
+            ')' => {
+                if stack.len() > 1 {
+                    let l = stack.pop().expect("open");
+                    stack.last_mut().expect("top").push(Sx::List(l));
+                }
+            }
+            c if c.is_whitespace() => {}
+            '"' | '|' => {
+                let mut end = text.len();
+                while let Some((j, d)) = chars.next() {
+                    if d == c {
+                        // `""` inside a string is a quote.
+                        if c == '"' && chars.peek().map(|p| p.1) == Some('"') {
+                            chars.next();
+                            continue;
+                        }
+                        end = j + 1;
+                        break;
+                    }
+                }
+                stack.last_mut().expect("top").push(Sx::Atom(text[i..end].to_string()));
+            }
+            _ => {
+                let mut end = text.len();
+                while let Some(&(j, d)) = chars.peek() {
+                    if d == '(' || d == ')' || d.is_whitespace() {
+                        end = j;
+                        break;
+                    }
+                    chars.next();
+                }
+                stack.last_mut().expect("top").push(Sx::Atom(text[i..end].to_string()));
+            }
+        }
+    }
+    stack.swap_remove(0)
+}
+
+/// The model's value of each parameter the query names, in `o.names` order; a struct is
+/// spread into its fields' paths.
+fn model(o: &Obligation, m: Option<&Sx>) -> Vec<(String, String)> {
+    let Some(Sx::List(defs)) = m else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (gen, name) in &o.names {
+        let Name::Param(p) = name else { continue };
+        let value = defs.iter().find_map(|d| match d {
+            Sx::List(xs)
+                if xs.len() == 5 && xs[0] == Sx::Atom("define-fun".into()) && xs[1] == Sx::Atom(gen.clone()) =>
+            {
+                Some(&xs[4])
+            }
+            _ => None,
+        });
+        if let Some(v) = value {
+            spread(o, p.clone(), v, &mut out);
+        }
+    }
+    out
+}
+
+fn ctor<'a>(o: &'a Obligation, x: &Sx) -> Option<&'a Name> {
+    let Sx::Atom(a) = x else { return None };
+    o.names
+        .iter()
+        .find(|(g, n)| g == a && !matches!(n, Name::Param(_)))
+        .map(|(_, n)| n)
+}
+
+fn spread(o: &Obligation, path: String, v: &Sx, out: &mut Vec<(String, String)>) {
+    if let Sx::List(xs) = v {
+        if let Some(Name::Struct { fields, .. }) = xs.first().and_then(|c| ctor(o, c)) {
+            if fields.len() + 1 == xs.len() {
+                for (f, x) in fields.iter().zip(&xs[1..]) {
+                    spread(o, format!("{path}.{f}"), x, out);
+                }
+                return;
+            }
+        }
+    }
+    out.push((path, value(o, v)));
+}
+
+/// A model value in kio's terms: `-5`, `Some(3)`, `Job { id: 1, .. }`; an opaque value as z3
+/// printed it.
+fn value(o: &Obligation, v: &Sx) -> String {
+    let show = |xs: &[Sx]| xs.iter().map(|x| value(o, x)).collect::<Vec<_>>();
+    match v {
+        Sx::Atom(_) => match ctor(o, v) {
+            Some(Name::Variant(n)) => n.clone(),
+            Some(Name::Struct { name, .. }) => format!("{name} {{}}"),
+            _ => v.text(),
+        },
+        Sx::List(xs) => match xs.as_slice() {
+            [Sx::Atom(m), Sx::Atom(n)] if m == "-" && n.bytes().all(|b| b.is_ascii_digit()) => format!("-{n}"),
+            [Sx::Atom(a), x, _] if a == "as" => value(o, x),
+            [c, args @ ..] => match ctor(o, c) {
+                Some(Name::Variant(n)) => format!("{n}({})", show(args).join(", ")),
+                Some(Name::Struct { name, fields }) => {
+                    let fs: Vec<String> = fields
+                        .iter()
+                        .zip(show(args))
+                        .map(|(f, x)| format!("{f}: {x}"))
+                        .collect();
+                    format!("{name} {{ {} }}", fs.join(", "))
+                }
+                _ => v.text(),
+            },
+            [] => v.text(),
+        },
+    }
+}

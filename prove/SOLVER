@@ -1,0 +1,8 @@
+# The solver prove/ runs (H80; open_questions 861): one exact z3 release. prove/src/solver.rs
+# reads `z3` and `rlimit`; tools/install-z3.sh reads `z3` and the `sha256` lines.
+z3 4.15.3
+# z3's resource limit for every obligation: deterministic, so it, not wall time, decides `unknown`.
+rlimit 5000000
+# sha256 <release asset> <the asset's .zip> <bin/z3 inside it>
+sha256 arm64-osx-13.7.6 941659417b5464a361c49089658509f3118a0c3e8d4f8a1dc999f8b5cd1f3c71 b93a874ccdeb27feb29e7c0a92b999f6531014a7a12976c96fc422b8202ac766
+sha256 x64-glibc-2.39 94549c5e31a75b9c543fe6eea8f32927054765c2e92e696d2d6dde0eedf348a1 80ee070b8ffc2fa964b0b879250b2110c47f84c1256a1f9ab76fc7cf95e46292

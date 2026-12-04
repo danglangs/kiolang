@@ -5,6 +5,8 @@
 use lang::ir::{FuncId, Module};
 use lang::lower::lower_entry;
 use lang::{check_files_for_tests, line_col, CapTable};
+mod pinned;
+
 use prove::{obligations, Assumption, Kind, Obligation, Refusal};
 
 fn module(files: &[(&str, &str)], name: &str) -> (Module, FuncId) {
@@ -272,4 +274,28 @@ fn f(n: Int) -> Int { g(n + n) }
     assert_eq!(rs.len(), 1, "{rs:?}");
     assert_eq!(line_col(src, rs[0].span.start), (1, 14));
     assert!(rs[0].why.starts_with("`%`: "), "{}", rs[0].why);
+}
+
+#[test]
+fn golden_answers() {
+    // `after_failure`: O1 and the first two `ensures` proved; the `+` (O2), the third `ensures`'
+    // `+` (O4) and the third `ensures` itself `sat` until H84 bounds `now` and `max_backoff_ms`.
+    // `due` (its callee's `limits_ok` unfolded): every obligation proved.
+    let (src, sql) = jobqueue();
+    let cases = [
+        (
+            after_failure(&src, &sql),
+            &["sat", "unsat", "sat", "unsat", "unsat", "sat", "sat"][..],
+        ),
+        (
+            obs(&[("main", DUE)], "due"),
+            &["sat", "unsat", "unsat", "unsat", "unsat"][..],
+        ),
+    ];
+    for (os, want) in cases {
+        let got: Option<Vec<String>> = os.iter().map(pinned::answer).collect();
+        if let Some(got) = got {
+            assert_eq!(got, want, "{}", os[0].function);
+        }
+    }
 }
