@@ -282,3 +282,51 @@ fn main() {}";
         "a call to `f` in its own invariant: the proof would assume what it proves"
     );
 }
+
+#[test]
+fn an_ensures_of_a_function_that_never_returns_is_refused_not_a_panic() {
+    // Review M1: no path returns (`loop` with no `break`, `while true`): each `ensures` holds of
+    // no run, so it is refused with the reason, and the body's obligations are still posed.
+    for (src, name) in [
+        (
+            "#[ensures(result == 1)]
+fn y3(n: Int) -> Int {
+    let mut k = 0;
+    loop {
+        k += 1;
+    }
+}
+fn main() {}",
+            "y3",
+        ),
+        (
+            "#[ensures(result == 1)]
+fn y1(n: Int) -> Int {
+    let mut k = 0;
+    while true {
+        k += 0;
+    }
+    2
+}
+fn main() {}",
+            "y1",
+        ),
+    ] {
+        let (m, f) = module(src, name);
+        let (os, refused) = obligations(&m, f).unwrap_or_else(|r| panic!("{r:?}"));
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert_eq!(refused[0].why, prove::NEVER_RETURNS.0);
+        assert!(!os.iter().any(|o| matches!(o.kind, Kind::Ensures(_))));
+        assert!(os.iter().any(|o| o.kind == Kind::NoStop), "{name}");
+    }
+}
+
+#[test]
+fn an_on_entry_line_hashes_its_invariants_text() {
+    // Review I1: `c == i` and `i == c` at entry are the same term (`0 == 0`); the hash differs.
+    let a = obs(&count("c == i"), "count");
+    let b = obs(&count("i == c"), "count");
+    let (ea, eb) = (one(&a, &ENTRY), one(&b, &ENTRY));
+    assert_ne!(ea.hash, eb.hash);
+    assert!(ea.assumes.is_empty(), "an O5 rests on no loop: {:?}", ea.assumes);
+}

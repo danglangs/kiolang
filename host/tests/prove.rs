@@ -2297,3 +2297,53 @@ fn main() {{}}
         serde_json::json!([{"span": {"file": "prog.kio", "line": 5, "col": 5}, "invariants": ["c == i && i <= n + 1"], "proved": true}])
     );
 }
+
+/// Review M1: a function no path of which returns has its `ensures` `unknown` with the reason
+/// (never a panic), and the other functions of the program keep their statuses.
+#[test]
+fn a_function_that_never_returns_is_unknown_and_the_rest_is_kept() {
+    let Some(z3) = z3() else { return };
+    let src = "#[ensures(result == 1)]
+fn y3(n: Int) -> Int {
+    let mut k = 0;
+    loop {
+        k += 1;
+    }
+}
+
+#[ensures(result == 1)]
+fn y1(n: Int) -> Int {
+    let mut k = 0;
+    while true {
+        k += 0;
+    }
+    2
+}
+
+#[requires(a >= 0 && a <= 1000)]
+#[ensures(result > a)]
+fn ok(a: Int) -> Int { a + 1 }
+
+fn main() {}
+";
+    let (code, out, _t) = prove(src, &z3);
+    assert_eq!(code, 0, "{out}");
+    for f in ["y3", "y1"] {
+        let b = block(&out, f);
+        assert!(
+            b.iter()
+                .any(|l| l.starts_with("  unknown       ensures 1 `result == 1`")
+                    && l.ends_with(&format!(": {}", prove::NEVER_RETURNS.0))),
+            "{out}"
+        );
+        assert!(
+            b.contains(&format!("                hint: {}", prove::NEVER_RETURNS.1).as_str()),
+            "{out}"
+        );
+    }
+    let words: Vec<&str> = (block(&out, "ok")[1..].iter())
+        .filter(|l| !l.starts_with("   "))
+        .map(|l| l.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(words, ["proved", "proved"], "{out}");
+}

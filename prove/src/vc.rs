@@ -261,6 +261,18 @@ pub fn obligations(m: &Module, f: FuncId) -> Result<(Vec<Obligation>, Vec<Refusa
             if refused.iter().any(|r| r.scope == Scope::Ensures(i as u32)) {
                 continue;
             }
+            // H102: no path returns (a loop with no `break` or `return`): the clause holds of no
+            // run, which proves nothing, so it is `unknown` with the reason (open_questions 1106).
+            if returned == "false" {
+                e.refused.push(Refusal {
+                    span: cl.span,
+                    why: crate::NEVER_RETURNS.0.to_string(),
+                    hint: crate::NEVER_RETURNS.1.to_string(),
+                    scope: Scope::Ensures(i as u32),
+                    inner: None,
+                });
+                continue;
+            }
             let group = Group::Ensures(i as u32);
             e.group = group;
             let mut fr = Frame::new(f, env.clone(), Mode::Clause(false, i as u32), returned.clone());
@@ -2472,11 +2484,36 @@ impl<'a> Enc<'a> {
             tail.push(p.path.clone());
         }
         tail.push(format!("(not {})", p.goal));
-        let events: Vec<Assumption> = (self.events.iter())
+        let mut events: Vec<Assumption> = (self.events.iter())
             .filter(|(g, seq, _)| before((*g, *seq), (p.group, p.point)))
             .map(|u| u.2.clone())
             .collect();
+        // An invariant's own lines hash its text (H102, open_questions 1107), where an O5 states
+        // no head fact of it: an edit never leaves them `kept`. Not an assumption of theirs.
+        let own = match p.kind {
+            Kind::InvariantEntry { r#loop, index }
+            | Kind::InvariantKept { r#loop, index }
+            | Kind::InvariantStop { r#loop, index } => (self.loops.iter())
+                .find(|x| x.number == Some(r#loop))
+                .and_then(|x| x.invariants.get(index as usize))
+                .map(|(text, _)| Assumption::Invariant {
+                    function: function.to_string(),
+                    r#loop,
+                    index,
+                    text: text.clone(),
+                }),
+            _ => None,
+        };
+        let stated = (own.as_ref()).is_some_and(|a| {
+            (self.facts.iter())
+                .filter(|f| before((f.group, f.seq), (p.group, p.point)))
+                .any(|f| f.tag.as_ref() == Some(a))
+        });
+        events.extend(own.clone());
         let mut o = self.assemble(function, p.kind.clone(), p.span, facts, tail, false, &events);
+        if let Some(a) = own.filter(|_| !stated) {
+            o.assumes.retain(|x| *x != a);
+        }
         o.stop = p.stop;
         let facts = (self.facts.iter())
             .filter(|f| f.group != Group::Always && before((f.group, f.seq), (p.group, p.point)))

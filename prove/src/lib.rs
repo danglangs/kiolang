@@ -117,6 +117,11 @@ pub(crate) const QUANT: (&str, &str) = (
     "an element's call or stop under a quantifier is not an obligation a proof can pin",
     "give the list a known length (a literal or `push`es), or keep the closure to comparisons, `&&`, `||` and built-ins that cannot stop; else keep the function `tested`",
 );
+/// An `ensures` of a function no path of which returns (H102): it holds of no run.
+pub const NEVER_RETURNS: (&str, &str) = (
+    "no run returns: every path through the body loops forever or stops, so the clause says nothing (fuel bounds the loop)",
+    "a loop with no `break` or `return` never ends: add one, or keep the function `tested`",
+);
 /// Unfolded calls per function, chains and repeats counted (open_questions 973).
 pub const BUDGET: u32 = 256;
 /// Why a call past the budget is opaque.

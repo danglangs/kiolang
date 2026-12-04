@@ -814,6 +814,11 @@ fn an_invariant_weakened_or_edited_shows_in_review() {
         &out,
     );
     assert!(!out.contains("kept: count"), "{out}");
+    // Review I1, I2: the invariant's own rows changed too, named by NEW's text.
+    for when in ["on entry", "preserved"] {
+        let row = format!("  proved       ~ count: invariant 1.1 `i == c` {when} proved again: its obligation changed");
+        has(&lines, &row, &out);
+    }
     // The invariant's row carries its proof, O5 and O6 proved.
     let s = Sides::new(COUNT, COUNT);
     let (code, lines, out) = s.contracts(&z3);

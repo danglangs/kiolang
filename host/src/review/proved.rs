@@ -186,6 +186,8 @@ pub(super) fn compare(
                 }
                 Some(d) if status(d) == Status::Proved => {
                     all_kept = false;
+                    // NEW's words: an invariant's row names its text as edited (H102).
+                    let shown = what(key, d);
                     out.rows
                         .push(("proved", format!("~ {f}: {shown} proved again: its obligation changed")));
                     out.changes

@@ -426,7 +426,10 @@ impl<'a> Prover<'a> {
             let what = format!("ensures {} `{}`", i + 1, shown(&text));
             let mut l = Line::new("ensures", what, r.span, Status::Unknown);
             (l.clause, l.text) = (Some(i + 1), Some(text));
-            l.reason = Some(format!("not in fragment: {}", r.why));
+            l.reason = Some(match r.why == prove::NEVER_RETURNS.0 {
+                true => r.why,
+                false => format!("not in fragment: {}", r.why),
+            });
             l.hint = Some(r.hint);
             out.push(l);
         }
