@@ -429,6 +429,11 @@ fn neg() { step(-2); }
     assert_eq!(e["function"], "f");
     assert_eq!(e["clause"], "requires");
     assert_eq!(e["index"], 1);
+    // L58b: only an invariant's has a loop and an iteration.
+    assert_eq!(
+        (&e["loop"], &e["iteration"]),
+        (&serde_json::Value::Null, &serde_json::Value::Null)
+    );
     assert_eq!(e["text"], "n >= 0");
     assert_eq!(e["span"], serde_json::json!({"file": "prog.kio", "line": 1, "col": 1}));
     assert_eq!(e["values"], serde_json::json!([{"name": "n", "value": "-2"}]));
@@ -442,7 +447,7 @@ fn neg() { step(-2); }
     );
     assert_eq!(
         v["tests"][0]["contracts"],
-        serde_json::json!([{"function": "f", "clauses": 1}])
+        serde_json::json!([{"function": "f", "clauses": 1, "invariants": []}])
     );
     let (_, out, _) = kio(t.path(), &["test", "prog.kio"]);
     assert_eq!(
@@ -559,7 +564,11 @@ fn counts() { assert_eq(count(3), 3); }
     let t = tempfile::tempdir().unwrap();
     std::fs::write(t.path().join("prog.kio"), prog).unwrap();
     let (code, out, err) = kio(t.path(), &["test", "prog.kio"]);
-    assert_eq!((code, out.as_str()), (0, "ok   counts\n1 passed, 0 failed\n"), "{err}");
+    assert_eq!(
+        (code, out.as_str()),
+        (0, "ok   counts  (contracts: count invariant 1.1)\n1 passed, 0 failed\n"),
+        "{err}"
+    );
     let (code, out, err) = kio(t.path(), &["check", "prog.kio"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(out.contains("count : none  (1 invariant, checked in tests)"), "{out}");
@@ -568,8 +577,9 @@ fn counts() { assert_eq(count(3), 3); }
     std::fs::write(t.path().join("broken.kio"), &broken).unwrap();
     let (code, out, _) = kio(t.path(), &["test", "broken.kio"]);
     assert_eq!(code, 1, "{out}");
+    // L58b: the line names the iteration, as the message does.
     assert!(
-        out.starts_with("FAIL counts\n  broken.kio:5:5: contract violated: `invariant i < n` of count"),
+        out.starts_with("FAIL counts  (contracts: count invariant 1.1)\n  broken.kio:5:5: contract violated: `invariant i < n` of count, after iteration 3\n    i = 3\n    n = 3\n"),
         "{out}"
     );
     assert_eq!(
@@ -584,9 +594,96 @@ fn counts() { assert_eq(count(3), 3); }
     assert_eq!((code, out.as_str()), (0, "3\n"), "{err}");
     let (code, _, err) = kio(t.path(), &["run", "broken.kio", "--contracts"]);
     assert_eq!(code, 1);
-    assert!(
-        err.starts_with("broken.kio:5:5: error: contract violated: `invariant i < n` of count"),
-        "{err}"
+    assert_eq!(
+        err,
+        "broken.kio:5:5: error: contract violated: `invariant i < n` of count, after iteration 3
+  i = 3
+  n = 3
+  hint: an iteration breaks it: fix the body, or the invariant if it was wrong
+"
+    );
+}
+
+/// L58b: `kio test --json` reports a false invariant as a `contract` error with its loop, index
+/// and iteration (0 on entry), each with its hint; a test's `contracts` note names the
+/// invariants it may run, and a test that asserts nothing but reaches one gets no note.
+#[test]
+fn a_false_invariant_in_kio_test_json() {
+    let prog = "#[ensures(result >= 0)]
+fn count(n: Int) -> Int {
+    let mut i = 0;
+    #[invariant(i >= 0)]
+    #[invariant(i < 3)]
+    while i < n { i += 1; }
+    let mut s = 0;
+    #[invariant(s < 1)]
+    for j in 0..n { s += j; }
+    i + s
+}
+
+fn start(n: Int) -> Int {
+    let mut k = n;
+    #[invariant(k == 0)]
+    while k > 0 { k -= 1; }
+    k
+}
+
+#[test]
+fn breaks() { count(5); }
+
+#[test]
+fn entry() { start(2); }
+
+#[test]
+fn quiet() { start(0); }
+";
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("prog.kio"), prog).unwrap();
+    let (code, out, err) = kio(t.path(), &["test", "prog.kio", "--json"]);
+    assert_eq!(code, 1, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let e = &v["tests"][0]["error"];
+    assert_eq!(
+        (&e["kind"], &e["clause"], &e["loop"], &e["index"], &e["iteration"]),
+        (&"contract".into(), &"invariant".into(), &1.into(), &2.into(), &3.into()),
+        "{e}"
+    );
+    assert_eq!(e["values"], serde_json::json!([{"name": "i", "value": "3"}]));
+    assert_eq!(e["call_site"], serde_json::Value::Null);
+    assert_eq!(
+        e["hint"],
+        "an iteration breaks it: fix the body, or the invariant if it was wrong"
+    );
+    assert_eq!(
+        v["tests"][0]["contracts"],
+        serde_json::json!([{"function": "count", "clauses": 1, "invariants": ["1.1", "1.2", "2.1"]}])
+    );
+    let e = &v["tests"][1]["error"];
+    assert_eq!(
+        (&e["loop"], &e["index"], &e["iteration"]),
+        (&1.into(), &1.into(), &0.into()),
+        "{e}"
+    );
+    assert_eq!(
+        e["hint"],
+        "the code before the loop leaves it false: fix that code, or the invariant"
+    );
+    let q = &v["tests"][2];
+    assert_eq!((&q["ok"], &q["notes"]), (&true.into(), &serde_json::json!([])), "{q}");
+    let (_, out, _) = kio(t.path(), &["test", "prog.kio"]);
+    assert_eq!(
+        out,
+        "FAIL breaks  (contracts: count 1 clause, count invariant 1.1, count invariant 1.2, count invariant 2.1)
+  prog.kio:5:5: contract violated: `invariant i < 3` of count, after iteration 3
+    i = 3
+  hint: an iteration breaks it: fix the body, or the invariant if it was wrong
+FAIL entry  (contracts: start invariant 1.1)
+  prog.kio:15:5: contract violated: `invariant k == 0` of start, on entry
+    k = 2
+  hint: the code before the loop leaves it false: fix that code, or the invariant
+ok   quiet  (contracts: start invariant 1.1)
+1 passed, 2 failed
+"
     );
 }
 

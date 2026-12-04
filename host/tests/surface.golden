@@ -479,6 +479,7 @@ json review contracts.changes[].change string
 json review contracts.changes[].function string
 json review contracts.changes[].index number
 json review contracts.changes[].kind string
+json review contracts.changes[].loop null|number
 json review contracts.changes[].old_text null
 json review contracts.changes[].program null
 json review contracts.changes[].text string
@@ -494,6 +495,7 @@ json review contracts.functions[].clauses[].evaluated number
 json review contracts.functions[].clauses[].fuel_per_call null|number
 json review contracts.functions[].clauses[].index number
 json review contracts.functions[].clauses[].kind string
+json review contracts.functions[].clauses[].loop null|number
 json review contracts.functions[].clauses[].old_text null
 json review contracts.functions[].clauses[].proof null|object
 json review contracts.functions[].clauses[].proof.assumes array
@@ -568,6 +570,9 @@ json review contracts.functions[].status string
 json review contracts.functions[].why string
 json review contracts.kept array
 json review contracts.mutants object
+json review contracts.mutants.invariants object
+json review contracts.mutants.invariants.killed number
+json review contracts.mutants.invariants.total number
 json review contracts.mutants.killed number
 json review contracts.mutants.total number
 json review contracts.not_run null|object
@@ -712,6 +717,7 @@ json review tests.failures[].contracts array
 json review tests.failures[].contracts[] object
 json review tests.failures[].contracts[].clauses number
 json review tests.failures[].contracts[].function string
+json review tests.failures[].contracts[].invariants array
 json review tests.failures[].error object
 json review tests.failures[].error.col number
 json review tests.failures[].error.file string
@@ -867,6 +873,8 @@ json test tests[].contracts array
 json test tests[].contracts[] object
 json test tests[].contracts[].clauses number
 json test tests[].contracts[].function string
+json test tests[].contracts[].invariants array
+json test tests[].contracts[].invariants[] string
 json test tests[].discarded number
 json test tests[].discards array
 json test tests[].discards[] object
@@ -885,9 +893,11 @@ json test tests[].error.file null|string
 json test tests[].error.function string
 json test tests[].error.hint null|string
 json test tests[].error.index number
+json test tests[].error.iteration null
 json test tests[].error.kind string
 json test tests[].error.left string
 json test tests[].error.line null|number
+json test tests[].error.loop null
 json test tests[].error.message string
 json test tests[].error.right string
 json test tests[].error.span object

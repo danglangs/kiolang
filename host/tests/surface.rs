@@ -220,7 +220,17 @@ fn grow(n: Int) -> Int { n + 1 }
 
 fn helper(n: Int) -> Int { grow(n) }
 
+fn upto(n: Int) -> Int {
+    let mut i = 0;
+    #[invariant(i <= n)]
+    while i < n { i += 1; }
+    i
+}
+
 fn main() -> Int { grow(1) }
+
+#[test]
+fn loops() { assert_eq(upto(2), 2); }
 
 #[test]
 fn ok(d: Dir) { assert_eq(grow(1), 2); let _ = d.read("a.txt"); }
@@ -286,7 +296,14 @@ fn grow(n: Int) -> Int { n + 2 }
 #[ensures(result > n)]
 fn same(n: Int) -> Int { n }
 
-fn main(d: Dir, out: Dir) -> Result<Int, IoErr> { let _ = lib::touch(d)?; out.write("x", "y".to_bytes())?; Ok(grow(3) + same(1)) }
+fn total(n: Int) -> Int {
+    let mut s = 0;
+    #[invariant(s >= 0)]
+    for i in 0..n { s += i; }
+    s
+}
+
+fn main(d: Dir, out: Dir) -> Result<Int, IoErr> { let _ = lib::touch(d)?; out.write("x", "y".to_bytes())?; Ok(grow(3) + same(1) + total(3)) }
 
 #[test]
 fn t() { assert_eq(grow(3), 5); }

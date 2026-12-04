@@ -31,7 +31,8 @@ struct Site {
     key: String,
     places: Places,
     constant: bool,
-    /// An edit of this `ensures` clause of `key` (H73): `ensures 1`.
+    /// An edit of this `ensures` clause (H73) or invariant (L58b) of `key`: `ensures 1`,
+    /// `invariant 1.2`.
     clause: Option<String>,
 }
 
@@ -208,16 +209,29 @@ pub(super) fn run(
                 .filter(|(l, r, _)| l.file == span.file && r.file == span.file)
                 .map(|(l, r, op)| (l.end.saturating_sub(span.start), r.start.saturating_sub(span.start), op))
                 .collect();
+            let (clauses, invariants): (Vec<lang::ContractClause>, Vec<lang::ContractClause>) =
+                (lang::contract_clauses(p).into_iter())
+                    .filter(|c| c.function == f && c.span.file == span.file)
+                    .partition(|c| c.kind != lang::ClauseKind::Invariant);
             // The body starts after the last contract clause: a clause may hold a `{`.
-            let clauses: Vec<lang::ContractClause> = (lang::contract_clauses(p).into_iter())
-                .filter(|c| c.function == f && c.span.file == span.file && c.kind != lang::ClauseKind::Invariant)
-                .collect();
             let from = clauses.last().map_or(0, |c| c.span.end.saturating_sub(span.start));
-            let mut edits: Vec<(usize, usize, String, Option<String>)> = (edits(text, &ops, from).into_iter())
+            // The body's sites leave each invariant out (L58b: its own sites, below): its bytes
+            // blanked, so its `]` closes no bracket of the body.
+            let mut body = text.to_string();
+            for c in invariants
+                .iter()
+                .filter(|c| span.start <= c.span.start && c.span.end <= span.end)
+            {
+                let (s, e) = (c.span.start - span.start, c.span.end - span.start);
+                body.replace_range(s..e, &" ".repeat(e - s));
+            }
+            let mut edits: Vec<(usize, usize, String, Option<String>)> = (edits(&body, &ops, from).into_iter())
                 .map(|(s, e, to)| (s, e, to, None))
                 .collect();
-            // H73: each `ensures` clause is a site too; a survivor is a boundary no test evaluates.
-            for c in clauses.iter().filter(|c| c.kind == lang::ClauseKind::Ensures) {
+            // H73, L58b: each `ensures` clause and each invariant is a site too; a survivor is a
+            // boundary no test evaluates.
+            let sited = (clauses.iter().filter(|c| c.kind == lang::ClauseKind::Ensures)).chain(&invariants);
+            for c in sited {
                 let Some(t) = prog.files[file].1.get(c.span.start..c.span.end) else {
                     continue;
                 };
@@ -231,7 +245,7 @@ pub(super) fn run(
                     })
                     .collect();
                 let at = c.span.start - span.start;
-                let label = format!("ensures {}", c.index);
+                let label = super::contracts::label(c);
                 edits.extend(
                     (clause_edits(t, &ops).into_iter()).map(|(s, e, to)| (at + s, at + e, to, Some(label.clone()))),
                 );
@@ -660,7 +674,7 @@ fn row(
         "how": how, "tests_run": tests_run, "fuel": fuel, "constant": s.constant,
         "did_not_check_in": end.unchecked.iter().map(|(p, n, why)| json!({"program": p, "tests": n, "error": why})).collect::<Vec<_>>(),
     });
-    // An edit of an `ensures` clause (H73) names it.
+    // An edit of an `ensures` clause (H73) or an invariant names it.
     if let Some(c) = &s.clause {
         row["clause"] = json!(c);
     }
@@ -1331,7 +1345,11 @@ fn how(e: &serde_json::Value) -> Result<String, String> {
         k @ ("memory" | "stack" | "calls" | "io") => format!("{k} limit"),
         "internal" => return Err(kio_host::escape_shown(e["message"].as_str().unwrap_or_default())),
         // H73: a contract the edit broke, named.
-        "contract" => format!("contract: {} {}", e["clause"].as_str().unwrap_or_default(), e["index"]),
+        "contract" => match e["loop"].as_u64() {
+            // L58b: an invariant by its `L.K`.
+            Some(l) => format!("contract: invariant {l}.{}", e["index"]),
+            None => format!("contract: {} {}", e["clause"].as_str().unwrap_or_default(), e["index"]),
+        },
         _ => "failed".into(),
     })
 }

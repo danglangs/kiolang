@@ -332,7 +332,7 @@ struct Reason {
 const SECTIONS: [&str; 5] = ["authority", "contracts", "tests", "dependencies", "identity"];
 
 /// The causes of exit 3; every other cause exits 1, so a kind not listed fails closed.
-const EXIT_3: [(&str, &str); 11] = [
+const EXIT_3: [(&str, &str); 14] = [
     ("authority", "added"),
     ("dependencies", "added"),
     ("dependencies", "changed"),
@@ -341,6 +341,9 @@ const EXIT_3: [(&str, &str); 11] = [
     ("contracts", "clause_added"),
     ("contracts", "clause_removed"),
     ("contracts", "clause_changed"),
+    ("contracts", "invariant_added"),
+    ("contracts", "invariant_removed"),
+    ("contracts", "invariant_changed"),
     ("contracts", "proof_lost"),
     ("contracts", "assumes"),
     ("contracts", "assumes_weaker"),

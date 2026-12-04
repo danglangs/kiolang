@@ -1,9 +1,10 @@
-//! H73: the Contracts section. Each contracted function `main` or a test reaches in NEW, with
-//! each clause's status from the tests that ran (`tested` with its evaluations, H89, or `not
-//! checked` and why) and, with a solver (H83), its proof; its fuel per call and, for a
-//! `requires`, the cases properties discarded at it; then every clause added, removed or changed
-//! against OLD, each escalated (exit 3) as a removed test is: kio does not judge whether a change
-//! weakens a contract; then the proofs compared (proved.rs).
+//! H73: the Contracts section. Each function with a contract or a loop invariant (L58b) `main`
+//! or a test reaches in NEW, with each clause's and invariant's status from the tests that ran
+//! (`tested` with its evaluations, H89, or `not checked` and why) and, with a solver (H83), an
+//! `ensures`' proof; its fuel per evaluation and, for a `requires`, the cases properties
+//! discarded at it; then every clause and invariant added, removed or changed against OLD, each
+//! escalated (exit 3) as a removed test is: kio does not judge whether a change weakens a
+//! contract; then the proofs compared (proved.rs).
 use super::proved::{self, Compared};
 use super::*;
 use crate::proofs::{Line, Status};
@@ -67,37 +68,41 @@ pub(super) fn section(
             let (line, col) = lang::line_col(&prog.files[file].1, c.span.start);
             json!({"file": json_path(prog, file), "line": line, "col": col})
         };
-        // Every clause added, removed or changed, per function and kind.
+        // Every clause added, removed or changed, per function and kind; an invariant per loop.
         let diffs = diff(&old_clauses, &new_clauses);
         for d in &diffs {
             let f = format!("{prefix}{}", d.function);
-            let line = match (d.change, &d.old) {
-                ("changed", Some(o)) => format!(
-                    "~ {f}: {} {} changed: `{}` -> `{}`",
-                    d.kind,
-                    d.index,
-                    shown(o),
-                    shown(&d.text)
-                ),
-                ("added", _) => format!("+ {f}: {} {} added: {}", d.kind, d.index, shown(&d.text)),
-                _ => format!("- {f}: {} {} removed: {}", d.kind, d.index, shown(&d.text)),
+            let label = match d.kind {
+                "invariant" => format!("invariant {}.{}", d.loop_index, d.index),
+                k => format!("{k} {}", d.index),
             };
-            let kind = match d.change {
-                "added" => "clause_added",
-                "removed" => "clause_removed",
+            let line = match (d.change, &d.old) {
+                ("changed", Some(o)) => format!("~ {f}: {label} changed: `{}` -> `{}`", shown(o), shown(&d.text)),
+                ("added", _) => format!("+ {f}: {label} added: {}", shown(&d.text)),
+                _ => format!("- {f}: {label} removed: {}", shown(&d.text)),
+            };
+            let kind = match (d.kind, d.change) {
+                ("invariant", "added") => "invariant_added",
+                ("invariant", "removed") => "invariant_removed",
+                ("invariant", _) => "invariant_changed",
+                (_, "added") => "clause_added",
+                (_, "removed") => "clause_removed",
                 _ => "clause_changed",
             };
             reasons.push(Reason::new("contracts", kind, Some(f.clone()), line.clone()));
             change_rows.push(("not checked", line));
             changed.push(
                 json!({"function": f, "program": s.entry, "change": d.change, "kind": d.kind,
+                "loop": (d.kind == "invariant").then_some(d.loop_index),
                 "index": d.index, "text": d.text, "old_text": d.old}),
             );
         }
         let Some(p) = &changes[i].new else { continue };
-        // Both sides proved, when there is a contract to prove.
+        // Both sides proved, when there is a contract to prove (an invariant alone is not
+        // proved until H102).
+        let contracted = |cs: &[lang::ContractClause]| cs.iter().any(|c| c.kind != lang::ClauseKind::Invariant);
         let sides = match &solver {
-            Ok(solver) if !old_clauses.is_empty() || !new_clauses.is_empty() => {
+            Ok(solver) if contracted(&old_clauses) || contracted(&new_clauses) => {
                 let o = (old.as_ref().zip(s.old)).map(|(q, (_, prog))| proved::prove(q, prog, solver));
                 let n = proved::prove(p, prog, solver);
                 proved::compare(&prefix, s.entry, o.as_ref(), &n, &changes[i].changed, &mut compared);
@@ -153,8 +158,9 @@ pub(super) fn section(
         let tested = |g: &str| {
             keys.iter().any(|k| *k == g)
                 && why_of(&g.to_string()).is_none()
-                && (new_clauses.iter().filter(|c| c.function == g))
-                    .all(|c| evaluated(g, &format!("{} {}", c.kind(), c.index)).0 > 0)
+                && (new_clauses.iter())
+                    .filter(|c| c.function == g && c.kind != lang::ClauseKind::Invariant)
+                    .all(|c| evaluated(g, &label(c)).0 > 0)
         };
         let evidence = |g: &str, s: Option<Status>| -> &'static str {
             match s {
@@ -206,8 +212,17 @@ pub(super) fn section(
             let props: Vec<&PropInfo> = by.iter().filter_map(|r| r.prop.as_ref()).collect();
             let ran = examples + props.iter().map(|p| p.compiled - p.discarded).sum::<usize>();
             let why = why_of(k);
-            let n = clauses.len();
-            let head = format!("{f}: {n} {}", if n == 1 { "clause" } else { "clauses" });
+            let invariants = clauses.iter().filter(|c| c.kind == lang::ClauseKind::Invariant).count();
+            let n = clauses.len() - invariants;
+            let mut counts = Vec::new();
+            if n > 0 {
+                counts.push(format!("{n} {}", if n == 1 { "clause" } else { "clauses" }));
+            }
+            if invariants > 0 {
+                let s = if invariants == 1 { "" } else { "s" };
+                counts.push(format!("{invariants} invariant{s}"));
+            }
+            let head = format!("{f}: {}", counts.join(", "));
             let line = match &why {
                 None => format!(
                     "{head}; reached by {examples} {} and {} {} ({ran} cases)",
@@ -224,14 +239,28 @@ pub(super) fn section(
             let refusal = lines.iter().find(|l| l.kind == "fragment");
             let (mut clause_json, mut discarded) = (Vec::new(), Vec::new());
             for c in clauses {
-                let label = format!("{} {}", c.kind(), c.index);
+                let label = label(c);
+                let invariant = c.kind == lang::ClauseKind::Invariant;
                 // Evaluated by the passing tests' runs (H89); `--json` null when the tests do not run.
                 let (times, in_tests) = evaluated(k, &label);
+                let vacuous = match invariant {
+                    true => "vacuous: it names no local the loop assigns and not the range variable",
+                    false => "vacuous: it names no parameter and not `result`",
+                };
                 let why = why
                     .clone()
-                    .or_else(|| (c.vacuous).then(|| "vacuous: it names no parameter and not `result`".to_string()))
+                    .or_else(|| (c.vacuous).then(|| vacuous.to_string()))
                     .or_else(|| (times == 0).then(|| "no test evaluated it".to_string()));
-                let mut line = format!("  {label}: {}: ", shown(&c.text));
+                let mut line = match invariant {
+                    // L58b: an invariant with where it is, its function holding several loops.
+                    true => {
+                        let file = c.span.file as usize;
+                        let (l, col) = lang::line_col(&prog.files[file].1, c.span.start);
+                        let at = ascii(&format!("{}:{l}:{col}", json_path(prog, file)));
+                        format!("  {label} `{}` at {at}: ", shown(&c.text))
+                    }
+                    false => format!("  {label}: {}: ", shown(&c.text)),
+                };
                 let plural = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
                 match &why {
                     Some(w) => line += &format!("not checked ({w})"),
@@ -246,7 +275,7 @@ pub(super) fn section(
                 }
                 let per_call = fuel.get(&format!("{k}{{{label}}}")).copied();
                 if let Some(n) = per_call {
-                    line += &format!("; fuel {n} per call");
+                    line += &format!("; fuel {n} per {}", if invariant { "evaluation" } else { "call" });
                 }
                 let mut of = None;
                 if c.kind == lang::ClauseKind::Requires && !props.is_empty() {
@@ -258,9 +287,9 @@ pub(super) fn section(
                 }
                 // An `ensures`' proof (a `requires` is what callers establish); a function outside
                 // the fragment, its refusal.
-                let proof = match c.kind == lang::ClauseKind::Requires {
-                    true => None,
-                    false => (lines.iter())
+                let proof = match c.kind {
+                    lang::ClauseKind::Requires | lang::ClauseKind::Invariant => None,
+                    lang::ClauseKind::Ensures => (lines.iter())
                         .find(|l| l.kind == "ensures" && l.clause == Some(c.index as u32))
                         .or(refusal),
                 };
@@ -295,15 +324,17 @@ pub(super) fn section(
                 if let Some(l) = proof.filter(|l| l.kind != "fragment") {
                     rows.extend(assumes_row(l));
                 }
-                let d = diffs
-                    .iter()
-                    .find(|d| d.function == *k && d.change != "removed" && d.kind == c.kind() && d.index == c.index);
+                let d = diffs.iter().find(|d| {
+                    (d.function == *k && d.change != "removed" && d.kind == c.kind())
+                        && (d.loop_index, d.index) == (c.loop_index, c.index)
+                });
                 let proof_value = match (proof, &sides) {
                     (Some(l), Some((solver, n))) => proof_json(l, &n.src, solver),
                     _ => json!(null),
                 };
                 clause_json.push(json!({
-                    "kind": c.kind(), "index": c.index, "text": c.text, "span": span(c),
+                    "kind": c.kind(), "loop": invariant.then_some(c.loop_index), "index": c.index,
+                    "text": c.text, "span": span(c),
                     "status": status, "why": why,
                     "tests": examples + props.len(), "cases": ran, "seed": seed, "cases_per_property": cases,
                     "evaluated": run.is_some().then_some(times), "tests_evaluating": run.is_some().then_some(in_tests),
@@ -378,24 +409,36 @@ pub(super) fn section(
         }
     };
     rows.extend(std::mem::take(&mut compared.rows));
-    // The mutants of `ensures` clauses: a survivor is a boundary no test evaluates.
+    // The mutants of `ensures` clauses and invariants: a survivor is a boundary no test
+    // evaluates.
     let clause_mutants: Vec<&serde_json::Value> = (mutants["rows"].as_array().into_iter().flatten())
         .filter(|m| !m["clause"].is_null())
         .collect();
+    let count = |invariant: bool| {
+        let of: Vec<&&serde_json::Value> = (clause_mutants.iter())
+            .filter(|m| m["clause"].as_str().is_some_and(|c| c.starts_with("invariant ")) == invariant)
+            .collect();
+        (of.iter().filter(|m| !m["killed_by"].is_null()).count(), of.len())
+    };
     let killed = clause_mutants.iter().filter(|m| !m["killed_by"].is_null()).count();
-    if !clause_mutants.is_empty() {
-        let line = format!(
-            "mutants: contracts: {killed} of {} ensures mutants killed",
-            clause_mutants.len()
-        );
-        rows.push(("tested", line));
+    let (ensures, invariants) = (count(false), count(true));
+    let mut each = Vec::new();
+    if ensures.1 > 0 {
+        each.push(format!("{} of {} ensures mutants killed", ensures.0, ensures.1));
+    }
+    if invariants.1 > 0 {
+        each.push(format!("{} of {} invariant mutants killed", invariants.0, invariants.1));
+    }
+    if !each.is_empty() {
+        rows.push(("tested", format!("mutants: contracts: {}", each.join(", "))));
     }
     let solver_json = found
         .as_ref()
         .map(|s| json!({"version": s.version, "path": s.path.display().to_string(), "sha256": s.binary_sha256}));
     let value = json!({
         "note": MODE, "functions": functions, "changes": changed,
-        "mutants": {"killed": killed, "total": clause_mutants.len()},
+        "mutants": {"killed": killed, "total": clause_mutants.len(),
+            "invariants": {"killed": invariants.0, "total": invariants.1}},
         "solver": solver_json, "not_run": not_run,
         "proof_changes": compared.changes, "kept": compared.kept,
     });
@@ -408,36 +451,47 @@ pub(super) fn section(
     }
 }
 
-/// A clause added, removed or changed: its function, kind, index (OLD's for a removed one), text
-/// and, changed, OLD's text.
+/// A clause or invariant added, removed or changed: its function, kind, loop (an invariant's),
+/// index (OLD's for a removed one), text and, changed, OLD's text.
 struct Diff {
     function: String,
     change: &'static str,
     kind: &'static str,
+    loop_index: usize,
     index: usize,
     text: String,
     old: Option<String>,
 }
 
-/// `new`'s clauses against `old`'s, per function and kind: a clause with the tokens of one on
-/// the other side is the same; the rest are paired in order as changed, and those left over
-/// added or removed. Text is compared, never judged: no change is called a weakening.
-/// `p`'s contract clauses; its invariants are not reviewed until L58b.
+/// `p`'s contract clauses and invariants.
 fn clauses(p: &lang::Program) -> Vec<lang::ContractClause> {
-    let all = lang::contract_clauses(p).into_iter();
-    all.filter(|c| c.kind != lang::ClauseKind::Invariant).collect()
+    lang::contract_clauses(p)
 }
 
+/// A clause's or an invariant's name on the page and its profile row: `ensures 1`,
+/// `invariant 1.2` (L58's `L.K`).
+pub(super) fn label(c: &lang::ContractClause) -> String {
+    match c.kind {
+        lang::ClauseKind::Invariant => format!("invariant {}.{}", c.loop_index, c.index),
+        _ => format!("{} {}", c.kind(), c.index),
+    }
+}
+
+/// `new`'s clauses against `old`'s, per function and kind, an invariant per function and loop
+/// (`L`): a clause with the tokens of one on the other side is the same; the rest are paired in
+/// order as changed, and those left over added or removed. Text is compared, never judged: no
+/// change is called a weakening.
 fn diff(old: &[lang::ContractClause], new: &[lang::ContractClause]) -> Vec<Diff> {
-    let keys: BTreeSet<(&str, &str)> = (old.iter().chain(new))
-        .map(|c| (c.function.as_str(), c.kind()))
+    let keys: BTreeSet<(&str, &str, usize)> = (old.iter().chain(new))
+        .map(|c| (c.function.as_str(), c.kind(), c.loop_index))
         .collect();
     let mut out = Vec::new();
-    for (f, kind) in keys {
+    for (f, kind, loop_index) in keys {
         let side = |cs: &'_ [lang::ContractClause]| -> Vec<(usize, String, String)> {
-            (cs.iter().filter(|c| c.function == f && c.kind() == kind))
-                .map(|c| (c.index, c.text.clone(), token_text(&c.text)))
-                .collect()
+            (cs.iter()
+                .filter(|c| c.function == f && c.kind() == kind && c.loop_index == loop_index))
+            .map(|c| (c.index, c.text.clone(), token_text(&c.text)))
+            .collect()
         };
         let (mut o, mut n) = (side(old), side(new));
         n.retain(|(_, _, t)| match o.iter().position(|(_, _, u)| u == t) {
@@ -453,6 +507,7 @@ fn diff(old: &[lang::ContractClause], new: &[lang::ContractClause]) -> Vec<Diff>
                 function: f.to_string(),
                 change: "changed",
                 kind,
+                loop_index,
                 index: *i,
                 text: nt.clone(),
                 old: Some(ot.clone()),
@@ -463,6 +518,7 @@ fn diff(old: &[lang::ContractClause], new: &[lang::ContractClause]) -> Vec<Diff>
                 function: f.to_string(),
                 change: "added",
                 kind,
+                loop_index,
                 index: *i,
                 text: t.clone(),
                 old: None,
@@ -473,6 +529,7 @@ fn diff(old: &[lang::ContractClause], new: &[lang::ContractClause]) -> Vec<Diff>
                 function: f.to_string(),
                 change: "removed",
                 kind,
+                loop_index,
                 index: *i,
                 text: t.clone(),
                 old: None,

@@ -4452,6 +4452,7 @@ fn clause_evaluations() {
             "fuel_per_call",
             "index",
             "kind",
+            "loop",
             "old_text",
             "proof",
             "seed",
@@ -4750,5 +4751,159 @@ fn h88_contract_clauses_added_removed_and_changed() {
             serde_json::json!({"code": 3, "reasons": [reason("contracts", kind, Some("grow"), what)]})
         );
         assert_eq!(v["contracts"]["changes"][0]["function"], "grow");
+    }
+}
+
+/// L58b: `fill`'s loop runs 10 iterations, so its invariant is evaluated at 11 heads; `skip`'s
+/// loop is in a branch no test takes.
+const INVARIANTS: &str = "fn fill(n: Int) -> Int {
+    let mut i = 0;
+    #[invariant(i <= 10)]
+    while i < n { i += 1; }
+    i
+}
+
+fn skip(n: Int) -> Int {
+    let mut c = 0;
+    if n > 100 {
+        #[invariant(c >= 0)]
+        while c < n { c += 1; }
+    }
+    c
+}
+
+fn main() -> Int { fill(10) + skip(1) }
+
+#[test]
+fn t() { assert_eq(fill(10), 10); assert_eq(skip(1), 0); }
+";
+
+/// L58b: each invariant is a row under its function, `tested` with its evaluations or `not
+/// checked`; an unchanged invariant beside a changed body exits as before; its operators are
+/// mutant sites, counted apart from `ensures`'.
+#[test]
+fn l58b_invariants_in_the_contracts_section() {
+    let s = Sides::new(INVARIANTS, &INVARIANTS.replace("i += 1;", "i = i + 1;"));
+    let v = exit_of(&s, &["--mutants", "100"]);
+    assert_eq!(v["exit"], serde_json::json!({"code": 0, "reasons": []}));
+    let (_, out, _) = s.review(&["--mutants", "100"]);
+    let lines = Sides::section(&out, "Contracts");
+    let at = |l: u32, c: u32| format!("{}:{l}:{c}", s.new);
+    let has = |l: &str| assert!(lines.iter().any(|x| x.starts_with(l)), "{l}\n{out}");
+    has("  tested       fill: 1 invariant; reached by 1 test and 0 properties (1 cases)");
+    has(&format!(
+        "  tested         invariant 1.1 `i <= 10` at {}: tested: evaluated 11 times in 1 test (reach: 1 case); fuel ",
+        at(3, 5)
+    ));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("`i <= 10`") && l.ends_with(" per evaluation")),
+        "{out}"
+    );
+    has(&format!(
+        "  not checked    invariant 1.1 `c >= 0` at {}: not checked (no test evaluated it)",
+        at(11, 9)
+    ));
+    // `<=` -> `<` breaks it at the final head; `10` -> `11` survives: no test reaches 11.
+    has("  tested       mutants: contracts: 1 of 2 invariant mutants killed");
+    let tests = Sides::section(&out, "Tests");
+    assert!(tests.iter().any(|l| l.contains("contract: invariant 1.1")), "{out}");
+    assert!(
+        tests
+            .iter()
+            .any(|l| l.contains(": fill: invariant 1.1: `10` -> `11` in ")),
+        "{out}"
+    );
+    // `--json`: a row per invariant with its loop, beside the clauses' keys.
+    let c = &v["contracts"];
+    let fill = &c["functions"][0];
+    assert_eq!(fill["function"], "fill");
+    let row = &fill["clauses"][0];
+    assert_eq!(
+        (
+            &row["kind"],
+            &row["loop"],
+            &row["index"],
+            &row["evaluated"],
+            &row["tests_evaluating"],
+            &row["status"],
+            &row["proof"]
+        ),
+        (
+            &"invariant".into(),
+            &1.into(),
+            &1.into(),
+            &11.into(),
+            &1.into(),
+            &"tested".into(),
+            &serde_json::Value::Null
+        ),
+        "{row}"
+    );
+    let skip = &c["functions"][1]["clauses"][0];
+    assert_eq!(
+        (&skip["status"], &skip["why"], &skip["evaluated"]),
+        (&"not checked".into(), &"no test evaluated it".into(), &0.into()),
+        "{skip}"
+    );
+    assert_eq!(
+        c["mutants"],
+        serde_json::json!({"killed": 1, "total": 2, "invariants": {"killed": 1, "total": 2}})
+    );
+}
+
+/// L58b: an invariant added, removed or its text changed is a reason of its own (exit 3), keyed
+/// by function and loop; a loop with an invariant added before another renumbers it.
+#[test]
+fn l58b_invariants_added_removed_and_changed() {
+    let renumbered = INVARIANTS.replace(
+        "    let mut i = 0;\n",
+        "    let mut i = 0;\n    let mut k = 0;\n    #[invariant(k <= 1)]\n    while k < 1 { k += 1; }\n",
+    );
+    let cases = [
+        (
+            INVARIANTS.replace("    #[invariant(i <= 10)]\n", ""),
+            vec![("invariant_removed", "fill", "- fill: invariant 1.1 removed: i <= 10")],
+        ),
+        (
+            INVARIANTS.replace("i <= 10", "i <= n"),
+            vec![(
+                "invariant_changed",
+                "fill",
+                "~ fill: invariant 1.1 changed: `i <= 10` -> `i <= n`",
+            )],
+        ),
+        (
+            INVARIANTS.replace(
+                "#[invariant(c >= 0)]",
+                "#[invariant(c >= 0)]\n        #[invariant(c <= n)]",
+            ),
+            vec![("invariant_added", "skip", "+ skip: invariant 1.2 added: c <= n")],
+        ),
+        (
+            renumbered,
+            vec![
+                (
+                    "invariant_changed",
+                    "fill",
+                    "~ fill: invariant 1.1 changed: `i <= 10` -> `k <= 1`",
+                ),
+                ("invariant_added", "fill", "+ fill: invariant 2.1 added: i <= 10"),
+            ],
+        ),
+    ];
+    for (new, want) in cases {
+        let v = exit_of(&Sides::new(INVARIANTS, &new), &["--mutants", "0"]);
+        let reasons: Vec<serde_json::Value> = (want.iter())
+            .map(|(kind, f, what)| reason("contracts", kind, Some(f), what))
+            .collect();
+        assert_eq!(v["exit"], serde_json::json!({"code": 3, "reasons": reasons}));
+        let change = &v["contracts"]["changes"][0];
+        assert_eq!(
+            (&change["kind"], &change["loop"]),
+            (&"invariant".into(), &1.into()),
+            "{change}"
+        );
     }
 }

@@ -2256,8 +2256,9 @@ struct TestResult {
     used: Option<Used>,
     /// Each fake that had a request with no entry: `hook: 3 requests, 1 unmatched: POST /x`.
     unmatched: Vec<String>,
-    /// Each contracted function the test may run, with its clauses' count (H73).
-    contracts: Vec<(String, usize)>,
+    /// Each function with a contract or an invariant the test may run, with its clauses' count
+    /// (H73) and its invariants' `L.K` (L58b).
+    contracts: Vec<(String, usize, Vec<String>)>,
     /// Whether it can fail on a value (`lang::test_detail::asserts`).
     asserts: bool,
 }
@@ -2477,7 +2478,7 @@ fn result_json(r: &TestResult) -> serde_json::Value {
         row["unmatched"] = json!(r.unmatched);
     }
     row["contracts"] = (r.contracts.iter())
-        .map(|(f, n)| json!({"function": f, "clauses": n}))
+        .map(|(f, n, i)| json!({"function": f, "clauses": n, "invariants": i}))
         .collect();
     row["notes"] = match r.error {
         None => json!(test_notes(r)),
@@ -2784,11 +2785,20 @@ fn result_lines(tests: &Tests, r: &TestResult) -> Vec<String> {
     out
 }
 
-/// The contracts test `r` reaches: `after_failure 3 clauses, backoff 1 clause`.
+/// The contracts and invariants test `r` reaches: `after_failure 3 clauses, backoff 1 clause,
+/// display_name invariant 1.1`.
 fn contracts_note(r: &TestResult) -> Option<String> {
-    let each: Vec<String> = (r.contracts.iter())
-        .map(|(f, n)| format!("{} {n} {}", short(f), if *n == 1 { "clause" } else { "clauses" }))
-        .collect();
+    let mut each: Vec<String> = Vec::new();
+    for (f, n, invariants) in &r.contracts {
+        if *n > 0 {
+            each.push(format!(
+                "{} {n} {}",
+                short(f),
+                if *n == 1 { "clause" } else { "clauses" }
+            ));
+        }
+        each.extend(invariants.iter().map(|i| format!("{} invariant {i}", short(f))));
+    }
     (!each.is_empty()).then(|| each.join(", "))
 }
 
@@ -3163,15 +3173,20 @@ fn run_test(tests: &Tests, t: &lang::TestFn) -> TestResult {
         }
     };
     let reach = lang::reachable(&tests.program, [t.name.as_str()]);
-    let mut contracts: Vec<(String, usize)> = Vec::new();
+    let mut contracts: Vec<(String, usize, Vec<String>)> = Vec::new();
     for c in lang::contract_clauses(&tests.program)
         .iter()
-        // Invariants are named in this note from L58b (with C33).
-        .filter(|c| reach.contains(&c.function) && c.kind != lang::ClauseKind::Invariant)
+        .filter(|c| reach.contains(&c.function))
     {
-        match contracts.last_mut() {
-            Some((f, n)) if *f == c.function => *n += 1,
-            _ => contracts.push((c.function.clone(), 1)),
+        if contracts.last().is_none_or(|(f, _, _)| *f != c.function) {
+            contracts.push((c.function.clone(), 0, Vec::new()));
+        }
+        let Some((_, n, invariants)) = contracts.last_mut() else {
+            continue;
+        };
+        match c.kind {
+            lang::ClauseKind::Invariant => invariants.push(format!("{}.{}", c.loop_index, c.index)),
+            _ => *n += 1,
         }
     }
     TestResult {
@@ -4155,10 +4170,22 @@ fn print_violation(prog: &Program, d: &Diag, (c, values): (&lang::ContractClause
         }
         lang::ClauseKind::Invariant => "an iteration breaks it: fix the body, or the invariant if it was wrong",
     };
+    // An invariant's iteration (L58): 0 on entry, K after iteration K, from its first line.
+    let header = lang::eval::violation_header(&c.function, c.kind(), &c.text);
+    let first = d.message.lines().next().unwrap_or_default();
+    let iteration = match first.strip_prefix(header.as_str()) {
+        Some(", on entry") => Some(0),
+        Some(rest) => rest
+            .strip_prefix(", after iteration ")
+            .and_then(|k| k.parse::<u64>().ok()),
+        None => None,
+    };
+    let invariant = c.kind == lang::ClauseKind::Invariant;
     let e = json!({
         "kind": "contract", "message": d.message, "hint": hint,
         "file": json_path(prog, file), "line": line, "col": col,
         "function": c.function, "clause": c.kind(), "index": c.index, "text": c.text,
+        "loop": invariant.then_some(c.loop_index), "iteration": iteration.filter(|_| invariant),
         "span": {"file": json_path(prog, file), "line": line, "col": col},
         "values": values.iter().map(|(n, v)| json!({"name": n, "value": v})).collect::<Vec<_>>(),
         "call_site": call.map(|(f, l, c)| json!({"file": json_path(prog, f), "line": l, "col": c})),
@@ -4179,14 +4206,20 @@ fn print_violation(prog: &Program, d: &Diag, (c, values): (&lang::ContractClause
     1
 }
 
-/// A `contract` error's lines (H73), each escaped: the clause and its function, then `called
-/// from` `call` (a `requires`), then each value the clause names, indented.
+/// A `contract` error's lines (H73), each escaped: the clause and its function (an invariant's
+/// with `, on entry` or `, after iteration K`, L58), then `called from` `call` (a `requires`),
+/// then each value the clause names, indented.
 fn contract_lines(e: &serde_json::Value, call: Option<String>) -> Vec<String> {
     let text = |v: &serde_json::Value| kio_host::escape_shown(v.as_str().unwrap_or_default());
     let name = e["function"].as_str().unwrap_or_default();
     let name = name.rsplit("::").next().unwrap_or(name);
+    let at = match e["iteration"].as_u64() {
+        Some(0) => ", on entry".to_string(),
+        Some(k) => format!(", after iteration {k}"),
+        None => String::new(),
+    };
     let mut out = vec![format!(
-        "{}`{} {}` of {}",
+        "{}`{} {}` of {}{at}",
         lang::eval::CONTRACT_VIOLATED,
         text(&e["clause"]),
         text(&e["text"]),
