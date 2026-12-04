@@ -7,6 +7,10 @@
 //! passed a fact that it is, guarded by its path (kio stops on overflow, so a value that exists is
 //! in range). Names are generated: `@v3` while encoding, renamed `v0 v1 ..` (`T` sorts, `c`
 //! constructors, `s` selectors, `f` functions) in the order each query first uses them.
+//!
+//! A call in the body (stage 4, H82) is an uninterpreted function of its arguments, the same term
+//! a clause call denotes: an O1 per callee `requires` at the call, then the callee's `ensures`
+//! assumed of it. Only the callee's clauses are read, so its body never reaches a query.
 
 use crate::{helpers, Refusal};
 use lang::digest::sha256;
@@ -61,7 +65,7 @@ const MAX: &str = "9223372036854775807";
 pub fn obligations(m: &Module, f: FuncId) -> Result<Vec<Obligation>, Vec<Refusal>> {
     let h = helpers(m, f)?;
     let func = &m.funcs[f.0 as usize];
-    let mut e = Enc::new(m, h.unfold);
+    let mut e = Enc::new(m, h.unfold, h.callees);
     let mut env = vec![None; func.locals.len()];
     for (p, slot) in env.iter_mut().enumerate().take(func.params as usize) {
         *slot = Some(e.declare(&func.locals[p].ty));
@@ -165,6 +169,8 @@ enum Mode {
     Clause(bool, u32),
     /// An unfolded helper's body.
     Helper,
+    /// A callee's clause, stated of a body call's arguments: its arithmetic is the callee's own.
+    Callee,
 }
 
 struct Frame {
@@ -205,6 +211,8 @@ enum FunKey {
 struct Enc<'a> {
     m: &'a Module,
     unfold: Vec<FuncId>,
+    /// The contracted functions the body calls.
+    callees: Vec<FuncId>,
     items: Vec<Item>,
     /// Each defined term, to its name.
     defs: HashMap<(String, String), String>,
@@ -221,10 +229,11 @@ struct Enc<'a> {
 }
 
 impl<'a> Enc<'a> {
-    fn new(m: &'a Module, unfold: Vec<FuncId>) -> Self {
+    fn new(m: &'a Module, unfold: Vec<FuncId>, callees: Vec<FuncId>) -> Self {
         Enc {
             m,
             unfold,
+            callees,
             items: Vec::new(),
             defs: HashMap::new(),
             sorts: Vec::new(),
@@ -443,15 +452,15 @@ impl<'a> Enc<'a> {
         (self.or(&pcs), self.chain(&pcs, &vals, &sort))
     }
 
-    /// An operator's result, `term`: an obligation that it is in range (outside a helper), then
-    /// the fact that it is.
+    /// An operator's result, `term`: an obligation that it is in range (outside a helper or a
+    /// callee's clause), then the fact that it is.
     fn op(&mut self, fr: &Frame, term: String, span: Span) -> String {
         let v = self.def("Int", term);
         let goal = range(&v);
         let kind = match fr.mode {
             Mode::Body => Some(Kind::NoStop),
             Mode::Clause(requires, index) => Some(Kind::ClauseStop { requires, index }),
-            Mode::Helper => None,
+            Mode::Helper | Mode::Callee => None,
         };
         if let Some(kind) = kind {
             self.pending.push(Pending {
@@ -463,7 +472,11 @@ impl<'a> Enc<'a> {
                 goal: goal.clone(),
             });
         }
-        let tag = (fr.mode == Mode::Helper).then_some(Assumption::Partial);
+        let tag = match fr.mode {
+            Mode::Helper => Some(Assumption::Partial),
+            Mode::Callee => Some(self.contract(fr.f)),
+            _ => None,
+        };
         self.fact(implies(&fr.pc, &goal), tag);
         v
     }
@@ -691,7 +704,9 @@ impl<'a> Enc<'a> {
                 let vals = self.exprs(fr, args)?;
                 let m = self.m;
                 let callee = &m.funcs[g.0 as usize];
-                if self.unfold.contains(g) {
+                if fr.mode == Mode::Body {
+                    self.call(fr, *g, args, vals, &e.ty, e.span)
+                } else if self.unfold.contains(g) {
                     let mut env = vec![None; callee.locals.len()];
                     for (slot, v) in env.iter_mut().zip(vals) {
                         *slot = Some(v);
@@ -703,21 +718,7 @@ impl<'a> Enc<'a> {
                     let ret = callee.ret.clone();
                     self.merge(h.rets, &ret).1
                 } else {
-                    let tys: Vec<Ty> = args.iter().map(|a| a.ty.clone()).collect();
-                    let tag = Assumption::Opaque {
-                        call: callee.name.clone(),
-                    };
-                    let f = self.fun(FunKey::Call(*g), &tys, &e.ty, Some(tag));
-                    let sort = self.sort(&e.ty);
-                    let v = if vals.is_empty() {
-                        f
-                    } else {
-                        self.def(&sort, format!("({f} {})", vals.join(" ")))
-                    };
-                    if e.ty == Ty::Int {
-                        self.fact_in(Group::Always, range(&v), None);
-                    }
-                    v
+                    self.apply(*g, args, vals, &e.ty)
                 }
             }
             ExprKind::Builtin(b, recv, args) => {
@@ -814,6 +815,79 @@ impl<'a> Enc<'a> {
             }
             _ => unreachable!("refused by the fragment: {:?}", e.kind),
         })
+    }
+
+    /// What a proof assumes of contracted function `g`.
+    fn contract(&self, g: FuncId) -> Assumption {
+        Assumption::Contract {
+            function: self.m.funcs[g.0 as usize].name.clone(),
+        }
+    }
+
+    /// The term `g(vals)`: an uninterpreted function of the arguments, an `Int` in range. A
+    /// callee the body calls is assumed to meet its contract, any other to return.
+    fn apply(&mut self, g: FuncId, args: &[Expr], vals: Vec<String>, ty: &Ty) -> String {
+        let tys: Vec<Ty> = args.iter().map(|a| a.ty.clone()).collect();
+        let tag = if self.callees.contains(&g) {
+            self.contract(g)
+        } else {
+            Assumption::Opaque {
+                call: self.m.funcs[g.0 as usize].name.clone(),
+            }
+        };
+        let f = self.fun(FunKey::Call(g), &tys, ty, Some(tag));
+        let sort = self.sort(ty);
+        let v = if vals.is_empty() {
+            f
+        } else {
+            self.def(&sort, format!("({f} {})", vals.join(" ")))
+        };
+        if *ty == Ty::Int {
+            self.fact_in(Group::Always, range(&v), None);
+        }
+        v
+    }
+
+    /// A body call to contracted `g` (3.4): per `requires` an O1 at the call, then the fact that
+    /// it holds; then each `ensures` assumed of the result, on the call's path. `g`'s body is not
+    /// read. The checker puts contracts on pure functions only, so `g(vals)` is a function of
+    /// its arguments.
+    fn call(&mut self, fr: &Frame, g: FuncId, args: &[Expr], vals: Vec<String>, ty: &Ty, span: Span) -> String {
+        let m = self.m;
+        let callee = &m.funcs[g.0 as usize];
+        let c = callee
+            .contract
+            .as_ref()
+            .expect("the fragment admits contracted callees only");
+        let result = self.apply(g, args, vals.clone(), ty);
+        let mut env = vec![None; callee.locals.len()];
+        for (slot, v) in env.iter_mut().zip(vals) {
+            *slot = Some(v);
+        }
+        env[c.result.0 as usize] = Some(result.clone());
+        for (i, cl) in c.requires.iter().enumerate() {
+            let mut cf = Frame::new(g, env.clone(), Mode::Callee, fr.pc.clone());
+            let goal = self.expr(&mut cf, &cl.cond).expect("a clause has a value");
+            self.pending.push(Pending {
+                kind: Kind::CallRequires {
+                    callee: callee.name.clone(),
+                    index: i as u32,
+                },
+                span,
+                group: self.group,
+                point: self.seq,
+                path: fr.pc.clone(),
+                goal: goal.clone(),
+            });
+            self.fact(implies(&fr.pc, &goal), None);
+        }
+        for cl in &c.ensures {
+            let mut cf = Frame::new(g, env.clone(), Mode::Callee, fr.pc.clone());
+            let holds = self.expr(&mut cf, &cl.cond).expect("a clause has a value");
+            let tag = self.contract(g);
+            self.fact(implies(&fr.pc, &holds), Some(tag));
+        }
+        result
     }
 
     fn construct(&mut self, ty: &Ty, i: u32, vals: Vec<String>) -> String {

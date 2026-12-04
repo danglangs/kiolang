@@ -1,5 +1,5 @@
 //! H78: the fragment (contracts.md 3.1). One test per row of the refusal table, asserting each
-//! refusal's place, why and hint; the forms accepted; libs/jobqueue's two contracted functions.
+//! refusal's place, why and hint; the forms accepted; libs/jobqueue's `backoff`. Body calls: calls.rs.
 
 use lang::ir::{FuncId, Module};
 use lang::lower::lower_entry;
@@ -211,26 +211,6 @@ fn twice(n: Int) -> Int { g(n) }
 }
 
 #[test]
-fn a_call_in_a_body_waits_for_stage_4() {
-    let src = "#[ensures(result >= 0)]
-fn f(n: Int) -> Int { g(n).abs() }
-
-fn g(n: Int) -> Int { n }
-";
-    assert_eq!(
-        refused(src, "f"),
-        [row(
-            2,
-            23,
-            "g(n)",
-            "a call to `g`",
-            "a call in a body is used through its callee's contract (stage 4, H82)",
-            "until then this function stays `tested`"
-        )]
-    );
-}
-
-#[test]
 fn a_form_no_table_names_is_refused() {
     let src = "#[ensures(result >= 0)]
 fn f(n: Int) -> Int {
@@ -319,7 +299,8 @@ fn a_clause_unfolds_a_helper_in_the_fragment_and_keeps_the_rest_opaque() {
 
 #[test]
 fn a_body_with_a_call_refuses_only_the_call() {
-    // `main_like`: `let mut`, assignment, unary `-`, `==` and `len` on `Str` pass; the call does not.
+    // `main_like`: `let mut`, assignment, unary `-`, `==` and `len` on `Str` pass; the call to an
+    // uncontracted function does not.
     let rs = refused(QUEUE, "main_like");
     assert_eq!(rs.len(), 1, "{rs:?}");
     assert_eq!(rs[0].2, "limits_ok(q)");
@@ -338,7 +319,7 @@ fn jobqueue() -> (String, Vec<(&'static str, String)>) {
 }
 
 #[test]
-fn jobqueues_backoff_is_refused_at_its_for_and_after_failure_at_its_call() {
+fn jobqueues_backoff_is_refused_at_its_for() {
     let (src, files) = jobqueue();
     let refs: Vec<(&str, &str)> = files.iter().map(|(n, s)| (*n, s.as_str())).collect();
     let (m, f) = module(&refs, "backoff");
@@ -354,26 +335,6 @@ fn jobqueues_backoff_is_refused_at_its_for_and_after_failure_at_its_call() {
         (rs[0].3.as_str(), rs[0].4.as_str()),
         (format!("a `for` loop: {LOOP}").as_str(), LOOP_HINT)
     );
-
-    let (m, f) = module(&refs, "after_failure");
-    let rs: Vec<_> = fragment(&m, f)
-        .expect_err("call")
-        .into_iter()
-        .map(|r| show(&src, r))
-        .collect();
-    assert_eq!(rs.len(), 1, "{rs:?}");
-    assert_eq!(rs[0].2, "backoff(q, attempts)");
-    assert_eq!(
-        src.lines()
-            .nth(rs[0].0 - 1)
-            .map(|l| l.contains("now + backoff(q, attempts)")),
-        Some(true)
-    );
-    assert_eq!(
-        rs[0].3,
-        "a call to `backoff`: a call in a body is used through its callee's contract (stage 4, H82)"
-    );
-    assert_eq!(rs[0].4, "until then this function stays `tested`");
 }
 
 #[test]
