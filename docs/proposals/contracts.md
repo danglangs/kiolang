@@ -404,7 +404,7 @@ The unit is one contracted function of the lowered IR (`lang::lower`'s `Module`,
 | a call inside a clause | the callee's definition when its body is in the fragment (unfolded); otherwise an uninterpreted function of its arguments (pure, no capability, deterministic) |
 | a call inside a body | stage 3: refused ("stage 4"); stage 4: the callee's contract (3.4) |
 
-Not in the fragment, each a `not in fragment` diagnostic at the form's span; the function's every obligation is then `unknown`, never partly proved:
+Not in the fragment, each a `not in fragment` diagnostic at the form's span; the function's every obligation is then `unknown`, never partly proved (H93 narrows this to the clause the form is in, "Widening the fragment" W1):
 
 | Form | Why (the message) | Fix (the hint) |
 |---|---|---|
@@ -685,3 +685,114 @@ If G11 shows neither gain, stage 2 stays fail-closed only and this section recor
 | D7 a mutant killed by a proof (H90; changes what `killed` means) | killed only when the counterexample replays on the mutant in the interpreter; or no proof kills | a replayed counterexample is a failing input as a test's is; it can kill a mutant no test reached | **kill on replay only**, labelled `how: "refuted"` with the values; `holds` and `unknown` stay survivors |
 | D8 what `tested` means (H89) | run-time evaluations; or static reach (before H89) | static reach calls a clause on an untaken branch `tested by 100 cases`; counts cost the profiled rerun H73 already makes | **run-time**: a clause evaluated 0 times is `not checked (no test evaluated it)`; static reach stays in `cases` |
 | spend: G11's fresh set | ~24 changes (~40 M tokens at G7's 1.7 M a change); 48 (~80 M); none | without it the replays show safety only (2.1) | **24, after G9 and G10 pass**; waits on the maintainer as spend |
+
+## Widening the fragment (2026-12-04)
+
+G10's R1 put 26 contracts (72 `ensures`, 2 `requires`) on kio-web's four apps; `kio check --prove` proved none: all 322 obligation lines were refusals. This section measures what blocks each contract, picks the encodings that stay sound under kio's semantics, and orders them by what they unlock. Tasks H93-H95 ([guest-host-todo.md](../guest-host-todo.md)); doors D9, D10 (open_questions 969-970).
+
+### W.1 What blocks each contract (measured)
+
+`kio check ROOT --prove --json` (this branch, z3 4.15.3) on a scratch copy of R1 (`~/kio-g5` g10/r1/apps at b272fc2; roots board/server.kio, filedrop/server.kio, flow/app.kio, shortlinks/server.kio) and on libs/jobqueue. kio's refusals stop at a closure (its body is not read) and at a call to a function without a contract (the callee is not read), so a scratch program (not in the repo) ran `prove::fragment` over everything behind them: closures and function values, the clauses of called contracted functions, and uncontracted callees, transitively. That found 2,020 more refusals, 1,873 inside callees (1,182 in config's parser, behind both `settings`).
+
+Each refusal is one reason:
+
+| Reason | Forms |
+|---|---|
+| CALL | a body call to a program function without a contract |
+| LIST | `List` literal, indexing, `contains` |
+| LISTQ | `map`, `all`, `any`, `filter` on a `List` (or `Bytes`) and the closure passed |
+| OPT | `Option`/`Result` `map`, `map_err`, `unwrap_or`, `err`, `ok_or` and the closure passed |
+| STR | `Str`/`Bytes` contents with byte meaning: `+`, `slice`, `starts_with`, `ends_with`, `contains`, `find`, `rfind`, `strip_prefix`, `to_bytes`, `Bytes` indexing |
+| BUILTIN | other pure built-ins: `to_lowercase`, `trim`, `split`, `replace`, `chars`, `url_encode`, `sha256`, `to_hex`, `Int.to_str`, `iso_utc`, `Json.get_str`, `Map.get`, `join`, `parse_int` |
+| SELF | a function named in its own clause |
+| DIV | `/`, `%` |
+| LOOP | `for`, `while`, `loop` |
+| MUT | `push`, `insert`, `extend`, `Map::new` |
+| REC, FLOAT, ARITH, FNVAL | recursion, `Float`, `checked_*`, a call through a function value (only inside callees) |
+
+An uncontracted callee can be **unfolded** (its body read, so its reasons count) or **unfolded or opaque** (unfolded when its body is in the fragment, else an uninterpreted function: W1, recommended). The per-contract table uses the second; the column after it adds what unfolding everything would drag in. The last column predicts each `ensures` after W1-W6, by reading each clause against the code: P proved, R refuted, L needs a loop's meaning, N needs a library function's meaning (behind loops), A needs a model of a built-in.
+
+| Contract | `ensures` | Blocked by (unfold or opaque) | + if every callee unfolded | After W1-W6 |
+|---|---|---|---|---|
+| board `board::reply_form` | 3 | CALL LIST | | 3 P |
+| board `board::settings` | 7 | CALL OPT STR | ARITH BUILTIN DIV FLOAT FNVAL LIST LOOP MUT REC | 7 P |
+| board `board::thread_form` | 3 | CALL LIST | | 3 P |
+| board `board::when` | 3 (+1 req) | BUILTIN DIV SELF STR | | 3 A |
+| board `site::access` | 3 | CALL LIST OPT STR | BUILTIN DIV FLOAT LISTQ LOOP MUT REC | 3 N |
+| board `site::secure` | 3 | CALL | BUILTIN LISTQ LOOP MUT | 1 P, 2 L |
+| board `site::user_of` | 1 | BUILTIN | | 1 P |
+| filedrop `filedrop::display_name` | 5 | BUILTIN LIST LISTQ LOOP OPT STR | | 5 L |
+| filedrop `filedrop::disposition` | 4 | BUILTIN LISTQ LOOP MUT STR | | 4 L |
+| filedrop `filedrop::extension` | 2 | BUILTIN CALL LISTQ LOOP OPT STR | | 2 L |
+| filedrop `filedrop::served_type` | 2 | BUILTIN LIST OPT | | 2 P |
+| filedrop `filedrop::stored_name` | 2 | BUILTIN LISTQ OPT STR | | 1 P, 1 A |
+| filedrop `filedrop::valid_type` | 1 | BUILTIN CALL LISTQ LOOP STR | | 1 L |
+| filedrop `site::limit_for` | 2 | CALL | | 2 P |
+| filedrop `site::refused_limit` | 2 | CALL | | 2 P |
+| flow `flow::backoff_ms` | 4 (+1 req) | CALL SELF | LOOP | 4 L |
+| flow `flow::headers` | 2 | LIST SELF STR | | 2 P |
+| flow `flow::states` | 2 | CALL LIST LISTQ OPT | LOOP | 1 P, 1 L |
+| flow `schema::migrations` | 2 | CALL LIST LISTQ | STR | 2 P |
+| flow `schema::queue` | 2 | CALL | | 2 P |
+| shortlinks `shortlinks::link_url` | 4 | BUILTIN CALL OPT STR | DIV LIST LOOP MUT | 4 N |
+| shortlinks `shortlinks::origin` | 2 | BUILTIN OPT STR | | 1 P, 1 R |
+| shortlinks `shortlinks::settings` | 5 | BUILTIN CALL OPT STR | ARITH DIV FLOAT FNVAL LIST LOOP MUT REC | 3 P, 2 N |
+| shortlinks `shortlinks::slug_of` | 3 | BUILTIN CALL DIV LISTQ STR | | 3 A |
+| shortlinks `shortlinks::valid_slug` | 1 | BUILTIN CALL LIST LISTQ LOOP STR | | 1 L |
+| shortlinks `site::limit_for` | 2 | CALL | | 2 P |
+
+Per reason: the contracts it touches, and those it alone blocks (lifting it alone puts them in the fragment):
+
+| Reason | Touches (unfold or opaque) | Alone blocks | Touches (unfold all) | Alone blocks |
+|---|---|---|---|---|
+| CALL | 18 | 5 | 18 | 4 |
+| STR | 14 | 0 | 15 | 0 |
+| BUILTIN | 13 | 1 | 16 | 1 |
+| OPT | 10 | 0 | 10 | 0 |
+| LIST | 9 | 0 | 12 | 0 |
+| LISTQ | 9 | 0 | 11 | 0 |
+| LOOP | 5 | 0 | 12 | 0 |
+| SELF | 3 | 0 | 3 | 0 |
+| DIV | 2 | 0 | 6 | 0 |
+| MUT | 1 | 0 | 6 | 0 |
+| REC, FLOAT, ARITH, FNVAL | 0 | 0 | 3, 3, 2, 2 | 0 |
+
+Greedy order (each step lifts the reason that puts the most contracts in the fragment; the count is cumulative): unfold or opaque CALL 5, LIST 7, BUILTIN 8, OPT 9, STR 14, LISTQ 17, LOOP 21, SELF 23, DIV 25, MUT 26; unfolding everything CALL 4, LIST 6, BUILTIN 7, OPT 8, STR 9, LISTQ 11, LOOP 16, MUT 18, DIV 20, SELF 23, then REC, FLOAT, ARITH, FNVAL to 26. Only six contracts are blocked by one reason; the rest need three or four widenings together, so the tasks below group them.
+
+libs/: 2 contracted functions, both jobqueue: `after_failure` proved (3 `ensures`, 6 obligations), `backoff` unknown (LOOP, its own `for`). No widening here changes that; libs is a regression corpus, not a source of unlocks.
+
+### W.2 The widenings
+
+Each keeps H85's rules: a clause is read over the integers and its operators' ranges are only its own O4s; a body operator is a fact only after its O2; a call's contract is `requires => ensures` on its path; every new stop a run can make is an obligation (O2 in a body, O4 in a clause), never assumed away; a counterexample counts only replayed.
+
+**W1 CALL: uncontracted callees unfolded or opaque.** A body call to a pure function without a contract is unfolded (its body run symbolically at the call, as a clause helper is) when its body is in the fragment, not recursive and within a budget (64 unfolded calls per function); else it is an uninterpreted function of its arguments with the assumption `g returns (opaque: <first reason>)`, as an opaque clause call is today (row 830's undo). Clause helpers unfold through uncontracted callees the same way (replaces row 838; a helper calling a contracted function stays opaque, row 850). With it, a refusal blocks only what reads it: one in the body or in a `requires` makes every obligation unknown, one in an `ensures` only that clause's O3 and O4s (row 840: no `ensures` assumes another). Soundness: an unfolded callee's operators run, so each is an O2 at its own span, reported under the caller (the callee has no contract to own it); an opaque result is a function of the arguments (pure, deterministic: the checker's purity) with `Int` results in range (row 859); partial correctness, as for contracted callees. The obligation hash covers each unfolded body (3.4's rule for clause helpers), so a callee edit changes the caller's obligations and review shows "proved again", never `kept`. Cost: unfolding grows the query by the callee's size; the budget turns the rest opaque. Unlocks 4 contracts, 8 `ensures` (`limit_for` twice, `refused_limit`, `queue`).
+
+**W2 LIST and STR: sequences, `Str` and `Bytes` as byte strings.** `List<T>` is `(Seq T)`: a literal `seq.++` of `seq.unit`s, `len` `seq.len`, `xs[i]` `seq.nth` with an O2/O4 `0 <= i < len`, `contains(x)` `seq.contains xs (seq.unit x)`, `==` as now (refused for element types whose `==` is not equality), `push` on a `let mut` local outside a loop a concatenation. `Str` and `Bytes` are SMT strings whose characters are bytes: a literal is its UTF-8 bytes, each byte one character, written as `str.from_code` integers (no program text reaches the solver, 3.2), so `len` counts bytes as kio does (`"é".len() == 2`); `+`, `==`, `<` (code-point order on bytes is kio's byte order), `starts_with`, `ends_with`, `contains` (a byte substring of UTF-8 is a character substring), `find` (`str.indexof`, a byte offset, `Some(0)` for `""` as in kio), `strip_prefix`, `to_bytes` (identity), `Bytes` indexing (`str.to_code (str.at b i)` with its range O2) and `slice(a, b)` (`str.substr`, O2/O4 `0 <= a <= b <= len` and, for `Str`, both ends on a character boundary: the byte there is not `0x80-0xBF`). Not exact, so left to W3: `rfind`, `replace`, `split`, `trim`, `chars`, case mapping. Soundness: parameters range over all SMT strings, a superset of UTF-8 byte strings, and every encoded operation means on byte strings what kio's does, so a proof over the superset holds for kio's values; a model holding a character over 255 or bytes that are not UTF-8 is no kio value and does not replay (`unknown`). Cost: z3's sequence solver; the logic becomes `ALL` (D9). Probes on R1's shapes (rlimit, budget 5,000,000; H84's largest 3,733): `reply_form`'s list of one struct 96, `headers`' two-element `contains` 132, `migrations`' structs holding `Seq` fields with `map` unrolled 621, `settings`' prefix 82; `origin`'s false clause found `sat` at 29,663. Unlocks with W1: 6 contracts, 16 `ensures` (adds `reply_form`, `thread_form`, and with W1's per-clause refusal `headers`' ensures 1 and `migrations`' ensures 2).
+
+**W3 OPT and BUILTIN: combinators inlined, pure built-ins uninterpreted.** `x.map(f)`, `and_then`, `map_err`, `unwrap_or_else` with a closure or function value argument are the `match` they abbreviate, the closure's body inlined with its captures as they were at the closure's creation (kio copies captures); the closure body is in the clause's or body's context (its arithmetic O4 or O2, its calls by the clause or body rules). `unwrap_or(d)`, `ok_or(e)`, `err()`, `ok()` likewise, with the argument evaluated before the call on every path (its O2 is unconditional: kio evaluates arguments eagerly); `unwrap`/`expect` an O2 that the value is `Some`/`Ok`. A closure or function value used any other way stays refused. Every other built-in on an allowlist is an uninterpreted function of its receiver and arguments (`FunKey::Builtin`), with each of its runtime errors as an O2/O4 where the fragment can state it (`split`: separator not empty; `iso_utc`: `ms` within its range; `Json` accessors: none) and refused where it cannot (`repeat`, `pad_start`: size caps); built-ins are deterministic functions of their values, so congruence is sound, and `==` on `Json` or `Map` stays refused, so no fact equates two values kio would not. Cost: none beyond UF. Unlocks with W1-W2: 9 contracts, 30 `ensures`, 1 refuted (`board::settings` 7, `served_type` 2, `user_of`, `origin` 1, `shortlinks::settings` 3); the refutation is `shortlinks::origin` ensures 2, false for a `Url` not made by `parse_http` (z3: `scheme = "?"`): a real finding, fixed by a `requires` or a weaker clause.
+
+**W4 LISTQ: `map`/`all`/`any`/`filter` with a closure (plan, not pinned).** Unrolled when the receiver's length is a constant on the path (built from a literal, `push`es or an unfolded callee returning one); else `all`/`any` as a bounded quantifier over indices, `map` an uninterpreted result with `len` equal and a quantified element fact, `filter` uninterpreted. Each element's closure stops are O2/O4s guarded by the earlier elements' results (`all` stops at the first `false`). Risk: quantifiers make z3 incomplete (`rlimit`, so `unknown`, deterministic); unrolling only for constant lengths is exact. Unlocks 10 contracts, 34 `ensures` (ensures 1 of `stored_name`, `states` and `migrations`, ensures 3 of `secure`, whose `with_header` then unfolds).
+
+**W5 SELF: a function in its own clause at other arguments (plan).** When the call's arguments are not exactly the parameters and the body is in the fragment and not recursive, unfold the body there (exact: the clause states a relation, such as `headers` depending only on `job.id`); otherwise keep the refusal (the clause restates the function, TR1). Never assume the function's own contract at the other arguments: that is induction without a measure and can prove false clauses. Unlocks 11 contracts, 35 `ensures` (`headers`' ensures 2).
+
+**W6 DIV: `/` and `%` (plan).** Truncating toward zero from SMT's Euclidean `div`: `tdiv(a, b) = ite(a >= 0, ite(b > 0, div(a, b), -div(a, -b)), ite(b > 0, -div(-a, b), div(-a, -b)))`, `a % b = a - b * tdiv(a, b)` (z3 checked `-7 / 2 = -3`, `-7 % 2 = -1`, the remainder's sign and bound: rlimit 12,519); an O2/O4 `b != 0` and `!(a == MIN && b == -1)` for both (kio's `checked_div`/`checked_rem`). A divisor that is not a constant is nonlinear: expect `unknown`. Unlocks no `ensures` on R1 (both clauses with `/` or `%` also need a built-in model); 2 more contracts in the fragment.
+
+Not recommended now: **loops as havoc** (a loop's assigned locals unconstrained after it, its operators' O2s `unknown`): sound, but of R1's 20 loop-bound clauses none states a fact the code outside the loop decides. **Facts about built-ins** (`len(to_hex(b)) = 2 * len(b)`, `iso_utc`'s format): each a hand-written axiom that must match the runtime, a new trusted base; 7 clauses need them.
+
+### W.3 Order, unlocks and the ceiling
+
+R1 predicted, cumulative; libs stays 3 of 4 `ensures` (1 of 2 contracts) throughout:
+
+| After | In the fragment (of 26) | `ensures` proved (of 72) | Contracts wholly proved | Refuted |
+|---|---|---|---|---|
+| today | 0 | 0 | 0 | 0 |
+| H93 (W1) | 5 | 8 | 4 | 0 |
+| H94 (W2) | 7 | 16 | 6 | 0 |
+| H95 (W3) | 14 | 30 | 9 | 1 |
+| W4 | 17 | 34 | 10 | 1 |
+| W5 | 19 | 35 | 11 | 1 |
+| W6 | 21 | 35 | 11 | 1 |
+
+W1 first: it is the reason in the most contracts and alone unblocks five, needs no new theory, and every later step leans on unfolding. W2 before W3, as greedy says (LIST is the next step), and because W3's gain shows only once `Str` content exists (`settings`' prefix, `served_type`'s `contains`). W4-W6 wait for the measured result of H95.
+
+The ceiling without loop invariants is 35 of 72 `ensures` (11 of 26 contracts) and the one refutation. The other 36: 20 need a loop's meaning (their own `for` over bytes in `display_name` 5, `disposition` 4, `extension` 2, `valid_type`, `valid_slug`; `backoff_ms` 4 through jobqueue's `backoff`, `secure` 2 through router's `header_in`, `states` 1 through `parse_state`), 9 a library function behind loops (`url::parse_http`/`normalize` for `link_url` 4 and `shortlinks::settings` 2, log's line for `access` 3), 7 a built-in model (`when` 3 `iso_utc`, `slug_of` 3 base64url, `stored_name` 1 `to_hex`). Stage 4 reaches some without a loop invariant: a contract on the library function (`router::with_header` ensuring what `res_header` then reads, `url::parse_http`'s scheme), tested, and the caller proved through it; `backoff_ms` ensures 1 proves through libs/jobqueue's H84 contract on `backoff` once kio-web vendors it.
