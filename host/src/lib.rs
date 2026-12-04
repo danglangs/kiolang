@@ -1502,8 +1502,8 @@ pub struct State {
     pub(crate) tool: Option<String>,
     /// Whether this run checks contract clauses (`kio run --contracts`, H73), for the start line.
     pub(crate) contracts: bool,
-    /// The sha256 of the grants file's bytes as read (REL6), for the start line.
-    pub(crate) grants_sha256: Option<String>,
+    /// Where the run's grants came from (REL6), for the start line.
+    pub(crate) given: Given,
     table: ResourceTable,
 }
 
@@ -1551,7 +1551,7 @@ impl State {
             outbox: None,
             tool: None,
             contracts: false,
-            grants_sha256: None,
+            given: Given::default(),
             table: ResourceTable::new(),
         }
     }
@@ -4511,9 +4511,11 @@ fn on_run_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
 pub const KIO_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The running kio's executable, opened once: on Linux `/proc/self/exe`, the file the process
-/// runs even when its path was replaced since; elsewhere `std::env::current_exe`'s path, so
-/// open it at process start (`open_own_exe`): a file renamed over that path before then, or a
-/// file written over in place, is what gets hashed.
+/// runs even when its path was replaced since; elsewhere `std::env::current_exe`'s path, opened
+/// at process start (`open_own_exe`). Either is then checked to be the file whose code is
+/// running (`is_running_image`); one that is not (a loader running kio, a file renamed over the
+/// path before the open) is an error, so a hash pin refuses. Bytes written over the running
+/// file in place keep its identity: they are what gets hashed.
 static OWN_EXE: std::sync::OnceLock<std::result::Result<std::fs::File, String>> = std::sync::OnceLock::new();
 
 /// Open the running kio's executable now, for `kio_sha256` to hash later. Call first in `main`.
@@ -4523,8 +4525,81 @@ pub fn open_own_exe() {
             true => PathBuf::from("/proc/self/exe"),
             false => std::env::current_exe().map_err(|e| e.to_string())?,
         };
-        std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))
+        let f = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        match is_running_image(&f) {
+            Ok(true) => Ok(f),
+            Ok(false) => Err(format!("{} is not the file this process runs", path.display())),
+            Err(e) => Err(format!(
+                "{}: cannot tell whether it is the file this process runs: {e}",
+                path.display()
+            )),
+        }
     });
+}
+
+/// Whether `f` is the file holding this function's code, as mapped (L1 of REL6's review): the
+/// mapping's device and inode (macOS: `proc_pidinfo`'s region path info) against `f`'s.
+#[cfg(target_os = "macos")]
+fn is_running_image(f: &std::fs::File) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    // `struct proc_regionwithpathinfo`: `proc_regioninfo` (96 bytes; `pri_address` and
+    // `pri_size` its 11th and 12th u64), then `vnode_info_path`.
+    #[repr(C)]
+    struct RegionWithPath {
+        info: [u64; 12],
+        vip: libc::vnode_info_path,
+    }
+    const PROC_PIDREGIONPATHINFO: libc::c_int = 8;
+    let addr = is_running_image as *const () as usize as u64;
+    let mut r: RegionWithPath = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<RegionWithPath>() as libc::c_int;
+    // SAFETY: `r` is a writable buffer of `size` bytes laid out as the kernel's struct.
+    let n = unsafe {
+        let p = &mut r as *mut RegionWithPath as *mut libc::c_void;
+        libc::proc_pidinfo(libc::getpid(), PROC_PIDREGIONPATHINFO, addr, p, size)
+    };
+    if n != size || !(r.info[10]..r.info[10] + r.info[11]).contains(&addr) {
+        return Err(io::Error::last_os_error());
+    }
+    let m = f.metadata()?;
+    let st = &r.vip.vip_vi.vi_stat;
+    Ok(m.dev() as u32 == st.vst_dev && m.ino() == st.vst_ino)
+}
+
+/// Linux: the `/proc/self/maps` line holding this function's code names `f`'s inode or the
+/// path `/proc/self/exe` links to; not so when a loader (`ld.so kio ..`) runs kio. Either
+/// suffices, since overlay filesystems may show another device or path in one of them.
+#[cfg(target_os = "linux")]
+fn is_running_image(f: &std::fs::File) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let addr = is_running_image as *const () as usize;
+    let maps = std::fs::read_to_string("/proc/self/maps")?;
+    let exe = std::fs::read_link("/proc/self/exe")?;
+    let ino = f.metadata()?.ino();
+    for line in maps.lines() {
+        // `start-end perms offset dev inode path`
+        let mut parts = line.split_whitespace();
+        let (Some(range), Some(inode)) = (parts.next(), parts.nth(3)) else {
+            continue;
+        };
+        let Some((lo, hi)) = range.split_once('-') else {
+            continue;
+        };
+        let (Ok(lo), Ok(hi)) = (usize::from_str_radix(lo, 16), usize::from_str_radix(hi, 16)) else {
+            continue;
+        };
+        if (lo..hi).contains(&addr) {
+            let path = parts.collect::<Vec<_>>().join(" ");
+            return Ok(inode.parse() == Ok(ino) || Path::new(&path) == exe);
+        }
+    }
+    Ok(false)
+}
+
+/// Elsewhere the mapping cannot be read: the file opened at start is taken as the one running.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn is_running_image(_: &std::fs::File) -> io::Result<bool> {
+    Ok(true)
 }
 
 /// The sha256 of the running kio's executable in hex (REL6), read and hashed once a process.
@@ -4547,6 +4622,28 @@ pub fn kio_sha256() -> std::result::Result<&'static str, String> {
         Ok(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
     });
     hash.as_deref().map_err(String::clone)
+}
+
+/// Where a run's grants came from (REL6), for the audit start line and `--json`'s `used`: the
+/// sha256 of the grants file's bytes (`None`: no file), and each flag given on the command line
+/// beside it, as `--flag value`, in order.
+#[derive(Clone, Debug, Default)]
+pub struct Given {
+    pub grants_sha256: Option<String>,
+    pub cli_grants: Vec<String>,
+}
+
+impl Given {
+    /// The start line's last keys: `"kio"`, `"kio_sha256"`, `"grants_sha256"`, `"cli_grants"`.
+    fn fields(&self) -> String {
+        let cli: Vec<String> = self.cli_grants.iter().map(|f| json(f)).collect();
+        format!(
+            r#""kio":"{KIO_VERSION}","kio_sha256":{},"grants_sha256":{},"cli_grants":[{}]"#,
+            kio_sha256().map_or("null".into(), json),
+            self.grants_sha256.as_deref().map_or("null".into(), json),
+            cli.join(",")
+        )
+    }
 }
 
 /// SHA-256 of the program as 64 hex digits; lengths keep file boundaries in the hash.
@@ -4861,7 +4958,7 @@ fn start_audit(
         })
         .collect();
     let out: SharedLog = Arc::new(Mutex::new(out));
-    let mut header = audit_header(files, deps, l, &grants, init, s.contracts, s.grants_sha256.as_deref());
+    let mut header = audit_header(files, deps, l, &grants, init, s.contracts, &s.given);
     if let Some(tool) = &s.tool {
         header.insert_str(header.len() - 1, &format!(r#","tool":{}"#, json(tool)));
     }
@@ -4884,7 +4981,7 @@ pub(crate) fn audit_header(
     grants: &[(String, &str, Option<String>)],
     init: Option<&InitAudit>,
     contracts: bool,
-    grants_sha256: Option<&str>,
+    given: &Given,
 ) -> String {
     let grant_json: Vec<String> = grants
         .iter()
@@ -4906,7 +5003,7 @@ pub(crate) fn audit_header(
     let init_field = init.map_or(String::new(), |i| format!(r#","init":{}"#, i.field));
     let contracts = if contracts { "on" } else { "off" };
     format!(
-        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{},"body":{},"spool":{},"spool_out":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}","contracts":"{contracts}"{init_field},"kio":"{KIO_VERSION}","kio_sha256":{},"grants_sha256":{}}}"#,
+        r#"{{"event":"start","program_hash":"{}","deps":[{}],"grants":[{}],"limits":{{"fuel":{},"timeout_secs":{},"stack":{},"memory":{},"calls":{},"io":{},"body":{},"spool":{},"spool_out":{}}},"fuel_model":{FUEL_MODEL},"wasmtime":{},"engine":"{}","contracts":"{contracts}"{init_field},{}}}"#,
         program_hash(files),
         dep_json.join(","),
         grant_json.join(","),
@@ -4921,8 +5018,7 @@ pub(crate) fn audit_header(
         l.spool,
         json(WASMTIME_VERSION),
         engine_hash(),
-        kio_sha256().map_or("null".into(), json),
-        grants_sha256.map_or("null".into(), json),
+        given.fields(),
     )
 }
 

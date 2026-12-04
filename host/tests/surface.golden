@@ -197,6 +197,8 @@ audit listen-end path string
 audit listen-end peak_memory number
 audit listen-end peer string
 audit listen-end req number
+audit start cli_grants array
+audit start cli_grants[] string
 audit start contracts string
 audit start deps array
 audit start deps[] object
@@ -802,6 +804,8 @@ json run runtime_cache.misses number
 json run runtime_cache.served bool
 json run used null|object
 json run used.calls number
+json run used.cli_grants array
+json run used.cli_grants[] string
 json run used.contracts string
 json run used.engine string
 json run used.fuel number

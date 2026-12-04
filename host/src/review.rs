@@ -1478,13 +1478,13 @@ fn bind(path: &str, g: &str, extra: &[String]) -> i32 {
         .into_iter()
         .chain(extra.iter().map(String::as_str))
         .collect();
-    let (flags, grants_file) = match with_grants(&given) {
+    let (flags, grants) = match with_grants(&given) {
         Ok(f) => f,
         Err(code) => return code,
     };
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
     match read_program(path) {
-        Ok(prog) => run_program(&prog, &flags, grants_file.as_ref(), true, None, None, false),
+        Ok(prog) => run_program(&prog, &flags, &grants, true, None, None, false),
         Err(code) => code,
     }
 }

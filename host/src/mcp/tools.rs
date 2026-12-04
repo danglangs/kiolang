@@ -3,8 +3,7 @@
 //! which reach the program as one `Value`. Each call is a `kio run --grants` of its own.
 
 use crate::{
-    captured, is_ident, read_program, read_regular, run_program, with_grants, GrantsFile, JsonOut, Program, ToolRun,
-    NAMED,
+    captured, is_ident, read_program, read_regular, run_program, with_grants, Grants, JsonOut, Program, ToolRun, NAMED,
 };
 use kio_host::{Shared, ValueText};
 use serde_json::{json, Value};
@@ -20,7 +19,7 @@ pub(super) struct Tool {
     args: Option<String>,
     prog: Program,
     flags: Vec<String>,
-    grants: Option<GrantsFile>,
+    grants: Grants,
     engine: RefCell<Option<Shared>>,
 }
 
@@ -78,7 +77,7 @@ pub(super) fn load(path: &str, audit: Option<&str>) -> Result<Vec<Tool>, String>
     let mut kept: Vec<(String, Option<&str>)> = vec![(file, None)];
     for t in &tools {
         kept.extend((t.prog.paths.iter()).map(|p| (p.display().to_string(), Some(t.name.as_str()))));
-        kept.extend(t.grants.iter().map(|g| (g.path.clone(), Some(t.name.as_str()))));
+        kept.extend(t.grants.file.iter().map(|g| (g.path.clone(), Some(t.name.as_str()))));
     }
     for t in &tools {
         for (f, owner) in &kept {
@@ -285,7 +284,7 @@ impl Tool {
             args: self.args.as_deref().map(|a| (a, value)),
             engine: &self.engine,
         };
-        run_program(&self.prog, &flags, self.grants.as_ref(), dry, None, Some(tool), false)
+        run_program(&self.prog, &flags, &self.grants, dry, None, Some(tool), false)
     }
 
     /// A `tools/call` of this tool with `arguments` (absent is `{}`): the MCP result. An error
@@ -346,7 +345,11 @@ impl Tool {
         }
         // A grant that will not open is the operator's to fix; its message names host paths.
         if kind == "grant" {
-            let file = self.grants.as_ref().map_or("its grants file".into(), |g| g.to_string());
+            let file = self
+                .grants
+                .file
+                .as_ref()
+                .map_or("its grants file".into(), |g| g.to_string());
             let text = format!("grant: a grant of this tool could not be opened\nhint: the operator checks {file}");
             return result(text, true, None);
         }
@@ -356,7 +359,7 @@ impl Tool {
         };
         // The agent cannot raise a limit: the operator sets them.
         let limit = ["fuel", "memory", "timeout", "stack", "calls", "io"].contains(&kind);
-        let hint = match (limit, e["hint"].as_str(), &self.grants) {
+        let hint = match (limit, e["hint"].as_str(), &self.grants.file) {
             (true, _, Some(g)) => Some(format!("a limit of this tool, which the operator sets in {g}")),
             (true, _, None) => {
                 Some("a limit of this tool: kio run's default, which the operator sets in a grants file".into())

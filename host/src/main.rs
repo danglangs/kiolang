@@ -54,8 +54,8 @@ struct JsonOut {
     runtime_cache: Option<serde_json::Value>,
     /// `run`: whether the run checked contract clauses (`--contracts`, H73): `used.contracts`.
     contracts: bool,
-    /// `run`: the grants file's sha256 (REL6): `used.grants_sha256`.
-    grants_sha256: Option<String>,
+    /// `run`: where the grants came from (REL6): `used.grants_sha256` and `used.cli_grants`.
+    given: kio_host::Given,
     /// `check --prove` (H81): the solver and each contracted function's obligations.
     proofs: Option<serde_json::Value>,
 }
@@ -109,7 +109,8 @@ fn cli() -> i32 {
         json!({"fuel": u.fuel, "calls": u.calls, "io": u.io, "peak_memory": u.peak_memory, "ms": ms,
             "fuel_model": kio_host::FUEL_MODEL, "wasmtime": kio_host::WASMTIME_VERSION, "engine": kio_host::engine_hash(),
             "contracts": if o.contracts { "on" } else { "off" },
-            "kio": kio_host::KIO_VERSION, "kio_sha256": kio_host::kio_sha256().ok(), "grants_sha256": o.grants_sha256})
+            "kio": kio_host::KIO_VERSION, "kio_sha256": kio_host::kio_sha256().ok(),
+            "grants_sha256": o.given.grants_sha256, "cli_grants": o.given.cli_grants})
     });
     let line = json!({
         "ok": o.errors.is_empty(),
@@ -665,12 +666,31 @@ impl std::fmt::Display for GrantsFile {
     }
 }
 
-/// `flags` with `--grants FILE` replaced by the file's flags, ahead of the others, and the file.
-/// A line is one flag, split at the first space (no quoting: the value is the rest of the
-/// line); blank lines and lines starting with `#` are skipped. A `--kio` pin, of the file or the
-/// command line, is checked against the running kio here and taken out (REL6): a mismatch is
-/// refused before anything is opened.
-fn with_grants(flags: &[&str]) -> Result<(Vec<String>, Option<GrantsFile>), i32> {
+/// A run's grants as given (REL6): the grants file read, if any, and each flag of the command
+/// line beside it (`--grants` aside) as `--flag value`, in order, a long value by its hash.
+#[derive(Clone, Default)]
+struct Grants {
+    file: Option<GrantsFile>,
+    cli: Vec<String>,
+}
+
+impl Grants {
+    /// The audit start line's and `used`'s account of them.
+    fn given(&self) -> kio_host::Given {
+        kio_host::Given {
+            grants_sha256: self.file.as_ref().map(|g| g.sha256.clone()),
+            cli_grants: self.cli.clone(),
+        }
+    }
+}
+
+/// `flags` with `--grants FILE` replaced by the file's flags, ahead of the others, and how they
+/// were given. A line is one flag, split at the first space (no quoting: the value is the rest
+/// of the line); blank lines and lines starting with `#` are skipped. A `--kio` pin, of the file
+/// or the command line, is checked against the running kio here and taken out (REL6): a
+/// mismatch is refused before anything is opened. With a pin, `--audit` or `--json`, the running
+/// kio is hashed here, before anything runs (`kio_host::kio_sha256`).
+fn with_grants(flags: &[&str]) -> Result<(Vec<String>, Grants), i32> {
     let mut path = None;
     let mut rest: Vec<String> = Vec::new();
     for pair in flags.chunks(2) {
@@ -684,8 +704,20 @@ fn with_grants(flags: &[&str]) -> Result<(Vec<String>, Option<GrantsFile>), i32>
             _ => rest.extend(pair.iter().map(|f| f.to_string())),
         }
     }
+    let cli: Vec<String> = (rest.chunks(2))
+        .map(|p| match p {
+            [f, v] if v.len() > 256 => {
+                format!(
+                    "{f} sha256:{} ({} bytes)",
+                    lang::digest::to_hex(&lang::digest::sha256(v.as_bytes())),
+                    v.len()
+                )
+            }
+            p => p.join(" "),
+        })
+        .collect();
     let Some(path) = path else {
-        return Ok((pinned(rest, false)?, None));
+        return Ok((hashed(pinned(rest, false)?), Grants { file: None, cli }));
     };
     let (text, sha256) = match read_regular(path.as_ref(), GRANTS_MAX, false) {
         Ok(bytes) => {
@@ -702,7 +734,17 @@ fn with_grants(flags: &[&str]) -> Result<(Vec<String>, Option<GrantsFile>), i32>
     };
     let mut out = grants_flags(&text, &path, &rest)?;
     out.extend(rest);
-    Ok((pinned(out, true)?, Some(GrantsFile { path, sha256 })))
+    let file = Some(GrantsFile { path, sha256 });
+    Ok((hashed(pinned(out, true)?), Grants { file, cli }))
+}
+
+/// `flags`, once the running kio is hashed if the audit log or `--json` will name it (a pin
+/// hashed it already): at the start, never after the program ran (REL6).
+fn hashed(flags: Vec<String>) -> Vec<String> {
+    if json_out() || flags.iter().step_by(2).any(|f| f == "--audit") {
+        let _ = kio_host::kio_sha256();
+    }
+    flags
 }
 
 /// Where kio's releases are, for a pin's hint.
@@ -1157,7 +1199,7 @@ fn run(path: &str, flags: &[&str], dry: bool) -> i32 {
         i += 2;
     }
     let flags = rest;
-    let (flags, grants_file) = match with_grants(&flags) {
+    let (flags, grants) = match with_grants(&flags) {
         Ok(f) => f,
         Err(code) => return code,
     };
@@ -1179,7 +1221,7 @@ fn run(path: &str, flags: &[&str], dry: bool) -> i32 {
         Ok(p) => p,
         Err(code) => return code,
     };
-    run_program(&prog, &flags, grants_file.as_ref(), dry, None, None, contracts)
+    run_program(&prog, &flags, &grants, dry, None, None, contracts)
 }
 
 /// One test `kio test` runs through `run_program`: the checked program, the test, and the
@@ -1209,7 +1251,7 @@ struct ToolRun<'a> {
     engine: &'a RefCell<Option<Shared>>,
 }
 
-/// `run`'s work once the flags (`grants_file`'s first) and the program, as read, are known.
+/// `run`'s work once the flags (the grants file's first) and the program, as read, are known.
 /// With `test`, the test is the program's `main`: its parameters are bound, and its report line
 /// checked, as `main`'s are; nothing is printed but through `--json`'s object, which the caller
 /// captures. With `tool`, a `kio mcp` tool's call, captured too. `contracts`: `kio run
@@ -1217,7 +1259,7 @@ struct ToolRun<'a> {
 fn run_program(
     prog: &Program,
     flags: &[&str],
-    grants_file: Option<&GrantsFile>,
+    given: &Grants,
     dry: bool,
     mut test: Option<TestRun>,
     tool: Option<ToolRun>,
@@ -1550,12 +1592,21 @@ fn run_program(
     if let Some(why) = own_source_refusal(&every_write, &own_files(prog)) {
         return refuse(why);
     }
-    if let Some(why) = grants_file.and_then(|g| grants_refusal(&g.path, &granted, &every_write)) {
+    if let Some(why) = given
+        .file
+        .as_ref()
+        .and_then(|g| grants_refusal(&g.path, &granted, &every_write))
+    {
         return refuse(why);
     }
     // What each file opened for writing must not be: compared on the open handle (H53).
     let own_ids: Vec<FileId> = (prog.ids.iter().copied())
-        .chain(grants_file.and_then(|g| kio_host::path_id(g.path.as_ref()).ok()))
+        .chain(
+            given
+                .file
+                .as_ref()
+                .and_then(|g| kio_host::path_id(g.path.as_ref()).ok()),
+        )
         .collect();
     for spec in http_headers {
         if let Err(e) = http_header(spec, &mut https, &granted, &every_write, dry) {
@@ -1912,7 +1963,7 @@ fn run_program(
     };
     if let Some((mut server, socket)) = server {
         let audit = audit.zip(audit_file).map(|(path, f)| (path, f, dir_paths));
-        server.grants_sha256(grants_file.map(|g| g.sha256.clone()));
+        server.given(given.given());
         return serve(
             prog,
             server,
@@ -1937,9 +1988,8 @@ fn run_program(
     // and a `kio mcp` tool erase them (C30).
     kio.contracts(test.is_some() || contracts);
     set_json(|o| o.contracts = contracts);
-    let grants_sha256 = grants_file.map(|g| g.sha256.clone());
-    set_json(|o| o.grants_sha256 = grants_sha256.clone());
-    kio.grants_sha256(grants_sha256);
+    set_json(|o| o.given = given.given());
+    kio.given(given.given());
     if let (Some(path), Some(f)) = (audit, audit_file) {
         kio.audit(f, dir_paths);
         set_json(|o| o.audit = Some(path.clone()));
@@ -2828,6 +2878,11 @@ fn test_setup_of(
                 Err(_) => return Err(fail(format!("--seed {s}: expected a non-negative integer"))),
             },
             [flag, _] if *flag == "--grants" || LIMIT_FLAGS.contains(flag) => rest.extend(pair),
+            ["--kio", _] => {
+                return Err(fail(
+                    "`--kio` is not a flag of kio test\n  hint: pin the kio in the --grants file: `--kio VERSION` or `--kio VERSION sha256:HEX`".into(),
+                ))
+            }
             [flag, _] if RUN_FLAGS.contains(flag) || *flag == "--http-record" => {
                 return Err(fail(format!(
                     "`{flag}` is not a flag of kio test\n  hint: name grants in a --grants file, one flag per line"
@@ -2836,7 +2891,7 @@ fn test_setup_of(
             _ => return Err(usage()),
         }
     }
-    let (mut flags, grants_file) = with_grants(&rest)?;
+    let (mut flags, grants) = with_grants(&rest)?;
     flags = (flags.chunks(2))
         .filter(|p| !(p[0] == "--http-record" && p.get(1).is_some_and(|v| unrecorded.contains(v))))
         .flatten()
@@ -2907,7 +2962,7 @@ fn test_setup_of(
         Setup {
             prog,
             flags,
-            grants_file,
+            grants_file: grants.file,
             filter,
             path: path.to_string(),
             given: rest.iter().map(|f| f.to_string()).collect(),
@@ -3272,8 +3327,11 @@ fn run_once(tests: &Tests, t: &lang::TestFn, case: Option<(lang::prop::Case, boo
                 engine: &tests.engine,
                 profile: tests.profile.as_deref(),
             };
-            let grants = tests.grants_file.as_ref();
-            run_program(&tests.prog, &flags, grants, false, Some(run), None, false)
+            let grants = Grants {
+                file: tests.grants_file.clone(),
+                cli: Vec::new(),
+            };
+            run_program(&tests.prog, &flags, &grants, false, Some(run), None, false)
         }
     });
     drop(temps);

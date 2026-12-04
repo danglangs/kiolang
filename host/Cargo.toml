@@ -44,6 +44,10 @@ wasmtime = { version = "50", default-features = false, features = ["anyhow", "ba
 # The Armv8 SHA-256 instructions instead of sha2's portable code on Apple silicon (x86-64 uses
 # SHA-NI without a feature): Cranelift keys every function of every compile by a SHA-256, a
 # third of `kio review`'s CPU on A4's app with the portable code (T7, open question 359).
+# REL6: `proc_pidinfo`, to tie the hashed executable to the mapped one (already in the tree).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(all(target_arch = "aarch64", target_vendor = "apple"))'.dependencies]
 sha2 = { version = "0.10", features = ["asm"] }
 
