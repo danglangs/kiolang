@@ -109,6 +109,51 @@ fn get_text_takes_any_2xx_body(api: Http, sent: Dir) {
   assert(httpjson::retryable(d), "unreachable retryable");
 }
 
+// ---- get_text_all: many GETs at once
+
+#[test]
+fn get_text_all_answers_in_order(api: Http, sent: Dir) -> Result<(), IoErr> {
+  let cl = httpjson::with_bearer(httpjson::with_header(c(), "x-request-id: r1"), "tok123");
+  let rs = httpjson::get_text_all(api, cl, ["/text", "/busy", "/slow"], [1000, 2000, 0]);
+  assert_eq(rs.map(raw), ["200 OK", "status 503", HttpErr::Timeout.to_str()]);
+  let Err(httpjson::Error::Status(f)) = rs[1] else { assert(false, "503 is Status"); return Ok(()); };
+  assert_eq(f.status, 503);
+  assert_eq(rs[2], Err(httpjson::Error::Http(HttpErr::Timeout)));
+  assert_eq(sent.list("")?.len(), 3);
+  let hs = "\naccept: application/json\nx-request-id: r1\nauthorization: Bearer tok123\n\n";
+  assert_eq(sent_text(sent, 1), "GET /text" + hs);
+  assert_eq(sent_text(sent, 2), "GET /busy" + hs);
+  assert_eq(sent_text(sent, 3), "GET /slow" + hs);
+  Ok(())
+}
+
+#[test]
+fn get_text_all_sends_at_most_64_a_call(api: Http, sent: Dir) -> Result<(), IoErr> {
+  // 70 paths: a send_all of 64 then one of 6 (one of 70 would be refused, nothing sent). The
+  // fake has no entry for these paths: each is sent, recorded, and answered Denied in its place.
+  let mut paths: List<Str> = [];
+  let mut ts: List<Int> = [];
+  for i in 0..70 { paths.push("/n/" + i.to_str()); ts.push(1000); }
+  let rs = httpjson::get_text_all(api, c(), paths, ts);
+  assert_eq(rs.len(), 70);
+  let denied: Result<httpjson::Raw, httpjson::Error> = Err(httpjson::Error::Http(HttpErr::Denied));
+  assert(rs.all(|r| r == denied), "each answered");
+  assert_eq(sent.list("")?.len(), 70);
+  for i in 0..70 { assert_eq(sent_text(sent, i + 1), "GET /n/" + i.to_str() + "\naccept: application/json\n\n"); }
+  Ok(())
+}
+
+#[test]
+fn get_text_all_unequal_lengths_send_nothing(api: Http, sent: Dir) -> Result<(), IoErr> {
+  let bad: Result<httpjson::Raw, httpjson::Error> = Err(httpjson::Error::Http(HttpErr::Invalid));
+  assert_eq(httpjson::get_text_all(api, c(), ["/text", "/text"], [1000]), [bad, bad]);
+  assert_eq(httpjson::get_text_all(api, c(), ["/text"], [1000, 1000]), [bad]);
+  assert_eq(httpjson::get_text_all(api, c(), [], [1000]), []);
+  assert_eq(httpjson::get_text_all(api, c(), [], []), []);
+  assert_eq(sent.list("")?.len(), 0);
+  Ok(())
+}
+
 #[test]
 fn decode_raw_keeps_bytes_decode_needs_json() {
   let bin = "ff00".from_hex().unwrap();

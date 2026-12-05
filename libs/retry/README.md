@@ -41,6 +41,24 @@ A caller that wants the state between tries (a per-try timeout cut to the deadli
   }
 ```
 
+### Retrying many calls at once
+
+To send many calls together (`send_all`, or httpjson's `get_text_all`) and retry the failures in rounds, ask `retry::decide` instead: `failed`'s answer from one clock reading, with nothing slept. Each call keeps its own `State`; after a round, every failure gets `decide(p, st, err, pred, now, rng)` with the same `now = clock.now_ms()`, the ones that `Retry` go in the next round, and the round sleeps the largest `last_wait_ms` once:
+
+```rust
+  let now = clock.now_ms();
+  let mut wait = 0;
+  for i in 0..failures.len() {
+    match retry::decide(p, states[i], failures[i], retry::retryable_http, now, rng) {
+      retry::Next::Retry(next) => { states[i] = next; wait = wait.max(next.last_wait_ms); },
+      retry::Next::Stop(why, last) => done(i, why, last),   // call i stops here
+    }
+  }
+  retry::sleep(clock, wait);
+```
+
+`decide` draws from `rng` exactly as `failed` does (`failed` is `decide` at `clock.now_ms()`, then the sleep), so a seeded schedule is the same either way. A call waits as long as the slowest wait of its round, never less than its own.
+
 [examples/fetch.kio](examples/fetch.kio) is both forms with tests against a fake host (`cd examples && kio test fetch.kio --grants test.grants`).
 
 ## API
@@ -54,6 +72,7 @@ A caller that wants the state between tries (a per-try timeout cut to the deadli
 | `start(Clock) -> State` | before the first try; `State { tries, started_ms, waited_ms, last_wait_ms }` |
 | `attempt<T>(op: fn(Http) -> Result<T, HttpErr>, api: Http, Policy, Clock, Rng) -> Result<T, Str>` | runs `op(api)` until it succeeds or the policy stops (`retryable_http` decides, the backoff is slept on the clock); then the last error as text: `timed out after 5 tries, 1255 ms waiting (out of tries)` |
 | `failed<E>(Policy, State, E, fn(E) -> Bool, Clock, Rng) -> Next` | after a failed try: `Stop(Fatal, st)` if the predicate says no, `Stop(Exhausted, st)` after `attempts` tries, `Stop(Deadline, st)` if the next try would start at or past the deadline (nothing slept); else sleeps the jittered wait and returns `Retry(next)` |
+| `decide<E>(Policy, State, E, fn(E) -> Bool, now_ms: Int, Rng) -> Next` | `failed`'s answer at `now_ms` without the sleep: on `Retry(next)` the caller sleeps `next.last_wait_ms` (a round, its largest once); the same draws from `rng` as `failed` |
 | `retryable_http(HttpErr) -> Bool` | `Unreachable`, `Timeout`, `Status` 408, 429, 500, 502, 503, 504 |
 | `retryable_status(Int) -> Bool` | the same statuses, for a `send` response |
 | `timeout_ms(Policy, State, Int, Clock) -> Int` | a per-try timeout (0: Http's 10 s) cut to the time left before the deadline, at least 1 |
@@ -71,6 +90,7 @@ retry takes capabilities only as parameters and reaches nothing else: no `Dir`, 
 
 ```
 attempt          : api via op, clock now_ms sleep_ms, rng int
+decide           : rng int
 delay            : rng int
 failed           : clock now_ms sleep_ms, rng int
 remaining_ms     : clock now_ms
@@ -84,7 +104,7 @@ timeout_ms       : clock now_ms
 
 ## Tests
 
-`kio test tests.kio`: 16 tests (2 properties), with the clock fixed at 2026-01-01 and `seed:1`. The schedule with `base_ms: 100, factor: 2, max_ms: 1000`:
+`kio test tests.kio`: 19 tests (3 properties), with the clock fixed at 2026-01-01 and `seed:1`. The schedule with `base_ms: 100, factor: 2, max_ms: 1000`:
 
 | Retry | Backoff | Full jitter, seed 1 | Equal jitter, seed 1 |
 |---|---|---|---|
@@ -94,4 +114,4 @@ timeout_ms       : clock now_ms
 | 4 | 800 | 744 | 555 |
 | 5 | 1000 | 809 | 507 |
 
-So a call that succeeds on the fourth try starts its tries at +0, +69, +189 and +511 ms; with no jitter and 6 tries an always-failing call tries at +0, +100, +300, +700, +1500, +2500; with a 1000 ms deadline it stops after the try at +700 without sleeping. The seeded values pin kio's `seed:1` stream: if kio changes it, those two columns change. Mutations checked by hand (deadline `>=` to `>`, half the sleep, one try too many, jitter range off by one, sleep step past 60 s, no fatal check, no minimum timeout, 408 dropped): each fails a test.
+So a call that succeeds on the fourth try starts its tries at +0, +69, +189 and +511 ms; with no jitter and 6 tries an always-failing call tries at +0, +100, +300, +700, +1500, +2500; with a 1000 ms deadline it stops after the try at +700 without sleeping. The seeded values pin kio's `seed:1` stream: if kio changes it, those two columns change. `decide` gives each reason at the edges, draws seed 1's waits in order, and agrees with `failed` on every generated policy, state, predicate and seed (a property: the same `Next`, the same draws left, `failed`'s clock moved by exactly `last_wait_ms`). [mutants](mutants): `decide`'s deadline without the wait, its `waited_ms` not added, `failed` not sleeping, each killed. Mutations checked by hand (deadline `>=` to `>`, half the sleep, one try too many, jitter range off by one, sleep step past 60 s, no fatal check, no minimum timeout, 408 dropped): each fails a test.

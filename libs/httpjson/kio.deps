@@ -1,4 +1,4 @@
 # httpjson.kio declares `mod retry;` (get_retrying, follow_*_retrying) and `mod url;` (links,
 # encoding); tests.kio uses both through it
-retry  ../retry/retry.kio  sha256:e0c90edd49e0dfe0eb5f106a023b953a5ab963500d0201e6681f7a4290eff5e8
+retry  ../retry/retry.kio  sha256:568b6d27d5ba877a6bd754adeb60ba7e942cd90adc266bf454de6cf94d206b15
 url  ../url/url.kio  sha256:8a2c5e0ae520a365741e3fc8f15304f4a79abf5712b399ff20abcad80e6abaca

@@ -93,3 +93,15 @@ httpjson::decode_raw: an error body that is not UTF-8 is kept, replaced
 httpjson::decode: a body that is not UTF-8 reads as empty
 - else { return Err(Error::Decode(res.status, "body is not UTF-8")); };
 + else { return Ok(Reply { status: res.status, headers: res.headers, json: Json::Null }); };
+---
+httpjson::get_text_all: 65 requests go in one send_all, which the host refuses
+- (i + 64).min
++ (i + 65).min
+---
+httpjson::get_text_all: lists of unequal length are sent anyway
+- if paths.len() != timeouts_ms.len() {
++ if false {
+---
+httpjson::get_text_all: the client's headers are not sent
+- headers: hs,
++ headers: [],

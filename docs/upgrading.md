@@ -20,7 +20,7 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+- libs/retry `decide(p, st, err, retryable, now_ms, rng) -> Next` (LIB72): `failed`'s answer at `now_ms` without the sleep, for retrying many calls in rounds (the caller sleeps the round's largest `last_wait_ms` once); `failed` is now `decide` at `clock.now_ms()` then the sleep, with the same draws, so every seeded schedule is unchanged. libs/httpjson `get_text_all(api, c, paths, timeouts_ms) -> List<Result<Raw, Error>>` (LIB72): `get_text` of every path through `send_all`, at most 64 a call, results in order; unequal lengths send nothing (`Http(Invalid)` each). Report lines `retry::decide : rng int`, `httpjson::get_text_all : api send_all GET`. A program vendoring either re-pins (`kio deps repin .`); nothing breaks.
 
 ## 0.1.33
 

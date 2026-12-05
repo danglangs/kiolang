@@ -90,6 +90,29 @@ pub fn get_text(api: Http, c: Client, path: Str) -> Result<Raw, Error> {
   decode_raw(api.send("GET", path, headers(c, ""), "".to_bytes(), c.timeout_ms))
 }
 
+// `get_text` of each `paths[i]` with timeout `timeouts_ms[i]` (0: the host's 10 s), all at once:
+// `send_all` in calls of at most 64, in order; result `i` is path `i`'s. Lists of unequal length
+// send nothing and give `Http(Invalid)` for each path.
+pub fn get_text_all(api: Http, c: Client, paths: List<Str>, timeouts_ms: List<Int>) -> List<Result<Raw, Error>> {
+  let mut out: List<Result<Raw, Error>> = [];
+  if paths.len() != timeouts_ms.len() {
+    for _ in paths { out.push(Err(Error::Http(HttpErr::Invalid))); }
+    return out;
+  }
+  let hs = headers(c, "");
+  let mut i = 0;
+  while i < paths.len() {
+    let end = (i + 64).min(paths.len());
+    let mut reqs: List<HttpRequest> = [];
+    for j in i..end {
+      reqs.push(HttpRequest { method: "GET", path: paths[j], headers: hs, body: "".to_bytes(), timeout_ms: timeouts_ms[j] });
+    }
+    for r in api.send_all(reqs) { out.push(decode_raw(r)); }
+    i = end;
+  }
+  out
+}
+
 // What `send` returned, as a Raw (any 2xx) or an Error.
 pub fn decode_raw(r: Result<HttpResponse, HttpErr>) -> Result<Raw, Error> {
   let res = match r { Ok(res) => res, Err(e) => return Err(Error::Http(e)) };

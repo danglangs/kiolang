@@ -182,3 +182,7 @@ GET /binary-error
 
 base64:
 //4A
+---
+# get_text_all (LIB72): answered 200 (/text), 503 and timeout (/slow) in one send_all.
+GET /busy
+503

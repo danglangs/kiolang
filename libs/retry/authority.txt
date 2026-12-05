@@ -1,6 +1,7 @@
 attempt : api via op, clock now_ms sleep_ms, rng int
 backoff : none
 check : none
+decide : rng int
 delay : rng int
 failed : clock now_ms sleep_ms, rng int
 policy : none

@@ -95,18 +95,28 @@ pub fn timeout_ms(p: Policy, st: State, per_try_ms: Int, clock: Clock) -> Int {
   }
 }
 
-// After try `st.tries` failed with `err`: stop (not retryable, out of tries,
-// or the next try would start at or past the deadline), or sleep the backoff
-// on `clock` and return the state for the next try.
-pub fn failed<E>(p: Policy, st: State, err: E, retryable: fn(E) -> Bool, clock: Clock, rng: Rng) -> Next {
+// After try `st.tries` failed with `err`, at `now_ms`: stop (not retryable, out of tries, or the
+// next try would start at or past the deadline), or the state for the next try, whose
+// `last_wait_ms` the caller sleeps (`failed` does; a caller retrying many calls at once sleeps
+// the largest once). Draws from `rng` exactly as `failed` does.
+pub fn decide<E>(p: Policy, st: State, err: E, retryable: fn(E) -> Bool, now_ms: Int, rng: Rng) -> Next {
   if !retryable(err) { return Next::Stop(Reason::Fatal, st); }
   if st.tries >= p.attempts { return Next::Stop(Reason::Exhausted, st); }
   let d = delay(p, st.tries, rng);
-  if p.deadline_ms > 0 && clock.now_ms() + d >= st.started_ms + p.deadline_ms {
+  if p.deadline_ms > 0 && now_ms + d >= st.started_ms + p.deadline_ms {
     return Next::Stop(Reason::Deadline, st);
   }
-  sleep(clock, d);
   Next::Retry(State { tries: st.tries + 1, waited_ms: st.waited_ms + d, last_wait_ms: d, ..st })
+}
+
+// `decide` at `clock`'s time, then on `Retry` the backoff slept on `clock`.
+pub fn failed<E>(p: Policy, st: State, err: E, retryable: fn(E) -> Bool, clock: Clock, rng: Rng) -> Next {
+  let next = decide(p, st, err, retryable, clock.now_ms(), rng);
+  match next {
+    Next::Retry(s) => sleep(clock, s.last_wait_ms),
+    Next::Stop(_, _) => {},
+  }
+  next
 }
 
 // Runs `op(api)` until it succeeds or `p` stops: a failure `retryable_http` accepts is

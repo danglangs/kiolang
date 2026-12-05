@@ -13,6 +13,7 @@ follow_links_retrying : api send GET, clock now_ms sleep_ms, rng int
 get : api send GET
 get_retrying : api send GET, clock now_ms sleep_ms, rng int
 get_text : api send GET
+get_text_all : api send_all GET
 header : none
 link : none
 param : none

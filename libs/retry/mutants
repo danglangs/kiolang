@@ -1,0 +1,14 @@
+# Written mutants of retry.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail. From LIB72 on: the
+# code before it has none here yet (README, Tests, lists the ones checked by hand).
+retry::decide: the deadline ignores the wait about to be slept
+- now_ms + d >= st.started_ms
++ now_ms >= st.started_ms
+---
+retry::decide: a retry forgets the wait it adds
+- waited_ms: st.waited_ms + d,
++ waited_ms: st.waited_ms,
+---
+retry::failed: the backoff is not slept
+- Next::Retry(s) => sleep(clock, s.last_wait_ms),
++ Next::Retry(s) => {},

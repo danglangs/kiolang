@@ -204,3 +204,59 @@ fn never_starts_a_try_past_the_deadline(attempts_: Int, base_: Int, deadline_: I
   assert(r.tries <= attempts, "never more tries than allowed");
   assert_eq(r.starts.len(), r.tries);
 }
+
+// ---- decide: failed's answer without the sleep
+
+fn next_str(n: retry::Next) -> Str {
+  match n {
+    retry::Next::Retry(s) => "retry " + s.tries.to_str() + " waited " + s.waited_ms.to_str() + " last " + s.last_wait_ms.to_str(),
+    retry::Next::Stop(r, s) => retry::reason_str(r) + " at " + s.tries.to_str(),
+  }
+}
+
+#[test]
+fn decide_gives_each_reason(clock: Clock, rng: Rng) {
+  let p = pol(4, retry::Jitter::None, 1000);
+  let st = retry::State { tries: 2, started_ms: T0, waited_ms: 100, last_wait_ms: 100 };
+  assert_eq(next_str(retry::decide(p, st, "x", never, T0 + 100, rng)), "not retryable at 2");
+  assert_eq(next_str(retry::decide(p, retry::State { tries: 4, ..st }, "x", always, T0, rng)), "out of tries at 4");
+  // the next wait is 200: starting at 800 is the deadline, at 799 is not
+  assert_eq(next_str(retry::decide(p, st, "x", always, T0 + 800, rng)), "deadline at 2");
+  assert_eq(next_str(retry::decide(p, st, "x", always, T0 + 799, rng)), "retry 3 waited 300 last 200");
+  assert_eq(clock.now_ms(), T0);          // decide sleeps nothing
+}
+
+#[test]
+fn decide_draws_as_failed_does(rng: Rng) {
+  // seed 1's full-jitter waits 69, 120, 322 (schedule_full_jitter_seed_1), one per Retry
+  let p = pol(5, retry::Jitter::Full, 0);
+  let mut st = retry::State { tries: 1, started_ms: T0, waited_ms: 0, last_wait_ms: 0 };
+  let mut waits: List<Int> = [];
+  for _ in 0..3 {
+    match retry::decide(p, st, "x", always, T0, rng) {
+      retry::Next::Retry(s) => { waits.push(s.last_wait_ms); st = s; },
+      retry::Next::Stop(_, _) => waits.push(-1),
+    }
+  }
+  assert_eq(waits, [69, 120, 322]);
+  assert_eq(st.waited_ms, 511);
+}
+
+// Property: on any policy, state, error and clock, `decide` and `failed` give the same Next
+// from the same seed (a property's default `a` and `b` are one stream), leave it at the same
+// place, and `failed` sleeps exactly the Retry's `last_wait_ms` (nothing on a Stop).
+#[test]
+fn decide_and_failed_agree(attempts_: Int, base_: Int, deadline_: Int, tries_: Int, ago_: Int, jitter_: Int, fatal: Bool, clock: Clock, a: Rng, b: Rng) {
+  let jitter = match within(jitter_, 0, 2) { 0 => retry::Jitter::None, 1 => retry::Jitter::Full, _ => retry::Jitter::Equal };
+  let attempts = within(attempts_, 1, 10);
+  let p = retry::Policy { attempts: attempts, base_ms: within(base_, 0, 5000), factor: 2, max_ms: 20000, jitter: jitter, deadline_ms: within(deadline_, 0, 60000) };
+  let st = retry::State { tries: within(tries_, 1, attempts + 1), started_ms: clock.now_ms() - within(ago_, 0, 60000), waited_ms: 0, last_wait_ms: 0 };
+  let pred = if fatal { never } else { always };
+  let want = retry::decide(p, st, "x", pred, clock.now_ms(), a);
+  let before = clock.now_ms();
+  let got = retry::failed(p, st, "x", pred, clock, b);
+  assert_eq(got, want);
+  let slept = match got { retry::Next::Retry(s) => s.last_wait_ms, retry::Next::Stop(_, _) => 0 };
+  assert_eq(clock.now_ms() - before, slept);
+  assert_eq(a.int(0, 1000000), b.int(0, 1000000));
+}
