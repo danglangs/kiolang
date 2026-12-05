@@ -273,7 +273,7 @@ Two-way doors taken here and logged in open_questions.md: the spool's memory thr
 
 | Stage | Builds | Trigger (measured, from an app) |
 |---|---|---|
-| 2 | L19 `scope { spawn deliver(dest, db, job) }`: one instance a task, width `--tasks`, a task's `timeout_ms` its deadline, results in spawn order, `"task":t` in audit lines | a kio-web worker whose batch wall is 3x its per-item estimate under production latency (`mixed` here: 14.7 s against 2.6 s) |
+| 2 | L19 `scope { spawn deliver(dest, db, job) }`: one instance a task, width `--tasks`, a task's `timeout_ms` its deadline, results in spawn order, `"task":t` in audit lines | was: batch wall 3x the per-item estimate (met; closed without L19, [next-2026-12.md](next-2026-12.md)); now: neither `send_all` rounds nor K processes within 2x of it |
 | 2b | a cooperative deadline for tasks (door 4, in L19's shape) | with L19 |
 | 3 | L18 `par_map` | a data job whose CPU work is over 1 s single-threaded |
 | 3b | a true stream: `write` reaching the client before `end`, the client inside the run's deadline | an app that serves SSE or model output |
@@ -286,5 +286,5 @@ Two-way doors taken here and logged in open_questions.md: the spool's memory thr
 | H75 | host | `Outgoing.begin`/`write`/`end`, the response spool, the drain limit; filedrop's streamed download (waits: maintainer, door 2) |
 | L55 | lang | `Sha256::new`/`update`/`finish`; interpreter first |
 | C31a, C31b | codegen | the runtime exports and codegen for L55 (C31a, done); the derived imports of H74 and H75 both ways (interpreter and compiled agree; C31b) |
-| kio-web | flow | worker.kio batches with `send_all` at `WIDTH` 16; README on choosing the width; test.sh's 1,000-job pass under 30 s |
+| kio-web | flow | superseded (open_questions 1120): K worker processes, 6.5 s at 16 against `send_all` 16's 14.7 s ([next-2026-12.md](next-2026-12.md)) |
 | L19 | lang | unchanged, its trigger now the measured 3x |
