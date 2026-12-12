@@ -344,7 +344,6 @@ Releases: v0.1.0 to v0.1.33, 2026-11-12 to 2026-12-05; breaking changes in [upgr
 | Item | Recommendation |
 |---|---|
 | W1 participants | recruit; the packet needs no further setup |
-| G11: a fresh set of 24 changes with contracts (~40 M agent tokens; product-todo G11) | approve: G9 and G10 met contracts.md "Stage 2 plan" 2.6's first row (CT1-CT8 kept, 0 incorrect accepted); the saved sets show the rules safe, not useful (R1's predicted gains did not occur), which only a fresh set can test |
 | LIB13: the language questions left from the libraries (libs/FRICTION.md rows): `seed:` stream stability (43), steering generators (52), test-only modules (54, 55), `Bytes` constants (58), `DbErr` naming the statement (59), a type containing itself through `Option` (68), a multi-command program's authority (76), per-test fixtures (81), a per-run `Value` (83), decoder offsets and a percent-encoder's kept set (94, 95), re-exported types (100), `==` typed by the other operand (103), `transaction` caps (150) | per row in [proposals/lib-frictions.md](proposals/lib-frictions.md) |
 | Signing the macOS binary (#232) | needs an Apple account |
 | P22b: `sha256` hashed in the host at a stated fuel rate (a caps.wit import; fuel for that built-in then counts a host rate, not guest instructions) | take it if uploads must fit the default 10 M fuel: about 1 a byte against 82 (filedrop's 100 KB upload 9.1 M -> under 1 M); otherwise leave P22 as is (FRICTION 181 rest) |
