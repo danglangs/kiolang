@@ -1664,7 +1664,7 @@ fn a_contended_store_loses_its_first_swaps() {
 fn a_contended_grant_error_names_it() {
     let c = Case::new(CONTENDED);
     let count = |spec: &str| {
-        format!("kio: --kv {spec}: expected the number of swaps to lose, 1 to 10000\n  hint: `--kv k=contended:2` loses the first 2 swaps that would succeed\n")
+        format!("kio: --kv {spec}: expected the number of swaps to lose, 1 to 10000\n  hint: `--kv k=contended:2` loses the first 2 swaps that would succeed; a file store whose path starts `contended:` is written `./contended:..`\n")
     };
     for (spec, want) in [
         ("k=contended:", count("k=contended:")),
@@ -1672,6 +1672,10 @@ fn a_contended_grant_error_names_it() {
         ("k=contended:0", count("k=contended:0")),
         ("k=contended:10001", count("k=contended:10001")),
         ("k=contended:-1", count("k=contended:-1")),
+        ("k=contended:+1", count("k=contended:+1")),
+        ("k=contended:007", count("k=contended:007")),
+        ("k=contended:data.db", count("k=contended:data.db")),
+        ("k=contended:data.db:ro", count("k=contended:data.db:ro")),
         (
             "k=contended:8:ro",
             "kio: --kv k=contended:8:ro: a contended store is written by the test\n  hint: drop `:ro`\n".into(),
@@ -1680,6 +1684,17 @@ fn a_contended_grant_error_names_it() {
         let g = c.file("t.grants", &format!("--kv {spec}\n"));
         let (code, out, err) = c.kio(&["--grants", &g]);
         assert_eq!((code, out.as_str(), err.as_str()), (2, "", want.as_str()), "{spec}");
+    }
+    // A name granted twice, one of them contended: the spec as written, once, before any test.
+    for (two, second) in [
+        ("--kv k=contended:1\n--kv k=:memory:\n", "k=:memory:"),
+        ("--kv k=:memory:\n--kv k=contended:2\n", "k=contended:2"),
+        ("--kv k=contended:1\n--kv k=contended:2\n", "k=contended:2"),
+    ] {
+        let g = c.file("t.grants", two);
+        let want = format!("kio: --kv {second}: `k` is granted twice\n  hint: give each store one name\n");
+        let (code, out, err) = c.kio(&["--grants", &g]);
+        assert_eq!((code, out.as_str(), err.as_str()), (2, "", want.as_str()), "{two}");
     }
     let g = c.file("t.grants", "--kv k=contended:10000\n");
     let (code, out, err) = c.kio(&["--grants", &g, "--filter", "busy"]);
@@ -1695,6 +1710,10 @@ fn a_contended_store_is_refused_outside_tests() {
     let main = write(t.path(), "main.kio", "fn main(hits: Kv) -> Int { 1 }\n");
     let (code, out, err) = kio_in(t.path(), &["run", &main, "--kv", "hits=contended:8"]);
     assert_eq!((code, out.as_str(), err.as_str()), (2, "", refusal));
+    // A spec that names no count may be a file: the hint says how to write one.
+    let (code, out, err) = kio_in(t.path(), &["run", &main, "--kv", "hits=contended:data.db"]);
+    let file = "kio: --kv hits=contended:data.db: contention is simulated in tests only\n  hint: give it in the tests' grants file (`kio test --grants tests.grants`); a file store whose path starts `contended:` is written `./contended:..`\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (2, "", file));
     let g = write(t.path(), "g.grants", "--kv hits=contended:8\n");
     let (code, _, err) = kio_in(t.path(), &["run", &main, "--grants", &g]);
     assert_eq!((code, err.as_str()), (2, refusal));

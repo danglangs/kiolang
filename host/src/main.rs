@@ -2969,11 +2969,21 @@ fn test_setup_of(
     }
     http_names(&flags).map_err(fail)?;
     // A malformed `contended:N` is a usage error here, not a failure of every test that takes it.
+    // So is a name granted twice when one of the grants is contended: each run sees it as
+    // `:memory:`, so this is the only place the spec as written is known.
+    let mut kvs: Vec<(&str, &str)> = Vec::new();
     for pair in flags.chunks(2).filter(|p| p[0] == "--kv") {
         let (name, spec) = pair[1].split_once('=').unwrap_or_default();
         if let Some(Err(e)) = kio_host::kv::contended(name, spec) {
             return Err(fail(e));
         }
+        let contended = |s: &str| s.starts_with("contended:");
+        if kvs.iter().any(|(n, s)| *n == name && (contended(s) || contended(spec))) {
+            return Err(fail(format!(
+                "--kv {name}={spec}: `{name}` is granted twice\n  hint: give each store one name"
+            )));
+        }
+        kvs.push((name, spec));
     }
     let fakes = take_fakes(&mut flags, read)?;
     let records = take_records(&mut flags, &fakes).map_err(fail)?;

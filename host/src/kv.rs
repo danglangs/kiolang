@@ -90,26 +90,45 @@ pub fn split_spec(spec: &str) -> (&str, bool) {
 /// Most swaps a `contended:N` store loses.
 pub const CONTENDED_MAX: u32 = 10_000;
 
+/// What a spec like `contended:data.db` may have meant: added to the hint of a refusal or error.
+const FILE_NAMED: &str = "a file store whose path starts `contended:` is written `./contended:..`";
+
+/// N of `contended:N`: plain digits without a leading zero, 1 to `CONTENDED_MAX`, so the label
+/// and review show it as written.
+fn count(n: &str) -> Option<u32> {
+    let digits = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0');
+    n.parse().ok().filter(|n| digits && (1..=CONTENDED_MAX).contains(n))
+}
+
 /// N of `--kv name=contended:N` (H103), or why the spec is not one; `None` for any other spec.
 pub fn contended(name: &str, spec: &str) -> Option<std::result::Result<u32, String>> {
     let n = spec.strip_prefix("contended:")?;
     let at = format!("--kv {name}={spec}");
-    if n.ends_with(":ro") {
+    let (n, ro) = n.strip_suffix(":ro").map_or((n, false), |n| (n, true));
+    let Some(n) = count(n) else {
         return Some(Err(format!(
-            "{at}: a contended store is written by the test\n  hint: drop `:ro`"
+            "{at}: expected the number of swaps to lose, 1 to {CONTENDED_MAX}\n  hint: `--kv {name}=contended:2` loses the first 2 swaps that would succeed; {FILE_NAMED}"
         )));
+    };
+    match ro {
+        true => Some(Err(format!(
+            "{at}: a contended store is written by the test\n  hint: drop `:ro`"
+        ))),
+        false => Some(Ok(n)),
     }
-    Some(n.parse().ok().filter(|n| (1..=CONTENDED_MAX).contains(n)).ok_or_else(|| {
-        format!(
-            "{at}: expected the number of swaps to lose, 1 to {CONTENDED_MAX}\n  hint: `--kv {name}=contended:2` loses the first 2 swaps that would succeed"
-        )
-    }))
 }
 
-/// Why `--kv SPEC` (`name=contended:N`) is refused outside `kio test` and `kio review`'s tests.
+/// Why `--kv SPEC` (`name=contended:..`) is refused outside `kio test` and `kio review`'s tests;
+/// when it names no valid count, the hint says how to write a file of that name.
 pub fn contended_refusal(spec: &str) -> String {
+    let valid = (spec.split_once('=')).is_some_and(|(n, s)| contended(n, s).is_some_and(|r| r.is_ok()));
+    let file = if valid {
+        String::new()
+    } else {
+        format!("; {FILE_NAMED}")
+    };
     format!(
-        "--kv {spec}: contention is simulated in tests only\n  hint: give it in the tests' grants file (`kio test --grants tests.grants`)"
+        "--kv {spec}: contention is simulated in tests only\n  hint: give it in the tests' grants file (`kio test --grants tests.grants`){file}"
     )
 }
 
