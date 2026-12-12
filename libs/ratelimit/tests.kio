@@ -210,6 +210,34 @@ fn allow_or_refuse_turns_busy_into_a_refusal(kv: Kv, clock: Clock) {
   assert_eq(bad.err().map(ratelimit::err_to_str), Some("rate limit: burst must be 1 to 1000000, not 0"));
 }
 
+// `lossy` loses its first 2 swaps that would succeed (tests.grants): `allow` reads again and
+// stores once, so the second call sees the first's state.
+#[test]
+fn a_lost_swap_is_tried_again(lossy: Kv, clock: Clock) {
+  let l = ratelimit::token_bucket(2, 1, 1000);
+  assert_eq(call(lossy, clock, l, "k"), yes(1));
+  assert(lossy.get(ratelimit::PREFIX + "k").ok().and_then(|v| v).is_some(), "stored");
+  assert_eq(call(lossy, clock, l, "k"), yes(0));
+  assert_eq(call(lossy, clock, l, "k"), no(1000));
+}
+
+// `busy` loses its first 100 swaps: every one of `allow`'s 8 tries loses, so `Busy`, and
+// `allow_or_refuse` turns the next 8 into a refusal; nothing is stored.
+#[test]
+fn busy_once_every_try_loses(busy: Kv, clock: Clock) {
+  let l = ratelimit::token_bucket(2, 1, 1000);
+  match ratelimit::allow(busy, clock, l, "k") {
+    Err(ratelimit::RlErr::Busy) => {}
+    Ok(d) => assert(false, "allowed: " + d.remaining.to_str()),
+    Err(e) => assert(false, ratelimit::err_to_str(e)),
+  }
+  match ratelimit::allow_or_refuse(busy, clock, l, "k") {
+    Ok(d) => assert_eq(seen(d), no(1000)),
+    Err(e) => assert(false, ratelimit::err_to_str(e)),
+  }
+  assert_eq(busy.get(ratelimit::PREFIX + "k").ok(), Some(None));
+}
+
 #[test]
 fn retry_after_secs_rounds_up() {
   let d = ratelimit::Decision { ok: false, retry_after_ms: 1001, remaining: 0 };

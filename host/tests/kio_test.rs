@@ -1595,3 +1595,177 @@ fn other() {}
     let (code, _, err) = c.kio(&["--grants", &g]);
     assert_eq!((code, err.as_str()), (0, ""));
 }
+
+/// H103: `bump` adds one to `n` by a read and a `swap`, at most `tries` times: the tries taken,
+/// or -1 when every one lost (`Busy`).
+const CONTENDED: &str = r#"fn bump(k: Kv, tries: Int) -> Result<Int, KvErr> {
+  for i in 0..tries {
+    let old = k.get("n")?;
+    let n = match old { Some(b) => b.to_str().parse_int().unwrap_or(0), None => 0 };
+    let new = Some((n + 1).to_str().to_bytes());
+    if k.swap("n", old, new)? { return Ok(i + 1); }
+  }
+  Ok(-1)
+}
+
+#[test]
+fn retries(k: Kv) -> Result<(), KvErr> {
+  assert_eq(bump(k, 8)?, 3);
+  assert_eq(k.get("n")?, Some("1".to_bytes()));
+  assert_eq(bump(k, 8)?, 1);
+  assert_eq(k.get("n")?, Some("2".to_bytes()));
+  Ok(())
+}
+
+#[test]
+fn busy(k: Kv) -> Result<(), KvErr> {
+  assert_eq(bump(k, 2)?, -1);
+  assert_eq(k.get("n")?, None);
+  Ok(())
+}
+
+#[test]
+fn only_a_matching_swap_is_lost(k: Kv) -> Result<(), KvErr> {
+  assert_eq(k.swap("n", Some("x".to_bytes()), Some("y".to_bytes()))?, false);
+  k.set("n", "0".to_bytes())?;
+  assert_eq(k.get("n")?, Some("0".to_bytes()));
+  assert_eq(k.add("c", 5)?, 5);
+  assert_eq(k.add("c", 1)?, 6);
+  assert_eq(k.swap("n", Some("0".to_bytes()), Some("1".to_bytes()))?, false);
+  assert_eq(k.swap("n", Some("0".to_bytes()), Some("1".to_bytes()))?, false);
+  assert_eq(k.get("n")?, Some("0".to_bytes()));
+  assert_eq(k.swap("n", Some("0".to_bytes()), Some("1".to_bytes()))?, true);
+  assert_eq(k.get("n")?, Some("1".to_bytes()));
+  Ok(())
+}
+
+#[test]
+fn plain(p: Kv) -> Result<(), KvErr> {
+  assert_eq(bump(p, 1)?, 1);
+  Ok(())
+}
+
+fn main(k: Kv) -> Result<Int, KvErr> { bump(k, 8) }
+"#;
+
+/// H103: a `contended:2` store loses the first two swaps that would succeed, fresh per test; a
+/// stale swap is not counted, `set` and `add` are unchanged, a store not named is plain.
+#[test]
+fn a_contended_store_loses_its_first_swaps() {
+    let c = Case::new(CONTENDED);
+    let g = c.file("t.grants", "--kv k=contended:2\n");
+    let (code, out, err) = c.kio(&["--grants", &g]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("4 passed"), "{out}{err}");
+}
+
+/// H103: each malformed `contended:N` is a usage error at the grant, naming it.
+#[test]
+fn a_contended_grant_error_names_it() {
+    let c = Case::new(CONTENDED);
+    let count = |spec: &str| {
+        format!("kio: --kv {spec}: expected the number of swaps to lose, 1 to 10000\n  hint: `--kv k=contended:2` loses the first 2 swaps that would succeed\n")
+    };
+    for (spec, want) in [
+        ("k=contended:", count("k=contended:")),
+        ("k=contended:x", count("k=contended:x")),
+        ("k=contended:0", count("k=contended:0")),
+        ("k=contended:10001", count("k=contended:10001")),
+        ("k=contended:-1", count("k=contended:-1")),
+        (
+            "k=contended:8:ro",
+            "kio: --kv k=contended:8:ro: a contended store is written by the test\n  hint: drop `:ro`\n".into(),
+        ),
+    ] {
+        let g = c.file("t.grants", &format!("--kv {spec}\n"));
+        let (code, out, err) = c.kio(&["--grants", &g]);
+        assert_eq!((code, out.as_str(), err.as_str()), (2, "", want.as_str()), "{spec}");
+    }
+    let g = c.file("t.grants", "--kv k=contended:10000\n");
+    let (code, out, err) = c.kio(&["--grants", &g, "--filter", "busy"]);
+    assert_eq!(code, 0, "{out}{err}");
+}
+
+/// H103: a contended store is refused by every command that is not a test: run, `--listen`,
+/// `check --grants`, review's `--grants` and a `kio mcp` tool.
+#[test]
+fn a_contended_store_is_refused_outside_tests() {
+    let t = tempfile::tempdir().unwrap();
+    let refusal = "kio: --kv hits=contended:8: contention is simulated in tests only\n  hint: give it in the tests' grants file (`kio test --grants tests.grants`)\n";
+    let main = write(t.path(), "main.kio", "fn main(hits: Kv) -> Int { 1 }\n");
+    let (code, out, err) = kio_in(t.path(), &["run", &main, "--kv", "hits=contended:8"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (2, "", refusal));
+    let g = write(t.path(), "g.grants", "--kv hits=contended:8\n");
+    let (code, _, err) = kio_in(t.path(), &["run", &main, "--grants", &g]);
+    assert_eq!((code, err.as_str()), (2, refusal));
+    let (code, _, err) = kio_in(t.path(), &["check", &main, "--grants", &g]);
+    assert_eq!((code, err.as_str()), (2, refusal));
+    let app = write(
+        t.path(),
+        "app.kio",
+        "fn main(req: Incoming, res: Outgoing, hits: Kv) -> Result<(), WebErr> { res.send(200, [], [], \"ok\".to_bytes()) }\n",
+    );
+    let (code, _, err) = kio_in(t.path(), &["run", &app, "--listen", "127.0.0.1:0", "--grants", &g]);
+    assert_eq!((code, err.as_str()), (2, refusal));
+    let (code, out, err) = kio_in(t.path(), &["review", &main, "--base", &main, "--grants", &g]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("contention is simulated in tests only"), "{out}{err}");
+    assert!(out.contains("give it in the tests' grants file"), "{out}{err}");
+    let tools = r#"[{"name": "t", "program": "main.kio", "grants": "g.grants", "description": "d"}]"#;
+    let tools = write(t.path(), "tools.json", tools);
+    let r = Command::new(env!("CARGO_BIN_EXE_kio"))
+        .args(["mcp", "--tools", &tools])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&r.stderr);
+    assert_eq!(r.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("tool `t`: --kv hits=contended:8: contention is simulated in tests only"),
+        "{err}"
+    );
+}
+
+/// H103: `kio review` runs the tests on a contended store, shows it in the Tests grants line and
+/// `--json`'s `tests.fakes`, and kills a mutant that ignores `swap`'s `false`.
+#[test]
+fn review_kills_an_ignored_lost_swap() {
+    let c = Case::new(CONTENDED);
+    let old = c.file("old.kio", "fn main() -> Int { 0 }\n");
+    let g = c.file("t.grants", "--kv k=contended:2\n");
+    let m = c.file(
+        "m.mutants",
+        "bump: a lost swap counts as stored\n- if k.swap(\"n\", old, new)? {\n+ if k.swap(\"n\", old, new).is_ok() {\n",
+    );
+    let tmp = c.dir.path().join("tmp");
+    let args = [
+        "review",
+        &c.app,
+        "--base",
+        &old,
+        "--test-grants",
+        &g,
+        "--mutants",
+        "0",
+        "--mutations",
+        &m,
+    ];
+    let (_, out, err) = kio_in(&tmp, &args);
+    assert!(
+        out.contains(&format!("grants: {g} (k contended: 2 swaps lose)")),
+        "{out}{err}"
+    );
+    assert!(
+        out.contains(&format!("mutants: 1 of 1 killed ({m} (inside NEW's tree) 1 of 1)")),
+        "{out}{err}"
+    );
+    let mut json = args.to_vec();
+    json.push("--json");
+    let (_, out, err) = kio_in(&tmp, &json);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+    assert_eq!(
+        v["tests"]["fakes"],
+        serde_json::json!([{"grant": "k", "contended": 2}]),
+        "{out}"
+    );
+}

@@ -1,0 +1,4 @@
+# kio test tests.kio --grants tests.grants, from libs/ratelimit/. Two stores that lose swaps
+# (tests only): `lossy` its first 2 that would succeed, `busy` its first 100. `kv` stays plain.
+--kv lossy=contended:2
+--kv busy=contended:100

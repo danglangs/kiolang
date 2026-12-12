@@ -361,6 +361,9 @@ fn bind(program: &lang::Program, text: &str, files: &[(String, String)], shown: 
             continue;
         }
         let (name, rest) = spec.split_once('=').unwrap_or((spec, ""));
+        if flag == "--kv" && kio_host::kv::contended(name, rest).is_some() {
+            return Err(refused(kio_host::kv::contended_refusal(spec)));
+        }
         let writes = match flag {
             "--kv" if kio_host::kv::split_spec(rest).1 => kio_host::kv::write_in_report(&report, name),
             "--db" if kio_host::kv::split_spec(rest).1 => kio_host::db::write_in_report(&report, name),

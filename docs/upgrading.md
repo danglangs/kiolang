@@ -21,6 +21,7 @@ A **break**: a program that checked stops checking; the same program, input and 
 ## Unreleased
 
 - libs/retry `decide(p, st, err, retryable, now_ms, rng) -> Next` (LIB72): `failed`'s answer at `now_ms` without the sleep, for retrying many calls in rounds (the caller sleeps the round's largest `last_wait_ms` once); `failed` is now `decide` at `clock.now_ms()` then the sleep, with the same draws, so every seeded schedule is unchanged. libs/httpjson `get_text_all(api, c, paths, timeouts_ms) -> List<Result<Raw, Error>>` (LIB72): `get_text` of every path through `send_all`, at most 64 a call, results in order; unequal lengths send nothing (`Http(Invalid)` each). Report lines `retry::decide : rng int`, `httpjson::get_text_all : api send_all GET`. A program vendoring either re-pins (`kio deps repin .`); nothing breaks.
+- A test-only `Kv` grant (H103): `--kv name=contended:N` (N 1 to 10,000) in a `kio test` or `kio review --test-grants` grants file is an in-memory store whose first N `swap`s that would succeed return `false` and change nothing, fresh per test, so a retry loop's lost-race and give-up branches are tested and their mutants killed. `kio run`, `--listen`, `kio check --grants`, `kio review --grants` and `kio mcp` refuse it. `kio review` shows it on the Tests grants line and as a `tests.fakes` row `{"grant", "contended"}`. Nothing else changes, except that a `--kv` file path starting `contended:` must now be written `./contended:..`. `grep -rn 'contended:' --include='*.grants' .`
 
 ## 0.1.33
 

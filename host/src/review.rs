@@ -148,6 +148,8 @@ struct TestGrants {
     fakes_ok: Vec<String>,
     /// Each FILE of `fakes_ok` and what is at its place beside OLD's program (R1d7).
     old_fakes: Vec<(String, Beside)>,
+    /// Each `--kv name=contended:N` of the file (H103), as `(name, N)`: a fake store.
+    contended: Vec<(String, u32)>,
 }
 
 impl TestGrants {
@@ -658,6 +660,13 @@ fn read_test_grants(
     shared_state(flag, &t)?;
     let (fakes, fake_files, fakes_ok) = test_fakes(flag, &t, &bytes, new)?;
     source_dirs(flag, &t, sources)?;
+    let (flags, _) = with_grants(&["--grants", &t])?;
+    let contended = (flags.chunks(2).filter(|p| p[0] == "--kv"))
+        .filter_map(|p| {
+            let (name, spec) = p[1].split_once('=')?;
+            Some((name.to_string(), kio_host::kv::contended(name, spec)?.ok()?))
+        })
+        .collect();
     let old_fakes = (fakes_ok.iter())
         .map(|f| (f.clone(), beside_old(old, new, f)))
         .collect();
@@ -667,6 +676,7 @@ fn read_test_grants(
         fake_files,
         fakes_ok,
         old_fakes,
+        contended,
     })
 }
 
@@ -754,7 +764,7 @@ fn shared_state(flag: &str, t: &str) -> Result<(), i32> {
         let Some((name, target)) = pair[1].split_once('=') else {
             continue;
         };
-        if ["--dir", "--kv", "--db"].contains(&pair[0].as_str()) && writable_target(target) {
+        if ["--dir", "--kv", "--db"].contains(&pair[0].as_str()) && writable_target(&pair[0], target) {
             return Err(fail(format!(
                 "{flag} {t}: `{} {name}={target}` would carry OLD's test writes into NEW's\n  hint: grant it `:ro`, use `:memory:` for a store, or leave it out for a fresh one per test",
                 pair[0]
@@ -1628,10 +1638,12 @@ fn shown<'a>(runs: &[Run<'a>], new_runs: &[Run], suites: &[Suite]) -> Vec<Shown<
     out
 }
 
-/// The Tests grants line of `t`:the file (or the defaults) and each fake it answers from.
+/// The Tests grants line of `t`: the file (or the defaults), each fake it answers from and each
+/// contended store.
 fn grants_line(t: &TestGrants) -> String {
     let answered: Vec<String> = (t.fakes.iter())
         .map(|(n, f)| format!("{} answered from {}", ascii(n), ascii(f)))
+        .chain((t.contended.iter()).map(|(n, k)| format!("{} contended: {k} swaps lose", ascii(n))))
         .collect();
     match answered.is_empty() {
         true => format!("grants: {}", t.shown()),
@@ -2530,11 +2542,9 @@ fn read_only_dbs(grants: Option<&(String, Vec<u8>)>, extra: &[String]) -> Vec<St
 
 /// Each fake of a tests' grants file, for `--json`.
 fn fakes_json(t: &TestGrants) -> serde_json::Value {
-    json!(t
-        .fakes
-        .iter()
-        .map(|(n, f)| json!({"grant": n, "path": f}))
-        .collect::<Vec<_>>())
+    let files = t.fakes.iter().map(|(n, f)| json!({"grant": n, "path": f}));
+    let stores = (t.contended.iter()).map(|(n, k)| json!({"grant": n, "contended": k}));
+    json!(files.chain(stores).collect::<Vec<_>>())
 }
 
 /// Each program one side loads: its root, then each `--entry` it has; whether its root is no

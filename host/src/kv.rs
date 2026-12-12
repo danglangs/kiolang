@@ -59,6 +59,9 @@ struct Inner {
     live: u64,
     /// The log; `None` in memory.
     log: Option<Log>,
+    /// Swaps still to lose (`contended:N`, H103): each `swap` that would succeed takes one and
+    /// returns `false`, changing nothing. 0 for every other store.
+    lose: u32,
     /// A reader's last full replay found the file corrupt (or not a store): that file's identity
     /// as it was opened, and the error. The same file unchanged is not read again (a hostile
     /// append would otherwise cost every call a replay); another file, length or mtime retries.
@@ -82,6 +85,32 @@ pub fn split_spec(spec: &str) -> (&str, bool) {
         Some(path) if !path.is_empty() => (path, true),
         _ => (spec, false),
     }
+}
+
+/// Most swaps a `contended:N` store loses.
+pub const CONTENDED_MAX: u32 = 10_000;
+
+/// N of `--kv name=contended:N` (H103), or why the spec is not one; `None` for any other spec.
+pub fn contended(name: &str, spec: &str) -> Option<std::result::Result<u32, String>> {
+    let n = spec.strip_prefix("contended:")?;
+    let at = format!("--kv {name}={spec}");
+    if n.ends_with(":ro") {
+        return Some(Err(format!(
+            "{at}: a contended store is written by the test\n  hint: drop `:ro`"
+        )));
+    }
+    Some(n.parse().ok().filter(|n| (1..=CONTENDED_MAX).contains(n)).ok_or_else(|| {
+        format!(
+            "{at}: expected the number of swaps to lose, 1 to {CONTENDED_MAX}\n  hint: `--kv {name}=contended:2` loses the first 2 swaps that would succeed"
+        )
+    }))
+}
+
+/// Why `--kv SPEC` (`name=contended:N`) is refused outside `kio test` and `kio review`'s tests.
+pub fn contended_refusal(spec: &str) -> String {
+    format!(
+        "--kv {spec}: contention is simulated in tests only\n  hint: give it in the tests' grants file (`kio test --grants tests.grants`)"
+    )
 }
 
 /// The first write (`set`, `delete`, `swap`, `add`) an authority report's `main` line shows on `name`.
@@ -175,6 +204,15 @@ impl Store {
         Store::new(":memory:".into(), limit, BTreeMap::new(), None, false)
     }
 
+    /// An in-memory store whose first `n` swaps that would succeed return `false` instead
+    /// (`--kv name=contended:N`, H103, tests only): which swaps lose depends only on `n` and the
+    /// order of the calls.
+    pub fn contended(limit: u64, n: u32) -> Self {
+        let store = Store::new(format!("contended:{n}"), limit, BTreeMap::new(), None, false);
+        store.inner().lose = n;
+        store
+    }
+
     fn new(target: String, limit: u64, map: BTreeMap<String, Vec<u8>>, log: Option<Log>, read_only: bool) -> Self {
         let live = map.iter().map(|(k, v)| (k.len() + v.len()) as u64).sum();
         Store {
@@ -187,6 +225,7 @@ impl Store {
                 live,
                 log,
                 stuck: None,
+                lose: 0,
             }),
         }
     }
@@ -431,6 +470,14 @@ impl Store {
         if inner.map.get(key) != old.as_ref() {
             return Ok(Ok(false));
         }
+        if inner.lose > 0 {
+            // Only a swap that would succeed is lost; one `put` refuses keeps its error.
+            if let Some(e) = inner.refusal(key, new.as_ref(), self.limit) {
+                return Ok(Err(e));
+            }
+            inner.lose -= 1;
+            return Ok(Ok(false));
+        }
         Ok(inner.put(key, new, self.limit)?.map(|()| true))
     }
 }
@@ -492,11 +539,22 @@ impl Inner {
 
     /// Set `key` to `value`, or delete it for `None`: log first, then change the map. Compacts the
     /// log once it is over twice its compacted size plus `COMPACT_SLACK`.
+    /// Why `put` of `value` at `key` would change nothing: too large, or over `limit`.
+    fn refusal(&self, key: &str, value: Option<&Vec<u8>>, limit: u64) -> Option<KvErr> {
+        let old = self.map.get(key).map_or(0, |v| (key.len() + v.len()) as u64);
+        match value {
+            Some(v) if v.len() > VALUE_MAX => Some(KvErr::TooLarge),
+            Some(v) if self.live - old + (key.len() + v.len()) as u64 > limit => Some(KvErr::Full),
+            _ => None,
+        }
+    }
+
     fn put(&mut self, key: &str, value: Option<Vec<u8>>, limit: u64) -> io::Result<Result<(), KvErr>> {
+        if let Some(e) = self.refusal(key, value.as_ref(), limit) {
+            return Ok(Err(e));
+        }
         let old = self.map.get(key).map_or(0, |v| (key.len() + v.len()) as u64);
         let rec = match &value {
-            Some(v) if v.len() > VALUE_MAX => return Ok(Err(KvErr::TooLarge)),
-            Some(v) if self.live - old + (key.len() + v.len()) as u64 > limit => return Ok(Err(KvErr::Full)),
             Some(v) => record(SET, key, v),
             None if !self.map.contains_key(key) => return Ok(Ok(())),
             None => record(DELETE, key, &[]),
@@ -1218,5 +1276,19 @@ mod tests {
         assert!(reader > 1);
         // 12 MB written, compacted online every 1 MB or so.
         assert!(std::fs::metadata(&db).unwrap().len() < 4 << 20);
+    }
+
+    /// H103: a swap `put` would refuse keeps its error and spends none of N.
+    #[test]
+    fn a_refused_swap_is_not_lost() {
+        let s = Store::contended(10, 1);
+        let v = |t: &str| Some(t.as_bytes().to_vec());
+        assert!(matches!(
+            s.swap("k", None, v("too long a value")).unwrap(),
+            Err(KvErr::Full)
+        ));
+        assert!(!s.swap("k", None, v("1")).unwrap().unwrap());
+        assert!(s.swap("k", None, v("1")).unwrap().unwrap());
+        assert_eq!(s.label(), "contended:1");
     }
 }

@@ -561,3 +561,20 @@ fn kio_check_reads_kio_deps_and_grants() {
         "send util.kio in `files`, or kio.deps and the file it pins"
     );
 }
+
+/// H103: `kio_check` refuses a contended store as `kio check --grants` does: tests only.
+#[test]
+fn kio_check_refuses_a_contended_store() {
+    let files = json!([{ "name": "app.kio", "source": "fn main(hits: Kv) -> Int { 1 }\n" }]);
+    let (r, code, _) = session(&[], &[check(1, files, Some("--kv hits=contended:8\n"))]);
+    assert_eq!((code, r.len()), (0, 1));
+    let e = &r[0]["result"]["structuredContent"]["errors"][0];
+    assert_eq!(
+        e["message"], "--kv hits=contended:8: contention is simulated in tests only",
+        "{e}"
+    );
+    assert_eq!(
+        e["hint"],
+        "give it in the tests' grants file (`kio test --grants tests.grants`)"
+    );
+}

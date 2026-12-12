@@ -1308,6 +1308,9 @@ fn run_program(
     let mut hosts: Vec<String> = Vec::new();
     let mut dir_paths = Vec::new();
     let mut kv_specs: Vec<(String, String)> = Vec::new();
+    // Each `--kv name=contended:N` of a test (H103), granted in `kv_specs` as `:memory:` and
+    // replaced by a store that loses N swaps once the stores are open.
+    let mut contended: Vec<(String, u32)> = Vec::new();
     let mut kv_mb = 64;
     let mut db_specs: Vec<(String, String)> = Vec::new();
     let mut db_mb = kio_host::db::DB_MB;
@@ -1415,7 +1418,17 @@ fn run_program(
                             "--kv {spec}: an in-memory store is never read-only\n  hint: drop `:ro`; only this process can write it"
                         ))
                     }
-                    Some((name, s)) if !name.is_empty() && !s.is_empty() => kv_specs.push((name.into(), s.into())),
+                    Some((name, s)) if !name.is_empty() && !s.is_empty() => match kio_host::kv::contended(name, s) {
+                        // A real host has no chosen contention: under run, `--listen`, `check
+                        // --grants`, review's `--grants` and a `kio mcp` tool, refused.
+                        Some(_) if test.is_none() => return refuse(kio_host::kv::contended_refusal(spec)),
+                        Some(Err(e)) => return fail(e),
+                        Some(Ok(n)) => {
+                            contended.push((name.into(), n));
+                            kv_specs.push((name.into(), ":memory:".into()));
+                        }
+                        None => kv_specs.push((name.into(), s.into())),
+                    },
                     _ => return fail(format!("--kv {spec}: expected name=path, name=path:ro or name=:memory:")),
                 }
                 continue;
@@ -1974,10 +1987,15 @@ fn run_program(
         Ok(dbs) => sources.dbs = dbs,
         Err(e) => return refuse(e),
     }
-    let kvs = match kvs.commit() {
+    let mut kvs = match kvs.commit() {
         Ok(kvs) => kvs,
         Err(e) => return refuse(e),
     };
+    for (name, store) in &mut kvs {
+        if let Some((_, n)) = contended.iter().find(|(c, _)| c == name) {
+            *store = Arc::new(kio_host::kv::Store::contended(kv_mb.saturating_mul(1 << 20), *n));
+        }
+    }
     if let Some((mut server, socket)) = server {
         let audit = audit.zip(audit_file).map(|(path, f)| (path, f, dir_paths));
         server.given(given.given());
@@ -2572,7 +2590,7 @@ fn jobs(flags: &[String], db: bool) -> usize {
         match p[0].as_str() {
             "--hmac" | "--secret" | "--value" | "--http-methods" | "--http-header" | "--kv-mb" | "--db-mb" => true,
             "--dir" => target.ends_with(":ro"),
-            "--kv" => target == ":memory:",
+            "--kv" => target == ":memory:" || target.starts_with("contended:"),
             "--db" => target == ":memory:" || target == ":memory::ro",
             "--clock" => target.starts_with("fixed:"),
             "--rng" => target.starts_with("seed:"),
@@ -2950,6 +2968,13 @@ fn test_setup_of(
         }
     }
     http_names(&flags).map_err(fail)?;
+    // A malformed `contended:N` is a usage error here, not a failure of every test that takes it.
+    for pair in flags.chunks(2).filter(|p| p[0] == "--kv") {
+        let (name, spec) = pair[1].split_once('=').unwrap_or_default();
+        if let Some(Err(e)) = kio_host::kv::contended(name, spec) {
+            return Err(fail(e));
+        }
+    }
     let fakes = take_fakes(&mut flags, read)?;
     let records = take_records(&mut flags, &fakes).map_err(fail)?;
     let prog = match prog {
@@ -3494,7 +3519,7 @@ fn property_effect(tests: &Tests, t: &lang::TestFn) -> Option<(String, String)> 
             let Some((n, target)) = pair[1].split_once('=') else {
                 continue;
             };
-            if pair[0] == flag && n == name && writable_target(target) {
+            if pair[0] == flag && n == name && writable_target(flag, target) {
                 let msg = format!("a property runs many times; `{name}: {ty}` from the grants file would share its writes across cases");
                 let hint = "grant it `:ro`, or leave it out of the grants file for a fresh one per case";
                 return Some((msg, hint.into()));
@@ -3504,10 +3529,10 @@ fn property_effect(tests: &Tests, t: &lang::TestFn) -> Option<(String, String)> 
     None
 }
 
-/// Whether a `--dir`, `--kv` or `--db` target can be written and outlives one run: not `:ro`,
-/// not `:memory:`.
-fn writable_target(target: &str) -> bool {
-    !target.ends_with(":ro") && target != ":memory:"
+/// Whether a `--dir`, `--kv` or `--db` target of `flag` can be written and outlives one run: not
+/// `:ro`, not `:memory:`, not a store of a test's own (`--kv name=contended:N`).
+fn writable_target(flag: &str, target: &str) -> bool {
+    !target.ends_with(":ro") && target != ":memory:" && !(flag == "--kv" && target.starts_with("contended:"))
 }
 
 /// Runs property `t` on `tests.cases` generated cases, each compiled in a fresh instance with
@@ -4025,6 +4050,7 @@ fn test_profile_refusal(path: &str, tests: &Tests, given: &[String]) -> Option<S
                     granted.push((name.to_string(), dir.to_string(), id));
                 }
             }
+            "--kv" if value.starts_with("contended:") => {}
             "--kv" | "--db" if value != ":memory:" => {
                 let p = kio_host::kv::split_spec(value).0;
                 stores.extend(store_files(f, p).into_iter().map(|s| (label.clone(), s)));

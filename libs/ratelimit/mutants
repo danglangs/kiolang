@@ -67,3 +67,11 @@ ratelimit::refuse_busy: a busy key is allowed
 ratelimit::refuse_busy: any error is turned into a refusal
 - Err(RlErr::Busy) =>
 + Err(_) =>
+---
+ratelimit::allow: a lost swap counts as stored (FRICTION 108)
+- if kv.swap(k, old, Some(new)).map_err(|e| RlErr::Kv(e))? { return Ok(s.d); }
++ let _ = kv.swap(k, old, Some(new)).map_err(|e| RlErr::Kv(e))?; return Ok(s.d);
+---
+ratelimit::allow_or_refuse: a busy key is an error, not a refusal (LIB62)
+- refuse_busy(allow(kv, clock, l, key))
++ allow(kv, clock, l, key)
