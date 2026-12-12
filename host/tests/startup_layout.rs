@@ -49,7 +49,10 @@ fn empty_fuel() -> u64 {
 
 #[test]
 fn the_empty_programs_fuel_does_not_move_with_the_runtimes_static_data() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("startup-layout");
+    // Keyed by toolchain: a warm target cloned from another toolchain's build must not hand the
+    // nested build artifacts from a different rustc.
+    let toolchain = std::env::var("RUSTUP_TOOLCHAIN").unwrap_or_default();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("startup-layout-{toolchain}"));
     let (mut fuel, mut last) = (Vec::new(), 0);
     for pad in PADS {
         let rt = runtime(&dir, pad);
