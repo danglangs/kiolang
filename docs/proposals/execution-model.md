@@ -1,5 +1,7 @@
 # Proposal: the execution model, planned from two apps (EX1)
 
+Status (2026-12-11): stage 1 done (H74, H75, H77, L55, C31a; filedrop on them). The flow `send_all` item is superseded by K worker processes (LIB75), monitor probes in `send_all` rounds (LIB72, LIB73); L19's trigger is restated in [next-2026-12.md](next-2026-12.md) section 3. Sections below are the plan as written.
+
 What kio-web's flow (a worker draining a queue to a slow destination) and filedrop (uploads and downloads) need under
 10x and 100x load that kio cannot do today, measured; the smallest set of mechanisms that meets it; what Truss does
 for the same needs. Stage 1 is pinned (section 9). Every caps.wit change and every change to what a flag means is a
