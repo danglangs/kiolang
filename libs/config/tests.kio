@@ -259,6 +259,41 @@ fn doc_lookups_name_line_and_column() {
   assert_eq(derr(config::doc_str(e, ".z")), "line 2, column 1: missing key `.z`");
 }
 
+#[test]
+fn doc_int_in_checks_the_range() {
+  let d = config::parse_doc("[server]\nport = 8080\nlow = 0\nhigh = 65536\nname = \"x\"\n").unwrap();
+  assert_eq(config::doc_int_in(d, "server.port", 80, 1, 65535), Ok(8080));
+  assert_eq(config::doc_int_in(d, "server.port", 80, 8080, 8080), Ok(8080));
+  assert_eq(config::doc_int_in(d, "server.workers", 4, 1, 64), Ok(4));
+  assert_eq(derr(config::doc_int_in(d, "server.low", 1, 1, 65535)), "line 3, column 7: `server.low` must be 1 to 65535");
+  assert_eq(derr(config::doc_int_in(d, "server.high", 1, 1, 65535)), "line 4, column 8: `server.high` must be 1 to 65535");
+  assert_eq(derr(config::doc_int_in(d, "server.port", 80, 1, 8079)), "line 2, column 8: `server.port` must be 1 to 8079");
+  assert_eq(derr(config::doc_int_in(d, "server.port", 80, 8081, 9000)), "line 2, column 8: `server.port` must be 8081 to 9000");
+  assert_eq(derr(config::doc_int_in(d, "server.name", 1, 1, 9)), "line 5, column 8: `server.name` must be an integer, found a string");
+  // A default outside the range is the program's mistake, reported as the key's: at its table.
+  assert_eq(derr(config::doc_int_in(d, "server.workers", 0, 1, 64)), "line 1, column 1: `server.workers` must be 1 to 64");
+  assert_eq(derr(config::doc_int_in(d, "server.low", 1, -5, -1)), "line 3, column 7: `server.low` must be -5 to -1");
+  assert_eq(config::err_text(config::bad(d, "server.port", "is taken")), "line 2, column 8: `server.port` is taken");
+}
+
+// A value in its range comes back; one outside gives the error naming the key and the range.
+#[test]
+fn doc_int_in_round_trips(lo: Int, span: Int, off: Int) {
+  let lo = lo.within(-1000000000, 1000000000);
+  let hi = lo + span.within(0, 1000000);
+  // Within two of either bound: both edges and both sides.
+  let e = off.within(0, 10);
+  let n = if e < 5 { lo - 2 + e } else { hi - 7 + e };
+  let d = config::parse_doc("[t]\nk = " + n.to_str() + "\n").unwrap();
+  let r = config::doc_int_in(d, "t.k", lo, lo, hi);
+  if n >= lo && n <= hi {
+    assert_eq(r, Ok(n));
+  } else {
+    assert_eq(derr(r), "line 2, column 5: `t.k` must be " + lo.to_str() + " to " + hi.to_str());
+  }
+  assert_eq(config::doc_int_in(d, "t.absent", lo, lo, hi), Ok(lo));
+}
+
 // Wherever an element and its bad value sit, the error names that line, and a missing key its header.
 #[test]
 fn doc_errors_follow_the_text(n: Int, bad: Int, gaps: List<Int>) {

@@ -816,3 +816,15 @@ pub fn doc_str_list_opt(d: Doc, path: Str) -> Result<Option<List<Str>>, ConfigEr
   if get(d.json, path).is_none() { return Ok(None); }
   Ok(Some(doc_str_list(d, path)?))
 }
+
+// `msg` about `path`, at its place, naming it: `bad(d, "server.port", "must be 1 to 65535")` is
+// ``line 3, column 8: `server.port` must be 1 to 65535``.
+pub fn bad(d: Doc, path: Str, msg: Str) -> ConfigErr { err_at(d, path, "`" + path + "` " + msg) }
+
+// The integer at `path`, `default` when nothing is there; outside `lo` to `hi` (inclusive) an error
+// at its place: ``line 3, column 8: `server.port` must be 1 to 65535``.
+pub fn doc_int_in(d: Doc, path: Str, default: Int, lo: Int, hi: Int) -> Result<Int, ConfigErr> {
+  let n = doc_int_opt(d, path)?.unwrap_or(default);
+  if n < lo || n > hi { return Err(bad(d, path, "must be " + lo.to_str() + " to " + hi.to_str())); }
+  Ok(n)
+}

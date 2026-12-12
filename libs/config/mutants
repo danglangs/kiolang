@@ -163,3 +163,31 @@ config::doc_str_list_opt: a missing list is an error
 config::doc_str_list_opt: a list of the wrong type is `None`
 - Ok(Some(doc_str_list(d, path)?))
 + Ok(doc_str_list(d, path).ok())
+---
+config::doc_int_in: the lower bound admits one below it
+- if n < lo || n > hi
++ if n < lo - 1 || n > hi
+---
+config::doc_int_in: the upper bound is exclusive
+- if n < lo || n > hi
++ if n < lo || n >= hi
+---
+config::doc_int_in: the default is ignored, a missing key reads as 0
+- .unwrap_or(default)
++ .unwrap_or(0)
+---
+config::doc_int_in: the message names the bounds swapped
+- lo.to_str() + " to " + hi.to_str()
++ hi.to_str() + " to " + lo.to_str()
+---
+config::doc_int_in: a default outside the range is not checked
+- let n = doc_int_opt(d, path)?.unwrap_or(default);
++ let Some(n) = doc_int_opt(d, path)? else { return Ok(default); };
+---
+config::bad: the message does not name the key
+- "`" + path + "` " + msg
++ msg
+---
+config::bad: the error lands at line 1, column 1
+- err_at(d, path,
++ err_at(d, "",
