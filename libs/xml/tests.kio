@@ -28,7 +28,10 @@ fn one_root_element() {
   bad("x<a/>", 0, "text outside the root element; only whitespace, comments and processing instructions may be there");
   bad("<a/>x", 4, "text outside the root element; only whitespace, comments and processing instructions may be there");
   bad("<a/>&amp;", 4, "text outside the root element; only whitespace, comments and processing instructions may be there");
-  bad("\u{FEFF}<a/>", 0, "text outside the root element; only whitespace, comments and processing instructions may be there");
+  ok("\u{FEFF}<a/>");
+  ok("\u{FEFF}<?xml version=\"1.0\"?><a/>");
+  bad("\u{FEFF}\u{FEFF}<a/>", 3, "text outside the root element; only whitespace, comments and processing instructions may be there");
+  bad("<a/>\u{FEFF}", 4, "text outside the root element; only whitespace, comments and processing instructions may be there");
 }
 
 #[test]
@@ -140,11 +143,11 @@ fn processing_instructions_and_the_declaration() {
   ok("<?xml version=\"1.0\"?><?pi x?><a><?pi?><?pi  ?></a><?end?>");
   ok("<?xml-stylesheet href=\"s.css\"?><a/>");
   ok("<?xmlx?><a/>");
-  bad(" <?xml version=\"1.0\"?><a/>", 1, "the XML declaration is only allowed at byte 0, as `<?xml`");
-  bad("<a/><?xml version=\"1.0\"?>", 4, "the XML declaration is only allowed at byte 0, as `<?xml`");
-  bad("<?xml version=\"1.0\"?><?xml version=\"1.0\"?><a/>", 21, "the XML declaration is only allowed at byte 0, as `<?xml`");
-  bad("<?XML version=\"1.0\"?><a/>", 0, "the XML declaration is only allowed at byte 0, as `<?xml`");
-  bad("<a><?Xml?></a>", 3, "the XML declaration is only allowed at byte 0, as `<?xml`");
+  bad(" <?xml version=\"1.0\"?><a/>", 1, "the XML declaration is only allowed first in the document, as `<?xml`");
+  bad("<a/><?xml version=\"1.0\"?>", 4, "the XML declaration is only allowed first in the document, as `<?xml`");
+  bad("<?xml version=\"1.0\"?><?xml version=\"1.0\"?><a/>", 21, "the XML declaration is only allowed first in the document, as `<?xml`");
+  bad("<?XML version=\"1.0\"?><a/>", 0, "the XML declaration is only allowed first in the document, as `<?xml`");
+  bad("<a><?Xml?></a>", 3, "the XML declaration is only allowed first in the document, as `<?xml`");
   bad("<? pi?><a/>", 2, "expected a target name after `<?`");
   bad("<?pi\"x\"?><a/>", 4, "expected a space or `?>` after `<?pi`");
   bad("<a><?pi x</a>", 13, "the processing instruction at byte 3 is not closed by `?>`");

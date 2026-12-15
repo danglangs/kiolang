@@ -87,10 +87,12 @@ fn forbidden(b: Bytes, upto: Int) -> Result<(), XmlErr> {
 
 fn document(text: Str, b: Bytes) -> Result<(), XmlErr> {
   let n = b.len();
+  // A leading byte order mark (U+FEFF) is the encoding's signature, not text.
+  let start = if has(b, 0, "\u{FEFF}") { 3 } else { 0 };
   let mut open: List<Str> = [];
   let mut opened: List<Int> = [];
   let mut root = false;
-  let mut i = 0;
+  let mut i = start;
   while i < n {
     let c = b[i];
     if open.is_empty() && c != b'<' {
@@ -109,7 +111,7 @@ fn document(text: Str, b: Bytes) -> Result<(), XmlErr> {
       opened.pop();
       i = t.end;
     } else if i + 1 < n && b[i + 1] == b'?' {
-      i = pi(text, b, i)?;
+      i = pi(text, b, i, start)?;
     } else if i + 1 < n && b[i + 1] == b'!' {
       i = bang(b, i, !open.is_empty())?;
     } else {
@@ -244,13 +246,14 @@ fn end_tag(text: Str, b: Bytes, at: Int) -> Result<Tag, XmlErr> {
   Ok(Tag { name: name, end: s + 1, empty: false })
 }
 
-// A processing instruction `<?target ..?>` at `at`; `<?xml ..?>` only at byte 0.
-fn pi(text: Str, b: Bytes, at: Int) -> Result<Int, XmlErr> {
+// A processing instruction `<?target ..?>` at `at`; `<?xml ..?>` only at `start`, the
+// document's first byte after any byte order mark.
+fn pi(text: Str, b: Bytes, at: Int, start: Int) -> Result<Int, XmlErr> {
   let e = name_end(b, at + 2);
   if e == at + 2 { return Err(fail(at + 2, "expected a target name after `<?`")); }
   let target = text.slice(at + 2, e);
-  if target.to_lowercase() == "xml" && !(at == 0 && target == "xml") {
-    return Err(fail(at, "the XML declaration is only allowed at byte 0, as `<?xml`"));
+  if target.to_lowercase() == "xml" && !(at == start && target == "xml") {
+    return Err(fail(at, "the XML declaration is only allowed first in the document, as `<?xml`"));
   }
   let Some(end) = b.find_from("?>".to_bytes(), e) else {
     return Err(fail(b.len(), "the processing instruction at byte " + at.to_str() + " is not closed by `?>`"));

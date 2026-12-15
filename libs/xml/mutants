@@ -248,9 +248,9 @@ xml::pi: `<?XML` is an ordinary processing instruction
 - target.to_lowercase() == "xml"
 + target == "xml"
 ---
-xml::pi: the declaration is allowed past byte 0
-- at == 0 &&
-+ at <= 1 &&
+xml::pi: the declaration is allowed past the document's first byte
+- at == start &&
++ at <= start + 1 &&
 ---
 xml::pi: the target may run into its data
 - if end != e && !is_space(b[e]) {
@@ -275,3 +275,11 @@ xml::bang: a CDATA section is allowed outside the root
 xml::bang: a DOCTYPE is refused as an unknown `<!`
 - if has(b, at, "<!DOCTYPE") { return Err(fail(at, "DOCTYPE is not supported")); }
 +
+---
+xml::document: a leading byte order mark is text before the root
+- let start = if has(b, 0, "\u{FEFF}") { 3 } else { 0 };
++ let start = 0;
+---
+xml::pi: the declaration after a byte order mark is refused
+- !(at == start && target == "xml")
++ !(at == 0 && target == "xml")

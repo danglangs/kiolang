@@ -39,7 +39,7 @@ rss.xml:5: `&` starts no reference; write `&amp;` for a literal `&` (byte 87)
 
 XML 1.0 without a DTD:
 
-- **One root element**, with only whitespace, comments and processing instructions before and after it. The XML declaration (`<?xml ..?>`) only at byte 0; its contents are not checked. A processing instruction whose target is `xml` in any case is refused anywhere else. A byte order mark is text before the root.
+- **One root element**, with only whitespace, comments and processing instructions before and after it. A leading byte order mark is allowed. The XML declaration (`<?xml ..?>`) only first in the document (after any byte order mark); its contents are not checked. A processing instruction whose target is `xml` in any case is refused anywhere else.
 - **Tags.** Every start tag is closed by the end tag of its name (`</a >` may have space), or is an empty-element tag `<a/>`.
 - **Attributes.** `name="value"` or `name='value'`, space around `=` allowed, a space between attributes, each name once per element. A value holds no `<`; its `&` starts a reference.
 - **References**, in text and values: `&amp;` `&lt;` `&gt;` `&quot;` `&apos;`, and `&#N;` or `&#xH;` (lower-case `x`) naming a character XML allows. Any other entity is refused (there is no DTD to declare it), and so is a `&` that starts none.
