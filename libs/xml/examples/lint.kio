@@ -1,0 +1,47 @@
+// Checks each `.xml` file in input/ and prints `name: ok` or `name:LINE: what (byte N)`.
+//   kio run lint.kio --dir input=data:ro
+mod xml;
+
+fn line_of(text: Str, at: Int) -> Int {
+  let b = text.to_bytes();
+  let mut line = 1;
+  let mut i = 0;
+  while i < at {
+    if b[i] == b'\n' { line += 1; }
+    i += 1;
+  }
+  line
+}
+
+fn lint(name: Str, text: Str) -> Str {
+  match xml::check(text) {
+    Ok(_) => name + ": ok",
+    Err(e) => name + ":" + line_of(text, e.at).to_str() + ": " + e.what + " (byte " + e.at.to_str() + ")",
+  }
+}
+
+fn main(input: Dir) -> Result<Str, Str> {
+  let mut out: List<Str> = [];
+  for name in input.list("").map_err(|e| e.to_str())? {
+    if !name.ends_with(".xml") { continue; }
+    let b = input.read(name).map_err(|e| name + ": " + e.to_str())?;
+    let text = b.try_to_str().ok_or(name + ": not UTF-8")?;
+    out.push(lint(name, text));
+  }
+  Ok(out.join("\n"))
+}
+
+#[test]
+fn names_the_line_and_byte() {
+  assert_eq(lint("a.xml", "<a>\n<b>\n</a>\n"), "a.xml:3: `</a>` closes `<b>` (byte 8)");
+  assert_eq(lint("b.xml", "<a/>"), "b.xml: ok");
+}
+
+#[test]
+fn lints_each_xml_file(input: Dir) -> Result<(), IoErr> {
+  input.write("feed.xml", "<?xml version=\"1.0\"?>\n<feed><title>A &amp; B</title></feed>\n".to_bytes())?;
+  input.write("bad.xml", "<feed>\n<title>A & B</title>\n</feed>\n".to_bytes())?;
+  input.write("notes.txt", "<".to_bytes())?;
+  assert_eq(main(input), Ok("bad.xml:2: `&` starts no reference; write `&amp;` for a literal `&` (byte 16)\nfeed.xml: ok"));
+  Ok(())
+}

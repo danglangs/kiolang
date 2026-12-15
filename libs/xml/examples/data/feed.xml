@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>Board</title>
+<link href="https://board.example/"/>
+<id>tag:board.example,2026:feed</id>
+<updated>2026-11-29T12:00:00Z</updated>
+<entry>
+<title>Hello &amp; welcome</title>
+<link href="https://board.example/t/1"/>
+<id>tag:board.example,2026:thread-1</id>
+<updated>2026-11-29T12:00:00Z</updated>
+<content type="html">&lt;p&gt;First post&lt;/p&gt;</content>
+</entry>
+</feed>

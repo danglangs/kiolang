@@ -1,6 +1,7 @@
 // kio test tests.kio
 mod feed;
 mod datetime;
+mod xml;
 
 const T0: Int = 1795953600000; // 2026-11-29T12:00:00Z
 
@@ -11,48 +12,6 @@ fn feed() -> feed::Feed {
 fn entry(n: Int) -> feed::Entry {
   feed::Entry { id: "tag:example.org,2026:t" + n.to_str(), title: "Thread " + n.to_str(), link: "https://example.org/t/" + n.to_str(),
     updated_ms: T0 + n * 1000, summary: None, content_html: None }
-}
-
-// A strict reader of what this library writes: tags nest and close, an attribute value is
-// quoted, `&` starts one of the five entities, and no forbidden character is present. The real
-// parser is Python's `xml.dom.minidom` in kio-web's test.sh; this keeps the unit tests honest alone.
-fn well_formed(doc: Str) -> Result<(), Str> {
-  let b = doc.to_bytes();
-  let n = b.len();
-  let mut stack: List<Str> = [];
-  let mut i = 0;
-  while i < n {
-    let c = b[i];
-    if c < 32 && c != 9 && c != 10 && c != 13 { return Err("forbidden byte at " + i.to_str()); }
-    if c == 38 {
-      let rest = doc.slice(i, if i + 6 < n { i + 6 } else { n });
-      if !(rest.starts_with("&amp;") || rest.starts_with("&lt;") || rest.starts_with("&gt;") || rest.starts_with("&quot;") || rest.starts_with("&#39;")) {
-        return Err("bare & at " + i.to_str());
-      }
-    }
-    if c == 60 {
-      let mut e = i + 1;
-      while e < n && b[e] != 62 { e += 1; }
-      if e == n { return Err("unclosed < at " + i.to_str()); }
-      let tag = doc.slice(i + 1, e);
-      if tag.contains("<") { return Err("< inside a tag at " + i.to_str()); }
-      if tag.starts_with("?") || tag.ends_with("/") {
-        // declaration or empty element
-      } else if tag.starts_with("/") {
-        let name = tag.slice(1, tag.len());
-        if stack.len() == 0 || stack[stack.len() - 1] != name { return Err("unexpected </" + name + "> at " + i.to_str()); }
-        stack.pop();
-      } else {
-        stack.push(tag.split(" ")[0]);
-      }
-      // quotes balanced in an attribute list
-      if tag.split("\"").len() % 2 == 0 { return Err("unbalanced quote in <" + tag + ">"); }
-      i = e;
-    }
-    i += 1;
-  }
-  if stack.len() != 0 { return Err("unclosed <" + stack[stack.len() - 1] + ">"); }
-  Ok(())
 }
 
 fn atom(f: feed::Feed, es: List<feed::Entry>) -> Str { feed::atom(f, es).unwrap() }
@@ -68,7 +27,7 @@ fn atom_document_exactly() {
     + "<entry>\n<title>Thread 1</title>\n<link href=\"https://example.org/t/1\"/>\n<id>tag:example.org,2026:t1</id>\n"
     + "<updated>2026-11-29T12:00:01Z</updated>\n<summary>S &amp; T</summary>\n<content type=\"html\">&lt;p&gt;hi&lt;/p&gt;</content>\n</entry>\n</feed>\n";
   assert_eq(atom(f, [e]), want);
-  assert_eq(well_formed(want), Ok(()));
+  assert_eq(xml::check(want), Ok(()));
 }
 
 #[test]
@@ -80,7 +39,7 @@ fn rss_document_exactly() {
     + "<item>\n<title>Thread 2</title>\n<link>https://example.org/t/2</link>\n<guid isPermaLink=\"false\">tag:example.org,2026:t2</guid>\n"
     + "<pubDate>Sun, 29 Nov 2026 12:00:02 GMT</pubDate>\n<description>S</description>\n<content:encoded>&lt;b&gt;x&lt;/b&gt;</content:encoded>\n<dc:creator>Ann</dc:creator>\n</item>\n</channel>\n</rss>\n";
   assert_eq(rss(f, [e]), want);
-  assert_eq(well_formed(want), Ok(()));
+  assert_eq(xml::check(want), Ok(()));
 }
 
 #[test]
@@ -94,8 +53,8 @@ fn an_entry_with_no_summary_or_content_has_neither_element() {
   assert_eq(r.contains("<content:encoded"), false);
   assert_eq(r.contains("dc:creator"), false);
   assert_eq(r.contains("<description>S"), false);
-  assert_eq(well_formed(a), Ok(()));
-  assert_eq(well_formed(r), Ok(()));
+  assert_eq(xml::check(a), Ok(()));
+  assert_eq(xml::check(r), Ok(()));
 }
 
 #[test]
@@ -108,8 +67,8 @@ fn entries_keep_the_given_order() {
   let r = rss(feed(), [entry(3), entry(1), entry(2)]);
   assert_eq(r.find("Thread 3").unwrap() < r.find("Thread 1").unwrap() && r.find("Thread 1").unwrap() < r.find("Thread 2").unwrap(), true);
   // No entries: a valid empty feed.
-  assert_eq(well_formed(atom(feed(), [])), Ok(()));
-  assert_eq(well_formed(rss(feed(), [])), Ok(()));
+  assert_eq(xml::check(atom(feed(), [])), Ok(()));
+  assert_eq(xml::check(rss(feed(), [])), Ok(()));
 }
 
 #[test]
@@ -152,8 +111,8 @@ fn hostile_text_in_every_place_stays_well_formed() {
   let e = feed::Entry { id: "e" + bad, title: "et" + bad, link: "https://example.org/x?q='1'&r=(2)", updated_ms: T0, summary: Some("s" + bad), content_html: Some("c" + bad) };
   let a = atom(f, [e]);
   let r = rss(f, [e]);
-  assert_eq(well_formed(a), Ok(()));
-  assert_eq(well_formed(r), Ok(()));
+  assert_eq(xml::check(a), Ok(()));
+  assert_eq(xml::check(r), Ok(()));
   assert_eq(a.contains("<x"), false);
   assert_eq(r.contains("<x"), false);
   // The attribute cannot be left: its quote is an entity.
@@ -254,17 +213,8 @@ fn a_long_feed_is_well_formed() {
     es.push(feed::Entry { summary: Some("s <" + i.to_str() + ">"), content_html: Some("<p>" + i.to_str() + " & more</p>"), ..entry(i) });
     i += 1;
   }
-  assert_eq(well_formed(atom(feed(), es)), Ok(()));
-  assert_eq(well_formed(rss(feed(), es)), Ok(()));
-}
-
-#[test]
-fn the_checker_itself_refuses_malformed_xml() {
-  assert_eq(well_formed("<a>x</a>"), Ok(()));
-  assert_eq(well_formed("<a>x & y</a>").is_err(), true);
-  assert_eq(well_formed("<a><b></a></b>").is_err(), true);
-  assert_eq(well_formed("<a>").is_err(), true);
-  assert_eq(well_formed("<a href=\"x></a>").is_err(), true);
+  assert_eq(xml::check(atom(feed(), es)), Ok(()));
+  assert_eq(xml::check(rss(feed(), es)), Ok(()));
 }
 
 // Pinned before the RSS dates moved to datetime::format_imf: a spread of instants over the months.

@@ -1,0 +1,277 @@
+# Written mutants of xml.kio (kio review's --mutations format; libs/README.md, Mutants):
+# libs/check.sh applies each to a copy and runs tests.kio, which must fail.
+xml::check: forbidden characters go unchecked in a document that is otherwise well formed
+- Ok(_) => forbidden(b, b.len()),
++ Ok(_) => Ok(()),
+---
+xml::check: a forbidden character before a structural error is not the error
+- forbidden(b, e.at + 1)?;
++
+---
+xml::check: a forbidden character after a structural error wins over it
+- forbidden(b, e.at + 1)?;
++ forbidden(b, b.len())?;
+---
+xml::check: at the structural error's own byte, the structural error wins
+- forbidden(b, e.at + 1)?;
++ forbidden(b, e.at)?;
+---
+xml::is_space: a tab is not whitespace
+- c == 9 ||
++ false ||
+---
+xml::is_space: a carriage return is not whitespace
+- || c == 13
++ || false
+---
+xml::is_name_start: `_` cannot start a name
+- c == b'_' ||
++ false ||
+---
+xml::is_name_start: `:` cannot start a name
+- c == b':' ||
++ false ||
+---
+xml::is_name_start: a non-ASCII character cannot start a name
+- c >= 128
++ false
+---
+xml::is_name_start: an upper-case letter cannot start a name
+- (c >= b'A' && c <= b'Z')
++ false
+---
+xml::is_name: digits are not name characters
+- (c >= b'0' && c <= b'9')
++ false
+---
+xml::is_name: `-` is not a name character
+- c == b'-'
++ false
+---
+xml::is_name: `.` is not a name character
+- c == b'.'
++ false
+---
+xml::name_end: a name continues only with characters that may start one
+- while e < b.len() && is_name(b[e])
++ while e < b.len() && is_name_start(b[e])
+---
+xml::has: any text matches
+- if b[i + k] != s.byte_at(k) { return false; }
++
+---
+xml::is_char: U+001F is allowed
+- v >= 32
++ v >= 31
+---
+xml::is_char: U+D800 is allowed
+- v <= 55295
++ v <= 55296
+---
+xml::is_char: U+DFFF is allowed
+- v >= 57344
++ v >= 57343
+---
+xml::is_char: U+FFFE is allowed
+- v <= 65533
++ v <= 65534
+---
+xml::is_char: U+110000 is allowed
+- v <= 1114111
++ v <= 1114112
+---
+xml::is_char: a tab is refused
+- v == 9 ||
++ false ||
+---
+xml::is_char: the supplementary planes are refused
+- (v >= 65536 && v <= 1114111)
++ false
+---
+xml::forbidden: U+FFFE and U+FFFF are kept
+- set.push(239);
++
+---
+xml::forbidden: U+001F is kept
+- while c < 32 {
++ while c < 31 {
+---
+xml::forbidden: U+FFFE is kept
+- b[p + 2] >= 190
++ b[p + 2] >= 191
+---
+xml::forbidden: any character whose UTF-8 starts EF and ends BE or BF is refused (U+FFBE)
+- b[p + 1] == 191 &&
++
+---
+xml::forbidden: U+FFFF is named U+FFFE
+- (if b[p + 2] == 190 { "E" } else { "F" })
++ "E"
+---
+xml::forbidden: the code point is written without its leading zeros
+- "control character U+00"
++ "control character U+"
+---
+xml::document: text outside the root element is allowed
+- if !is_space(c) {
++ if false {
+---
+xml::document: an end tag closes any open element
+- if t.name != top {
++ if false {
+---
+xml::document: the offsets of closed elements are kept, so an unclosed one is named at another's byte
+- opened.pop();
++
+---
+xml::document: a second root element is allowed
+- if open.is_empty() && root {
++ if false {
+---
+xml::document: a document has no root element
+- root = true;
++
+---
+xml::document: an empty-element tag stays open
+- if !t.empty {
++ if true {
+---
+xml::document: a CDATA section is allowed outside the root
+- i = bang(b, i, !open.is_empty())?;
++ i = bang(b, i, true)?;
+---
+xml::document: an empty document is well formed
+- if !root { return Err(fail(n, "no root element")); }
++
+---
+xml::document: the outermost unclosed element is named
+- let k = open.len() - 1;
++ let k = 0;
+---
+xml::content: text skips the `<` that ends it
+- if b[p] == b'<' { return Ok(p); }
++ if b[p] == b'<' { return Ok(p + 1); }
+---
+xml::content: a reference in text is not checked
+- at = reference(text, b, p)?;
++ at = p + 1;
+---
+xml::reference: `&#X` starts a hex reference
+- let hex = i < n && b[i] == b'x';
++ let hex = i < n && b[i] == b'X';
+---
+xml::reference: lower-case hex digits are off by one
+- c - b'a' + 10
++ c - b'a' + 11
+---
+xml::reference: upper-case hex digits are off by one
+- c - b'A' + 10
++ c - b'A' + 11
+---
+xml::reference: a decimal reference takes hex digits
+- else if hex && c >= b'a'
++ else if c >= b'a'
+---
+xml::reference: a huge reference wraps into a valid character
+- .min(1114112)
++ .min(1114111)
+---
+xml::reference: `&#;` reads as `&#0;`
+- if i == start ||
++ if false ||
+---
+xml::reference: a character reference needs no `;`
+- b[i] != b';'
++ false
+---
+xml::reference: any character reference is allowed
+- if !is_char(v) {
++ if false {
+---
+xml::reference: an entity reference needs no `;`
+- if e == i || e == n || b[e] != b';' {
++ if e == i || e == n {
+---
+xml::reference: any three-letter entity is `&amp;`
+- (k == 3 && has(b, i, "amp"))
++ (k == 3)
+---
+xml::reference: `&quot;` is refused
+- has(b, i, "quot") ||
++
+---
+xml::reference: `&gt;` is refused
+- (b[i] == b'l' || b[i] == b'g')
++ b[i] == b'l'
+---
+xml::reference: any two-letter entity starting `l` or `g` is allowed
+- b[i + 1] == b't' &&
++
+---
+xml::start_tag: attributes need no space between them
+- if s == i { return Err(fail(s, "expected a space before the attribute in `<" + name + ">`")); }
++
+---
+xml::start_tag: an attribute may appear twice
+- if names.contains(attr) {
++ if false {
+---
+xml::start_tag: attribute names are not recorded
+- names.push(attr);
++
+---
+xml::start_tag: a single-quoted value is refused
+- (b[q] != b'"' && b[q] != b'\'')
++ b[q] != b'"'
+---
+xml::start_tag: `/>` does not end an empty element
+- end: s + 2, empty: true
++ end: s + 2, empty: false
+---
+xml::start_tag: `/` alone ends a tag
+- if s + 1 < n && b[s + 1] == b'>' {
++ if s + 1 < n {
+---
+xml::value: a value always ends at a double quote
+- stops.push(b[q]);
++ stops.push(34);
+---
+xml::value: `<` in a value is allowed
+- if b[p] == b'<' { return Err(
++ if false { return Err(
+---
+xml::end_tag: no space before an end tag's `>`
+- let s = skip_space(b, e);
++ let s = e;
+---
+xml::pi: `<?XML` is an ordinary processing instruction
+- target.to_lowercase() == "xml"
++ target == "xml"
+---
+xml::pi: the declaration is allowed past byte 0
+- at == 0 &&
++ at <= 1 &&
+---
+xml::pi: the target may run into its data
+- if end != e && !is_space(b[e]) {
++ if false {
+---
+xml::pi: the `>` of `?>` is left as text
+- Ok(end + 2)
++ Ok(end + 1)
+---
+xml::bang: `--` is allowed inside a comment
+- if b[d + 2] == b'>' { return Ok(d + 3); }
++ return Ok(d + 3);
+---
+xml::bang: a comment starts its search at `<!--` itself
+- find_from("--".to_bytes(), at + 4)
++ find_from("--".to_bytes(), at + 2)
+---
+xml::bang: a CDATA section is allowed outside the root
+- if !inside { return Err(fail(at, "a CDATA section outside the root element")); }
++
+---
+xml::bang: a DOCTYPE is refused as an unknown `<!`
+- if has(b, at, "<!DOCTYPE") { return Err(fail(at, "DOCTYPE is not supported")); }
++

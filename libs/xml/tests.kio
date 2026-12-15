@@ -1,0 +1,251 @@
+// kio test tests.kio
+mod xml;
+mod feed;
+
+fn ok(t: Str) { assert_eq(xml::check(t), Ok(())); }
+
+fn bad(t: Str, at: Int, what: Str) { assert_eq(xml::check(t), Err(xml::XmlErr { at: at, what: what })); }
+
+#[test]
+fn well_formed_documents_check() {
+  ok("<a/>");
+  ok("<a></a>");
+  ok("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<feed><title>t</title><e x='1' y=\"2\"/></feed>\n");
+  ok("\n\t\r <a>text <b>more</b> &amp; tail</a> \n");
+  ok("<a >x</a >");
+  ok("<a\n  x = \"1\"\n  y='2'\n/>");
+  ok("<a><![CDATA[ <b> & ]] ]> ]]></a>");
+  ok("<a x='\"' y=\"'\" z=\">\">></a>");
+}
+
+#[test]
+fn one_root_element() {
+  bad("", 0, "no root element");
+  bad("  \n", 3, "no root element");
+  bad("<!-- c -->", 10, "no root element");
+  bad("<a/><b/>", 4, "a second root element `<b>`; a document has one");
+  bad("<a></a>\n<a></a>", 8, "a second root element `<a>`; a document has one");
+  bad("x<a/>", 0, "text outside the root element; only whitespace, comments and processing instructions may be there");
+  bad("<a/>x", 4, "text outside the root element; only whitespace, comments and processing instructions may be there");
+  bad("<a/>&amp;", 4, "text outside the root element; only whitespace, comments and processing instructions may be there");
+  bad("\u{FEFF}<a/>", 0, "text outside the root element; only whitespace, comments and processing instructions may be there");
+}
+
+#[test]
+fn start_and_end_tags_match() {
+  ok("<a><b><c/></b><b></b></a>");
+  bad("<a><b></a></b>", 6, "`</a>` closes `<b>`");
+  bad("<a></b>", 3, "`</b>` closes `<a>`");
+  bad("<a></A>", 3, "`</A>` closes `<a>`");
+  bad("<ab></a>", 4, "`</a>` closes `<ab>`");
+  bad("</a>", 0, "`</a>` closes no open element");
+  bad("<a></a></a>", 7, "`</a>` closes no open element");
+  bad("<a>", 3, "`<a>` at byte 0 is not closed");
+  bad("<a><b>x", 7, "`<b>` at byte 3 is not closed");
+  bad("<a><b></b><c>", 13, "`<c>` at byte 10 is not closed");
+  bad("<a></a", 6, "expected `>` to end `</a>`");
+  bad("<a></a x>", 7, "expected `>` to end `</a>`");
+  bad("<a></>", 5, "expected a tag name after `</`");
+  bad("<a", 2, "the tag `<a` at byte 0 is not closed by `>`");
+  bad("<a/ >", 2, "expected `/>` in `<a>`");
+}
+
+#[test]
+fn attributes_are_quoted_and_unique() {
+  bad("<a x=1/>", 5, "the value of `x` must be quoted with `\"` or `'`");
+  bad("<a x=/>", 5, "the value of `x` must be quoted with `\"` or `'`");
+  bad("<a x=", 5, "the value of `x` must be quoted with `\"` or `'`");
+  bad("<a x/>", 4, "expected `=` after the attribute `x`");
+  bad("<a x", 4, "expected `=` after the attribute `x`");
+  bad("<a x=\"1\" x='2'/>", 9, "attribute `x` appears twice in `<a>`");
+  bad("<a x=\"1\" y=\"2\" x=\"3\"/>", 15, "attribute `x` appears twice in `<a>`");
+  ok("<a x=\"1\"><b x=\"1\"/></a>");
+  ok("<a x=\"1\" X=\"2\" x.1=\"3\"/>");
+  bad("<a x=\"1\"y=\"2\"/>", 8, "expected a space before the attribute in `<a>`");
+  bad("<a x=\"1/>", 9, "the value of `x` at byte 5 is not closed by its quote");
+  bad("<a x='1\"/>", 10, "the value of `x` at byte 5 is not closed by its quote");
+  bad("<a x=\"<\"/>", 6, "`<` in the value of `x`; write `&lt;`");
+  bad("<a x=\"1\" <b/>", 9, "expected an attribute name, `>` or `/>` in `<a>`");
+  bad("<a \"x\"/>", 3, "expected an attribute name, `>` or `/>` in `<a>`");
+}
+
+#[test]
+fn references_are_predefined_or_characters() {
+  ok("<a x=\"&amp;&lt;&gt;&quot;&apos;\">&amp;&lt;&gt;&quot;&apos;</a>");
+  ok("<a>&#65;&#x41;&#xa9;&#xA9;&#9;&#10;&#13;&#32;&#xD7FF;&#xE000;&#xFFFD;&#x10000;&#x10FFFF;&#0000065;</a>");
+  bad("<a>&nbsp;</a>", 3, "`&nbsp;` is not one of the five predefined entities (amp, lt, gt, quot, apos); a DTD is not supported");
+  bad("<a>&AMP;</a>", 3, "`&AMP;` is not one of the five predefined entities (amp, lt, gt, quot, apos); a DTD is not supported");
+  bad("<a x=\"&bogus;\"/>", 6, "`&bogus;` is not one of the five predefined entities (amp, lt, gt, quot, apos); a DTD is not supported");
+  bad("<a>x & y</a>", 5, "`&` starts no reference; write `&amp;` for a literal `&`");
+  bad("<a>&amp</a>", 3, "`&` starts no reference; write `&amp;` for a literal `&`");
+  bad("<a>&1;</a>", 3, "`&` starts no reference; write `&amp;` for a literal `&`");
+  bad("<a>&lg;</a>", 3, "`&lg;` is not one of the five predefined entities (amp, lt, gt, quot, apos); a DTD is not supported");
+  bad("<a>&;</a>", 3, "`&` starts no reference; write `&amp;` for a literal `&`");
+  bad("<a>&</a>", 3, "`&` starts no reference; write `&amp;` for a literal `&`");
+  bad("<a>&amp", 3, "`&` starts no reference; write `&amp;` for a literal `&`");
+  bad("<a x=\"a&b\"/>", 7, "`&` starts no reference; write `&amp;` for a literal `&`");
+  let form = "a character reference is `&#` digits `;` or `&#x` hex digits `;`";
+  bad("<a>&#;</a>", 3, form);
+  bad("<a>&#x;</a>", 3, form);
+  bad("<a>&#X41;</a>", 3, form);
+  bad("<a>&#65</a>", 3, form);
+  bad("<a>&#6a;</a>", 3, form);
+  bad("<a>&#x4g;</a>", 3, form);
+  bad("<a>&#", 3, form);
+  bad("<a>&#0;</a>", 3, "`&#0;` names a character XML does not allow");
+  bad("<a>&#8;</a>", 3, "`&#8;` names a character XML does not allow");
+  bad("<a>&#11;</a>", 3, "`&#11;` names a character XML does not allow");
+  bad("<a>&#31;</a>", 3, "`&#31;` names a character XML does not allow");
+  bad("<a>&#xD800;</a>", 3, "`&#xD800;` names a character XML does not allow");
+  bad("<a>&#xDFFF;</a>", 3, "`&#xDFFF;` names a character XML does not allow");
+  bad("<a>&#xFFFE;</a>", 3, "`&#xFFFE;` names a character XML does not allow");
+  bad("<a>&#xfffe;</a>", 3, "`&#xfffe;` names a character XML does not allow");
+  bad("<a>&#xFFFF;</a>", 3, "`&#xFFFF;` names a character XML does not allow");
+  bad("<a>&#x110000;</a>", 3, "`&#x110000;` names a character XML does not allow");
+  bad("<a>&#99999999999999999999999;</a>", 3, "`&#99999999999999999999999;` names a character XML does not allow");
+}
+
+#[test]
+fn a_less_than_in_text_is_refused() {
+  bad("<a>1 < 2</a>", 6, "`<` starts no tag name; write `&lt;` for a literal `<`");
+  bad("<a><</a>", 4, "`<` starts no tag name; write `&lt;` for a literal `<`");
+  bad("< a/>", 1, "`<` starts no tag name; write `&lt;` for a literal `<`");
+  ok("<a>1 &lt; 2 > 0</a>");
+}
+
+#[test]
+fn comments_hold_no_double_hyphen() {
+  ok("<!-- before --><a><!----><!-- - x - --></a><!-- after -->");
+  bad("<a><!-- x -- y --></a>", 10, "`--` inside a comment; only its end `-->` may hold it");
+  bad("<a><!-- x ---></a>", 10, "`--` inside a comment; only its end `-->` may hold it");
+  bad("<a><!---></a>", 13, "the comment at byte 3 is not closed by `-->`");
+  bad("<a><!-- x </a>", 14, "the comment at byte 3 is not closed by `-->`");
+  bad("<a><!-- x --", 12, "the comment at byte 3 is not closed by `-->`");
+  bad("<a><!-- x -</a>", 15, "the comment at byte 3 is not closed by `-->`");
+  ok("<a><!-- <b> & &bogus; --></a>");
+}
+
+#[test]
+fn cdata_sections_inside_the_root() {
+  ok("<a><![CDATA[]]></a>");
+  ok("<a>x<![CDATA[<&>]]>y</a>");
+  bad("<![CDATA[x]]><a/>", 0, "a CDATA section outside the root element");
+  bad("<a/><![CDATA[x]]>", 4, "a CDATA section outside the root element");
+  bad("<a><![CDATA[x</a>", 17, "the CDATA section at byte 3 is not closed by `]]>`");
+  bad("<a><![CDATA x]]></a>", 3, "`<!` starts no comment (`<!--`) or CDATA section (`<![CDATA[`)");
+}
+
+#[test]
+fn processing_instructions_and_the_declaration() {
+  ok("<?xml version=\"1.0\"?><?pi x?><a><?pi?><?pi  ?></a><?end?>");
+  ok("<?xml-stylesheet href=\"s.css\"?><a/>");
+  ok("<?xmlx?><a/>");
+  bad(" <?xml version=\"1.0\"?><a/>", 1, "the XML declaration is only allowed at byte 0, as `<?xml`");
+  bad("<a/><?xml version=\"1.0\"?>", 4, "the XML declaration is only allowed at byte 0, as `<?xml`");
+  bad("<?xml version=\"1.0\"?><?xml version=\"1.0\"?><a/>", 21, "the XML declaration is only allowed at byte 0, as `<?xml`");
+  bad("<?XML version=\"1.0\"?><a/>", 0, "the XML declaration is only allowed at byte 0, as `<?xml`");
+  bad("<a><?Xml?></a>", 3, "the XML declaration is only allowed at byte 0, as `<?xml`");
+  bad("<? pi?><a/>", 2, "expected a target name after `<?`");
+  bad("<?pi\"x\"?><a/>", 4, "expected a space or `?>` after `<?pi`");
+  bad("<a><?pi x</a>", 13, "the processing instruction at byte 3 is not closed by `?>`");
+}
+
+#[test]
+fn a_doctype_is_refused() {
+  bad("<!DOCTYPE a><a/>", 0, "DOCTYPE is not supported");
+  bad("<?xml version=\"1.0\"?>\n<!DOCTYPE a [<!ENTITY e \"x\">]><a>&e;</a>", 22, "DOCTYPE is not supported");
+  bad("<a><!DOCTYPE a></a>", 3, "DOCTYPE is not supported");
+  bad("<!ELEMENT a ANY><a/>", 0, "`<!` starts no comment (`<!--`) or CDATA section (`<![CDATA[`)");
+  bad("<!", 0, "`<!` starts no comment (`<!--`) or CDATA section (`<![CDATA[`)");
+}
+
+#[test]
+fn names_start_with_a_letter_underscore_colon_or_non_ascii() {
+  ok("<_a/>");
+  ok("<:a/>");
+  ok("<Z/>");
+  ok("<é/>");
+  ok("<日本 語=\"x\"/>");
+  ok("<a-b.c_9:d/>");
+  ok("<a _x=\"1\" :y=\"2\" é=\"3\"/>");
+  bad("<1a/>", 1, "`<` starts no tag name; write `&lt;` for a literal `<`");
+  bad("<-a/>", 1, "`<` starts no tag name; write `&lt;` for a literal `<`");
+  bad("<.a/>", 1, "`<` starts no tag name; write `&lt;` for a literal `<`");
+  bad("<a 1x=\"1\"/>", 3, "expected an attribute name, `>` or `/>` in `<a>`");
+  bad("<a-x></a-y>", 5, "`</a-y>` closes `<a-x>`");
+  bad("<a></1a>", 5, "expected a tag name after `</`");
+  bad("<a@b/>", 2, "expected an attribute name, `>` or `/>` in `<a>`");
+}
+
+#[test]
+fn characters_xml_forbids_are_refused() {
+  ok("<a>\t\n\r \u{7F}\u{80}\u{FFFD}\u{FFBE}\u{FFBF}\u{FF21}\u{EFBF}\u{10000}</a>");
+  bad("<a>\u{0}</a>", 3, "control character U+0000 is not allowed in XML");
+  bad("<a>x\u{1}</a>", 4, "control character U+0001 is not allowed in XML");
+  bad("<a>\u{8}</a>", 3, "control character U+0008 is not allowed in XML");
+  bad("<a>\u{B}</a>", 3, "control character U+000B is not allowed in XML");
+  bad("<a>\u{C}</a>", 3, "control character U+000C is not allowed in XML");
+  bad("<a>\u{E}</a>", 3, "control character U+000E is not allowed in XML");
+  bad("<a>\u{1F}</a>", 3, "control character U+001F is not allowed in XML");
+  bad("<a x=\"\u{1B}\"/>", 6, "control character U+001B is not allowed in XML");
+  bad("<a><!-- \u{2} --></a>", 8, "control character U+0002 is not allowed in XML");
+  bad("<a>\u{FFFE}</a>", 3, "U+FFFE is not allowed in XML");
+  bad("<a>é\u{FFFF}</a>", 5, "U+FFFF is not allowed in XML");
+  // Every C0 control: refused but tab, LF and CR.
+  let mut c = 0;
+  while c < 32 {
+    let mut d = "<a>".to_bytes();
+    d.push(c);
+    d.extend("</a>".to_bytes());
+    assert_eq(xml::check(d.to_str()).is_ok(), c == 9 || c == 10 || c == 13);
+    c += 1;
+  }
+}
+
+#[test]
+fn the_first_error_by_offset_wins() {
+  // A forbidden character before a structural error, and after one.
+  bad("<a>\u{1}</b>", 3, "control character U+0001 is not allowed in XML");
+  bad("<a></b>\u{1}", 3, "`</b>` closes `<a>`");
+  // At the same byte, the character.
+  bad("\u{1}<a/>", 0, "control character U+0001 is not allowed in XML");
+  // An unclosed element is found at the end, after a forbidden character anywhere.
+  bad("<a>x\u{1}", 4, "control character U+0001 is not allowed in XML");
+  // The innermost unclosed element is named.
+  bad("<a><b><c>", 9, "`<c>` at byte 6 is not closed");
+}
+
+// Every document libs/feed writes, over generated text in every field, checks.
+struct Gen { id: Str, title: Str, summary: Str, html: Str, ms: Int }
+
+fn entry(g: Gen) -> feed::Entry {
+  feed::Entry { id: "e" + g.id, title: g.title, link: "https://example.org/" + g.id.url_encode(),
+    updated_ms: g.ms.within(0, 253402300800000), summary: Some(g.summary), content_html: Some(g.html) }
+}
+
+#[test]
+fn every_feed_document_checks(f: Gen, es: List<Gen>, ctl: Str) {
+  // Controls the generator gives rarely, and U+FFFE, which feed drops.
+  let t = f.title + ctl.replace("~", "\u{1}").replace("^", "\u{FFFE}");
+  let fd = feed::Feed { id: "f" + f.id, title: t, link: "https://example.org/", updated_ms: f.ms.within(0, 253402300800000), author: Some(f.summary) };
+  let entries = es.map(entry);
+  assert_eq(xml::check(feed::atom(fd, entries).unwrap()), Ok(()));
+  assert_eq(xml::check(feed::rss(fd, entries).unwrap()), Ok(()));
+}
+
+#[test]
+fn escaped_text_checks_in_content_and_values(s: Str) {
+  let e = feed::xml_escape(s);
+  assert_eq(xml::check("<a x=\"" + e + "\" y='" + e + "'>" + e + "</a>"), Ok(()));
+}
+
+#[test]
+fn any_text_gives_ok_or_an_error_inside_it(s: Str) {
+  // Markup characters often, so the checks past the first byte are reached.
+  for t in [s, s.into_alphabet("<>/&;'\"=!?-[]ax #"), "<a>" + s.into_alphabet("<>/&;#ax ") + "</a>"] {
+    match xml::check(t) {
+      Ok(_) => {},
+      Err(e) => assert(e.at >= 0 && e.at <= t.len() && e.what != "", "at " + e.at.to_str() + " of " + t.len().to_str()),
+    }
+  }
+}

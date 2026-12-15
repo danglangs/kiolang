@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<config>
+  <db path="data.db">
+  <cache size="10"/>
+</config>

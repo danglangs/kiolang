@@ -177,7 +177,7 @@ Two further held-out agent-built apps, built from the public docs alone, are loc
 
 ## Libraries
 
-[libs/](libs/README.md) holds 26 libraries, each one kio file written from the public docs and checked in CI with its tests and mutants: csv, datetime, retry, router, template, sqlmigrate, semver, jsonschema, httpjson, log, encoding, cron, jobqueue, uuid, ratelimit, markdown, jwt, config, diff, url, cookie, multipart, session, csrf, form, feed. A library takes capabilities only as parameters, so it adds no authority of its own: `kio check csv.kio` prints `none` for every `pub fn`. A program lists it in `kio.deps`, pinned by sha256 ([libs/csv/examples](libs/csv/examples)):
+[libs/](libs/README.md) holds 27 libraries, each one kio file written from the public docs and checked in CI with its tests and mutants: csv, datetime, retry, router, template, sqlmigrate, semver, jsonschema, httpjson, log, encoding, cron, jobqueue, uuid, ratelimit, markdown, jwt, config, diff, url, cookie, multipart, session, csrf, form, feed, xml. A library takes capabilities only as parameters, so it adds no authority of its own: `kio check csv.kio` prints `none` for every `pub fn`. A program lists it in `kio.deps`, pinned by sha256 ([libs/csv/examples](libs/csv/examples)):
 
 ```
 $ cat kio.deps

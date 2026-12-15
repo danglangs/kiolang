@@ -1,0 +1,2 @@
+# xml one directory up; re-pin after xml.kio changes: kio deps pin lint.kio
+xml  ../xml.kio  sha256:b59f6b719a7c61c0568aee26ff91d709c1ae5a8e818e3d655db8262756cbcb6e

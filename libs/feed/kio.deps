@@ -1,3 +1,4 @@
-# feed.kio declares `mod datetime;` and `mod url;`
+# feed.kio declares `mod datetime;` and `mod url;`; tests.kio also `mod xml;`
 datetime  ../datetime/datetime.kio  sha256:41bdc3be0c7c8df8e9174fdcaf68732831258348d4edacda9f066f54d0c514e1
 url       ../url/url.kio  sha256:8a2c5e0ae520a365741e3fc8f15304f4a79abf5712b399ff20abcad80e6abaca
+xml       ../xml/xml.kio  sha256:b59f6b719a7c61c0568aee26ff91d709c1ae5a8e818e3d655db8262756cbcb6e

@@ -1,0 +1,281 @@
+// xml: an XML 1.0 well-formedness check, without a DTD. Pure: no capability parameters.
+
+// The first error: `at` is its byte offset in the text, `what` names it.
+pub struct XmlErr { at: Int, what: Str }
+
+// A tag read from `<` to `>`: its name, the offset after it, and whether it ends `/>`.
+struct Tag { name: Str, end: Int, empty: Bool }
+
+// Ok when `text` is a well-formed XML 1.0 document; else the first error, at its byte (a
+// forbidden character before the structural error, or at its byte, is the error).
+pub fn check(text: Str) -> Result<(), XmlErr> {
+  let b = text.to_bytes();
+  match document(text, b) {
+    Ok(_) => forbidden(b, b.len()),
+    Err(e) => {
+      forbidden(b, e.at + 1)?;
+      Err(e)
+    }
+  }
+}
+
+fn fail(at: Int, what: Str) -> XmlErr { XmlErr { at: at, what: what } }
+
+fn is_space(c: Int) -> Bool { c == 32 || c == 10 || c == 9 || c == 13 }
+
+fn is_name_start(c: Int) -> Bool {
+  (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || c == b'_' || c == b':' || c >= 128
+}
+
+fn is_name(c: Int) -> Bool {
+  (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'-' || c == b'.' || c == b'_' || c == b':' || c >= 128
+}
+
+// The end of the name starting at `i`; `i` itself when none starts there.
+fn name_end(b: Bytes, i: Int) -> Int {
+  if i >= b.len() || !is_name_start(b[i]) { return i; }
+  let mut e = i + 1;
+  while e < b.len() && is_name(b[e]) { e += 1; }
+  e
+}
+
+fn skip_space(b: Bytes, i: Int) -> Int {
+  let mut e = i;
+  while e < b.len() && is_space(b[e]) { e += 1; }
+  e
+}
+
+// Whether `s` occurs in `b` at `i`.
+fn has(b: Bytes, i: Int, s: Str) -> Bool {
+  if i + s.len() > b.len() { return false; }
+  let mut k = 0;
+  while k < s.len() {
+    if b[i + k] != s.byte_at(k) { return false; }
+    k += 1;
+  }
+  true
+}
+
+// A character XML 1.0 allows (`Char`), by code point.
+fn is_char(v: Int) -> Bool {
+  v == 9 || v == 10 || v == 13 || (v >= 32 && v <= 55295) || (v >= 57344 && v <= 65533) || (v >= 65536 && v <= 1114111)
+}
+
+// The first character before `upto` that XML 1.0 forbids: a C0 control but tab, LF and CR,
+// or U+FFFE or U+FFFF (a `Str` holds no surrogates).
+fn forbidden(b: Bytes, upto: Int) -> Result<(), XmlErr> {
+  let mut set = "\u{0}\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\u{B}\u{C}\u{E}\u{F}".to_bytes();
+  let mut c = 16;
+  while c < 32 {
+    set.push(c);
+    c += 1;
+  }
+  set.push(239);
+  let mut i = 0;
+  loop {
+    let Some(p) = b.find_any(set, i) else { return Ok(()); };
+    if p >= upto { return Ok(()); }
+    if b[p] != 239 {
+      return Err(fail(p, "control character U+00" + b[p].to_be_bytes(1).to_hex().to_uppercase() + " is not allowed in XML"));
+    }
+    if b[p + 1] == 191 && b[p + 2] >= 190 {
+      return Err(fail(p, "U+FFF" + (if b[p + 2] == 190 { "E" } else { "F" }) + " is not allowed in XML"));
+    }
+    i = p + 1;
+  }
+}
+
+fn document(text: Str, b: Bytes) -> Result<(), XmlErr> {
+  let n = b.len();
+  let mut open: List<Str> = [];
+  let mut opened: List<Int> = [];
+  let mut root = false;
+  let mut i = 0;
+  while i < n {
+    let c = b[i];
+    if open.is_empty() && c != b'<' {
+      if !is_space(c) {
+        return Err(fail(i, "text outside the root element; only whitespace, comments and processing instructions may be there"));
+      }
+      i += 1;
+    } else if c != b'<' {
+      i = content(text, b, i)?;
+    } else if i + 1 < n && b[i + 1] == b'/' {
+      let t = end_tag(text, b, i)?;
+      if open.is_empty() { return Err(fail(i, "`</" + t.name + ">` closes no open element")); }
+      let top = open[open.len() - 1];
+      if t.name != top { return Err(fail(i, "`</" + t.name + ">` closes `<" + top + ">`")); }
+      open.pop();
+      opened.pop();
+      i = t.end;
+    } else if i + 1 < n && b[i + 1] == b'?' {
+      i = pi(text, b, i)?;
+    } else if i + 1 < n && b[i + 1] == b'!' {
+      i = bang(b, i, !open.is_empty())?;
+    } else {
+      if open.is_empty() && root {
+        let name = text.slice(i + 1, name_end(b, i + 1));
+        return Err(fail(i, "a second root element `<" + name + ">`; a document has one"));
+      }
+      let t = start_tag(text, b, i)?;
+      root = true;
+      if !t.empty {
+        open.push(t.name);
+        opened.push(i);
+      }
+      i = t.end;
+    }
+  }
+  if !root { return Err(fail(n, "no root element")); }
+  if !open.is_empty() {
+    let k = open.len() - 1;
+    return Err(fail(n, "`<" + open[k] + ">` at byte " + opened[k].to_str() + " is not closed"));
+  }
+  Ok(())
+}
+
+// Character data from `i` up to the next `<` (or the end), its references checked.
+fn content(text: Str, b: Bytes, i: Int) -> Result<Int, XmlErr> {
+  let stops = "<&".to_bytes();
+  let mut at = i;
+  loop {
+    let Some(p) = b.find_any(stops, at) else { return Ok(b.len()); };
+    if b[p] == b'<' { return Ok(p); }
+    at = reference(text, b, p)?;
+  }
+}
+
+// The reference at `&` (`at`): one of the five predefined entities, or `&#N;` or `&#xH;`
+// naming a character XML allows. Returns the offset after its `;`.
+fn reference(text: Str, b: Bytes, at: Int) -> Result<Int, XmlErr> {
+  let n = b.len();
+  let mut i = at + 1;
+  if i < n && b[i] == b'#' {
+    i += 1;
+    let hex = i < n && b[i] == b'x';
+    if hex { i += 1; }
+    let start = i;
+    let mut v = 0;
+    while i < n {
+      let c = b[i];
+      let d = if c >= b'0' && c <= b'9' { c - b'0' }
+        else if hex && c >= b'a' && c <= b'f' { c - b'a' + 10 }
+        else if hex && c >= b'A' && c <= b'F' { c - b'A' + 10 }
+        else { -1 };
+      if d < 0 { break; }
+      v = (v * (if hex { 16 } else { 10 }) + d).min(1114112);
+      i += 1;
+    }
+    if i == start || i == n || b[i] != b';' {
+      return Err(fail(at, "a character reference is `&#` digits `;` or `&#x` hex digits `;`"));
+    }
+    if !is_char(v) { return Err(fail(at, "`" + text.slice(at, i + 1) + "` names a character XML does not allow")); }
+    return Ok(i + 1);
+  }
+  let e = name_end(b, i);
+  if e == i || e == n || b[e] != b';' {
+    return Err(fail(at, "`&` starts no reference; write `&amp;` for a literal `&`"));
+  }
+  let k = e - i;
+  let known = (k == 2 && b[i + 1] == b't' && (b[i] == b'l' || b[i] == b'g')) || (k == 3 && has(b, i, "amp"))
+    || (k == 4 && (has(b, i, "quot") || has(b, i, "apos")));
+  if !known {
+    return Err(fail(at, "`&" + text.slice(i, e) + ";` is not one of the five predefined entities (amp, lt, gt, quot, apos); a DTD is not supported"));
+  }
+  Ok(e + 1)
+}
+
+// `<name attr="v" ..>` or `/>` at `at`.
+fn start_tag(text: Str, b: Bytes, at: Int) -> Result<Tag, XmlErr> {
+  let n = b.len();
+  let e = name_end(b, at + 1);
+  if e == at + 1 {
+    return Err(fail(at + 1, "`<` starts no tag name; write `&lt;` for a literal `<`"));
+  }
+  let name = text.slice(at + 1, e);
+  let mut names: List<Str> = [];
+  let mut i = e;
+  loop {
+    let s = skip_space(b, i);
+    if s == n { return Err(fail(n, "the tag `<" + name + "` at byte " + at.to_str() + " is not closed by `>`")); }
+    if b[s] == b'>' { return Ok(Tag { name: name, end: s + 1, empty: false }); }
+    if b[s] == b'/' {
+      if s + 1 < n && b[s + 1] == b'>' { return Ok(Tag { name: name, end: s + 2, empty: true }); }
+      return Err(fail(s, "expected `/>` in `<" + name + ">`"));
+    }
+    let ae = name_end(b, s);
+    if ae == s { return Err(fail(s, "expected an attribute name, `>` or `/>` in `<" + name + ">`")); }
+    if s == i { return Err(fail(s, "expected a space before the attribute in `<" + name + ">`")); }
+    let attr = text.slice(s, ae);
+    if names.contains(attr) { return Err(fail(s, "attribute `" + attr + "` appears twice in `<" + name + ">`")); }
+    names.push(attr);
+    let eq = skip_space(b, ae);
+    if eq == n || b[eq] != b'=' { return Err(fail(eq, "expected `=` after the attribute `" + attr + "`")); }
+    let q = skip_space(b, eq + 1);
+    if q == n || (b[q] != b'"' && b[q] != b'\'') {
+      return Err(fail(q, "the value of `" + attr + "` must be quoted with `\"` or `'`"));
+    }
+    i = value(text, b, q, attr)?;
+  }
+}
+
+// The attribute value opened by the quote at `q`; returns the offset after its closing quote.
+fn value(text: Str, b: Bytes, q: Int, attr: Str) -> Result<Int, XmlErr> {
+  let mut stops = "<&".to_bytes();
+  stops.push(b[q]);
+  let mut i = q + 1;
+  loop {
+    let Some(p) = b.find_any(stops, i) else {
+      return Err(fail(b.len(), "the value of `" + attr + "` at byte " + q.to_str() + " is not closed by its quote"));
+    };
+    if b[p] == b[q] { return Ok(p + 1); }
+    if b[p] == b'<' { return Err(fail(p, "`<` in the value of `" + attr + "`; write `&lt;`")); }
+    i = reference(text, b, p)?;
+  }
+}
+
+// `</name>` at `at`, with optional space before `>`.
+fn end_tag(text: Str, b: Bytes, at: Int) -> Result<Tag, XmlErr> {
+  let e = name_end(b, at + 2);
+  if e == at + 2 { return Err(fail(at + 2, "expected a tag name after `</`")); }
+  let name = text.slice(at + 2, e);
+  let s = skip_space(b, e);
+  if s == b.len() || b[s] != b'>' { return Err(fail(s, "expected `>` to end `</" + name + ">`")); }
+  Ok(Tag { name: name, end: s + 1, empty: false })
+}
+
+// A processing instruction `<?target ..?>` at `at`; `<?xml ..?>` only at byte 0.
+fn pi(text: Str, b: Bytes, at: Int) -> Result<Int, XmlErr> {
+  let e = name_end(b, at + 2);
+  if e == at + 2 { return Err(fail(at + 2, "expected a target name after `<?`")); }
+  let target = text.slice(at + 2, e);
+  if target.to_lowercase() == "xml" && !(at == 0 && target == "xml") {
+    return Err(fail(at, "the XML declaration is only allowed at byte 0, as `<?xml`"));
+  }
+  let Some(end) = b.find_from("?>".to_bytes(), e) else {
+    return Err(fail(b.len(), "the processing instruction at byte " + at.to_str() + " is not closed by `?>`"));
+  };
+  if end != e && !is_space(b[e]) { return Err(fail(e, "expected a space or `?>` after `<?" + target + "`")); }
+  Ok(end + 2)
+}
+
+// `<!` at `at`: a comment, a CDATA section (inside the root only), or a refused DOCTYPE.
+fn bang(b: Bytes, at: Int, inside: Bool) -> Result<Int, XmlErr> {
+  if has(b, at, "<!--") {
+    let Some(d) = b.find_from("--".to_bytes(), at + 4) else {
+      return Err(fail(b.len(), "the comment at byte " + at.to_str() + " is not closed by `-->`"));
+    };
+    if d + 2 == b.len() { return Err(fail(b.len(), "the comment at byte " + at.to_str() + " is not closed by `-->`")); }
+    if b[d + 2] == b'>' { return Ok(d + 3); }
+    return Err(fail(d, "`--` inside a comment; only its end `-->` may hold it"));
+  }
+  if has(b, at, "<![CDATA[") {
+    if !inside { return Err(fail(at, "a CDATA section outside the root element")); }
+    let Some(d) = b.find_from("]]>".to_bytes(), at + 9) else {
+      return Err(fail(b.len(), "the CDATA section at byte " + at.to_str() + " is not closed by `]]>`"));
+    };
+    return Ok(d + 3);
+  }
+  if has(b, at, "<!DOCTYPE") { return Err(fail(at, "DOCTYPE is not supported")); }
+  Err(fail(at, "`<!` starts no comment (`<!--`) or CDATA section (`<![CDATA[`)"))
+}
