@@ -20,9 +20,14 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
+None yet.
+
+## 0.1.34
+
 - libs/retry `decide(p, st, err, retryable, now_ms, rng) -> Next` (LIB72): `failed`'s answer at `now_ms` without the sleep, for retrying many calls in rounds (the caller sleeps the round's largest `last_wait_ms` once); `failed` is now `decide` at `clock.now_ms()` then the sleep, with the same draws, so every seeded schedule is unchanged. libs/httpjson `get_text_all(api, c, paths, timeouts_ms) -> List<Result<Raw, Error>>` (LIB72): `get_text` of every path through `send_all`, at most 64 a call, results in order; unequal lengths send nothing (`Http(Invalid)` each). Report lines `retry::decide : rng int`, `httpjson::get_text_all : api send_all GET`. A program vendoring either re-pins (`kio deps repin .`); nothing breaks.
 - A test-only `Kv` grant (H103): `--kv name=contended:N` (N 1 to 10,000) in a `kio test` or `kio review --test-grants` grants file is an in-memory store whose first N `swap`s that would succeed return `false` and change nothing, fresh per test, so a retry loop's lost-race and give-up branches are tested and their mutants killed. `kio run`, `--listen`, `kio check --grants`, `kio review --grants` and `kio mcp` refuse it. `kio review` shows it on the Tests grants line and as a `tests.fakes` row `{"grant", "contended"}`. Nothing else changes, except that a `--kv` file path starting `contended:` must now be written `./contended:..`. `grep -rn 'contended:' --include='*.grants' .`
 - libs/config `doc_int_in(d, path, default, lo, hi) -> Result<Int, ConfigErr>` and `bad(d, path, msg) -> ConfigErr` (LIB74): the integer at `path` or `default`, outside `lo` to `hi` (inclusive) ``line L, column C: `path` must be lo to hi``; `bad` is `err_at` with the message prefixed by the key in backticks. Report lines `config::doc_int_in : none`, `config::bad : none`. A program vendoring config re-pins (`kio deps repin .`); nothing breaks.
+- libs/xml `check(text) -> Result<(), XmlErr>` (LIB76): XML 1.0 well-formedness without a DTD, `XmlErr { at, what }` the first error's byte and what it is; libs/feed's tests use it. Report line `xml::check : none`. Nothing breaks.
 
 Breaking [cli] for a grants file or `--kv` flag whose store path starts `contended:` (H103): outside tests it is now refused (`contention is simulated in tests only`); write the path `./contended:..`. `grep -rn 'kv [a-z_]*=contended:' --include='*.grants' .`
 
