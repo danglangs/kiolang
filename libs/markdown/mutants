@@ -155,3 +155,40 @@ markdown::one_line: a ninth level of quotes opens on a line alone
 markdown::one_line: a ninth level of list items opens on a line alone
 - if may_marker(c) && depth < MAX_DEPTH {
 + if may_marker(c) && depth <= MAX_DEPTH {
+---
+# LIB79: headings, from the renderer's own blocks (each must fail a headings test).
+markdown::parse: a setext heading's lines end before its underline
+- Block::Heading(level, text, base + i, base + j)
++ Block::Heading(level, text, base + i, base + j - 1)
+---
+markdown::parse: a quote's lines counted from the container's first line
+- out.push(Block::Quote(parse(g, depth + 1, base + i).blocks));
++ out.push(Block::Quote(parse(g, depth + 1, base).blocks));
+---
+markdown::parse: an item's lines counted from the list's first line
+- depth + 1, base + from);
++ depth + 1, base + i);
+---
+markdown::one_line: a heading on a line alone at the container's first line
+- Block::Heading(h.level, h.text, at, at + 1)
++ Block::Heading(h.level, h.text, 0, 1)
+---
+markdown::outline: headings inside quotes not listed
+- Block::Quote(xs) => { o = outline(o, xs); }
++ Block::Quote(xs) => {}
+---
+markdown::outline: headings inside list items not listed
+- for item in items { o = outline(o, item); }
++
+---
+markdown::headings: a line end not counted in an offset
+- while line < h.start { pos = if changed { next_line(b, ends, pos) } else { pos + lines[line].s.len() + 1 }
++ while line < h.start { pos = if changed { next_line(b, ends, pos) } else { pos + lines[line].s.len() }
+---
+markdown::headings: offsets by line lengths when the source has a CR
+- let changed = nul || cr;
++ let changed = nul;
+---
+markdown::next_line: CRLF counted as one byte
+- { e + 2 } else
++ { e + 1 } else

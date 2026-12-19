@@ -294,6 +294,147 @@ fn lazy_lines_in_nested_containers() {
     "<blockquote>\n<ul>\n<li>a\nb</li>\n<li>c\nd</li>\n<li>e\nf</li>\n<li>g\nh</li>\n<li>i\nj</li>\n</ul>\n</blockquote>\n");
 }
 
+// ---- headings (LIB79)
+
+fn hs(md: Str) -> List<Str> {
+  markdown::headings(md).map(|h| h.level.to_str() + " " + Json::Str(h.text).to_json() + " " + h.start.to_str() + ".." + h.end.to_str())
+}
+
+#[test]
+fn headings_atx_and_setext() {
+  assert_eq(hs("# One\ntext\n## Two ##\n#hashtag\n####### seven\n###### Six #\n"),
+    ["1 \"One\" 0..6", "2 \"Two\" 11..21", "6 \"Six\" 44..57"]);
+  // Closing `#`s: only after a space, and the last run only.
+  assert_eq(markdown::headings("# a # #\n# b#\n# \\#\n#\n").map(|h| h.text), ["a #", "b#", "\\#", ""]);
+  // Setext: the paragraph's lines, trimmed and joined; `---` under text is a heading, alone a rule.
+  assert_eq(hs("  Foo *bar*\nbaz  \n===\n\n---\nqux\n---\n"), ["1 \"Foo *bar*\\nbaz\" 0..22", "2 \"qux\" 27..35"]);
+  // No heading: an underline after a blank line, `#` not followed by a space, an empty document.
+  assert_eq(hs("a\n\n===\n#a\n"), []);
+  assert_eq(hs(""), []);
+}
+
+#[test]
+fn headings_only_where_the_renderer_has_them() {
+  // Not in fenced or indented code, nor as a lazy underline; in quotes and items, yes.
+  assert_eq(markdown::headings("```\n# no\n```\n    # no\n~~~~\n# no\n~~~\n").len(), 0);
+  assert_eq(markdown::headings("> a\n===\n").len(), 0);
+  assert_eq(hs("> # q\n- ## i\n  b\n  ---\n"), ["1 \"q\" 0..6", "2 \"i\" 6..13", "2 \"b\" 13..23"]);
+  assert_eq(hs("- a\n- b\n  # c\n> d\n> # e\n"), ["1 \"c\" 8..14", "1 \"e\" 18..24"]);
+  // A fence left open runs to the end; an indented fence is code, so the heading after it counts.
+  assert_eq(hs("```\n# no\n"), []);
+  assert_eq(hs("    ```\n# yes\n"), ["1 \"yes\" 8..14"]);
+  // Containers 8 deep: a ninth `>` is text of the paragraph, not a block.
+  assert_eq(markdown::headings(">".repeat(8) + " # a\n" + ">".repeat(9) + " # b\n").map(|h| h.text), ["a"]);
+}
+
+#[test]
+fn heading_offsets() {
+  let md = "intro\n\n# A\nbody a\n\n## B\nbody b";
+  let h = markdown::headings(md);
+  assert_eq(md.slice(h[0].start, h[0].end), "# A\n");
+  assert_eq(md.slice(h[0].end, h[1].start), "body a\n\n");
+  assert_eq(md.slice(h[1].end, md.len()), "body b");
+  // The last line without a line end; CRLF and lone CR line ends; NUL (U+FFFD in the text).
+  assert_eq(hs("x\n# T"), ["1 \"T\" 2..5"]);
+  assert_eq(hs("a\r\n# T\r\n\r\nU\r\n=\r\n"), ["1 \"T\" 3..8", "1 \"U\" 10..16"]);
+  assert_eq(hs("a\r# T\rb"), ["1 \"T\" 2..6"]);
+  assert_eq(hs("\0\r\n# \0\r\n"), ["1 \"\u{fffd}\" 3..8"]);
+}
+
+// The contents of each `<hN>..</hN>` in `out`, in order.
+fn heading_tags(out: Str) -> List<Str> {
+  let mut got: List<Str> = [];
+  let mut at = 0;
+  loop {
+    let Some(i) = out.slice(at, out.len()).find("<h") else { break; };
+    let rest = out.slice(at + i, out.len());
+    at = at + i + 2;
+    if rest.len() < 4 || rest.byte_at(3) != b'>' || rest.byte_at(2) < b'1' || rest.byte_at(2) > b'6' { continue; }
+    let Some(e) = rest.find("</h") else { break; };
+    got.push(rest.slice(4, e));
+  }
+  got
+}
+
+// A document whose one heading is `h` as written: ATX for one line (` #` closes it, so a text
+// ending in ` #` keeps it), setext for more, each line after the first indented 4 columns, so it
+// cannot start a block or end the paragraph and renders the same. Exact for headings fewer than
+// 8 containers deep (a paragraph's first line 8 deep may start a block at the top).
+fn alone(h: markdown::Heading) -> Str {
+  if !h.text.contains("\n") { return "#".repeat(h.level) + " " + h.text + " #"; }
+  h.text.replace("\n", "\n    ") + "\n" + (if h.level == 1 { "=" } else { "-" })
+}
+
+// Whether `headings(md)` lists `to_html(md)`'s headings: as many, each text rendering as its
+// `<hN>`, at the right level, the offsets at line starts, in order. "" or what differs.
+fn outline_differs(md: Str) -> Str {
+  let out = html(md);
+  let tags = heading_tags(out);
+  let hs = markdown::headings(md);
+  if hs.len() != tags.len() { return "count " + hs.len().to_str() + " against " + tags.len().to_str(); }
+  let b = md.to_bytes();
+  let mut last = 0;
+  for k in 0..hs.len() {
+    let h = hs[k];
+    let one = html(alone(h));
+    if heading_tags(one) != [tags[k]] { return "text " + Json::Str(h.text).to_json() + " renders " + Json::Str(one).to_json(); }
+    if !out.contains("<h" + h.level.to_str() + ">" + tags[k] + "</h") { return "level of " + Json::Str(h.text).to_json(); }
+    let at_line = |i: Int| i == 0 || i == b.len() || b[i - 1] == 10 || (b[i - 1] == 13 && b[i] != 10);
+    if h.start < last || h.end <= h.start || h.end > b.len() || !at_line(h.start) || !at_line(h.end) {
+      return "offsets " + h.start.to_str() + ".." + h.end.to_str();
+    }
+    // Its lines hold the text's last line as written (unless a NUL became U+FFFD there).
+    let ls = h.text.split("\n");
+    if !h.text.contains("\u{fffd}") && !md.slice(h.start, h.end).contains(ls[ls.len() - 1]) {
+      return "lines " + h.start.to_str() + ".." + h.end.to_str() + " of " + Json::Str(h.text).to_json();
+    }
+    last = h.end;
+  }
+  ""
+}
+
+#[test]
+fn headings_match_the_spec_examples(spec: Dir) -> Result<(), IoErr> {
+  let Ok(doc) = spec.read("spec.json")?.to_str().parse_json() else { assert(false, "spec.json is not JSON"); return Ok(()); };
+  let mut failed: List<Str> = [];
+  let mut n = 0;
+  for e in doc.as_list().unwrap_or([]) {
+    let md = e.get_str("markdown").unwrap_or("");
+    n += markdown::headings(md).len();
+    let d = outline_differs(md);
+    if d != "" { failed.push(e.get_int("example").unwrap_or(0).to_str() + ": " + d); }
+  }
+  assert_eq(failed, []);
+  assert(n > 50, "the examples hold headings");
+  Ok(())
+}
+
+// Generated token lists as documents dense in headings and what hides or ends them; at most 4
+// container markers in a row, so every heading is fewer than 8 deep (`alone`).
+fn outline_of(tokens: List<Int>) -> Str {
+  let pieces = ["# ", "## ", "###### ", "#", " #", "\n", "\n===\n", "\n---\n", "===", "--", "> ", "- ", "1. ",
+    "  ", "    ", "```\n", "~~~\n", "a", "b c", "*", "`", "\\", "\r\n", "\r", "\t", "\n\n", "\0", ">", "2) "];
+  let mut out = "".to_bytes();
+  let mut run = 0;
+  for t in tokens {
+    let k = t % pieces.len();
+    let p = pieces[if k < 0 { k + pieces.len() } else { k }];
+    let marker = p == "> " || p == "- " || p == "1. " || p == ">" || p == "2) ";
+    if marker { run += 1; if run > 4 { continue; } }
+    if p.contains("\n") || p.contains("\r") { run = 0; }
+    out.extend(p.to_bytes());
+  }
+  out.to_str()
+}
+
+#[test]
+fn headings_match_to_html(tokens: List<Int>) {
+  for md in [outline_of(tokens), doc_of(tokens)] {
+    let d = outline_differs(md);
+    assert(d == "", d + " in " + Json::Str(md).to_json());
+  }
+}
+
 // The costliest shapes found, for their fuel (README, Cost): tests.grants' --fuel holds each
 // test to 40M, so a list item, a `*` or `_` run or a line end costing as much as before P23
 // fails here, as does a code span or hard break search that grows with the text again.
@@ -369,6 +510,12 @@ fn cost_of_generated_documents_is_within_n(tokens: List<Int>) {
 #[test]
 fn tabbed_items_and_the_lines_after() {
   assert(html("\t- _\n\t*\n_\n+ `\n".repeat(415)).ends_with("<p>_</p>\n<ul>\n<li>`</li>\n</ul>\n"), "items");
+}
+
+// `headings` is the same block parse without inlines: the costliest shape costs it less.
+#[test]
+fn headings_of_the_costliest_shape() {
+  assert_eq(markdown::headings("\t- _\n\t*\n_\n+ `\n".repeat(415) + "# end").map(|h| h.text), ["end"]);
 }
 
 // Quotes and items 8 deep, then a tabbed lazy line that the items inside read as content: the

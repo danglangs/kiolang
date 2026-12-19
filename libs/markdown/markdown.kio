@@ -83,14 +83,17 @@ fn trim_ws(s: Str) -> Str {
 struct L { s: Str, col: Int, lazy: Int, keep: Int }
 
 // Lines end at LF, CRLF or a lone CR; NUL becomes U+FFFD, as the spec says.
-fn split_lines(src: Str) -> List<L> {
+fn split_lines(src: Str) -> List<L> { lines_in(src, src.contains("\0"), src.contains("\r")) }
+
+// `nul`, `cr`: whether `src` holds a NUL, a CR.
+fn lines_in(src: Str, nul: Bool, cr: Bool) -> List<L> {
   let mut s = src;
-  if s.contains("\0") {
+  if nul {
     let mut r = "".to_bytes();
     r.push(239); r.push(191); r.push(189);
     s = s.replace("\0", r.to_str());
   }
-  if s.contains("\r") { s = s.replace("\r\n", "\n").replace("\r", "\n"); }
+  if cr { s = s.replace("\r\n", "\n").replace("\r", "\n"); }
   let mut out: List<L> = [];
   for line in s.split("\n") { out.push(L { s: line, col: 0, lazy: 0, keep: -1 }); }
   if out[out.len() - 1].s == "" { let _ = out.pop(); }   // after the last line end
@@ -369,7 +372,7 @@ fn starts_block(l: L) -> Bool {
 
 enum Block {
   Para(Str),
-  Heading(Int, Str),
+  Heading(Int, Str, Int, Int),                      // level, text, its source lines `a..e`
   Rule,
   Code(Str, Str),                                   // info word, text
   Quote(List<Block>),
@@ -486,7 +489,8 @@ fn parsed(b: Block) -> Parsed { Parsed { blocks: [b], gap: false } }
 // `parse([l, ..], depth)`: the blocks one line opens, without a list of lines; `tail` is the
 // text of the lines taken lazily after it (each with a line end before it), when all are and
 // none starts with whitespace (so no item reads it as its content): they end its paragraph.
-fn one_line(l: L, depth: Int, tail: Str) -> Parsed {
+// `at`: the index of `l`'s source line.
+fn one_line(l: L, depth: Int, tail: Str, at: Int) -> Parsed {
   if is_blank(l) { return Parsed { blocks: [], gap: false }; }
   if l.lazy == 0 && indented(l, 4) { return parsed(Block::Code("", strip_cols(l, 4).s + "\n")); }
   let c = if l.lazy == 2 { -1 } else { lead(l) };
@@ -495,35 +499,36 @@ fn one_line(l: L, depth: Int, tail: Str) -> Parsed {
       if let Some(f) = fence_open(l) { return parsed(Block::Code(unescape(f.info).split(" ")[0].split("\t")[0], "")); }
     }
     if c == 35 {
-      if let Some(h) = atx(l) { return parsed(Block::Heading(h.level, h.text)); }
+      if let Some(h) = atx(l) { return parsed(Block::Heading(h.level, h.text, at, at + 1)); }
     }
     if may_hr(c) && is_hr(l) { return parsed(Block::Rule); }
     if c == 62 && depth < MAX_DEPTH && quote_start(l) {
-      return parsed(Block::Quote(one_line(strip_quote(l), depth + 1, tail).blocks));
+      return parsed(Block::Quote(one_line(strip_quote(l), depth + 1, tail, at).blocks));
     }
     if may_marker(c) && depth < MAX_DEPTH {
       if let Some(mk) = marker(l) {
         if mk.empty { return parsed(Block::Items(mk.ordered, mk.start, true, [[]])); }
         let x = content(mk);
         if plain(x) { return parsed(Block::Items(mk.ordered, mk.start, true, [[Block::Para(trim_ws(strip_all(x).s + tail))]])); }
-        return parsed(Block::Items(mk.ordered, mk.start, true, [one_line(x, depth + 1, tail).blocks]));
+        return parsed(Block::Items(mk.ordered, mk.start, true, [one_line(x, depth + 1, tail, at).blocks]));
       }
     }
   }
   parsed(Block::Para(trim_ws(strip_all(l).s + tail)))
 }
 
-// The blocks of `lines`, `depth` containers deep.
-fn parse(input: List<L>, depth: Int) -> Parsed {
+// The blocks of `lines`, `depth` containers deep; `base`: the index of the first one's source
+// line (a container's lines are one for each of its source lines, in order).
+fn parse(input: List<L>, depth: Int, base: Int) -> Parsed {
   let mut lines = input;
   let n = lines.len();
-  if n == 1 { return one_line(lines[0], depth, ""); }
+  if n == 1 { return one_line(lines[0], depth, "", base); }
   let mut e = 1;
   while e < n && lines[e].lazy == 2 && !is_ws(lines[e].s.byte_at(0)) { e += 1; }
   if e == n {
     let mut tail = "".to_bytes();
     for t in 1..n { tail.push(10); tail.extend(lines[t].s.to_bytes()); }
-    return one_line(lines[0], depth, tail.to_str());
+    return one_line(lines[0], depth, tail.to_str(), base);
   }
   let mut out: List<Block> = [];
   let mut gap = false;
@@ -567,7 +572,7 @@ fn parse(input: List<L>, depth: Int) -> Parsed {
     }
     }
     if c == 35 {
-      if let Some(h) = atx(l) { out.push(Block::Heading(h.level, h.text)); i += 1; continue; }
+      if let Some(h) = atx(l) { out.push(Block::Heading(h.level, h.text, base + i, base + i + 1)); i += 1; continue; }
     }
     if may_hr(c) && is_hr(l) { out.push(Block::Rule); i += 1; continue; }
     if c == 62 && depth < MAX_DEPTH && quote_start(l) {
@@ -598,7 +603,7 @@ fn parse(input: List<L>, depth: Int) -> Parsed {
         g.push(taken(lines[j]));
         j += 1;
       }
-      out.push(Block::Quote(parse(g, depth + 1).blocks));
+      out.push(Block::Quote(parse(g, depth + 1, base + i).blocks));
       i = j;
       continue;
     }
@@ -611,6 +616,7 @@ fn parse(input: List<L>, depth: Int) -> Parsed {
         let mut mk = first;
         loop {
           j += 1;
+          let from = j - 1;                     // the item's first line
           // An item of one line, empty or of text, and the next line not in it (the end, or a
           // line less indented than its content that starts a block or follows an empty item):
           // its blocks as the loop below and `parse` would find them, without building its lines.
@@ -663,7 +669,7 @@ fn parse(input: List<L>, depth: Int) -> Parsed {
           let mut k = g.len();
           while k > 1 && is_blank(g[k - 1]) { k -= 1; }
           trailing = k < g.len();
-          let p = parse(if k < g.len() { g.slice(0, k) } else { g }, depth + 1);
+          let p = parse(if k < g.len() { g.slice(0, k) } else { g }, depth + 1, base + from);
           items.push(p.blocks);
           if p.gap { loose = true; }
           // Blank lines an empty item left unread: the list may still go on after them.
@@ -700,7 +706,7 @@ fn parse(input: List<L>, depth: Int) -> Parsed {
       j += 1;
     }
     let text = trim_ws(if ps.len() == 1 { ps[0] } else { ps.join("\n") });
-    out.push(if level > 0 { Block::Heading(level, text) } else { Block::Para(text) });
+    out.push(if level > 0 { Block::Heading(level, text, base + i, base + j) } else { Block::Para(text) });
     i = j;
   }
   Parsed { blocks: out, gap: gap }
@@ -1196,7 +1202,7 @@ fn render(out: List<Str>, b: Block, tight: Bool) -> List<Str> {
       o = inline(o, t);
       o.push("</p>\n");
     }
-    Block::Heading(n, t) => {
+    Block::Heading(n, t, _, _) => {
       o = cr(o);
       o.push("<h" + n.to_str() + ">");
       o = inline(o, t);
@@ -1233,8 +1239,60 @@ fn render(out: List<Str>, b: Block, tight: Bool) -> List<Str> {
 
 // Markdown to HTML. Any text is accepted; what is not Markdown is shown as escaped text.
 pub fn to_html(src: Str) -> Str {
-  let p = parse(split_lines(src), 0);
+  let p = parse(split_lines(src), 0, 0);
   let mut out: List<Str> = [];
   for b in p.blocks { out = render(out, b, false); }
   out.join("")
+}
+
+// ---------------------------------------------------------------- outline
+
+// A heading `to_html` renders as `<hN>`: `text` its inline source as the renderer reads it
+// (trimmed, a setext heading's lines joined by line ends); `start..end` the bytes of its lines
+// in the source, line ends included, so the text after it up to the next is `src.slice(end, next.start)`.
+pub struct Heading { level: Int, text: Str, start: Int, end: Int }
+
+// Every heading of `src` in order, from the blocks `to_html` renders: one inside a quote or a
+// list item is listed, one inside code is not.
+pub fn headings(src: Str) -> List<Heading> {
+  let nul = src.contains("\0");
+  let cr = src.contains("\r");
+  let lines = lines_in(src, nul, cr);
+  let hs = outline([], parse(lines, 0, 0).blocks);
+  if hs.len() == 0 { return hs; }
+  // Line indices to byte offsets: by the lines' lengths when they are the source's, else by
+  // finding the line ends (LF, CRLF or a lone CR, as `lines_in` reads them).
+  let b = src.to_bytes();
+  let ends = "\n\r".to_bytes();
+  let mut out: List<Heading> = [];
+  let mut line = 0;
+  let mut pos = 0;
+  let changed = nul || cr;                      // the lines are not the source's bytes
+  for h in hs {
+    while line < h.start { pos = if changed { next_line(b, ends, pos) } else { pos + lines[line].s.len() + 1 }; line += 1; }
+    let start = pos;
+    while line < h.end { pos = if changed { next_line(b, ends, pos) } else { pos + lines[line].s.len() + 1 }; line += 1; }
+    out.push(Heading { start: start, end: pos.min(b.len()), ..h });
+  }
+  out
+}
+
+// The headings of `bs` and the blocks inside them, `start` and `end` as line indices.
+fn outline(out: List<Heading>, bs: List<Block>) -> List<Heading> {
+  let mut o = out;
+  for b in bs {
+    match b {
+      Block::Heading(n, t, a, e) => o.push(Heading { level: n, text: t, start: a, end: e }),
+      Block::Quote(xs) => { o = outline(o, xs); }
+      Block::Items(_, _, _, items) => { for item in items { o = outline(o, item); } }
+      _ => {}
+    }
+  }
+  o
+}
+
+// The offset after the line end that follows `pos` (the end of `b` when none does).
+fn next_line(b: Bytes, ends: Bytes, pos: Int) -> Int {
+  let Some(e) = b.find_any(ends, pos) else { return b.len(); };
+  if b[e] == 13 && e + 1 < b.len() && b[e + 1] == 10 { e + 2 } else { e + 1 }
 }

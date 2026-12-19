@@ -333,6 +333,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | LIB75 | kio-web flow by K worker processes (84ab94b): 100 jobs, mixed destination, 1 / 4 / 16 workers 43.7 / 13.2 / 6.0 s, 106 POSTs, 100 applied, none lost; test.sh 4 workers x 40 jobs; flow's code unchanged |
 | LIB76 | libs/xml `check(text) -> Result<(), XmlErr>` (XML 1.0 well-formedness, no DTD; `at` the first error's byte, `what` names it); feed's tests drop their 40-line `well_formed` for it; 16 tests (3 properties), 69 of 69 mutants killed; about 127 fuel a byte on a 100 KB feed (open_questions 1137-1139) |
 | P27 | `to_lowercase`/`to_uppercase` in one pass: ASCII a word at a time, other characters by Rust's mapping behind per-character tables and a cache local to the call, `Σ` strings whole by Rust: fuel a byte on kio's docs 99.8 -> 7.5 (FRICTION 227), all-ASCII 8.9 -> 4.5, Cyrillic mixed case 212 -> 96, CJK 156 -> 30; per call `"Hello"` 219 -> 184; no shape slower |
+| LIB79 | libs/markdown `headings` (level, text, byte offsets) from the renderer's own block parse, so it cannot disagree with `to_html` (a property over the spec examples and generated documents); `to_html` unchanged, +0.13% fuel; `headings` 25% of `to_html` on kio's docs (spec's 10% missed: open_questions 1149); kio-web search splits sections by it (FRICTION 230) |
 
 ## Next
 
