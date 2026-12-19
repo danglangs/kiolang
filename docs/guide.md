@@ -976,7 +976,7 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `"abc/def".replace("~", "~0")`, nothing to replace (gives back the receiver, no copy) | 170 |
 | `"abc/def".replace("/", "~1")`, one match | 700 |
 | `"short-value".slice(2, 7)` | 280 |
-| `"hello".to_lowercase()`, already lowercase (gives back the receiver); `"Hello".to_lowercase()`; non-ASCII `"Ärger"` (P14) | 150; 370; 1,050 |
+| `"hello".to_lowercase()`, already lowercase (gives back the receiver); `"Hello".to_lowercase()`; non-ASCII `"Ärger"` (P14); then each byte of long text: ASCII, kio's docs, Cyrillic, CJK (P27) | 150; 370; 1,050; 4.5; 7.5; 39 to 123; 30 |
 | `xs.contains(s)` on 4 short words, `List<Str>`, a match; none; `List<Int>` (P14) | 200; 240; 170 |
 | `m.get("email")` on a 4-key `Map<Str, Int>`; `j.get("email")` on a 4-key `Json` object (P19; L45: its keys compared in insertion order, unhashed) | 370; 373 |
 | `m.insert(k, v)` then `m.remove(k)` on a `Map<Str, Json>` (a JSON object, hashed past 8 keys) of 10; 1,000; 10,000 keys; `m.get(k)` there (L45) | 1,150; 1,140; 1,150; 430; 430; 430 |

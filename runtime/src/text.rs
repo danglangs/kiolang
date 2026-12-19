@@ -13,6 +13,7 @@
 use crate::desc::{self, Table};
 use crate::obj::{self, to_slot, Header, List};
 use alloc::string::ToString;
+use core::mem::MaybeUninit;
 
 /// Why an operation failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -955,7 +956,7 @@ pub unsafe fn push(t: &Table, b: *mut Header, n: i64) -> Result<*mut Header, Err
 /// The module's contract.
 pub unsafe fn to_lowercase(s: *mut Header) -> *mut Header {
     // SAFETY: the caller's guarantee.
-    unsafe { ascii_case(s, b'A').unwrap_or_else(|| new_str(&str_of(s).to_lowercase())) }
+    unsafe { case_map(s, b'A') }
 }
 
 /// `s.into_alphabet(chars)` (L48), a new `Str`.
@@ -974,34 +975,42 @@ pub unsafe fn into_alphabet(s: *mut Header, chars: *mut Header) -> Result<*mut H
 /// The module's contract.
 pub unsafe fn to_uppercase(s: *mut Header) -> *mut Header {
     // SAFETY: the caller's guarantee.
-    unsafe { ascii_case(s, b'a').unwrap_or_else(|| new_str(&str_of(s).to_uppercase())) }
+    unsafe { case_map(s, b'a') }
 }
 
 const HIGH: u64 = 0x8080_8080_8080_8080;
 const ONES: u64 = 0x0101_0101_0101_0101;
 
-/// The case mapping of `s` if it is all ASCII, where Rust's Unicode mapping is the ASCII one:
-/// the 26 letters from `from` (`b'A'` or `b'a'`) have their 0x20 bit flipped. With no such
-/// letter the result is `s` itself, one more reference, as `replace` with no match; else one
-/// allocation, filled a word at a time (P14). `None` if a byte is not ASCII.
+/// The high bit of each byte of ASCII `w` that is one of the 26 letters from `from` (`b'A'` or
+/// `b'a'`): adding `0x80 - from` sets it from `from` on, adding `0x80 - from - 26` from just past
+/// the last letter. No byte carries into the next (the largest sum is 0x7f + 0x3f). Shifted right
+/// by 2 it is the 0x20 bit that maps each letter to the other case.
+fn letters(w: u64, from: u8) -> u64 {
+    let from = u64::from(from);
+    w.wrapping_add((0x80 - from) * ONES) & !w.wrapping_add((0x80 - from - 26) * ONES) & HIGH
+}
+
+/// Below this many bytes a string takes `ascii_case`, or else Rust's `str` mapping, whose fixed
+/// costs are lower than `case_map`'s (P27: `"Hello"` 186 fuel against 367, `"Ärger"` 914 against
+/// 1,175; even near 30 bytes; open_questions 1147).
+const CASE_SHORT: usize = 32;
+
+/// The case mapping of `s` if it is all ASCII, as `case_map` gives it: the letters from `from`
+/// have their 0x20 bit flipped; with no such letter the result is `s` itself, one more
+/// reference; else one allocation, filled a word at a time (P14). `None` if a byte is not ASCII.
 ///
 /// # Safety
 /// The module's contract.
 unsafe fn ascii_case(s: *mut Header, from: u8) -> Option<*mut Header> {
-    // The high bit of each byte of ASCII `w` that is one of the letters: adding `0x80 - from`
-    // sets it from `from` on, adding `0x80 - from - 26` from just past the last letter. No byte
-    // carries into the next (the largest sum is 0x7f + 0x3f).
-    let from = u64::from(from);
-    let letters = |w: u64| w.wrapping_add((0x80 - from) * ONES) & !w.wrapping_add((0x80 - from - 26) * ONES) & HIGH;
     // SAFETY: the caller's guarantee.
     let h = unsafe { obj::bytes(s) };
     let (whole, rest) = h.split_at(h.len() / 8 * 8);
     let last = tail_word(rest);
-    let (mut all, mut any) = (last, letters(last));
+    let (mut all, mut any) = (last, letters(last, from));
     for i in (0..whole.len()).step_by(8) {
         let w = word(whole, i);
         all |= w;
-        any |= letters(w);
+        any |= letters(w, from);
     }
     if all & HIGH != 0 {
         return None;
@@ -1019,13 +1028,383 @@ unsafe fn ascii_case(s: *mut Header, from: u8) -> Option<*mut Header> {
             let w = word(whole, i);
             data.add(i)
                 .cast::<[u8; 8]>()
-                .write_unaligned((w ^ (letters(w) >> 2)).to_le_bytes());
+                .write_unaligned((w ^ (letters(w, from) >> 2)).to_le_bytes());
         }
         copy_bytes(
-            &(last ^ (letters(last) >> 2)).to_le_bytes()[..rest.len()],
+            &(last ^ (letters(last, from) >> 2)).to_le_bytes()[..rest.len()],
             data.add(whole.len()),
         );
         Some(obj::adopt(desc::STR, data, h.len()))
+    }
+}
+
+/// `to_lowercase` (`from == b'A'`) or `to_uppercase` (`b'a'`) of `s`, Rust's Unicode mapping
+/// (P14, P27). A string under `CASE_SHORT` bytes takes `ascii_case` or Rust's `str` mapping.
+/// Otherwise ASCII goes a word at a time (the letters from `from` get their 0x20 bit flipped),
+/// and a character the `SAME*` tables do not show unchanged goes through Rust's `char` mapping,
+/// which is how `str::to_lowercase` and `str::to_uppercase` map each character. The unchanged
+/// prefix is scanned without writing; with nothing changed the result is `s` itself, one more
+/// reference, as `replace` with no match. The one exception is lowercase `Σ`, whose mapping
+/// depends on its neighbours (final sigma): a string holding one is lowercased by
+/// `str::to_lowercase` whole (open_questions 1146).
+///
+/// # Safety
+/// The module's contract.
+unsafe fn case_map(s: *mut Header, from: u8) -> *mut Header {
+    // SAFETY: the caller's guarantee.
+    let t = unsafe { str_of(s) };
+    let h = t.as_bytes();
+    if h.len() < CASE_SHORT {
+        // SAFETY: the caller's guarantee.
+        return unsafe { ascii_case(s, from) }.unwrap_or_else(|| {
+            new_str(&if from == b'A' {
+                t.to_lowercase()
+            } else {
+                t.to_uppercase()
+            })
+        });
+    }
+    let mut m = [0; 12];
+    let mut i = 0;
+    'scan: loop {
+        i += unchanged_words(&h[i..], from);
+        if i == h.len() {
+            // SAFETY: `s` is live; the caller owns the new reference.
+            unsafe { obj::inc(s) };
+            return s;
+        }
+        // The word at `i` holds a letter from `from` or a non-ASCII byte.
+        if word_or_tail(&h[i..]) & HIGH == 0 {
+            break;
+        }
+        while h[i] < 0x80 {
+            if letters(u64::from(h[i]), from) != 0 {
+                break 'scan;
+            }
+            i += 1;
+        }
+        while i < h.len() && h[i] >= 0x80 {
+            let n = utf8_len(h[i]);
+            if !same(h[i], h[i + 1], from) {
+                let c = decode_at(t, i, n);
+                if from == b'A' && c == 'Σ' {
+                    return new_str(&t.to_lowercase());
+                }
+                if map_char(c, n, from, &mut m) != Ok(c) {
+                    break 'scan;
+                }
+            }
+            i += n;
+        }
+    }
+    // From the first change on, every piece is written: `o` bytes of `p`, with room for `cap`,
+    // and `cap - o >= h.len() - i` (the rest copied as it is fits). The room is rounded up to
+    // whole words so a last word of ASCII is one store.
+    // Recent mappings of non-ASCII characters, by code point modulo 64 (a Cyrillic or Greek
+    // alphabet nearly fits): `c` in the high half, its mapping in the low. Slot `j` is written
+    // once bit `j` of `filled` is set; not zeroed, since fuel counts `memory.fill` by the byte
+    // (open_questions 1148).
+    let mut cache = [MaybeUninit::<u64>::uninit(); 64];
+    let mut filled = 0u64;
+    let mut sigma_checked = false;
+    let mut cap = h.len().next_multiple_of(8);
+    let mut p = obj::new_bytes_cap(desc::STR, &h[..i], cap);
+    let mut o = i;
+    while i < h.len() {
+        // SAFETY: `p` is ours alone with room for `cap` bytes after BYTES_DATA; each write below
+        // is within it by the invariant (checked before a mapping longer than its source), or
+        // checked against `cap` (the last word).
+        unsafe {
+            let d = obj::field::<u8>(p, obj::BYTES_DATA);
+            let mut k = 0;
+            for w in h[i..].as_chunks::<8>().0 {
+                let w = u64::from_le_bytes(*w);
+                if w & HIGH != 0 {
+                    break;
+                }
+                d.add(o + k)
+                    .cast::<[u8; 8]>()
+                    .write_unaligned((w ^ (letters(w, from) >> 2)).to_le_bytes());
+                k += 8;
+            }
+            i += k;
+            o += k;
+            let rest = &h[i..];
+            if rest.len() < 8 {
+                let w = tail_word(rest);
+                if w & HIGH == 0 {
+                    let w = (w ^ (letters(w, from) >> 2)).to_le_bytes();
+                    if cap - o >= 8 {
+                        d.add(o).cast::<[u8; 8]>().write_unaligned(w);
+                    } else {
+                        copy_bytes(&w[..rest.len()], d.add(o));
+                    }
+                    o += rest.len();
+                    break;
+                }
+            }
+            // The word at `i` holds a non-ASCII byte: the ASCII bytes before it, then each
+            // character up to the next ASCII byte.
+            while h[i] < 0x80 {
+                *d.add(o) = h[i] ^ (letters(u64::from(h[i]), from) >> 2) as u8;
+                i += 1;
+                o += 1;
+            }
+            // The scan saw no `Σ` before the first change: once the rest has none either,
+            // no character here needs its neighbours.
+            if from == b'A' && !sigma_checked {
+                sigma_checked = true;
+                if has_sigma(&h[i..]) {
+                    obj::field::<u32>(p, 8).write(o as u32);
+                    obj::dec_bytes(p);
+                    return new_str(&t.to_lowercase());
+                }
+            }
+            while i < h.len() && h[i] >= 0x80 {
+                let b = h[i];
+                let n = utf8_len(b);
+                let mut src = &h[i..i + n];
+                if !same(b, h[i + 1], from) {
+                    let c = decode_at(t, i, n);
+                    let j = c as usize % 64;
+                    // Read only when bit `j` of `filled` says slot `j` was written.
+                    let e = (filled >> j & 1 != 0).then(|| cache[j].assume_init());
+                    let x = match e {
+                        Some(e) if e >> 32 == u64::from(u32::from(c)) => char::from_u32(e as u32).expect("a character"),
+                        _ => match map_char(c, n, from, &mut m) {
+                            Ok(x) => {
+                                cache[j].write(u64::from(u32::from(c)) << 32 | u64::from(u32::from(x)));
+                                filled |= 1 << j;
+                                x
+                            }
+                            Err(k) => {
+                                src = &m[..k];
+                                c
+                            }
+                        },
+                    };
+                    if x != c {
+                        src = x.encode_utf8(&mut m).as_bytes();
+                    }
+                }
+                let need = o + src.len() + (h.len() - i - n);
+                if need > cap {
+                    cap = need.max(cap + cap / 2);
+                    obj::field::<u32>(p, 8).write(o as u32);
+                    p = obj::regrow(p, cap);
+                }
+                copy_bytes(src, obj::field::<u8>(p, obj::BYTES_DATA).add(o));
+                i += n;
+                o += src.len();
+            }
+        }
+    }
+    // SAFETY: `p` is ours with `o` bytes written, valid UTF-8: unchanged bytes come in whole
+    // characters and each change is a whole character's (or ASCII byte's) mapping.
+    unsafe { obj::field::<u32>(p, 8).write(o as u32) };
+    p
+}
+
+/// Whether `h`, which starts at a character, holds `Σ` (0xce 0xa3): a word at a time, each word
+/// with a 0xa3 byte checked exactly (`str::contains` costs about 12 fuel a byte, this about 2).
+fn has_sigma(h: &[u8]) -> bool {
+    let at = |a: usize, b: usize| (a.max(1)..b).any(|k| h[k] == 0xa3 && h[k - 1] == 0xce);
+    let a3 = |w: u64| {
+        let x = w ^ (0xa3 * ONES);
+        x.wrapping_sub(ONES) & !x & HIGH != 0
+    };
+    let mut i = 0;
+    for w in h.as_chunks::<8>().0 {
+        if a3(u64::from_le_bytes(*w)) && at(i, i + 8) {
+            return true;
+        }
+        i += 8;
+    }
+    // Zero padding is not 0xa3.
+    a3(tail_word(&h[i..])) && at(i, h.len())
+}
+
+/// The 8 bytes at the start of `h`, or all of them (zero-padded) if fewer.
+fn word_or_tail(h: &[u8]) -> u64 {
+    match h.first_chunk::<8>() {
+        Some(w) => u64::from_le_bytes(*w),
+        None => tail_word(h),
+    }
+}
+
+/// The length of `h`'s leading run of ASCII words with no letter from `from`: 8-byte words, and
+/// the last few bytes as one word when every word before them is in the run.
+fn unchanged_words(h: &[u8], from: u8) -> usize {
+    let mut n = 0;
+    for w in h.as_chunks::<8>().0 {
+        let w = u64::from_le_bytes(*w);
+        if (w & HIGH) | letters(w, from) != 0 {
+            return n;
+        }
+        n += 8;
+    }
+    let w = tail_word(&h[n..]);
+    if (w & HIGH) | letters(w, from) == 0 {
+        n = h.len();
+    }
+    n
+}
+
+/// The length of the UTF-8 sequence that lead byte `b` starts.
+fn utf8_len(b: u8) -> usize {
+    if b < 0xe0 {
+        2
+    } else if b < 0xf0 {
+        3
+    } else {
+        4
+    }
+}
+
+/// The character of `n` bytes at `i` in `t`, a character boundary.
+fn decode_at(t: &str, i: usize, n: usize) -> char {
+    let h = t.as_bytes();
+    if n == 2 {
+        // SAFETY: a valid 2-byte sequence encodes a character.
+        unsafe { char::from_u32_unchecked(u32::from(h[i] & 0x1f) << 6 | u32::from(h[i + 1] & 0x3f)) }
+    } else {
+        t[i..].chars().next().expect("a character")
+    }
+}
+
+/// `c` (`n` bytes) lowercased (`from == b'A'`) or uppercased: `Ok` with the character when the
+/// mapping is one (`c` itself if unchanged), else `Err` with its length as UTF-8 in `buf`. A
+/// character already lowercase (uppercase) maps to itself (`case_mapping_keeps_cased`); `SAME2`
+/// has already answered for 2 bytes.
+fn map_char(c: char, n: usize, from: u8, buf: &mut [u8; 12]) -> Result<char, usize> {
+    if from == b'A' {
+        if n > 2 && c.is_lowercase() {
+            return Ok(c);
+        }
+        one_or_more(c.to_lowercase(), buf)
+    } else {
+        if n > 2 && c.is_uppercase() {
+            return Ok(c);
+        }
+        one_or_more(c.to_uppercase(), buf)
+    }
+}
+
+/// The one character of `m`, or all of them as UTF-8 in `buf` and their length.
+fn one_or_more(mut m: impl ExactSizeIterator<Item = char>, buf: &mut [u8; 12]) -> Result<char, usize> {
+    if m.len() == 1 {
+        return Ok(m.next().expect("one character"));
+    }
+    let mut k = 0;
+    for x in m {
+        k += x.encode_utf8(&mut buf[k..]).len();
+    }
+    Err(k)
+}
+
+/// Characters each mapping leaves unchanged, by UTF-8 bytes. 2 bytes: one bit a character, by
+/// lead byte, for lowercase (`SAME2[0]`) and uppercase (`SAME2[1]`). 3 bytes: blocks of 64 that
+/// both leave unchanged, by lead and second byte; 4 bytes from `0xf0`: blocks of 4096. Bits for
+/// byte pairs no valid UTF-8 has are set or not, never read. `case_tables_as_std`
+/// (text_tests.rs) recomputes them from Rust's tables.
+pub(crate) const SAME2: [[u64; 32]; 2] = [
+    [
+        0,
+        0,
+        u64::MAX,
+        0xffff_ffff_8080_0000,
+        0x55aa_aaaa_aaaa_aaaa,
+        0xd4aa_aaaa_aaaa_ab55,
+        0xee51_2d2a_4e24_3129,
+        0xaa29_aaaa_b555_524f,
+        0x93fa_aaaa_aaaa_aaaa,
+        0xffff_ffff_ffff_aa85,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        0x7fba_ffff_ffff_ffff,
+        0xffff_f004_0001_28bf,
+        0x196f_aaaa_aaff_7fff,
+        0xffff_0000_0000_0000,
+        0xaaaa_aaaa_ffff_ffff,
+        0xaaaa_aaaa_aaaa_abfe,
+        0xaaaa_aaaa_aaaa_d554,
+        0x0001_aaaa_aaaa_aaaa,
+        0xffff_ffff_ff80_0000,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+    ],
+    [
+        0,
+        0,
+        0xffdf_ffff_ffff_ffff,
+        0x0080_0000_7fff_ffff,
+        0xab55_5555_5555_5555,
+        0x2b55_5555_5555_54aa,
+        0x5dae_ded5_b1db_eed6,
+        0x55d2_5555_4aaa_a49f,
+        0x6ff5_5557_5555_5555,
+        0xcf59_6084_e520_557a,
+        0xffff_ffff_9ffb_e072,
+        u64::MAX,
+        u64::MAX,
+        0xc775_ffff_ffff_ffdf,
+        0x0000_0fff_fffe_ffff,
+        0xf6d0_5555_551c_8000,
+        0x0000_ffff_ffff_ffff,
+        0x5555_5555_0000_0000,
+        0x5555_5555_5555_57fd,
+        0x5555_5555_5555_2aab,
+        0xffff_5555_5555_5555,
+        0x0000_0001_ffff_ffff,
+        0xffff_ffff_ffff_ff00,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+    ],
+];
+pub(crate) const SAME3: [u64; 16] = [
+    0xffff_ffff_ff80_1801,
+    0x009b_ffff_ffff_3ff3,
+    0xffe0_ffff_fff3_ff8f,
+    u64::MAX,
+    u64::MAX,
+    u64::MAX,
+    u64::MAX,
+    u64::MAX,
+    u64::MAX,
+    u64::MAX,
+    0xffff_9fff_09ff_ffff,
+    u64::MAX,
+    u64::MAX,
+    u64::MAX,
+    u64::MAX,
+    0xcfff_efff_ffff_ffff,
+];
+pub(crate) const SAME4: u64 = 0xffff_ffff_9fbc_7bf8;
+
+/// Whether lowercasing (`from == b'A'`) or uppercasing leaves the character with lead byte `b`
+/// and next byte `b1` unchanged, by the tables; false when they do not say.
+fn same(b: u8, b1: u8, from: u8) -> bool {
+    match b {
+        0xc2..=0xdf => SAME2[usize::from(from == b'a')][usize::from(b & 31)] >> (b1 & 63) & 1 != 0,
+        0xe0..=0xef => SAME3[usize::from(b & 15)] >> (b1 & 63) & 1 != 0,
+        0xf0 => SAME4 >> (b1 & 63) & 1 != 0,
+        _ => false,
     }
 }
 

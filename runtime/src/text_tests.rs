@@ -1116,8 +1116,8 @@ fn keys_order_as_bytes() {
 }
 
 /// P14: case mapping matches Rust's on every ASCII byte at each position of strings of 0 to 24
-/// bytes, and on strings with a non-ASCII character anywhere; an ASCII string it leaves
-/// unchanged is returned itself, one reference more.
+/// bytes, and on strings with a non-ASCII character anywhere; a string it leaves unchanged is
+/// returned itself, one reference more, when ASCII or (P27) of 32 bytes or more.
 #[test]
 fn case_mapping_as_std() {
     let _g = lock();
@@ -1151,12 +1151,137 @@ fn case_mapping_as_std() {
         ] {
             // SAFETY: a live `Str`.
             let out = unsafe { f(a) };
-            assert_eq!(out == a, x.is_ascii() && want == *x, "{x:?}");
+            assert_eq!(out == a, want == *x && (x.is_ascii() || x.len() >= 32), "{x:?}");
             assert_eq!(take(out), want, "{x:?}");
         }
         dec(a);
     }
     assert_eq!(obj::live(), base);
+}
+
+/// P27: case mapping matches Rust's on random mixes of ASCII runs and non-ASCII characters
+/// (Latin-1, Greek with `Σ` and case-ignorable neighbours, ones whose mapping grows, CJK, astral).
+#[test]
+fn case_mapping_mixed_as_std() {
+    let _g = lock();
+    let base = obj::live();
+    let ascii = b"aZm0 .'Q:-zA_\n";
+    let other = [
+        '\u{c0}',
+        '\u{df}',
+        '\u{b5}',
+        '\u{ff}',
+        '\u{d7}',
+        '\u{3a3}',
+        '\u{3c3}',
+        '\u{3c2}',
+        '\u{391}',
+        '\u{390}',
+        '\u{345}',
+        '\u{2019}',
+        '\u{130}',
+        '\u{149}',
+        '\u{fb01}',
+        '\u{2014}',
+        '\u{4e2d}',
+        '\u{10400}',
+        '\u{1f600}',
+        '\u{1e9e}',
+    ];
+    let mut r: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = |n: u64| {
+        r ^= r << 13;
+        r ^= r >> 7;
+        r ^= r << 17;
+        r % n
+    };
+    // `Σ` at each offset of a word, after a change and a non-ASCII character (the one check).
+    let mut xs: Vec<String> = (0..24)
+        .map(|k| alloc::format!("A\u{e9}{}\u{3a3}{}", "x".repeat(k), "b".repeat(32)))
+        .collect();
+    let cases = if cfg!(miri) { 40 } else { 4000 };
+    for _ in 0..cases {
+        let mut x = String::new();
+        for _ in 0..next(6) {
+            for _ in 0..next(20) {
+                x.push(char::from(ascii[next(ascii.len() as u64) as usize]));
+            }
+            for _ in 0..next(4) {
+                x.push(other[next(other.len() as u64) as usize]);
+            }
+        }
+        xs.push(x);
+    }
+    for x in xs {
+        let a = s(&x);
+        // SAFETY: a live `Str`.
+        unsafe {
+            assert_eq!(take(text::to_lowercase(a)), x.to_lowercase(), "{x:?}");
+            assert_eq!(take(text::to_uppercase(a)), x.to_uppercase(), "{x:?}");
+        }
+        dec(a);
+    }
+    assert_eq!(obj::live(), base);
+}
+
+/// P27: `text::SAME*` mark exactly the characters (2 bytes) and blocks (3, 4 bytes) Rust's
+/// `char` case mappings leave unchanged. After a Rust upgrade that moves them, the message prints
+/// the new tables.
+#[test]
+fn case_tables_as_std() {
+    // The tables are Unicode 18's (rust-toolchain.toml's 1.100.0). An older toolchain maps fewer
+    // characters, which the tables only send the slow way: correct, so nothing to compare. A newer
+    // one fails here until the tables are regenerated.
+    if cfg!(miri) || char::UNICODE_VERSION < (18, 0, 0) {
+        return;
+    }
+    let lower = |c: u32| char::from_u32(c).is_none_or(|ch| ch.to_lowercase().eq(core::iter::once(ch)));
+    let upper = |c: u32| char::from_u32(c).is_none_or(|ch| ch.to_uppercase().eq(core::iter::once(ch)));
+    let block = |a: u32, n: u32| (a..a + n).all(|c| lower(c) && upper(c));
+    let mut t2 = [[0u64; 32]; 2];
+    for lead in 0xc2u32..=0xdf {
+        for b1 in 0x80u32..=0xbf {
+            let c = (lead & 31) << 6 | (b1 & 63);
+            for (k, same) in [lower(c), upper(c)].into_iter().enumerate() {
+                if same {
+                    t2[k][(lead & 31) as usize] |= 1 << (b1 & 63);
+                }
+            }
+        }
+    }
+    let mut t3 = [0u64; 16];
+    for lead in 0xe0u32..=0xef {
+        for b1 in 0x80u32..=0xbf {
+            if block((lead & 15) << 12 | (b1 & 63) << 6, 64) {
+                t3[(lead & 15) as usize] |= 1 << (b1 & 63);
+            }
+        }
+    }
+    let mut t4 = 0u64;
+    for b1 in 0x80u32..=0xbf {
+        if block((b1 & 63) << 12, 4096) {
+            t4 |= 1 << (b1 & 63);
+        }
+    }
+    let got = (text::SAME2, text::SAME3, text::SAME4);
+    assert_eq!(got, (t2, t3, t4), "SAME2 {t2:#x?}, SAME3 {t3:#x?}, SAME4 {t4:#x}");
+}
+
+/// P27: a character Rust calls lowercase lowercases to itself, and one it calls uppercase
+/// uppercases to itself, so `text::case_map` skips the mapping for them.
+#[test]
+fn case_mapping_keeps_cased() {
+    if cfg!(miri) {
+        return;
+    }
+    for c in (0..=0x10_ffffu32).filter_map(char::from_u32) {
+        if c.is_lowercase() {
+            assert!(c.to_lowercase().eq(core::iter::once(c)), "{c:?}");
+        }
+        if c.is_uppercase() {
+            assert!(c.to_uppercase().eq(core::iter::once(c)), "{c:?}");
+        }
+    }
 }
 
 /// L11 (C14): case mapping, SHA-256, hex and `ct_eq` match lang's, and free what they make.
