@@ -1993,6 +1993,15 @@ fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
             let text = text.replace("{a}", &at.to_string()).replace("{b}", &n.to_string());
             return Err(fail(span, &text.replace("{c}", &v.len().to_string())));
         }
+        (B::BytesCrc32, Value::Bytes(v)) => {
+            let Some(Value::Int(crc)) = arg else {
+                unreachable!("checked argument")
+            };
+            match crate::conv::crc32(v, crc) {
+                Some(r) => Value::Int(r),
+                None => return Err(fail(span, &crate::conv::CRC32_START.replace("{a}", &crc.to_string()))),
+            }
+        }
         (B::IntAbs, Value::Int(a)) => Value::Int(a.checked_abs().ok_or_else(|| fail(span, "Int overflow"))?),
         (B::IntIsoUtc, Value::Int(a)) => match crate::conv::iso_utc(*a) {
             Some(s) => Value::Str(s.into()),

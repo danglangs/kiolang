@@ -1453,6 +1453,7 @@ impl<'a> Lowerer<'a> {
                     (T::Bytes, "be_int") => Builtin::BytesBeInt,
                     (T::Int, "to_le_bytes") => Builtin::IntToLeBytes,
                     (T::Bytes, "le_int") => Builtin::BytesLeInt,
+                    (T::Bytes, "crc32") => Builtin::BytesCrc32,
                     (T::Bytes, "reverse") => Builtin::BytesReverse,
                     (T::Str, "byte_at") => Builtin::StrByteAt,
                     (T::Int, "within") => Builtin::IntWithin,

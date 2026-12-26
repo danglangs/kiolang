@@ -1141,6 +1141,13 @@ pub unsafe extern "C" fn rt_bytes_le_int(b: u32, at: i64, n: i64, count: u32, bo
     }
 }
 
+/// `b.crc32(crc)` (L66). Error: `crc` outside 0 to 0xFFFF_FFFF at `site`, with `crc`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_bytes_crc32(b: u32, crc: i64, site: u32) -> i64 {
+    // SAFETY: the group's contract.
+    conv::crc32(unsafe { obj::bytes(ptr(b)) }, crc).unwrap_or_else(|| rt_trap(site, crc, 0))
+}
+
 /// `x.within(lo, hi)` (L48). Error: `hi <= lo` at `site`, with `lo` and `hi`.
 #[no_mangle]
 pub extern "C" fn rt_int_within(x: i64, lo: i64, hi: i64, site: u32) -> i64 {

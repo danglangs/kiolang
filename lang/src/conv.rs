@@ -432,6 +432,76 @@ pub fn utf8_valid_up_to(b: &[u8]) -> usize {
     }
 }
 
+/// L66's error: `{a}` is the start given.
+pub const CRC32_START: &str = "crc32 start {a} is not a CRC-32 (0 to 4294967295)";
+
+/// CRC-32/ISO-HDLC's tables for slicing by 8: `CRC32[0]` is the byte-at-a-time table (reflected
+/// polynomial 0xEDB88320), `CRC32[k][i]` is `CRC32[k - 1][i]` run on through one zero byte.
+static CRC32: [[u32; 256]; 8] = crc32_tables();
+
+const fn crc32_tables() -> [[u32; 256]; 8] {
+    let mut t = [[0u32; 256]; 8];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            k += 1;
+        }
+        t[0][i] = c;
+        i += 1;
+    }
+    let mut k = 1;
+    while k < 8 {
+        let mut i = 0;
+        while i < 256 {
+            let c = t[k - 1][i];
+            t[k][i] = (c >> 8) ^ t[0][(c & 0xff) as usize];
+            i += 1;
+        }
+        k += 1;
+    }
+    t
+}
+
+/// `b.crc32(crc)` (L66): CRC-32/ISO-HDLC (zip's, gzip's, PNG's; zlib's `crc32(crc, b)`) of `b`
+/// continuing from `crc`, 0 to start; `None` for a `crc` outside 0 to 0xFFFF_FFFF.
+#[inline]
+pub fn crc32(b: &[u8], crc: i64) -> Option<i64> {
+    let mut c = !u32::try_from(crc).ok()?;
+    // Two 8-byte steps a pass: compiled to Wasm, the loop's own cost is shared by 16 bytes.
+    let (pairs, rest) = b.as_chunks::<16>();
+    for w in pairs {
+        let (a, b) = w.split_at(8);
+        c = crc32_8(crc32_8(c, a), b);
+    }
+    let (eights, rest) = rest.as_chunks::<8>();
+    for w in eights {
+        c = crc32_8(c, w);
+    }
+    for &x in rest {
+        c = CRC32[0][((c ^ u32::from(x)) & 0xff) as usize] ^ (c >> 8);
+    }
+    Some(i64::from(!c))
+}
+
+/// One slicing-by-8 step: `c` run on through the 8 bytes of `w`.
+#[inline(always)]
+fn crc32_8(c: u32, w: &[u8]) -> u32 {
+    let t = &CRC32;
+    let lo = u32::from_le_bytes([w[0], w[1], w[2], w[3]]) ^ c;
+    let hi = u32::from_le_bytes([w[4], w[5], w[6], w[7]]);
+    t[7][(lo & 0xff) as usize]
+        ^ t[6][(lo >> 8 & 0xff) as usize]
+        ^ t[5][(lo >> 16 & 0xff) as usize]
+        ^ t[4][(lo >> 24) as usize]
+        ^ t[3][(hi & 0xff) as usize]
+        ^ t[2][(hi >> 8 & 0xff) as usize]
+        ^ t[1][(hi >> 16 & 0xff) as usize]
+        ^ t[0][(hi >> 24) as usize]
+}
+
 /// L48's errors. `within`: `{a}` is `lo`, `{b}` is `hi`.
 pub const WITHIN_EMPTY: &str = "Int.within({a}, {b}): the range is empty; give `within` a non-empty range `lo < hi`";
 pub const ALPHABET_EMPTY: &str =

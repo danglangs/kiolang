@@ -59,7 +59,7 @@ pub struct Features {
     /// searched and iterated with `for`; `for b in (s).to_bytes()`; `url_encode`, `url_decode`,
     /// `form_decode`, `iso_utc` and `parse_iso_utc` (L29); `byte_at`, `reverse`,
     /// `utf8_valid_up_to`, `to_be_bytes` and `be_int` (L46), `to_le_bytes` and `le_int` (L63); `within` and `into_alphabet` (L48);
-    /// `b[i] = v`, `+=`, `-=` and `any`/`all` on `Bytes` (L51); `Sha256` in pieces (L55);
+    /// `b[i] = v`, `+=`, `-=` and `any`/`all` on `Bytes` (L51); `Sha256` in pieces (L55), `crc32` (L66);
     /// `is_alphanumeric` (L61); `extend_back` (L65).
     pub strings: bool,
     /// `HashMap<Int, Int>` and `HashMap<Str, Int>` locals, helper parameters and `main`
@@ -1570,12 +1570,23 @@ impl Gen<'_> {
     /// non-empty range, at times one spanning more than `i64::MAX` or an empty one (an
     /// error). L51: a byte stored by index into a copy of a string's bytes, then `any` or `all`
     /// over them. L55: a `Sha256` state updated twice against `sha256` of the whole, the first
-    /// state kept and finished too.
+    /// state kept and finished too; L66: in half of those, `crc32` the same way, continued from
+    /// the first part's against the whole's, then from a start that is at times 2^32 (an error).
     fn byte_int(&mut self, d: u32) -> String {
-        match self.rng.below(9) {
+        // One draw as before L66 (`k % 9` is the old arm), so other seeds' text is unchanged.
+        let k = self.rng.below(18);
+        match k % 9 {
             7 => {
                 let (a, b, h) = (self.str_read(d), self.str_read(d), self.name("h"));
-                let i = format!("(({}) % 32).abs()", self.int(d));
+                let n = self.int(d);
+                if k >= 9 {
+                    return format!(
+                        "{{ let {h} = ({a}).to_bytes().crc32(0); \
+                         if ({b}).to_bytes().crc32({h}) == (({a}) + ({b})).to_bytes().crc32(0) \
+                         {{ ({b}).to_bytes().crc32((({n}) % 4294967297).abs()) }} else {{ -1 }} }}"
+                    );
+                }
+                let i = format!("(({n}) % 32).abs()");
                 format!(
                     "{{ let {h} = Sha256::new().update(({a}).to_bytes()); \
                      if {h}.update(({b}).to_bytes()).finish() == (({a}) + ({b})).sha256() \

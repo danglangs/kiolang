@@ -3915,6 +3915,7 @@ impl<'m> FuncGen<'_, 'm> {
                     Builtin::BytesReverse => ("rt_bytes_reverse", Nothing, None),
                     Builtin::IntToLeBytes => ("rt_int_to_le_bytes", Nothing, Some(lang::conv::TO_LE_COUNT)),
                     Builtin::BytesLeInt => ("rt_bytes_le_int", Nothing, Some(lang::conv::LE_INT_COUNT)),
+                    Builtin::BytesCrc32 => ("rt_bytes_crc32", Nothing, Some(lang::conv::CRC32_START)),
                     Builtin::IntWithin => ("rt_int_within", Nothing, Some(lang::conv::WITHIN_EMPTY)),
                     Builtin::StrIntoAlphabet => ("rt_str_into_alphabet", Nothing, Some(lang::conv::ALPHABET_EMPTY)),
                     Builtin::StrByteAt => unreachable!("bytes_get"),

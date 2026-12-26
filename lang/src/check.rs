@@ -2286,6 +2286,7 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
         (Ty::Bytes, "be_int") => Some((vec![Ty::Int, Ty::Int], Ty::Int)),
         (Ty::Int, "to_le_bytes") => Some((vec![Ty::Int], Ty::Bytes)),
         (Ty::Bytes, "le_int") => Some((vec![Ty::Int, Ty::Int], Ty::Int)),
+        (Ty::Bytes, "crc32") => Some((vec![Ty::Int], Ty::Int)),
         (Ty::Bytes, "reverse") => Some((vec![], Ty::Bytes)),
         (Ty::Str, "byte_at") => Some((vec![Ty::Int], Ty::Int)),
         (Ty::Int, "within") => Some((vec![Ty::Int, Ty::Int], Ty::Int)),
@@ -2450,6 +2451,7 @@ const METHODS: &[&str] = &[
     "checked_sub",
     "cmp",
     "contains",
+    "crc32",
     "ct_eq",
     "ends_with",
     "err",
@@ -4447,6 +4449,8 @@ impl<'a> Checker<'a> {
                 "use `rename(from, to)`, which never replaces an existing file".to_string()
             } else if matches!((&recv_ty, name), (Ty::Bytes, "from_utf8_lossy")) {
                 "use `to_str_lossy()`".to_string()
+            } else if matches!((&recv_ty, name), (Ty::Str, "crc32")) {
+                "`crc32` is on Bytes: `s.to_bytes().crc32(0)`".to_string()
             } else if matches!((&recv_ty, name), (Ty::Struct(k, _), "digest" | "sum" | "hexdigest") if k == "Sha256") {
                 "use `finish()` (`finish().to_hex()` for hex)".to_string()
             } else if names.is_empty() {

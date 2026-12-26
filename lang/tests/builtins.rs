@@ -1901,6 +1901,148 @@ fn h(s: Str) -> Bytes {
     );
 }
 
+/// L66: `crc32(crc)`, CRC-32/ISO-HDLC continuing from `crc`: the check value, empty input, 1 MB
+/// of zeros and of 0xFF (zlib's `crc32`), and any split continuing to the whole's value.
+#[test]
+fn crc32() {
+    let src = r#"
+fn main() -> List<Str> {
+    let mut z = (0).to_be_bytes(8);
+    let mut f = (-1).to_be_bytes(8);
+    for i in 0..17 {
+        let a = z;
+        z.extend(a);
+        let b = f;
+        f.extend(b);
+    }
+    let d = "The quick brown fox jumps over the lazy dog".to_bytes();
+    let whole = d.crc32(0);
+    let mut bad: List<Int> = [];
+    for k in 0..d.len() + 1 {
+        if d.slice(k, d.len()).crc32(d.slice(0, k).crc32(0)) != whole {
+            bad.push(k);
+        }
+    }
+    ["123456789".to_bytes().crc32(0).to_str(), "".to_bytes().crc32(0).to_str(), "".to_bytes().crc32(4294967295).to_str(),
+     z.len().to_str() + " " + z.crc32(0).to_str(), f.len().to_str() + " " + f.crc32(0).to_str(),
+     whole.to_str() + " " + bad.len().to_str()]
+}"#;
+    assert_eq!(
+        shows(src),
+        r#"["3421780262", "0", "4294967295", "1048576 2805525020", "1048576 2506861684", "1095738169 0"]"#
+    );
+    for (src, msg) in [
+        (
+            "fn main() -> Int { \"ab\".to_bytes().crc32(-1) }",
+            "crc32 start -1 is not a CRC-32 (0 to 4294967295)",
+        ),
+        (
+            "fn main() -> Int { \"ab\".to_bytes().crc32(4294967296) }",
+            "crc32 start 4294967296 is not a CRC-32 (0 to 4294967295)",
+        ),
+    ] {
+        let (m, at) = fails(src);
+        assert_eq!(m, msg, "{src}");
+        assert!(at.starts_with("\"ab\".to_bytes().crc32("), "{src}: {at}");
+    }
+    let (msg, hint) = rejects("fn main() -> Int { \"ab\".to_bytes().crc32() }");
+    assert_eq!(
+        (msg.as_str(), hint.as_deref()),
+        (
+            "`crc32` takes 1 arguments, found 0",
+            Some("`Bytes.crc32` is declared as `crc32(Int) -> Int`")
+        )
+    );
+    let (msg, hint) = rejects("fn main() -> Int { \"ab\".crc32(0) }");
+    assert_eq!(
+        (msg.as_str(), hint.as_deref()),
+        (
+            "no method `crc32` on Str",
+            Some("`crc32` is on Bytes: `s.to_bytes().crc32(0)`")
+        )
+    );
+}
+
+/// L66: `conv::crc32` on random bytes split at every point agrees with a bit-at-a-time
+/// reference, and with Python's `zlib.crc32(data, start)` for starts 0, 0xFFFFFFFF and
+/// 0x12345678 (the vectors: `data(n)` below in Python, run once); a start outside 32 bits is
+/// `None`.
+#[test]
+fn crc32_matches_a_reference_and_zlib() {
+    use lang::conv::crc32;
+    fn bitwise(b: &[u8], crc: u32) -> u32 {
+        let mut c = !crc;
+        for &x in b {
+            c ^= u32::from(x);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    fn data(n: usize) -> Vec<u8> {
+        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect()
+    }
+    let zlib: [(usize, u32, u32, u32); 28] = [
+        (0, 0x00000000, 0xFFFFFFFF, 0x12345678),
+        (1, 0xEC6C9856, 0xC1918824, 0xB2A0550E),
+        (2, 0xF0EC95AC, 0x4ECA78AC, 0x950280A7),
+        (3, 0x5897CAF4, 0x5829EC19, 0xCF20FD69),
+        (4, 0xA730DBDB, 0x798BFB38, 0x29198315),
+        (5, 0xC9A47A2D, 0xF07972CF, 0xB5F6BCC2),
+        (7, 0x85112D4D, 0xE7820DCC, 0x2EF0D9B9),
+        (8, 0xE9E9DE68, 0x7334FEFE, 0x53920999),
+        (9, 0x013DF2A8, 0x18CB19F9, 0xCB3D4BF5),
+        (15, 0x805D779A, 0xA8718B82, 0xB1A21540),
+        (16, 0x998666BD, 0x8AC2D217, 0xFFB1A215),
+        (17, 0x879E4FC4, 0xB18E4186, 0x5FF553DA),
+        (23, 0xA7989AD1, 0x2AC7416A, 0x54E99733),
+        (24, 0x2FC78E6D, 0x73F9BBB2, 0x61307C34),
+        (31, 0x2FCF895E, 0xB939DA11, 0x40073E6B),
+        (32, 0x37F89E09, 0xD10D345B, 0x6124929D),
+        (33, 0x01E3E3E8, 0x8460269A, 0xF6D768B9),
+        (63, 0x77D7364C, 0x60821357, 0xE2C60A6C),
+        (64, 0x0D15D778, 0x87674BB1, 0x36EEE68C),
+        (65, 0xA6BE28C0, 0x448C2048, 0x1C55E5F4),
+        (100, 0x31E819F8, 0x579F20CD, 0xA04A7D09),
+        (255, 0x6842EC83, 0x633805D0, 0x9A1F54E9),
+        (256, 0xF1B3CADE, 0x03DAB079, 0x5C261F20),
+        (1000, 0xE319BA59, 0x1AED5226, 0x47C9716C),
+        (4095, 0xA7D5EA59, 0x9CE8C0FB, 0x057358B0),
+        (4096, 0x71193A13, 0x49FAC5FD, 0xA86DC67D),
+        (4097, 0x887629AC, 0xCFFC052C, 0x22A5110F),
+        (65537, 0x8B039076, 0x91F12C7A, 0x92775CCD),
+    ];
+    for (n, z0, z1, z2) in zlib {
+        let d = data(n);
+        for (start, want) in [(0, z0), (0xFFFF_FFFF, z1), (0x1234_5678, z2)] {
+            assert_eq!(crc32(&d, start), Some(i64::from(want)), "zlib n {n} start {start:#x}");
+            assert_eq!(bitwise(&d, start as u32), want, "bitwise n {n} start {start:#x}");
+        }
+    }
+    let d = data(300);
+    for n in [0, 1, 7, 8, 9, 15, 16, 17, 40, 300] {
+        let b = &d[..n];
+        let whole = crc32(b, 0).unwrap();
+        assert_eq!(whole, i64::from(bitwise(b, 0)), "n {n}");
+        for k in 0..=n {
+            let first = crc32(&b[..k], 0).unwrap();
+            assert_eq!(crc32(&b[k..], first), Some(whole), "n {n} split at {k}");
+        }
+    }
+    for bad in [-1, 1 << 32, i64::MIN, i64::MAX] {
+        assert_eq!(crc32(b"ab", bad), None, "{bad}");
+    }
+}
+
 /// L46: `Bytes.reverse()` returns a new value; as a statement, which would do nothing, it is
 /// refused with a hint.
 #[test]

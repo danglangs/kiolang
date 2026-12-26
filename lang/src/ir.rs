@@ -483,6 +483,8 @@ pub enum Builtin {
     /// L63 (lang/src/conv.rs).
     IntToLeBytes,
     BytesLeInt,
+    /// L66 (lang/src/conv.rs `crc32`).
+    BytesCrc32,
     /// L48 (lang/src/conv.rs).
     IntWithin,
     StrIntoAlphabet,
