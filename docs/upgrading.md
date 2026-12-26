@@ -20,7 +20,10 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+- `Str.to_lowercase`/`to_uppercase` on long mostly-ASCII text (P27): 7.5 fuel a byte on kio's docs (was 99.8), output unchanged; a long string that no mapping changes comes back as the receiver. Nothing breaks.
+- libs/markdown `headings(src) -> List<Heading>` (LIB79): every heading `to_html` renders, `Heading { level, text, start, end }`, `start..end` the heading's source lines; report line `markdown::headings : none`. A program vendoring markdown re-pins (`kio deps repin .`); nothing breaks.
+
+None breaking.
 
 ## 0.1.34
 
