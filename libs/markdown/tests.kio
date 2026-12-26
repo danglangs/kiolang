@@ -1,6 +1,8 @@
 // kio test tests.kio --grants tests.grants (spec: testdata/, read-only)
 // testdata/spec.json: the CommonMark 0.31.2 spec examples this subset renders exactly;
-// testdata/excluded.txt: the others, each with the reason.
+// testdata/excluded.txt: the others, each with the reason; testdata/gfm-tables.json: the GFM
+// spec 0.29-gfm's 8 table examples (198-205, section "Tables (extension)", from
+// github.com/github/cmark-gfm test/spec.txt at 0.29.0.gfm.13).
 mod markdown;
 
 fn html(md: Str) -> Str { markdown::to_html(md) }
@@ -22,6 +24,81 @@ fn commonmark_spec_examples(spec: Dir) -> Result<(), IoErr> {
   assert_eq(all.len(), 479);
   assert_eq(failed, []);
   Ok(())
+}
+
+#[test]
+fn gfm_table_examples(spec: Dir) -> Result<(), IoErr> {
+  let Ok(doc) = spec.read("gfm-tables.json")?.to_str().parse_json() else { assert(false, "gfm-tables.json is not JSON"); return Ok(()); };
+  let all = doc.as_list().unwrap_or([]);
+  let mut failed: List<Str> = [];
+  for e in all {
+    let md = e.get_str("markdown").unwrap_or("");
+    let got = markdown::to_html(md);
+    if got != e.get_str("html").unwrap_or("") {
+      failed.push(e.get_int("example").unwrap_or(0).to_str() + ": " + Json::Str(md).to_json() + " gave " + Json::Str(got).to_json());
+    }
+  }
+  assert_eq(all.len(), 8);
+  assert_eq(failed, []);
+  Ok(())
+}
+
+// GFM tables (LIB81), each expected output cmark-gfm 0.29.0.gfm.13's (`cmark-gfm -e table`).
+#[test]
+fn tables_as_cmark_gfm_renders_them() {
+  // The lines before the header stay a paragraph; alignments; extra cells dropped, missing ones
+  // empty; a row needs no pipe; a lone `|`, indented code, a list item, a heading or a rule ends
+  // the table, an underline does not; `---` under text is a heading, `:--` a table; the cell
+  // counts must match; a paragraph is asked once (the second delimiter row starts nothing); a
+  // paragraph before a table has its `\|` unescaped (cmark-gfm's quirk); `\|` in code spans.
+  assert_eq(html("intro\n| a | b |\n|:-|-:|\n| 1 | 2 | 3 |\n| x |"), "<p>intro</p>\n<table>\n<thead>\n<tr>\n<th align=\"left\">a</th>\n<th align=\"right\">b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align=\"left\">1</td>\n<td align=\"right\">2</td>\n</tr>\n<tr>\n<td align=\"left\">x</td>\n<td align=\"right\"></td>\n</tr>\n</tbody>\n</table>\n");
+  assert_eq(html("a | b\n:-: | ---\nc"), "<table>\n<thead>\n<tr>\n<th align=\"center\">a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align=\"center\">c</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n");
+  assert_eq(html("| a |\n| - |\n|\nb"), "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n<p>|\nb</p>\n");
+  assert_eq(html("| a |\n| - |\n    code"), "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n<pre><code>code\n</code></pre>\n");
+  assert_eq(html("| a |\n| - |\n- item"), "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n<ul>\n<li>item</li>\n</ul>\n");
+  assert_eq(html("| a |\n| - |\n# h"), "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n<h1>h</h1>\n");
+  assert_eq(html("| a |\n| - |\n===\n---"), "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>===</td>\n</tr>\n</tbody>\n</table>\n<hr />\n");
+  assert_eq(html("a\n---"), "<h2>a</h2>\n");
+  assert_eq(html("a\n:--"), "<table>\n<thead>\n<tr>\n<th align=\"left\">a</th>\n</tr>\n</thead>\n</table>\n");
+  assert_eq(html("| a |\n|-|-|"), "<p>| a |\n|-|-|</p>\n");
+  assert_eq(html("a\n| x | y |\n| - |\n| b |\n| - |"), "<p>a\n| x | y |\n| - |\n| b |\n| - |</p>\n");
+  assert_eq(html("`a\\|b`\n| c |\n| - |"), "<p><code>a|b</code></p>\n<table>\n<thead>\n<tr>\n<th>c</th>\n</tr>\n</thead>\n</table>\n");
+  assert_eq(html("| `\\|` | \\\\| |\n|---|---|"), "<table>\n<thead>\n<tr>\n<th><code>|</code></th>\n<th>|</th>\n</tr>\n</thead>\n</table>\n");
+  assert_eq(html("| a |\n  | - |  \n   | b"), "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b</td>\n</tr>\n</tbody>\n</table>\n");
+  // In containers: a lazy line ends a table and is no delimiter row; a lazy header keeps its
+  // leading whitespace (` | b |` is two cells); tables in items, tight and loose.
+  assert_eq(html("> | a |\n> | - |\nlazy"), "<blockquote>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</blockquote>\n<p>lazy</p>\n");
+  assert_eq(html("> a\n| b |\n> | - |"), "<blockquote>\n<p>a</p>\n<table>\n<thead>\n<tr>\n<th>b</th>\n</tr>\n</thead>\n</table>\n</blockquote>\n");
+  assert_eq(html("> a\n  | b |\n> | - |"), "<blockquote>\n<p>a\n| b |\n| - |</p>\n</blockquote>\n");
+  assert_eq(html("> | a |\n| - |"), "<blockquote>\n<p>| a |\n| - |</p>\n</blockquote>\n");
+  assert_eq(html("- | a |\n  | - |\n  | b |\n- c"), "<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b</td>\n</tr>\n</tbody>\n</table>\n</li>\n<li>c</li>\n</ul>\n");
+  assert_eq(html("- a\n  | b |\n  | - |\n | c |"), "<ul>\n<li>a\n<table>\n<thead>\n<tr>\n<th>b</th>\n</tr>\n</thead>\n</table>\n</li>\n</ul>\n<p>| c |</p>\n");
+  assert_eq(html("1. x\n\n   | a |\n   | - |\n   | *b* |\n\n2. y"), "<ol>\n<li>\n<p>x</p>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><em>b</em></td>\n</tr>\n</tbody>\n</table>\n</li>\n<li>\n<p>y</p>\n</li>\n</ol>\n");
+}
+
+// A table has at most 64 columns: a delimiter row with more starts none (README, Cost).
+#[test]
+fn tables_are_at_most_64_columns() {
+  let t64 = html("|a".repeat(64) + "|\n" + "|-".repeat(64) + "|\nx");
+  assert(t64.starts_with("<table>\n<thead>\n<tr>\n<th>a</th>\n") && t64.ends_with("<td>x</td>\n" + "<td></td>\n".repeat(63) + "</tr>\n</tbody>\n</table>\n"), "64 columns");
+  assert_eq(html("|a".repeat(65) + "|\n" + "|-".repeat(65) + "|"), "<p>" + "|a".repeat(65) + "|\n" + "|-".repeat(65) + "|</p>\n");
+  // Rows of fewer cells each, padded from a cache by their cell count.
+  assert_eq(html("a|b|c\n-|:-|-:\n1\n1|2\n1\n|"), "<table>\n<thead>\n<tr>\n<th>a</th>\n<th align=\"left\">b</th>\n<th align=\"right\">c</th>\n</tr>\n</thead>\n<tbody>\n"
+    + "<tr>\n<td>1</td>\n<td align=\"left\"></td>\n<td align=\"right\"></td>\n</tr>\n<tr>\n<td>1</td>\n<td align=\"left\">2</td>\n<td align=\"right\"></td>\n</tr>\n"
+    + "<tr>\n<td>1</td>\n<td align=\"left\"></td>\n<td align=\"right\"></td>\n</tr>\n</tbody>\n</table>\n<p>|</p>\n");
+}
+
+// Tables 8 containers deep, and a lazy line after a table at every level (`lazy_keep` knows a
+// table ends a paragraph: the line is not taken).
+#[test]
+fn tables_in_deep_containers() {
+  let t = "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b</td>\n</tr>\n</tbody>\n</table>\n";
+  assert_eq(html(">".repeat(8) + "| a |\n" + ">".repeat(8) + "| - |\n" + ">".repeat(8) + "| b |"), quotes(8, t));
+  assert_eq(html(">".repeat(8) + "| a |\n" + ">".repeat(8) + "| - |\n" + ">".repeat(8) + "| b |\nc"), quotes(8, t) + "<p>c</p>\n");
+  assert_eq(html("> - x\n>   | a |\n>   | - |\n>   | b |\nc"), "<blockquote>\n<ul>\n<li>x\n" + t + "</li>\n</ul>\n</blockquote>\n<p>c</p>\n");
+  assert_eq(html("- ".repeat(8) + "| a |\n" + "  ".repeat(8) + "| - |\n" + "  ".repeat(8) + "| b |"), "<ul>\n<li>\n".repeat(8) + t + "</li>\n</ul>\n".repeat(8));
+  // A ninth `>` is text: a row, not a quote ending the table.
+  assert_eq(html(">".repeat(8) + "| a |\n" + ">".repeat(8) + "| - |\n" + ">".repeat(9) + " b"), quotes(8, "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>&gt; b</td>\n</tr>\n</tbody>\n</table>\n"));
 }
 
 #[test]
@@ -134,7 +211,10 @@ fn tag_at(out: Str, i: Int) -> Int {
   let fixed = ["<p>", "</p>", "<hr />", "<br />", "<pre>", "</pre>", "<code>", "<code class=\"language-", "</code>",
     "<blockquote>", "</blockquote>", "<ul>", "</ul>", "<ol>", "<ol start=\"", "</ol>", "<li>", "</li>",
     "<em>", "</em>", "<strong>", "</strong>", "</a>", "<h1>", "<h2>", "<h3>", "<h4>", "<h5>", "<h6>",
-    "</h1>", "</h2>", "</h3>", "</h4>", "</h5>", "</h6>"];
+    "</h1>", "</h2>", "</h3>", "</h4>", "</h5>", "</h6>",
+    "<table>", "</table>", "<thead>", "</thead>", "<tbody>", "</tbody>", "<tr>", "</tr>", "</th>", "</td>",
+    "<th>", "<th align=\"left\">", "<th align=\"right\">", "<th align=\"center\">",
+    "<td>", "<td align=\"left\">", "<td align=\"right\">", "<td align=\"center\">"];
   for t in fixed { if rest.starts_with(t) { return t.len(); } }
   if rest.starts_with("<a href=\"") {
     let v = rest.slice(9, rest.len());
@@ -163,7 +243,8 @@ fn well_formed(out: Str) -> Bool {
 fn doc_of(tokens: List<Int>) -> Str {
   let pieces = ["*", "_", "**", "`", "[", "](", ")", "<", ">", "\"", "'", "&", "\\", "\n", " ", "  \n",
     "# ", "- ", "1. ", "> ", "    ", "a", "b c", "javascript:x", "http://x.example", "!", "```", "~~~\n",
-    "\t", "===", "---\n", "@", "<a@b.c>", "<http://y>", "(", "\n\n", "\"t\"", "&amp;", "<b>", "+ "];
+    "\t", "===", "---\n", "@", "<a@b.c>", "<http://y>", "(", "\n\n", "\"t\"", "&amp;", "<b>", "+ ",
+    "|", " | ", "-|-", "|:-:|", "\\|"];
   let mut out = "".to_bytes();
   for t in tokens {
     let k = t % pieces.len();
@@ -327,6 +408,14 @@ fn headings_only_where_the_renderer_has_them() {
   assert_eq(markdown::headings(">".repeat(8) + " # a\n" + ">".repeat(9) + " # b\n").map(|h| h.text), ["a"]);
 }
 
+// A table is a block of the one parse: a heading after it, after its rows or in place of a row
+// counts; a header or a row starting with `#` and no space is no heading.
+#[test]
+fn headings_around_tables() {
+  assert_eq(hs("# A\n| a |\n| - |\n| b |\n# B\n|#c|\n|-|\n#d\n"), ["1 \"A\" 0..4", "1 \"B\" 22..26"]);
+  assert_eq(hs("> | a |\n> | - |\n> # C\nD\n-\n"), ["1 \"C\" 16..22", "2 \"D\" 22..26"]);
+}
+
 #[test]
 fn heading_offsets() {
   let md = "intro\n\n# A\nbody a\n\n## B\nbody b";
@@ -413,7 +502,8 @@ fn headings_match_the_spec_examples(spec: Dir) -> Result<(), IoErr> {
 // container markers in a row, so every heading is fewer than 8 deep (`alone`).
 fn outline_of(tokens: List<Int>) -> Str {
   let pieces = ["# ", "## ", "###### ", "#", " #", "\n", "\n===\n", "\n---\n", "===", "--", "> ", "- ", "1. ",
-    "  ", "    ", "```\n", "~~~\n", "a", "b c", "*", "`", "\\", "\r\n", "\r", "\t", "\n\n", "\0", ">", "2) "];
+    "  ", "    ", "```\n", "~~~\n", "a", "b c", "*", "`", "\\", "\r\n", "\r", "\t", "\n\n", "\0", ">", "2) ",
+    "|", "-|-", ":-"];
   let mut out = "".to_bytes();
   let mut run = 0;
   for t in tokens {
@@ -486,7 +576,8 @@ fn sized(unit: Str) -> Str {
 // tabs, lazy lines, blank lines and inline markup.
 fn nested_of(tokens: List<Int>) -> Str {
   let pieces = [">", ">>>>>>>>", "> ", "- ", "- - - - ", "1. ", "+ ", "  ", "    ", "\t", "a", "b\n", "\n",
-    "\n\n", "*", "_", "**", "[", "](/u)", "`", "# ", "---", "```", "\\", "  \n", "<", ">>>>>>>>>>>>>>>>", "- > ", "* >"];
+    "\n\n", "*", "_", "**", "[", "](/u)", "`", "# ", "---", "```", "\\", "  \n", "<", ">>>>>>>>>>>>>>>>", "- > ", "* >",
+    "|", "|a", "-|-", ":-", "\n|-|-|-|-|\n"];
   let mut out = "".to_bytes();
   for t in tokens {
     let k = t % pieces.len();

@@ -1,4 +1,4 @@
-// markdown: a CommonMark 0.31.2 subset to HTML. Pure: no capability parameters.
+// markdown: a CommonMark 0.31.2 subset to HTML, with GFM tables. Pure: no capability parameters.
 // Raw HTML, entities, reference links and images are not supported and come out as
 // escaped text, so the only markup in the output is what the renderer writes.
 
@@ -368,6 +368,90 @@ fn starts_block(l: L) -> Bool {
     || (may_fence(c) && fence_open(l).is_some()) || (c == 62 && quote_start(l))
 }
 
+// ---------------------------------------------------------------- tables (GFM 0.29)
+
+// A table has at most this many columns: a delimiter row with more does not start one. It bounds
+// the empty cells a short row is padded with, so a byte costs at most N (README, Cost).
+const MAX_COLUMNS: Int = 64;
+
+// Whether a delimiter row may start with byte `c`: `|`, `:` or `-`.
+fn may_delim(c: Int) -> Bool { c == 124 || c == 58 || c == 45 }
+
+// The alignments of a delimiter row (`|`? `:`?`-`+`:`? (`|` ..)* `|`?), one a cell: 0 none,
+// 1 left, 2 right, 3 center; [] when `l` is not one.
+fn delimiter_row(l: L) -> List<Int> {
+  if indented(l, 4) { return []; }
+  let s = l.s;
+  let n = s.len();
+  let mut i = ws_len(s);
+  if i < n && s.byte_at(i) == 124 { i += 1; }
+  let mut out: List<Int> = [];
+  loop {
+    i += ws_len_at(s, i);
+    let mut a = 0;
+    if i < n && s.byte_at(i) == 58 { a = 1; i += 1; }
+    let d = i;
+    while i < n && s.byte_at(i) == 45 { i += 1; }
+    if i == d { return []; }
+    if i < n && s.byte_at(i) == 58 { a += 2; i += 1; }
+    i += ws_len_at(s, i);
+    out.push(a);
+    if i == n { return out; }
+    if s.byte_at(i) != 124 { return []; }
+    i += 1;
+    if i + ws_len_at(s, i) == n { return out; }   // a trailing `|`
+  }
+}
+
+// The cells of a row from byte `from`, at most `max`: split at each `|` that no `\` escapes, a `|`
+// at either end dropped, each trimmed and its `\|` unescaped (in code spans too, as GFM does).
+// A `|` after whitespace at `from` is not a leading one: the whitespace is an empty first cell.
+fn row_cells(s: Str, from: Int, max: Int) -> List<Str> {
+  let mut i = from;
+  let mut e = s.len();
+  while e > i && is_ws(s.byte_at(e - 1)) { e -= 1; }
+  if i < e && s.byte_at(i) == 124 { i += 1; }
+  let mut out: List<Str> = [];
+  while i < e && out.len() < max {
+    let a = i;
+    let mut esc = false;
+    while i < e && s.byte_at(i) != 124 {
+      if s.byte_at(i) == 92 && i + 1 < e && s.byte_at(i + 1) == 124 { esc = true; i += 1; }
+      i += 1;
+    }
+    let c = trim_ws(s.slice(a, i));
+    out.push(if esc { c.replace("\\|", "|") } else { c });
+    i += 1;
+  }
+  out
+}
+
+// A paragraph line as a header row, as cmark-gfm reads it: without its leading whitespace, but a
+// lazy line with it (1: stripped since, so it had some).
+fn head(l: L) -> Str {
+  if l.lazy == 0 { l.s.slice(ws_len(l.s), l.s.len()) } else if l.lazy == 1 { " " + l.s } else { l.s }
+}
+
+// Whether delimiter row alignments `a` start a table under a paragraph whose last line is `l`
+// (read by `head`): as many cells, at most MAX_COLUMNS. A paragraph is asked once, at its first delimiter
+// row: when that one does not start a table, no later one does (as cmark-gfm does).
+fn table_under(l: L, a: List<Int>) -> Bool {
+  a.len() <= MAX_COLUMNS && row_cells(head(l), 0, MAX_COLUMNS + 1).len() == a.len()
+}
+
+// A line that is not a row of the table above it, `depth` containers deep: blank, `|` alone, lazy,
+// or starting another block (indented code, or any block a line may start outside a paragraph).
+fn ends_table(l: L, depth: Int) -> Bool {
+  if l.lazy != 0 || is_blank(l) || indented(l, 4) { return true; }
+  let c = lead(l);
+  if c == 124 {
+    let i = ws_len(l.s) + 1;
+    if i + ws_len_at(l.s, i) == l.s.len() { return true; }
+  }
+  (c == 35 && atx(l).is_some()) || (may_hr(c) && is_hr(l)) || (may_fence(c) && fence_open(l).is_some())
+    || (depth < MAX_DEPTH && ((c == 62 && quote_start(l)) || (may_marker(c) && marker_end(l) >= 0)))
+}
+
 // ---------------------------------------------------------------- blocks
 
 enum Block {
@@ -377,6 +461,7 @@ enum Block {
   Code(Str, Str),                                   // info word, text
   Quote(List<Block>),
   Items(Bool, Int, Bool, List<List<Block>>),        // ordered, start, tight, items
+  Table(List<Int>, List<List<Str>>),                // alignments, rows (the header first)
 }
 
 // `gap`: a blank line between two of the blocks.
@@ -415,6 +500,8 @@ fn lazy_keep(lines: List<L>, from: Int, depth: Int) -> List<Int> {
   let mut leaf = 0;
   let mut f = Fence { ch: 0, len: 0, indent: 0, info: "" };
   let mut empty = -1;                           // an empty item opened on the line before
+  let mut last = lines[from];                   // the paragraph's last line (leaf 1); leaf 3 a table
+  let mut asked = false;                        // whether the paragraph has had a delimiter row
   for i in from..lines.len() {
     if i > from && boxes.len() == 0 { break; }
     let mut x = lines[i];
@@ -452,13 +539,26 @@ fn lazy_keep(lines: List<L>, from: Int, depth: Int) -> List<Int> {
       boxes = boxes.slice(0, k);
       leaf = 0;
     } else if x.lazy == 2 {
+      if !asked { last = x; }
       continue;
     } else if leaf == 2 {
       if fence_close(x, f) { leaf = 0; }
       continue;
     } else if leaf == 1 {
       if is_blank(x) || (x.lazy == 0 && setext(x) > 0) { leaf = 0; continue; }
-      if !interrupts(x, depth + k) { continue; }
+      if !interrupts(x, depth + k) {
+        if x.lazy == 0 && !asked && may_delim(lead(x)) {
+          let a = delimiter_row(x);
+          if a.len() > 0 {
+            if table_under(last, a) { leaf = 3; continue; }
+            asked = true;
+          }
+        }
+        if !asked { last = x; }
+        continue;
+      }
+    } else if leaf == 3 {
+      if !ends_table(x, depth + k) { continue; }
     }
     // The blocks `x` opens after the containers it keeps.
     loop {
@@ -478,6 +578,8 @@ fn lazy_keep(lines: List<L>, from: Int, depth: Int) -> List<Int> {
         }
       }
       leaf = 1;
+      last = x;
+      asked = false;
       break;
     }
   }
@@ -690,10 +792,14 @@ fn parse(input: List<L>, depth: Int, base: Int) -> Parsed {
       }
     }
     }
-    // A paragraph, or a setext heading when an underline ends it.
+    // A paragraph, or a setext heading when an underline ends it, or a table when a delimiter
+    // row follows its last line (the lines before it stay a paragraph).
     let mut ps: List<Str> = [strip_all(l).s];
     let mut j = i + 1;
     let mut level = 0;
+    let mut aligns: List<Int> = [];
+    let mut asked = false;
+    let mut last = l;
     while j < n {
       let m = lines[j];
       if is_blank(m) { break; }
@@ -702,8 +808,27 @@ fn parse(input: List<L>, depth: Int, base: Int) -> Parsed {
         if s > 0 { level = s; j += 1; break; }
       }
       if interrupts(m, depth) { break; }
+      if m.lazy == 0 && !asked && may_delim(lead(m)) {
+        let a = delimiter_row(m);
+        if a.len() > 0 {
+          if table_under(last, a) { aligns = a; break; }
+          asked = true;
+        }
+      }
+      if !asked { last = m; }
       ps.push(strip_all(m).s);
       j += 1;
+    }
+    if aligns.len() > 0 {
+      let h = ps.len() - 1;
+      // The lines before the header stay a paragraph, its `\|` unescaped as cmark-gfm does.
+      if h > 0 { out.push(Block::Para(trim_ws(if h == 1 { ps[0] } else { ps.slice(0, h).join("\n") }).replace("\\|", "|"))); }
+      let mut rows: List<List<Str>> = [row_cells(head(last), 0, aligns.len())];
+      j += 1;
+      while j < n && !ends_table(lines[j], depth) { rows.push(row_cells(lines[j].s, ws_len(lines[j].s), aligns.len())); j += 1; }
+      out.push(Block::Table(aligns, rows));
+      i = j;
+      continue;
     }
     let text = trim_ws(if ps.len() == 1 { ps[0] } else { ps.join("\n") });
     out.push(if level > 0 { Block::Heading(level, text, base + i, base + j) } else { Block::Para(text) });
@@ -1233,8 +1358,52 @@ fn render(out: List<Str>, b: Block, tight: Bool) -> List<Str> {
       }
       o.push(if ordered { "</ol>\n" } else { "</ul>\n" });
     }
+    Block::Table(aligns, rows) => {
+      o = cr(o);
+      o.push("<table>\n<thead>\n<tr>\n");
+      let h = rows[0];
+      for k in 0..aligns.len() {
+        o.push(cell_tag(false, aligns[k]));
+        o = inline(o, h[k]);
+        o.push("</th>\n");
+      }
+      o.push("</tr>\n</thead>\n");
+      if rows.len() > 1 {
+        o.push("<tbody>\n");
+        // Each column's `<td ..>`; `pad[c]`: the empty cells from column `c` on, for a row with `c`
+        // cells, built at its first use.
+        let tds = aligns.map(|a| cell_tag(true, a));
+        let mut pad: List<Str> = [];
+        for _ in 0..aligns.len() { pad.push(""); }
+        for k in 1..rows.len() {
+          o.push("<tr>\n");
+          let r = rows[k];
+          for c in 0..r.len() {
+            o.push(tds[c]);
+            o = inline(o, r[c]);
+            o.push("</td>\n");
+          }
+          let c = r.len();
+          if c < aligns.len() {
+            if pad[c] == "" { pad[c] = tds.slice(c, tds.len()).map(|t| t + "</td>\n").join(""); }
+            o.push(pad[c]);
+          }
+          o.push("</tr>\n");
+        }
+        o.push("</tbody>\n");
+      }
+      o.push("</table>\n");
+    }
   }
   o
+}
+
+fn cell_tag(td: Bool, a: Int) -> Str {
+  if td {
+    if a == 1 { "<td align=\"left\">" } else if a == 2 { "<td align=\"right\">" } else if a == 3 { "<td align=\"center\">" } else { "<td>" }
+  } else {
+    if a == 1 { "<th align=\"left\">" } else if a == 2 { "<th align=\"right\">" } else if a == 3 { "<th align=\"center\">" } else { "<th>" }
+  }
 }
 
 // Markdown to HTML. Any text is accepted; what is not Markdown is shown as escaped text.
