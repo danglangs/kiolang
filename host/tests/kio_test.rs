@@ -616,10 +616,10 @@ fn sets(k: Kv) -> Result<(), KvErr> { k.set("a", "1".to_bytes()) }
 fn fuel_and_peak_memory() {
     let c = Case::new(
         r#"#[test]
-fn heavy() { let mut i = 0; while i < 500000 { i += 1; } assert_eq(i, 500000); }
+fn heavy() { let mut i = 0; while i < 1500000 { i += 1; } assert_eq(i, 1500000); }
 
 #[test]
-fn heavy_fails() { let mut i = 0; while i < 500000 { i += 1; } assert(false, "late"); }
+fn heavy_fails() { let mut i = 0; while i < 1500000 { i += 1; } assert(false, "late"); }
 
 #[test]
 fn prop(n: Int) { assert_eq(n, n); }
@@ -665,7 +665,7 @@ fn ungranted(api: Http) {}
     };
     let app = &c.app;
     let failures = format!(
-        "FAIL heavy_fails\n  {app}:5:64: assertion failed: late\n{}",
+        "FAIL heavy_fails\n  {app}:5:65: assertion failed: late\n{}",
         note("heavy_fails", fails.0)
     );
     let ungranted =

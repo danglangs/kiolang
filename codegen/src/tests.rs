@@ -8,14 +8,15 @@ fn module(src: &str) -> Module {
 
 #[test]
 fn the_component_validates() {
-    let wasm = compile(&module("fn main() -> Int { let x = 40; x + 2 }")).unwrap();
+    // `x + 2` would need no check (`x` is 40: P29); this one may overflow.
+    let wasm = compile(&module("fn main() -> Int { let x = 40; x + 9223372036854775800 }")).unwrap();
     wasmparser::Validator::new().validate_all(&wasm.component).unwrap();
     assert_eq!(
         wasm.sites,
         [Site {
             span: Span {
                 start: 31,
-                end: 36,
+                end: 54,
                 file: 0
             },
             template: "Int overflow"
@@ -909,4 +910,54 @@ fn counts_are_checked_only_on_a_test_heap_runtime() {
         assert_eq!(inline == checked, src == PINNED[0], "{src}");
         assert_eq!(c, if test_heap { checked } else { inline }, "{src}");
     }
+}
+
+/// P29: an `Int` `+` or `-` whose operands' ranges show it cannot overflow has no check, and a
+/// shift by a count known to be 0 to 63 none either; each check still there where the range
+/// does not show it.
+#[test]
+fn range_facts_skip_checks() {
+    let sites = |body: &str| {
+        let src = format!("fn main(v: Value) -> Int {{ let a = v.get().len(); let src = v.get().to_bytes(); let x = v.get().parse_int().unwrap_or(0); {body} }}");
+        compile(&module(&src))
+            .unwrap()
+            .sites
+            .iter()
+            .map(|s| s.template)
+            .filter(|t| *t != OUT_OF_BOUNDS)
+            .collect::<Vec<_>>()
+    };
+    let none: [&str; 0] = [];
+    // A length plus a constant; a local of known range; a byte; `bit_and`, `shr` by a constant.
+    assert_eq!(sites("a + 1"), none);
+    assert_eq!(sites("let l = x.bit_and(15); l - 15"), none);
+    assert_eq!(sites("src[0] + src[1].shl(8) - 255"), none);
+    assert_eq!(sites("x.shr(24) + x.bit_and(65535)"), none);
+    assert_eq!(sites("x.shr(4) + x.shl(3).bit_and(255)"), none);
+    // Conditions: `while c <= 48`, `if c < 32`, `p < src.len()`, `p <= lim` with `lim` from a
+    // length, and the `else` of an `if` in the body.
+    assert_eq!(
+        sites("let mut c = x; let mut p = x; while c <= 48 && p < src.len() { p += 1; c += 8; } c + p"),
+        [OVERFLOW]
+    );
+    assert_eq!(
+        sites("let lim = src.len() - 4; let mut c = x; let mut p = x; if c < 32 { if p <= lim { p += 4; c += 32; } else { c += 8; } } c"),
+        none
+    );
+    // `for i in 0..10`: `i + MAX - 9` fits; `0..11` does not.
+    assert_eq!(
+        sites("let mut r = 0; for i in 0..10 { r = i + 9223372036854775798; } r"),
+        none
+    );
+    assert_eq!(
+        sites("let mut r = 0; for i in 0..11 { r = i + 9223372036854775798; } r"),
+        [OVERFLOW]
+    );
+    // Not known: kept.
+    assert_eq!(sites("x + 1"), [OVERFLOW]);
+    assert_eq!(sites("x.shl(a)"), [SHL_COUNT]);
+    assert_eq!(sites("let mut c = x; if c < 32 { c = x; c += 32; } c"), [OVERFLOW]);
+    assert_eq!(sites("let mut c = x; while c <= 48 { c += 8; c += 8; } c"), [OVERFLOW]);
+    assert_eq!(sites("let mut c = x; if c <= 48 { } c + 8"), [OVERFLOW]);
+    assert_eq!(sites("let mut c = x; if c > 48 { 0 } else { c + 8 }"), [OVERFLOW]);
 }

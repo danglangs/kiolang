@@ -854,7 +854,7 @@ fuel profile (prof.txt has every row): 10,222,358 fuel; 6 of 6 functions and bui
 Fuel counts instructions, so the form of a loop sets the cost. Each program below runs in CI (host/tests/docs_examples.rs) on a 2,000-line access log (113 KB, lines like `2026-11-20T10:00:07 GET /api/items/7 status=200 ms=49`) or 500 orders as JSON (19 KB); its first line has the whole run's fuel with `main` calling each function, and the test fails when a number drifts 5% from it. A loop over `s.chars()` that builds a `Str` with `+` is the slow shape; a built-in that does the scanning is the fast one.
 
 ```
-// The total of `ms=` over the log. Fuel: slow 17,810,336; words 8,040,620; fast 4,552,291.
+// The total of `ms=` over the log. Fuel: slow 17,822,899; words 8,011,847; fast 4,426,030.
 fn slow(text: Str) -> Int {
   let mut total = 0;
   for line in text.lines() {
@@ -888,7 +888,7 @@ fn main(input: Dir) -> Result<Int, IoErr> { Ok(fast(input.read("access.log")?.to
 `parse_json` over a hand-written scanner, which is also wrong on the first escaped quote:
 
 ```
-// The total of qty * price over the orders. Fuel: slow 4,466,970; fast 2,470,696.
+// The total of qty * price over the orders. Fuel: slow 4,526,441; fast 2,454,116.
 fn slow(text: Str) -> Int {
   let mut total = 0;
   let mut qty = 0;
@@ -921,7 +921,7 @@ fn main(input: Dir) -> Result<Int, IoErr> { Ok(fast(input.read("orders.json")?.t
 `HashMap` when key order does not matter (500 distinct paths):
 
 ```
-// The number of distinct paths. Fuel: slow 11,551,124; fast 8,719,301.
+// The number of distinct paths. Fuel: slow 11,245,874; fast 8,437,102.
 fn slow(text: Str) -> Int {
   let mut hits: Map<Str, Int> = Map::new();
   for line in text.lines() { let p = line.split(" ")[2]; hits.insert(p, hits.get(p).unwrap_or(0) + 1); }
@@ -940,7 +940,7 @@ fn main(input: Dir) -> Result<Int, IoErr> { Ok(fast(input.read("access.log")?.to
 Bytes for an ASCII test. `b[i]` has no bounds check under `while i < b.len()` or `for i in 0..b.len()` when `i` starts at a literal and only grows; the `for` form is cheaper still:
 
 ```
-// The number of digits in the log. Fuel: slow 23,136,817; scan 6,359,399; fast 4,215,818.
+// The number of digits in the log. Fuel: slow 22,509,402; scan 3,701,010; fast 3,588,189.
 fn slow(text: Str) -> Int {
   let mut n = 0;
   for c in text.chars() { if c >= "0" && c <= "9" { n += 1; } }

@@ -2047,14 +2047,18 @@ fn a_stop_at_ts_own_fuel_is_not_a_kill() {
     assert_eq!(code, 0, "{out}{err}");
     let at = |l: &str| l.replace("{fuel}", &fuel.to_string()).replace("{new}", &s.new);
     let survived = at("  not checked  survived: generated: {new}:1:39: count: `0` -> `1` in `...t) -> Int { let mut i = 0; let mut s = 0; while i...`");
+    // `<=` needs more than T's fuel: under `i < n` the original's `i += 1` has no check (P29).
+    let le = at("  not checked  stopped by T's --fuel {fuel} in counts: generated: {new}:1:65: count: `<` -> `<=` in `...let mut s = 0; while i < n { s += i; i += 1; } s...`");
     let stopped = at("  not checked  stopped by T's --fuel {fuel} in counts: generated: {new}:1:79: count: `i += 1;` dropped in `...; while i < n { s += i; i += 1; } s }`");
     assert_eq!(
         mutant_lines(&out),
         [
-            "  tested       mutants: 4 of 6 killed, 1 stopped by T's limits (generated at seed 1: 6 drawn of 6 sites, 0 did not check)",
-            "  tested       killed by: counts 4",
+            "  tested       mutants: 3 of 6 killed, 2 stopped by T's limits (generated at seed 1: 6 drawn of 6 sites, 0 did not check)",
+            "  tested       killed by: counts 3",
             &survived,
             &caret(&survived, "i = 0; let mut s", "0"),
+            &le,
+            &caret(&le, "< n { s += i;", "<"),
             &stopped,
             &caret(&stopped, "i += 1; } s }", "i += 1;"),
         ],

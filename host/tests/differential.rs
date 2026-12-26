@@ -815,3 +815,186 @@ fn sha256_hashes_25_mb_in_pieces_under_8_mb() {
     );
     assert!(used.peak_memory < 4 << 20, "peak memory {}", used.peak_memory);
 }
+
+/// P29: a run of `body` after `let a = <a>; let b = <b>;` (parsed, so of unknown range), both
+/// ways; they must agree.
+fn arith_run(body: &str, a: i64, b: i64) -> (End, String) {
+    let src = format!(
+        "struct S {{ f: Int }}
+fn n(s: Str) -> Int {{ s.parse_int().unwrap_or(0) }}
+fn main() -> Int {{
+  let a = n(\"{a}\");
+  let b = n(\"{b}\");
+  {body}
+}}"
+    );
+    let params = lang::check(&src, &CapTable::v0())
+        .unwrap_or_else(|d| panic!("{src}\n{d:?}"))
+        .main_params();
+    let (c, i) = (compiled(&src, &params), interpreted(&src, &params));
+    assert_eq!(c, i, "{src}");
+    (c.0, src)
+}
+
+/// P29: a checked `Int` `+` or `-` stops the run with the interpreter's message and span compiled,
+/// in each form codegen emits (both operands unknown, a constant operand on either side, an
+/// operand of known sign, `+=` and `-=` on a local, a field and an element), at both ends; and a
+/// check is kept wherever the range fact that would skip it does not hold.
+#[test]
+fn checked_add_sub_agree() {
+    const MAX: i64 = i64::MAX;
+    const MIN: i64 = i64::MIN;
+    // (body, the expression that overflows, a, b, the value or `None` for an overflow)
+    let mut cases: Vec<(String, String, i64, i64, Option<i64>)> = vec![];
+    let mut case = |body: &str, at: &str, a: i64, b: i64, want: Option<i64>| {
+        cases.push((body.to_string(), at.to_string(), a, b, want));
+    };
+    let edges = [MIN, MIN + 1, MIN + 15, -16, -1, 0, 1, 15, MAX - 15, MAX - 1, MAX];
+    // Both operands unknown.
+    for &(a, b) in &[
+        (MAX, 1),
+        (MAX - 1, 1),
+        (MIN, -1),
+        (MIN + 1, -1),
+        (MAX, MIN),
+        (MIN, MIN),
+        (MAX, MAX),
+        (-1, MIN),
+        (0, MIN),
+        (5, MIN),
+        (MIN, MAX),
+        (MIN, 0),
+    ] {
+        case("a + b", "a + b", a, b, a.checked_add(b));
+        case("a - b", "a - b", a, b, a.checked_sub(b));
+    }
+    // A constant on either side: `x - i64::MIN` too (written `(-9223372036854775807 - 1)`).
+    for c in [MIN, -15, -1, 1, 15, MAX] {
+        let lit = match c {
+            MIN => "(-9223372036854775807 - 1)".to_string(),
+            c => c.to_string(),
+        };
+        for &a in &edges {
+            for (body, want) in [
+                (format!("a + {lit}"), a.checked_add(c)),
+                (format!("a - {lit}"), a.checked_sub(c)),
+                (format!("{lit} + a"), c.checked_add(a)),
+                (format!("{lit} - a"), c.checked_sub(a)),
+            ] {
+                case(&body, &body, a, 0, want);
+            }
+        }
+    }
+    // An operand of known sign: `b.bit_and(15)` is 0 to 15, `0 - b.bit_and(15)` -15 to 0.
+    for &a in &edges {
+        for b in [0, 1, 15] {
+            let k = b & 15;
+            for (body, want) in [
+                ("a + b.bit_and(15)", a.checked_add(k)),
+                ("b.bit_and(15) + a", k.checked_add(a)),
+                ("a - b.bit_and(15)", a.checked_sub(k)),
+                ("a + (0 - b.bit_and(15))", a.checked_add(-k)),
+                ("(0 - b.bit_and(15)) + a", (-k).checked_add(a)),
+                ("a - (0 - b.bit_and(15))", a.checked_sub(-k)),
+            ] {
+                case(body, body, a, b, want);
+            }
+        }
+    }
+    // `+=` and `-=`: the statement's span; the value first, then the place.
+    for &(a, b) in &[(MAX, 1), (MIN, 1), (MAX - 1, 1), (MIN, -1), (0, MIN), (-1, MIN)] {
+        case("let mut x = a; x += b; x", "x += b;", a, b, a.checked_add(b));
+        case("let mut x = a; x -= b; x", "x -= b;", a, b, a.checked_sub(b));
+        case(
+            "let mut x = a; x += b.bit_and(15); x",
+            "x += b.bit_and(15);",
+            a,
+            b,
+            a.checked_add(b & 15),
+        );
+        case("let mut x = a; x -= 1; x", "x -= 1;", a, b, a.checked_sub(1));
+        case(
+            "let mut s = S { f: a }; s.f += b; s.f",
+            "s.f += b;",
+            a,
+            b,
+            a.checked_add(b),
+        );
+        case(
+            "let mut xs = [a]; xs[0] -= b; xs[0]",
+            "xs[0] -= b;",
+            a,
+            b,
+            a.checked_sub(b),
+        );
+    }
+    case(
+        "let mut x = a; x += { x = b; 1 }; x",
+        "x += { x = b; 1 };",
+        0,
+        MAX,
+        None,
+    );
+    case("let mut x = a; x -= { x = b; 1 }; x", "", 0, 7, Some(6));
+    // Where a fact does not hold, the check stays: a write after the condition, outside the
+    // `if`, in the `else`, a condition that writes, the second pass of a loop, a local written
+    // elsewhere, a second write in the body, a write in a nested `if`.
+    for (body, at) in [
+        ("let mut x = a; if x < 10 { x = b; x + 1 } else { 0 }", "x + 1"),
+        ("if b < 10 { } let r = b + 1; r", "b + 1"),
+        ("if b < 10 { 0 } else { b + 1 }", "b + 1"),
+        ("let mut x = a; if x < 10 && { x = b; true } { x + 1 } else { 0 }", "x + 1"),
+        (
+            "let mut x = a; let mut i = 0; let mut r = 0; if x < 10 { while i < 2 { r = x + 9223372036854775797; x = b; i += 1; } } r",
+            "x + 9223372036854775797",
+        ),
+        ("let mut x = 5; if a == 0 { x = b; } x + 1", "x + 1"),
+        ("let mut x = a; if x <= 48 { x += 8; x += 9223372036854775800; } x", "x += 9223372036854775800;"),
+        ("let mut x = a; if x < 32 { if a == 0 { x = b; } x + 32 } else { 0 }", "x + 32"),
+    ] {
+        case(body, at, 0, MAX, None);
+    }
+    // `for i in 0..10`: `i + MAX - 9` cannot overflow; to 11, or to an unknown end, it does.
+    let r = "let mut r = 0; for i in 0..END { r = i + 9223372036854775798; } r";
+    case(&r.replace("END", "10"), "", 0, 0, Some(MAX));
+    case(&r.replace("END", "11"), "i + 9223372036854775798", 0, 0, None);
+    case(&r.replace("END", "a"), "i + 9223372036854775798", 11, 0, None);
+    // A shift's count: no check when its range is 0 to 63.
+    case("a.shl(b.bit_and(63)) + a.shr(4)", "", 1, 3, Some(8));
+
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let chunk = cases.len().div_ceil(threads);
+    std::thread::scope(|s| {
+        for part in cases.chunks(chunk) {
+            s.spawn(move || {
+                for (body, at, a, b, want) in part {
+                    let (end, src) = arith_run(body, *a, *b);
+                    match want {
+                        Some(v) => assert_eq!(end, End::Done(Ok((v.to_string(), false))), "{src}"),
+                        // At `at`, less a leading `(` (the span is the parser's).
+                        None => {
+                            let at = at.trim_start_matches('(');
+                            let start = src.find(at).unwrap_or_else(|| panic!("{at} in {src}"));
+                            assert!(
+                                matches!(&end, End::Done(Err((m, s, _))) if m == "Int overflow" && *s == start),
+                                "{src}\n{end:?}"
+                            );
+                        }
+                    }
+                }
+            });
+        }
+    });
+    // A shift past 63 still stops the run.
+    let (end, _) = arith_run("a.shl(b.bit_and(63)) + a.shr(b)", 1, 64);
+    assert!(
+        matches!(&end, End::Done(Err((m, _, _))) if m == "Int.shr(64): the count must be 0 to 63"),
+        "{end:?}"
+    );
+    // An inlined call's parameter takes each argument's range: the second call overflows.
+    let src = "fn inc(v: Int) -> Int { v + 1 }\nfn main() -> Int { inc(5) + inc(9223372036854775807) }";
+    let (c, i) = (compiled(src, &[]), interpreted(src, &[]));
+    assert_eq!(c, i);
+    let at = src.find("v + 1").unwrap();
+    assert_eq!(c.0, End::Done(Err(("Int overflow".to_string(), at, at + 5))));
+}

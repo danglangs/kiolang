@@ -25,7 +25,13 @@ pub(crate) fn nonneg(f: &ir::Func, seed: &[bool]) -> Vec<bool> {
         .map(|(i, l)| l.ty == Ty::Int && (i >= f.params as usize || seed.get(i) == Some(&true)))
         .collect();
     let mut writes = Vec::new();
-    block_writes(&f.body, &mut |id, value| writes.push((id, value)));
+    block_writes(&f.body, &mut |id, w| {
+        let value = match w {
+            Write::Set(e) | Write::Add(e) | Write::Range(e, _) => Some(e),
+            Write::Other => None,
+        };
+        writes.push((id, value))
+    });
     let mut changed = true;
     while changed {
         changed = false;
@@ -110,26 +116,42 @@ pub(crate) fn body_writes(body: &Block, a: LocalId, b: LocalId) -> bool {
     hit
 }
 
-/// Calls `f` with every local a write in `b` sets, and the value written when it is `e` itself
-/// (`let`, `=`) or adds `e` to the local (`+=`); `None` for any other write.
-fn block_writes<'e>(b: &'e Block, f: &mut impl FnMut(LocalId, Option<&'e Expr>)) {
+/// How a write sets its local.
+#[derive(Clone, Copy)]
+pub(crate) enum Write<'e> {
+    /// To the value of `e` (`let`, `=`).
+    Set(&'e Expr),
+    /// Adds `e` (`+=`).
+    Add(&'e Expr),
+    /// A `for` variable counting from `a` (inclusive) up to `b` (exclusive), then `b` at its last head.
+    Range(&'e Expr, &'e Expr),
+    /// Any other way.
+    Other,
+}
+
+/// Calls `f` with every local a write in `b` sets, and how (`Write`).
+pub(crate) fn block_writes<'e>(b: &'e Block, f: &mut impl FnMut(LocalId, Write<'e>)) {
     b.stmts.iter().for_each(|s| stmt_writes_each(s, f));
     if let Some(t) = &b.tail {
         expr_writes_each(t, f);
     }
 }
 
-fn stmt_writes_each<'e>(s: &'e Stmt, f: &mut impl FnMut(LocalId, Option<&'e Expr>)) {
+fn stmt_writes_each<'e>(s: &'e Stmt, f: &mut impl FnMut(LocalId, Write<'e>)) {
     match &s.kind {
         StmtKind::Let(id, init) => {
             expr_writes_each(init, f);
-            f(*id, Some(init));
+            f(*id, Write::Set(init));
         }
         StmtKind::Assign(place, op, value) => {
             place_writes(place, f);
             expr_writes_each(value, f);
-            let known = place.steps.is_empty() && matches!(op, None | Some(BinOp::Add));
-            f(place.root, known.then_some(value));
+            let w = match (place.steps.is_empty(), op) {
+                (true, None) => Write::Set(value),
+                (true, Some(BinOp::Add)) => Write::Add(value),
+                _ => Write::Other,
+            };
+            f(place.root, w);
         }
         StmtKind::Return(value) => value.iter().for_each(|e| expr_writes_each(e, f)),
         StmtKind::While(cond, body, invs) => {
@@ -140,14 +162,14 @@ fn stmt_writes_each<'e>(s: &'e Stmt, f: &mut impl FnMut(LocalId, Option<&'e Expr
         StmtKind::Loop(body) => block_writes(body, f),
         StmtKind::ForList(x, xs, body) => {
             expr_writes_each(xs, f);
-            f(*x, None);
+            f(*x, Write::Other);
             block_writes(body, f);
         }
         StmtKind::ForRange(i, a, b, body, invs) => {
             expr_writes_each(a, f);
             expr_writes_each(b, f);
             // Counts up from `a`, below the end: no overflow.
-            f(*i, Some(a));
+            f(*i, Write::Range(a, b));
             invs.iter().for_each(|c| expr_writes_each(&c.cond, f));
             block_writes(body, f);
         }
@@ -156,7 +178,7 @@ fn stmt_writes_each<'e>(s: &'e Stmt, f: &mut impl FnMut(LocalId, Option<&'e Expr
     }
 }
 
-fn place_writes<'e>(place: &'e ir::Place, f: &mut impl FnMut(LocalId, Option<&'e Expr>)) {
+fn place_writes<'e>(place: &'e ir::Place, f: &mut impl FnMut(LocalId, Write<'e>)) {
     for step in &place.steps {
         if let PlaceStep::Index(i, _) = step {
             expr_writes_each(i, f);
@@ -164,7 +186,7 @@ fn place_writes<'e>(place: &'e ir::Place, f: &mut impl FnMut(LocalId, Option<&'e
     }
 }
 
-fn expr_writes_each<'e>(e: &'e Expr, f: &mut impl FnMut(LocalId, Option<&'e Expr>)) {
+fn expr_writes_each<'e>(e: &'e Expr, f: &mut impl FnMut(LocalId, Write<'e>)) {
     match &e.kind {
         ExprKind::Int(_)
         | ExprKind::Float(_)
@@ -203,7 +225,7 @@ fn expr_writes_each<'e>(e: &'e Expr, f: &mut impl FnMut(LocalId, Option<&'e Expr
         ExprKind::Mutate(place, _, args) => {
             place_writes(place, f);
             args.iter().for_each(|x| expr_writes_each(x, f));
-            f(place.root, None);
+            f(place.root, Write::Other);
         }
         ExprKind::StructLit(_, inits) => inits.iter().for_each(|(_, x)| expr_writes_each(x, f)),
         ExprKind::Match(scrut, arms) => {
@@ -216,9 +238,9 @@ fn expr_writes_each<'e>(e: &'e Expr, f: &mut impl FnMut(LocalId, Option<&'e Expr
     }
 }
 
-fn pat_binds<'e>(p: &Pat, f: &mut impl FnMut(LocalId, Option<&'e Expr>)) {
+fn pat_binds<'e>(p: &Pat, f: &mut impl FnMut(LocalId, Write<'e>)) {
     match p {
-        Pat::Bind(id) => f(*id, None),
+        Pat::Bind(id) => f(*id, Write::Other),
         Pat::Variant(_, ps) => ps.iter().for_each(|p| pat_binds(p, f)),
         Pat::Or(alts) => alts.iter().for_each(|p| pat_binds(p, f)),
         Pat::Wild | Pat::Int(_) | Pat::Str(_) | Pat::Bool(_) => {}

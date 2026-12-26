@@ -10,6 +10,7 @@ mod bounds;
 mod data;
 mod inline;
 mod moves;
+mod ranges;
 
 use anyhow::{anyhow, Context, Result};
 use data::Statics;
@@ -753,6 +754,31 @@ fn folded(e: &ir::Expr) -> Option<i64> {
     }
 }
 
+/// Whether the range facts on local `x` may be kept into statement `s` that writes it (P29),
+/// each statement inside dropping them where it writes `x`: `x = e` and `x op= e` write `x`
+/// last, so its facts hold while `e` and the operator run, unless `e` may write it; an `if`
+/// (and its `else if`s) whose conditions do not write `x` writes it only in its blocks.
+fn facts_kept(s: &ir::Stmt, x: ir::LocalId) -> bool {
+    match &s.kind {
+        StmtKind::Assign(p, _, e) => p.steps.is_empty() && p.root == x && !bounds::expr_writes(e, x, x),
+        StmtKind::Expr(e) => if_keeps(e, x),
+        _ => false,
+    }
+}
+
+/// Whether `e` is an `if` whose conditions (its `else if`s' too) do not write `x`.
+fn if_keeps(e: &ir::Expr, x: ir::LocalId) -> bool {
+    match &e.kind {
+        ExprKind::If(cond, _, els) => {
+            !bounds::expr_writes(cond, x, x)
+                && els
+                    .as_deref()
+                    .is_none_or(|e| matches!(e.kind, ExprKind::Block(_)) || if_keeps(e, x))
+        }
+        _ => false,
+    }
+}
+
 /// Whether `e` is `==`, `!=`, `<`, `<=`, `>` or `>=` on two `Int` locals or literals.
 fn plain_test(e: &ir::Expr) -> bool {
     let leaf = |x: &ir::Expr| matches!(x.kind, ExprKind::Local(_) | ExprKind::Int(_)) && x.ty == Ty::Int;
@@ -1101,6 +1127,8 @@ fn func<'m>(
         loops: Vec::new(),
         nonneg: bounds::nonneg(f, &[]),
         bounded: Vec::new(),
+        ranges: ranges::locals(f, &[]),
+        ranged: Vec::new(),
         code: Vec::new(),
         prof,
         prof_op: None,
@@ -1185,6 +1213,9 @@ struct FuncGen<'a, 'm> {
     /// `0 <= i < b.len()` holds here (bounds.rs, C25).
     nonneg: Vec<bool>,
     bounded: Vec<(ir::LocalId, ir::LocalId)>,
+    /// Each local's range, and the facts `(x, range)` that hold here (ranges.rs, P29).
+    ranges: Vec<ranges::Range>,
+    ranged: Vec<(ir::LocalId, ranges::Range)>,
     code: Vec<u8>,
     /// `compile_profiled` only: the profile's row names (P10).
     prof: Option<&'a mut Vec<String>>,
@@ -1212,6 +1243,36 @@ enum Pre {
 enum Tag {
     Const(u32),
     Local(u32),
+}
+
+/// `Some(true)` when every value in `r` is `>= 0`, `Some(false)` when every one is `<= 0`.
+fn sign((lo, hi): ranges::Range) -> Option<bool> {
+    match (lo >= 0, hi <= 0) {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
+    }
+}
+
+/// An operand of a checked `+` or `-`, read where needed: an `i64` local or a constant.
+#[derive(Clone, Copy)]
+enum Arg {
+    Local(u32),
+    Const(i64),
+}
+
+trait Arith {
+    fn arith(&mut self, op: BinOp) -> &mut Self;
+}
+
+impl Arith for InstructionSink<'_> {
+    /// `i64.add` for `+`, `i64.sub` for `-`.
+    fn arith(&mut self, op: BinOp) -> &mut Self {
+        match op {
+            BinOp::Add => self.i64_add(),
+            _ => self.i64_sub(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2316,11 +2377,17 @@ impl<'m> FuncGen<'_, 'm> {
         let mark = self.owned.len();
         for s in &b.stmts {
             self.bounded.retain(|&(i, b)| !bounds::stmt_writes(s, i, b));
+            self.ranged
+                .retain(|&(x, _)| !bounds::stmt_writes(s, x, x) || facts_kept(s, x));
             self.stmt(s);
+            self.ranged.retain(|&(x, _)| !bounds::stmt_writes(s, x, x));
         }
         if let Some(e) = &b.tail {
             self.bounded.retain(|&(i, b)| !bounds::expr_writes(e, i, b));
+            self.ranged
+                .retain(|&(x, _)| !bounds::expr_writes(e, x, x) || if_keeps(e, x));
             self.expr(e);
+            self.ranged.retain(|&(x, _)| !bounds::expr_writes(e, x, x));
         }
         self.end_scope(mark);
         if b.tail.is_none() && want {
@@ -2393,6 +2460,9 @@ impl<'m> FuncGen<'_, 'm> {
                         self.sink().local_set(v).local_get(l).local_get(v);
                         self.float_op(*op);
                     }
+                    (Some(op @ (BinOp::Add | BinOp::Sub)), Val::One(l)) => {
+                        self.assign_op(l, Some(place.root), *op, value, s.span)
+                    }
                     (Some(op), Val::One(l)) => {
                         // The value comes first, as in the interpreter, then the local's value.
                         self.expr(value);
@@ -2444,10 +2514,11 @@ impl<'m> FuncGen<'_, 'm> {
                 }
                 self.sink().i32_eqz();
                 self.br_if(brk);
-                let saved = self.bounded.clone();
+                let saved = (self.bounded.clone(), self.ranged.clone());
                 bounds::facts(cond, &[], &self.nonneg, &mut self.bounded);
+                self.range_facts(cond, &[]);
                 self.loop_body(body, brk, cont);
-                self.bounded = saved;
+                (self.bounded, self.ranged) = saved;
             }
             StmtKind::Loop(body) => {
                 let brk = self.open(Open::Block, BlockType::Empty);
@@ -2460,9 +2531,13 @@ impl<'m> FuncGen<'_, 'm> {
                     unreachable!("an Int local")
                 };
                 let end = self.temp(ValType::I64);
+                // In the body `i` is in `a..b` (`i` is not `mut`); `b` at an invariant's last check.
+                let (ra, rb) = (self.range(a), self.range(b));
                 self.expr(a);
                 self.expr(b);
                 self.sink().local_set(end).local_set(i);
+                let saved_ranged = self.ranged.clone();
+                self.ranged.push((*id, (ra.0, rb.1.saturating_sub(1).max(ra.0))));
                 // `for i in 0..b.len()` with a body that does not write `b`: `b[i]` is in bounds.
                 let saved = self.bounded.clone();
                 if let Some(b) = bounds::len_of(b) {
@@ -2476,8 +2551,10 @@ impl<'m> FuncGen<'_, 'm> {
                 if !invs.is_empty() {
                     // At the final head `i` is `end`: the body's bounds fact does not hold there.
                     let body_facts = std::mem::replace(&mut self.bounded, saved.clone());
+                    let body_ranged = std::mem::replace(&mut self.ranged, saved_ranged.clone());
                     self.loop_head(invs);
                     self.bounded = body_facts;
+                    self.ranged = body_ranged;
                 }
                 self.sink().local_get(i).local_get(end).i64_ge_s();
                 self.br_if(brk);
@@ -2492,6 +2569,7 @@ impl<'m> FuncGen<'_, 'm> {
                 self.close();
                 self.close();
                 self.bounded = saved;
+                self.ranged = saved_ranged;
             }
             StmtKind::ForList(x, xs, body) => match &xs.kind {
                 ExprKind::Builtin(ir::Builtin::StrChars, recv, _) => self.for_chars(*x, recv, body),
@@ -2865,6 +2943,10 @@ impl<'m> FuncGen<'_, 'm> {
                 self.float_op(op);
                 self.sink().local_set(l);
             }
+            Some(op @ (BinOp::Add | BinOp::Sub)) => {
+                self.assign_op(l, None, op, value, span);
+                self.sink().local_set(l);
+            }
             Some(op) => {
                 self.expr(value);
                 let v = self.scratch()[0];
@@ -3178,10 +3260,11 @@ impl<'m> FuncGen<'_, 'm> {
                 self.expr(a);
                 self.open(Open::If, BlockType::Result(ValType::I32));
                 if *op == BinOp::And {
-                    let saved = self.bounded.clone();
+                    let saved = (self.bounded.clone(), self.ranged.clone());
                     bounds::facts(a, &[b], &self.nonneg, &mut self.bounded);
+                    self.range_facts(a, &[b]);
                     self.expr(b);
-                    self.bounded = saved;
+                    (self.bounded, self.ranged) = saved;
                     self.sink().else_().i32_const(0);
                 } else {
                     self.sink().i32_const(1).else_();
@@ -3273,6 +3356,9 @@ impl<'m> FuncGen<'_, 'm> {
                     _ => s.i32_ge_s(),
                 };
             }
+            ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), a, b, _) if a.ty == Ty::Int => {
+                self.add_sub(*op, a, b, e.span)
+            }
             ExprKind::Binary(op, a, b, _) => {
                 self.expr(a);
                 self.expr(b);
@@ -3293,10 +3379,11 @@ impl<'m> FuncGen<'_, 'm> {
                 let bt = self.block_type(&e.ty);
                 self.expr(cond);
                 self.open(Open::If, bt);
-                let saved = self.bounded.clone();
+                let saved = (self.bounded.clone(), self.ranged.clone());
                 bounds::facts(cond, &[], &self.nonneg, &mut self.bounded);
+                self.range_facts(cond, &[]);
                 self.block(then, want);
-                self.bounded = saved;
+                (self.bounded, self.ranged) = saved;
                 if let Some(els) = els {
                     self.sink().else_();
                     self.expr(els);
@@ -3340,6 +3427,9 @@ impl<'m> FuncGen<'_, 'm> {
                 args,
             ) => {
                 self.expr(recv);
+                if matches!(b, Builtin::IntShl | Builtin::IntShr) {
+                    return self.shift(*b, &args[0], e.span);
+                }
                 args.iter().for_each(|x| self.expr(x));
                 self.int_method(*b, e.span);
             }
@@ -3825,10 +3915,11 @@ impl<'m> FuncGen<'_, 'm> {
         }
         self.owned.truncate(mark);
         let nonneg: Vec<bool> = args.iter().map(|x| bounds::nonneg_expr(x, &self.nonneg)).collect();
+        let ranges: Vec<_> = args.iter().map(|x| self.range(x)).collect();
         if self.m.funcs[f.0 as usize].contract.is_some() {
             self.call_site(span);
         }
-        self.call_direct(f, &nonneg);
+        self.call_direct(f, &nonneg, &ranges);
         // Only the call ran since the arguments: it returned (or trapped).
         for (((x, t), &here), &lent) in args.iter().zip(&temps).zip(&in_place).zip(lent) {
             match (here, *t) {
@@ -3844,8 +3935,8 @@ impl<'m> FuncGen<'_, 'm> {
     }
 
     /// Calls `f` on the arguments on the stack, or inlines it (C8c3) within the budget;
-    /// `nonneg` says which arguments are known not to be negative.
-    fn call_direct(&mut self, f: ir::FuncId, nonneg: &[bool]) {
+    /// `nonneg` says which arguments are known not to be negative, `ranges` their ranges.
+    fn call_direct(&mut self, f: ir::FuncId, nonneg: &[bool], ranges: &[ranges::Range]) {
         let outer = self.exit.is_none();
         let size = match self.inlined[f.0 as usize] {
             inline::Inline::Yes(n) => Some(n),
@@ -3865,7 +3956,7 @@ impl<'m> FuncGen<'_, 'm> {
             if outer {
                 self.budget -= n;
             }
-            self.inline(f, nonneg);
+            self.inline(f, nonneg, ranges);
         } else {
             let index = self.rt.funcs + f.0;
             self.sink().call(index);
@@ -3878,7 +3969,7 @@ impl<'m> FuncGen<'_, 'm> {
     /// inlined scope, a borrowed one the caller's), then the body runs as `f`'s own code, with
     /// `f`'s moves and borrowed locals, in a block that `return` and `?` branch out of. It
     /// cannot reach the caller's locals, as a call cannot.
-    fn inline(&mut self, f: ir::FuncId, nonneg: &[bool]) {
+    fn inline(&mut self, f: ir::FuncId, nonneg: &[bool], ranges: &[ranges::Range]) {
         let m = self.m;
         let callee = &m.funcs[f.0 as usize];
         let locals: Vec<Val> = callee.locals.iter().map(|l| self.temp_val(&l.ty)).collect();
@@ -3896,6 +3987,8 @@ impl<'m> FuncGen<'_, 'm> {
             self.exit,
             std::mem::replace(&mut self.nonneg, bounds::nonneg(callee, nonneg)),
             std::mem::take(&mut self.bounded),
+            std::mem::replace(&mut self.ranges, ranges::locals(callee, ranges)),
+            std::mem::take(&mut self.ranged),
         );
         let mark = self.owned.len();
         for (i, l) in callee.locals[..callee.params as usize].iter().enumerate() {
@@ -3918,6 +4011,8 @@ impl<'m> FuncGen<'_, 'm> {
             self.exit,
             self.nonneg,
             self.bounded,
+            self.ranges,
+            self.ranged,
         ) = saved;
     }
 
@@ -4252,7 +4347,7 @@ impl<'m> FuncGen<'_, 'm> {
         match c {
             Callee::Value(c) => self.call_through(c, params, ret),
             Callee::Direct(f, _) => {
-                self.call_direct(f, &[]);
+                self.call_direct(f, &[], &[]);
                 if *ret == Ty::Never {
                     self.sink().unreachable();
                 }
@@ -4628,9 +4723,34 @@ impl<'m> FuncGen<'_, 'm> {
         s.local_get(x).local_get(y).local_get(y).f64_eq().select();
     }
 
+    /// `x.shl(k)` or `x.shr(k)`, `x` on the stack (P29): `k`'s check that it is 0 to 63 only
+    /// where its range does not show it; a local `k` read in place.
+    fn shift(&mut self, b: Builtin, k: &ir::Expr, span: Span) {
+        let (lo, hi) = self.range(k);
+        if lo >= 0 && hi <= 63 {
+            self.expr(k);
+        } else {
+            let n = match self.leaf(k) {
+                Some(Arg::Local(n)) => n,
+                _ => {
+                    let n = self.scratch()[1];
+                    self.expr(k);
+                    self.sink().local_set(n);
+                    n
+                }
+            };
+            self.sink().local_get(n).i64_const(63).i64_gt_u();
+            self.trap_if(span, if b == Builtin::IntShl { SHL_COUNT } else { SHR_COUNT }, n, n);
+            self.sink().local_get(n);
+        }
+        match b {
+            Builtin::IntShl => self.sink().i64_shl(),
+            _ => self.sink().i64_shr_s(),
+        };
+    }
+
     /// L29's `Int` methods of a Wasm instruction or a few, on the operands on the stack: the
-    /// bitwise ones, a shift after its count is checked to be 0 to 63, `abs` after its check for
-    /// `Int::MIN`.
+    /// bitwise ones, `cmp`, `abs` after its check for `Int::MIN` (shifts: `shift`).
     fn int_method(&mut self, b: Builtin, span: Span) {
         let [x, n, _] = self.scratch();
         match b {
@@ -4651,17 +4771,7 @@ impl<'m> FuncGen<'_, 'm> {
                 s.local_get(x).local_get(n).i64_lt_s();
                 s.i32_sub().i64_extend_i32_s();
             }
-            Builtin::IntShl | Builtin::IntShr => {
-                self.sink().local_set(n).local_set(x);
-                self.sink().local_get(n).i64_const(63).i64_gt_u();
-                self.trap_if(span, if b == Builtin::IntShl { SHL_COUNT } else { SHR_COUNT }, n, n);
-                let mut s = self.sink();
-                s.local_get(x).local_get(n);
-                match b {
-                    Builtin::IntShl => s.i64_shl(),
-                    _ => s.i64_shr_s(),
-                };
-            }
+            Builtin::IntShl | Builtin::IntShr => unreachable!("`shift`"),
             _ => {
                 // `abs`: `-x` when `x < 0`.
                 self.sink().local_tee(x).i64_const(i64::MIN).i64_eq();
@@ -5339,6 +5449,224 @@ impl<'m> FuncGen<'_, 'm> {
         };
     }
 
+    /// The range of `Int` expression `e` here (ranges.rs).
+    fn range(&self, e: &ir::Expr) -> ranges::Range {
+        ranges::of(e, &|x| ranges::local(x, &self.ranges, &self.nonneg, &self.ranged))
+    }
+
+    /// Adds the range facts `cond` being true gives (`ranges::facts`).
+    fn range_facts(&mut self, cond: &ir::Expr, rest: &[&ir::Expr]) {
+        let mut found = Vec::new();
+        ranges::facts(
+            cond,
+            rest,
+            &|x| ranges::local(x, &self.ranges, &self.nonneg, &self.ranged),
+            &mut found,
+        );
+        self.ranged.extend(found);
+    }
+
+    /// `e` as an `Arg` if reading it runs no code: an `Int` local or constant.
+    fn leaf(&self, e: &ir::Expr) -> Option<Arg> {
+        if let Some(n) = folded(e) {
+            return Some(Arg::Const(n));
+        }
+        match (&e.kind, &e.ty) {
+            (ExprKind::Local(id), Ty::Int) => match self.local(*id) {
+                Val::One(l) => Some(Arg::Local(l)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn push(&mut self, x: Arg) {
+        match x {
+            Arg::Local(l) => self.sink().local_get(l),
+            Arg::Const(n) => self.sink().i64_const(n),
+        };
+    }
+
+    /// `a op b` (`+` or `-`) on two `Int` expressions, `a` first, its value on the stack (P29):
+    /// no check where the operands' ranges show it cannot overflow, else `checked`.
+    fn add_sub(&mut self, op: BinOp, a: &ir::Expr, b: &ir::Expr, span: Span) {
+        let (ra, rb) = (self.range(a), self.range(b));
+        if ranges::fits(op, ra, rb) {
+            self.expr(a);
+            self.expr(b);
+            self.sink().arith(op);
+            return;
+        }
+        // A local `a` is read after `b` runs only if `b` cannot write it.
+        let la = self.leaf(a).filter(|_| match a.kind {
+            ExprKind::Local(id) => !bounds::expr_writes(b, id, id),
+            _ => true,
+        });
+        let [ta, tb, _] = self.scratch();
+        let (xa, xb) = match (la, self.leaf(b)) {
+            (Some(x), Some(y)) => (x, y),
+            // An operand of known sign used once, in place (`checked`'s rules).
+            (Some(x), None) if sign(rb).is_some() => {
+                self.push(x);
+                self.expr(b);
+                return self.overflow_against(op, x, sign(rb) == Some(true), span);
+            }
+            (None, Some(y)) if op == BinOp::Add && sign(ra).is_some() && !matches!(y, Arg::Const(_)) => {
+                self.expr(a);
+                self.push(y);
+                return self.overflow_against(op, y, sign(ra) == Some(true), span);
+            }
+            (Some(x), None) => {
+                self.expr(b);
+                self.sink().local_set(tb);
+                (x, Arg::Local(tb))
+            }
+            (None, Some(y)) => {
+                self.expr(a);
+                self.sink().local_set(ta);
+                (Arg::Local(ta), y)
+            }
+            (None, None) => {
+                self.expr(a);
+                self.expr(b);
+                self.sink().local_set(tb).local_set(ta);
+                (Arg::Local(ta), Arg::Local(tb))
+            }
+        };
+        self.checked(op, xa, xb, ra, rb, span);
+    }
+
+    /// `x op= value` (`+` or `-`) on `Int` local `l` (IR local `x`, if it is one, else a field's),
+    /// its new value on the stack: `value` first, then `l` read, as the interpreter does.
+    fn assign_op(&mut self, l: u32, x: Option<ir::LocalId>, op: BinOp, value: &ir::Expr, span: Span) {
+        let rl = match x {
+            Some(x) => ranges::local(x, &self.ranges, &self.nonneg, &self.ranged),
+            None => ranges::FULL,
+        };
+        let rv = self.range(value);
+        let v = match self.leaf(value) {
+            Some(v) => v,
+            // Reading `l` first is the same when `value` cannot write it.
+            None if x.is_some_and(|x| !bounds::expr_writes(value, x, x))
+                && (ranges::fits(op, rl, rv) || sign(rv).is_some()) =>
+            {
+                self.sink().local_get(l);
+                self.expr(value);
+                if ranges::fits(op, rl, rv) {
+                    self.sink().arith(op);
+                } else {
+                    self.overflow_against(op, Arg::Local(l), sign(rv) == Some(true), span);
+                }
+                return;
+            }
+            None => {
+                let v = self.scratch()[1];
+                self.expr(value);
+                self.sink().local_set(v);
+                Arg::Local(v)
+            }
+        };
+        if ranges::fits(op, rl, rv) {
+            self.push(Arg::Local(l));
+            self.push(v);
+            self.sink().arith(op);
+        } else {
+            self.checked(op, Arg::Local(l), v, rl, rv, span);
+        }
+    }
+
+    /// `a op b` (`+` or `-`) with its overflow check, an overflow reported at `span`; `ra` and
+    /// `rb` hold `a` and `b`. With a constant operand the other is compared with a bound
+    /// first; else the result `r` is computed, and it overflowed when:
+    /// - `+`, `b >= 0`: `r < a` (only upward, and `r` wraps below `a`); `b <= 0`: `r > a`;
+    ///   likewise with `a`'s sign against `b`;
+    /// - `-`, `b >= 0`: `r > a`; `b <= 0`: `r < a`;
+    /// - otherwise `(r < a) != (b < 0)` for `+`, `(r > a) != (b < 0)` for `-`.
+    fn checked(&mut self, op: BinOp, a: Arg, b: Arg, ra: ranges::Range, rb: ranges::Range, span: Span) {
+        const MAX: i64 = i64::MAX;
+        const MIN: i64 = i64::MIN;
+        let add = op == BinOp::Add;
+        // `(x, bound, above)`: overflow exactly when `x > bound` (`above`) or `x < bound`.
+        let pre = match (a, b) {
+            // `a + c` overflows iff `a > MAX - c` (c > 0) or `a < MIN - c` (c < 0); `a - c` iff
+            // `a < MIN + c` (c > 0) or `a > MAX + c` (c < 0). No bound overflows.
+            (_, Arg::Const(c)) if c != 0 => Some(match (add, c > 0) {
+                (true, true) => (a, MAX - c, true),
+                (true, false) => (a, MIN - c, false),
+                (false, true) => (a, MIN + c, false),
+                (false, false) => (a, MAX + c, true),
+            }),
+            // `c + b` as `b + c`; `c - b` overflows iff `b < c - MAX` (c >= 0) or
+            // `b > c - MIN` (c < 0), `c - MIN` being `c + MAX + 1`.
+            (Arg::Const(c), _) if add && c != 0 => Some((b, if c > 0 { MAX - c } else { MIN - c }, c > 0)),
+            (Arg::Const(c), _) if !add => Some(match c >= 0 {
+                true => (b, c - MAX, false),
+                false => (b, c + MAX + 1, true),
+            }),
+            _ => None,
+        };
+        if let Some((x, bound, above)) = pre {
+            self.push(x);
+            let mut s = self.sink();
+            s.i64_const(bound);
+            if above {
+                s.i64_gt_s();
+            } else {
+                s.i64_lt_s();
+            }
+            self.overflow_if(span, a, b);
+            self.push(a);
+            self.push(b);
+            self.sink().arith(op);
+            return;
+        }
+        self.push(a);
+        self.push(b);
+        match (add, sign(rb), sign(ra)) {
+            (_, Some(nonneg), _) => return self.overflow_against(op, a, nonneg, span),
+            (true, None, Some(nonneg)) => return self.overflow_against(op, b, nonneg, span),
+            _ => {}
+        }
+        let r = self.scratch()[2];
+        self.sink().arith(op).local_tee(r);
+        self.push(a);
+        if add {
+            self.sink().i64_lt_s();
+        } else {
+            self.sink().i64_gt_s();
+        }
+        self.push(b);
+        self.sink().i64_const(0).i64_lt_s().i32_ne();
+        self.overflow_if(span, a, b);
+        self.sink().local_get(r);
+    }
+
+    /// `x op y` of the two `Int`s on the stack, `x` or `y` being `a`, the other of known sign
+    /// (`nonneg`: `>= 0`, else `<= 0`), with `checked`'s one comparison of the result with `a`.
+    fn overflow_against(&mut self, op: BinOp, a: Arg, nonneg: bool, span: Span) {
+        let r = self.scratch()[2];
+        self.sink().arith(op).local_tee(r);
+        self.push(a);
+        // `r < a` when the other is `>= 0` for `+` (and for `-` when it is `<= 0`).
+        if nonneg == (op == BinOp::Add) {
+            self.sink().i64_lt_s();
+        } else {
+            self.sink().i64_gt_s();
+        }
+        self.overflow_if(span, a, Arg::Local(r));
+        self.sink().local_get(r);
+    }
+
+    /// Stops the run with `Int overflow` at `span` if the `i32` on the stack is not 0.
+    fn overflow_if(&mut self, span: Span, a: Arg, b: Arg) {
+        let site = self.site(span, OVERFLOW);
+        let trap = self.rt.export("rt_trap");
+        self.sink().if_(BlockType::Empty).i32_const(site as i32);
+        self.push(a);
+        self.push(b);
+        self.sink().call(trap).unreachable().end();
+    }
+
     /// `a op b` on two `Int` from the stack, with the interpreter's errors at `span`.
     fn int_op(&mut self, op: BinOp, span: Span) {
         let compare = match op {
@@ -5358,29 +5686,7 @@ impl<'m> FuncGen<'_, 'm> {
         self.sink().local_set(b).local_set(a);
         match op {
             BinOp::Add | BinOp::Sub => {
-                // Overflow when the result's sign differs from both operands' (`+`), or when
-                // the operands' signs differ and the result's differs from a's (`-`).
-                let mut s = self.sink();
-                s.local_get(a).local_get(b);
-                if op == BinOp::Add {
-                    s.i64_add().local_set(r);
-                    s.local_get(a)
-                        .local_get(r)
-                        .i64_xor()
-                        .local_get(b)
-                        .local_get(r)
-                        .i64_xor();
-                } else {
-                    s.i64_sub().local_set(r);
-                    s.local_get(a)
-                        .local_get(b)
-                        .i64_xor()
-                        .local_get(a)
-                        .local_get(r)
-                        .i64_xor();
-                }
-                s.i64_and().i64_const(0).i64_lt_s();
-                self.trap_if(span, OVERFLOW, a, b);
+                return self.checked(op, Arg::Local(a), Arg::Local(b), ranges::FULL, ranges::FULL, span);
             }
             BinOp::Mul => {
                 // Wasm has no overflow flag or 128-bit product: overflow when a != 0 and
