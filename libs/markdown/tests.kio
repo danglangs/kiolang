@@ -837,7 +837,7 @@ fn a_deep_list_with_lazy_lines() {
 // every level.
 #[test]
 fn a_deep_list_with_blank_lines() {
-  let s = "- ".repeat(8) + "a\n" + "\n".repeat(9000) + " ".repeat(16) + "b\nc\n";
+  let s = "- ".repeat(8) + "a\n" + "\n".repeat(9500) + " ".repeat(16) + "b\nc\n";
   assert_eq(html(s), bullets(8, "\n<p>a</p>\n<p>b\nc</p>\n"));
 }
 
