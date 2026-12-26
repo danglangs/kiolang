@@ -38,7 +38,8 @@ pub struct Features {
     /// Helpers that call themselves on a decreasing parameter.
     pub recursion: bool,
     /// `List<Int>` locals: literals, copies, indexing (mostly in range), `len`, `push`,
-    /// element assignment and `+=`, `==`, `for x in xs`, `contains`, `sort`, `reverse` and `pop`.
+    /// element assignment and `+=`, `==`, `for x in xs`, `contains`, `sort`, `reverse`, `pop` and
+    /// `repeat` (L64).
     pub lists: bool,
     /// The struct `S`, the enum `K` and `Option<Int>`: locals, construction (with `..base` too), copies, field
     /// reads and writes, `==`, `unwrap_or`, `is_some`, `match` with nested patterns and a
@@ -689,7 +690,7 @@ impl Gen<'_> {
     }
 
     /// `push`, an element's `=`, `+=` or `-=`, the whole list's `=`, `for x in xs`, `sort`,
-    /// `reverse`, `sort_by`, `sort_by_key` or `pop`.
+    /// `reverse`, `sort_by`, `sort_by_key`, `pop` or `xs = xs.repeat(k)`.
     fn list_stmt(&mut self) -> Option<String> {
         let pad = self.pad();
         let kind = self.rng.below(11);
@@ -726,7 +727,17 @@ impl Gen<'_> {
             }
             9 if self.features.closures => Some(format!("{pad}{name}.sort_by_key({});\n", self.closure(false))),
             8 | 9 => Some(format!("{pad}{name}.reverse();\n")),
-            10 => Some(format!("{pad}{name}.reverse();\n")),
+            10 => {
+                // L64, with no draw of its own so other seeds' text is unchanged: 0 to 3
+                // copies, at most 1 inside a loop (a pass repeats it), within `MAX_LEN`.
+                let mut k = self.cost % 4;
+                let v = self.var(&name);
+                if mult > 1 || v.max * k > MAX_LEN {
+                    k %= 2;
+                }
+                (v.min, v.max) = (v.min * k, v.max * k);
+                Some(format!("{pad}{name} = {name}.repeat({k});\n"))
+            }
             7 => {
                 // A pass of an enclosing loop pops again: the list may be shorter by `mult`.
                 let v = self.var(&name);
@@ -1413,8 +1424,14 @@ impl Gen<'_> {
                     let lists = self.visible(|v| v.ty == Ty::StrList);
                     if !lists.is_empty() {
                         let ws = self.rng.pick(&lists).clone();
-                        let i = self.index(&ws);
-                        return (format!("{ws}[{i}]"), self.var(&ws).smax);
+                        let (i, smax) = (self.index(&ws), self.var(&ws).smax);
+                        // L64: at times a copy repeated once or twice, indexed as `ws`.
+                        let ws = match self.cost % 6 {
+                            0 => format!("{ws}.repeat(2)"),
+                            3 => format!("{ws}.repeat(1)"),
+                            _ => ws,
+                        };
+                        return (format!("{ws}[{i}]"), smax);
                     }
                 }
                 7 => {
@@ -1996,7 +2013,7 @@ mod tests {
     #[test]
     fn list_methods_are_generated() {
         let all: String = (0..250).map(|s| super::program(s, &Default::default())).collect();
-        for m in [".sort()", ".pop()", ".contains(", ".reverse()"] {
+        for m in [".sort()", ".pop()", ".contains(", ".reverse()", ".repeat("] {
             assert!(all.matches(m).count() > 10, "{m}: {}", all.matches(m).count());
         }
     }
