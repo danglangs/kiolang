@@ -1548,12 +1548,12 @@ impl Gen<'_> {
 
     /// L46: `byte_at` (sometimes out of range), `utf8_valid_up_to` of reversed bytes (a
     /// non-ASCII character reversed is not UTF-8), and `to_be_bytes` then `be_int`, reversed
-    /// too (a value that does not fit is an error both ways), and L63's little-endian pair the
-    /// same way; L48's `into_alphabet`, and
-    /// `within` mostly on a non-empty range, at times one spanning more than `i64::MAX` or an
-    /// empty one (an error). L51: a byte stored by index into a copy of a string's bytes, then
-    /// `any` or `all` over them. L55: a `Sha256` state updated twice against `sha256` of the
-    /// whole, the first state kept and finished too.
+    /// too (a value that does not fit is an error both ways), and L63's `to_le_bytes` then
+    /// `le_int` the same way, not reversed; L48's `into_alphabet`, and `within` mostly on a
+    /// non-empty range, at times one spanning more than `i64::MAX` or an empty one (an
+    /// error). L51: a byte stored by index into a copy of a string's bytes, then `any` or `all`
+    /// over them. L55: a `Sha256` state updated twice against `sha256` of the whole, the first
+    /// state kept and finished too.
     fn byte_int(&mut self, d: u32) -> String {
         match self.rng.below(9) {
             7 => {
@@ -1590,21 +1590,18 @@ impl Gen<'_> {
             0 => format!("({}).byte_at((({}) % 4).abs())", self.str_read(d), self.int(d)),
             1 => format!("({}).to_bytes().reverse().utf8_valid_up_to()", self.str_read(d)),
             2 => {
-                let n = 1 + self.rng.below(8);
+                // One draw as before L63 (`k % 8` is the old count), so other seeds' text is unchanged.
+                let k = self.rng.below(16);
+                let (n, e) = (1 + k % 8, if k < 8 { "be" } else { "le" });
                 let x = self.int(d);
                 let x = if n < 8 && self.rng.chance(80) {
                     format!("(({x}) % 256).abs()")
                 } else {
                     x
                 };
-                let e = if self.rng.chance(50) { "be" } else { "le" };
                 format!("({x}).to_{e}_bytes({n}).{e}_int(0, {n})")
             }
-            _ => {
-                let w = if self.rng.chance(50) { "be" } else { "le" };
-                let r = if self.rng.chance(50) { "be" } else { "le" };
-                format!("({}).to_{w}_bytes(8).reverse().{r}_int(0, 8)", self.int(d))
-            }
+            _ => format!("({}).to_be_bytes(8).reverse().be_int(0, 8)", self.int(d)),
         }
     }
 

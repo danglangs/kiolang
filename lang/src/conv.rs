@@ -372,7 +372,7 @@ pub fn to_le_bytes(x: i64, n: i64) -> Result<Vec<u8>, BeErr> {
 
 /// `b.le_int(at, n)` (L63): `be_int` with the bytes read least significant first.
 pub fn le_int(b: &[u8], at: i64, n: i64) -> Result<i64, BeErr> {
-    Ok(int_bytes(b, at, n)?.iter().rev().fold(0u64, |r, &c| r << 8 | u64::from(c)) as i64)
+    Ok(int_bytes(b, at, n)?.iter().rfold(0u64, |r, &c| r << 8 | u64::from(c)) as i64)
 }
 
 /// The `n` bytes from `at` that `be_int` and `le_int` read, or their error.
