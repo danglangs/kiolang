@@ -1893,7 +1893,7 @@ fn floats_typecheck() {
     ok("fn main() -> Bool {
             let x: Float = -1.5 * 2.0 / 3.0 % 1.0 + 0.5 - 1e3;
             let n: Option<Int> = x.to_int();
-            let s: Str = x.abs().floor().ceil().round().sqrt().to_str();
+            let s: Str = x.abs().floor().ceil().round().sqrt().ln().exp().to_str();
             let f: Option<Float> = s.parse_float();
             x < 1.0 && x <= 1.0 && x > 0.0 && x >= 0.0 && x == x && x != 1.0 && !x.is_nan() && 1.to_float() == 1.0
         }");

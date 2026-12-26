@@ -7,6 +7,7 @@ pub mod contract;
 pub mod conv;
 pub mod digest;
 pub mod eval;
+pub mod fmath;
 pub mod hmap;
 pub mod init;
 pub mod ir;

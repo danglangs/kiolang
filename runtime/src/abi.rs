@@ -547,6 +547,16 @@ pub extern "C" fn rt_float_round(x: f64) -> f64 {
 }
 
 #[no_mangle]
+pub extern "C" fn rt_float_ln(x: f64) -> f64 {
+    crate::fmath::ln(x)
+}
+
+#[no_mangle]
+pub extern "C" fn rt_float_exp(x: f64) -> f64 {
+    crate::fmath::exp(x)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn rt_bytes_len(b: u32) -> i64 {
     // SAFETY: the group's contract.
     unsafe { text::len(ptr(b)) }

@@ -3435,6 +3435,8 @@ impl<'m> FuncGen<'_, 'm> {
                     Builtin::FloatToStr => ("rt_float_to_str", Nothing, None),
                     Builtin::FloatToInt => ("rt_float_to_int_u", Nothing, None),
                     Builtin::FloatRound => ("rt_float_round", Nothing, None),
+                    Builtin::FloatLn => ("rt_float_ln", Nothing, None),
+                    Builtin::FloatExp => ("rt_float_exp", Nothing, None),
                     Builtin::StrSlice => ("rt_str_slice", Nothing, Some(SLICE_BOUNDS)),
                     Builtin::BytesSlice => ("rt_bytes_slice", Nothing, Some(SLICE_BOUNDS)),
                     Builtin::StrParseInt => ("rt_str_parse_int_u", Nothing, None),

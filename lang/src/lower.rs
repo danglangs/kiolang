@@ -1352,6 +1352,8 @@ impl<'a> Lowerer<'a> {
                     (T::Float, "ceil") => Builtin::FloatCeil,
                     (T::Float, "round") => Builtin::FloatRound,
                     (T::Float, "sqrt") => Builtin::FloatSqrt,
+                    (T::Float, "ln") => Builtin::FloatLn,
+                    (T::Float, "exp") => Builtin::FloatExp,
                     (T::Float, "is_nan") => Builtin::FloatIsNan,
                     (T::Float, "is_finite") => Builtin::FloatIsFinite,
                     (T::Float, "is_infinite") => Builtin::FloatIsInfinite,

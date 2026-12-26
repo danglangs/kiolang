@@ -1875,6 +1875,8 @@ fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
         (B::FloatCeil, Value::Float(x)) => Value::Float(x.ceil()),
         (B::FloatRound, Value::Float(x)) => Value::Float(x.round()),
         (B::FloatSqrt, Value::Float(x)) => Value::Float(x.sqrt()),
+        (B::FloatLn, Value::Float(x)) => Value::Float(crate::fmath::ln(*x)),
+        (B::FloatExp, Value::Float(x)) => Value::Float(crate::fmath::exp(*x)),
         (B::FloatIsNan, Value::Float(x)) => Value::Bool(x.is_nan()),
         (B::FloatIsFinite, Value::Float(x)) => Value::Bool(x.is_finite()),
         (B::FloatIsInfinite, Value::Float(x)) => Value::Bool(x.is_infinite()),

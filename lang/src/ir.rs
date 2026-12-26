@@ -366,6 +366,8 @@ pub enum Builtin {
     FloatCeil,
     FloatRound,
     FloatSqrt,
+    FloatLn,
+    FloatExp,
     FloatIsNan,
     FloatIsFinite,
     FloatIsInfinite,

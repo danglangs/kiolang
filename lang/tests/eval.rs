@@ -1418,6 +1418,12 @@ fn float_methods() {
     assert_eq!(float("0.49999999999999994.round()"), "0");
     assert_eq!(float("9.0.sqrt()"), "3");
     assert_eq!(float("(-1.0).sqrt()"), "NaN");
+    assert_eq!(float("1.0.exp()"), "2.718281828459045");
+    assert_eq!(float("10.0.ln()"), "2.302585092994046");
+    assert_eq!(float("0.0.ln()"), "-inf");
+    assert_eq!(float("(-1.0).ln()"), "NaN");
+    assert_eq!(float("1000.0.exp()"), "inf");
+    assert_eq!(float("(-1000.0).exp()"), "0");
     assert_eq!(float("(1.0 / 0.0).floor()"), "inf");
     assert_eq!(
         int("fn main() -> Bool { (0.0 / 0.0).is_nan() && !1.0.is_nan() }"),

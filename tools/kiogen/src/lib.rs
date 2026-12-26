@@ -45,7 +45,7 @@ pub struct Features {
     pub adts: bool,
     /// `Float` locals, parameters and results: literals (NaN, infinities, `-0.0`, the
     /// extremes, halves), every operator, `+=` and `-=`, comparisons, `to_str`, `to_int`,
-    /// `to_float`, `parse_float`, `abs`, `floor`, `ceil`, `round`, `sqrt` and the `is_` tests.
+    /// `to_float`, `parse_float`, `abs`, `floor`, `ceil`, `round`, `sqrt`, `ln`, `exp` and the `is_` tests.
     pub floats: bool,
     /// `map`, `filter`, `any` and `all` on `List<Int>` values, each with a closure applying one
     /// operator to the element and a literal or a captured `Int` local; `sort_by` (with
@@ -1126,7 +1126,7 @@ impl Gen<'_> {
                 }
                 5 => return format!("(-{})", self.float(d)),
                 6 => {
-                    let m = *self.rng.pick(&["abs", "floor", "ceil", "round", "sqrt"]);
+                    let m = *self.rng.pick(&["abs", "floor", "ceil", "round", "sqrt", "ln", "exp"]);
                     return format!("({}).{m}()", self.float(d));
                 }
                 7 => return format!("({}).to_float()", self.int(d)),

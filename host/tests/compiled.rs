@@ -1093,6 +1093,42 @@ fn float_operators_on_every_pair() {
     assert!(out.starts_with("0 0 0 NaN NaN -0 <=>===\n"), "{}", &out[..40]);
 }
 
+/// `ln` and `exp` (lang/src/fmath.rs, L60) give the interpreter's bits: random finite floats over
+/// the whole range (from their bits), over `exp`'s finite range and near 1. `to_str` is the
+/// shortest round trip, so equal strings are equal bits.
+#[test]
+fn ln_and_exp_match_the_interpreter_bit_for_bit() {
+    let mut s = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    let mut xs = Vec::new();
+    while xs.len() < 3000 {
+        let u = next();
+        let x = match xs.len() % 3 {
+            0 => f64::from_bits(u),
+            1 => -745.2 + 1455.0 * (u >> 11) as f64 / (1u64 << 53) as f64,
+            _ => 0.9 + 0.2 * (u >> 11) as f64 / (1u64 << 53) as f64,
+        };
+        if x.is_finite() {
+            xs.push(format!("{x:?}"));
+        }
+    }
+    let src = format!(
+        "fn main() -> List<Float> {{
+            let mut out: List<Float> = [];
+            for x in [{}] {{ out.push(x.ln()); out.push(x.exp()); }}
+            out
+        }}",
+        xs.join(", ")
+    );
+    let out = value(&src);
+    assert_eq!(out.matches(", ").count(), 5999);
+}
+
 /// The methods on every float: `round` halves away from zero (0.49999999999999994 is 0),
 /// `to_int` is `None` past `Int` or for NaN and infinities.
 #[test]
@@ -1103,6 +1139,7 @@ fn float_methods_match_the_interpreter() {
             for x in {FLOATS} {{
                 out += x.to_str() + \": \" + x.abs().to_str() + \" \" + x.floor().to_str() + \" \" + x.ceil().to_str() + \" \";
                 out += x.round().to_str() + \" \" + x.sqrt().to_str() + \" \";
+                out += x.ln().to_str() + \" \" + x.exp().to_str() + \" \";
                 out += x.to_int().unwrap_or(7).to_str() + \" \";
                 if x.to_int().is_some() {{ out += \"some \"; }}
                 if x.is_nan() {{ out += \"nan \"; }}

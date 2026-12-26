@@ -9,6 +9,7 @@
 //! - `data`: a property's case or `init`'s value, read from the host's text (P18).
 //! - `sort`, `digest`: `sort_by`'s merge sort; SHA-256, hex and `ct_eq`. lang's own files.
 //! - `conv`: `Int.pow`, URL encoding and ISO dates; lang's own file too.
+//! - `fmath`: `Float.ln` and `Float.exp`, lang's own file, so both paths give the same bits.
 //! - `obj`: object layout, allocation, `inc`, `dec`, `unique`; the safe-to-call Rust layer.
 //! - `abi`: the `extern "C"` functions generated code calls, over `u32` addresses (wasm32 only).
 //! - `entry`: the `compiled` world's `run` export, and the entry codegen fills (wasm32 only).
@@ -34,6 +35,8 @@ pub mod desc;
 pub mod digest;
 pub mod display;
 pub mod float;
+#[path = "../../lang/src/fmath.rs"]
+pub mod fmath;
 pub mod heap;
 #[path = "../../lang/src/hmap.rs"]
 pub mod hmap;

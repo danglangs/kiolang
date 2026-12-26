@@ -818,7 +818,7 @@ impl<'a> Walk<'a> {
             IntPow | IntCheckedPow | IntShl | IntShr | IntBitAnd | IntBitOr | IntBitXor | IntWithin | IntCheckedAdd
             | IntCheckedSub | IntCheckedMul => ARITH,
             IntToFloat | StrParseFloat | FloatToStr | FloatToInt | FloatAbs | FloatFloor | FloatCeil | FloatRound
-            | FloatSqrt | FloatIsNan | FloatIsFinite | FloatIsInfinite | FloatMin | FloatMax => {
+            | FloatSqrt | FloatLn | FloatExp | FloatIsNan | FloatIsFinite | FloatIsInfinite | FloatMin | FloatMax => {
                 return self.refuse(span, format!("{form}, a `Float` operation"), FLOAT_EQ);
             }
             _ => match recv {
