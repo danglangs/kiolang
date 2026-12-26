@@ -34,12 +34,18 @@ pub const OBJ: u32 = 6;
 /// A message and the byte offset it names.
 type Error = (&'static str, usize);
 
-/// The descriptor of payload slot 0 of variant `v` of enum descriptor `d`.
-fn payload_desc(t: &Table, d: u32, v: u32) -> u32 {
-    match t.desc(d) {
-        Desc::Enum { variants, .. } => t.slots(t.variant(variants, v).slots)[0],
+/// The descriptors `Json` (payload slot 0 of variant 0 of enum `result`), `List<Json>` and
+/// `Map<Str, Json>` (the payloads of its `Arr` and `Obj`). Panics unless `Json` has the slots
+/// `make` writes: none for `Null`, one for each other variant.
+fn json_descs(t: &Table, result: u32) -> (u32, u32, u32) {
+    let variants = |d| match t.desc(d) {
+        Desc::Enum { variants, .. } => &t.variants[variants.start as usize..][..variants.len as usize],
         d => panic!("{d:?} is not an enum"),
-    }
+    };
+    let json = t.slots[variants(result)[0].slots.start as usize];
+    let vs = variants(json);
+    assert!(vs.len() == 7 && vs[0].slots.len == 0 && vs[1..].iter().all(|v| v.slots.len == 1));
+    (json, t.slots[vs[5].slots.start as usize], t.slots[vs[6].slots.start as usize])
 }
 
 /// `s.parse_json()` as a `Result<Json, Str>` of descriptor `result`.
@@ -47,17 +53,18 @@ fn payload_desc(t: &Table, d: u32, v: u32) -> u32 {
 /// # Safety
 /// The module's contract; `s` is a `Str`.
 pub unsafe fn parse(t: &Table, result: u32, s: *mut Header) -> *mut Header {
-    let json = payload_desc(t, result, 0);
+    let (json, list, map) = json_descs(t, result);
     let mut p = Parser {
         t,
         // SAFETY: the caller's guarantee; `s` outlives the parse.
         b: unsafe { obj::bytes(s) },
         json,
-        list: payload_desc(t, json, ARR),
-        map: payload_desc(t, json, OBJ),
+        list,
+        map,
         scratch: Vec::new(),
         keys: Vec::new(),
         made: 0,
+        items: Vec::new(),
     };
     let (v, slot) = match p.document() {
         Ok(j) => (0, j),
@@ -85,20 +92,15 @@ struct Parser<'a, 't> {
     keys: Vec<Option<StrKey>>,
     /// Keys made before `keys` has its slots.
     made: u32,
+    /// The items of the arrays still open, innermost last, each owned: an array takes its own
+    /// off the top when it closes, into a buffer of its size (P28).
+    items: Vec<u64>,
 }
 
-/// Where a parsed string's bytes are: `b[a..e]` if it had no escapes, else `scratch`.
-type Text = Option<(usize, usize)>;
-
-/// Owned `Json` slots, released if a parse fails before they are put in a list.
-struct Items<'a, 't> {
-    t: &'a Table<'t>,
-    v: Vec<u64>,
-}
-
-impl Drop for Items<'_, '_> {
+impl Drop for Parser<'_, '_> {
+    /// Releases the items of the arrays a failed parse left open.
     fn drop(&mut self) {
-        for &x in &self.v {
+        for &x in &self.items {
             // SAFETY: each is an owned `Json`.
             unsafe { obj::dec(self.t, from_slot(x)) };
         }
@@ -121,6 +123,7 @@ impl Drop for Fields<'_, '_> {
 }
 
 /// `Parser::keys`'s slot for key bytes `b`: from the length and the first and last bytes.
+#[inline(always)]
 fn key_slot(b: &[u8]) -> usize {
     match (b.first(), b.last()) {
         (Some(&f), Some(&l)) => {
@@ -131,7 +134,7 @@ fn key_slot(b: &[u8]) -> usize {
     }
 }
 
-impl Parser<'_, '_> {
+impl<'a, 't> Parser<'a, 't> {
     fn document(&mut self) -> Result<u64, Error> {
         let (v, i) = self.value(self.ws(0), 0)?;
         let end = self.ws(i);
@@ -143,13 +146,24 @@ impl Parser<'_, '_> {
         Ok(v)
     }
 
+    #[inline(always)]
     fn byte(&self, i: usize) -> Option<u8> {
         self.b.get(i).copied()
     }
 
+    /// The offset of the first byte from `i` on that is not whitespace; runs of spaces after a
+    /// newline (indentation) are skipped 8 at a time.
+    #[inline(always)]
     fn ws(&self, mut i: usize) -> usize {
-        while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.byte(i) {
-            i += 1;
+        while let Some(&c) = self.b.get(i) {
+            if c > b' ' {
+                break;
+            }
+            match c {
+                b' ' | b'\t' | b'\r' => i += 1,
+                b'\n' => i = spaces(self.b, i + 1),
+                _ => break,
+            }
         }
         i
     }
@@ -158,37 +172,37 @@ impl Parser<'_, '_> {
         self.byte(i).is_some_and(|c| c.is_ascii_digit())
     }
 
-    /// A new `Json` of variant `v`, owning `payload` if it has one.
-    fn make(&self, v: u32, payload: Option<u64>) -> u64 {
-        // Every variant but `Null` has one slot.
-        to_slot(match payload {
-            Some(x) => obj::variant1(self.t, self.json, v, x),
-            None => obj::alloc(self.t, self.json, v),
-        })
+    /// A new `Json` of variant `v` (not `Null`), owning `x`.
+    #[inline(always)]
+    fn make(&self, v: u32, x: u64) -> u64 {
+        // SAFETY: `json_descs` checked that variant `v` has one slot, written here before the
+        // object is shared.
+        unsafe {
+            let p = obj::alloc_unfilled(self.json, Some(v), 1);
+            obj::field::<u64>(p, obj::ENUM_SLOTS).write(x);
+            to_slot(p)
+        }
     }
 
     /// The value at `i`, inside `depth` containers, and the offset after it.
     fn value(&mut self, i: usize, depth: usize) -> Result<(u64, usize), Error> {
         match self.byte(i) {
-            Some(b'n') => self.literal(i, b"null", "expected 'null'", NULL, None),
-            Some(b't') => self.literal(i, b"true", "expected 'true'", BOOL, Some(1)),
-            Some(b'f') => self.literal(i, b"false", "expected 'false'", BOOL, Some(0)),
             Some(b'"') => {
-                let (text, j) = self.string(i)?;
-                let s = obj::new_bytes(desc::STR, self.text(text));
-                Ok((self.make(STR, Some(to_slot(s))), j))
+                let (a, e, j) = self.string(i)?;
+                let s = obj::new_bytes(desc::STR, self.text(a, e));
+                Ok((self.make(STR, to_slot(s)), j))
             }
-            Some(b'[') => self.array(i, depth + 1),
+            Some(b'0'..=b'9' | b'-') => self.number(i),
             Some(b'{') => self.object(i, depth + 1),
-            Some(c) if c == b'-' || c.is_ascii_digit() => self.number(i),
+            Some(b'[') => self.array(i, depth + 1),
+            Some(b't') if self.b[i..].starts_with(b"true") => Ok((self.make(BOOL, 1), i + 4)),
+            Some(b'f') if self.b[i..].starts_with(b"false") => Ok((self.make(BOOL, 0), i + 5)),
+            // SAFETY: `json_descs` checked that `Null` has no slots.
+            Some(b'n') if self.b[i..].starts_with(b"null") => Ok((to_slot(unsafe { obj::alloc_unfilled(self.json, Some(NULL), 0) }), i + 4)),
+            Some(b't') => Err(("expected 'true'", i)),
+            Some(b'f') => Err(("expected 'false'", i)),
+            Some(b'n') => Err(("expected 'null'", i)),
             _ => Err(("expected a value", i)),
-        }
-    }
-
-    fn literal(&self, i: usize, word: &[u8], msg: &'static str, v: u32, p: Option<u64>) -> Result<(u64, usize), Error> {
-        match self.b[i..].starts_with(word) {
-            true => Ok((self.make(v, p), i + word.len())),
-            false => Err((msg, i)),
         }
     }
 
@@ -205,48 +219,51 @@ impl Parser<'_, '_> {
     }
 
     /// A number: `Num` without fraction or exponent if it fits `Int`, else `Float`.
+    #[inline(always)]
     fn number(&self, i: usize) -> Result<(u64, usize), Error> {
         let neg = self.byte(i) == Some(b'-');
-        let mut j = i + usize::from(neg);
-        if !self.digit(j) {
-            return Err(("expected a digit", j));
-        }
-        // The magnitude, `None` once it passes `u64`. A leading 0 ends the integer part.
-        let mut mag = Some(0u64);
-        if self.byte(j) == Some(b'0') {
-            j += 1;
-        } else {
-            while let Some(c @ b'0'..=b'9') = self.byte(j) {
-                // `m * 10 + d` unless it passes `u64::MAX` (`checked_mul` is a 128-bit multiply
-                // on wasm32).
-                let d = u64::from(c - b'0');
-                mag = mag.filter(|&m| m < u64::MAX / 10 || (m == u64::MAX / 10 && d <= u64::MAX % 10));
-                mag = mag.map(|m| m * 10 + d);
-                j += 1;
+        let start = i + usize::from(neg);
+        // The magnitude: 19 digits always fit a `u64`, and more never fit an `Int`. A leading
+        // 0 ends the integer part.
+        let mut m = 0u64;
+        let mut j = start;
+        match self.byte(j) {
+            Some(b'0') => j += 1,
+            Some(b'1'..=b'9') => {
+                while let Some(c @ b'0'..=b'9') = self.byte(j) {
+                    m = m.wrapping_mul(10).wrapping_add(u64::from(c - b'0'));
+                    j += 1;
+                }
             }
+            _ => return Err(("expected a digit", j)),
         }
-        let mut real = false;
+        if let Some(b'.' | b'e' | b'E') = self.byte(j) {
+            return self.real(i, j);
+        }
+        let n = match neg {
+            _ if j - start > 19 => None,
+            false if m <= i64::MAX as u64 => Some(m as i64),
+            true if m <= 1 << 63 => Some((m as i64).wrapping_neg()),
+            _ => None,
+        };
+        match n {
+            Some(n) => Ok((self.make(NUM, n as u64), j)),
+            None => self.real(i, j),
+        }
+    }
+
+    /// The `Float` whose text starts at `i`, its integer part ending at `j`.
+    #[inline(never)]
+    fn real(&self, i: usize, mut j: usize) -> Result<(u64, usize), Error> {
         if self.byte(j) == Some(b'.') {
-            real = true;
             j = self.digits(j + 1)?;
         }
         if let Some(b'e' | b'E') = self.byte(j) {
-            real = true;
             j += 1;
             if let Some(b'+' | b'-') = self.byte(j) {
                 j += 1;
             }
             j = self.digits(j)?;
-        }
-        if !real {
-            let n = match (neg, mag) {
-                (false, Some(m)) if m <= i64::MAX as u64 => Some(m as i64),
-                (true, Some(m)) if m <= 1 << 63 => Some((m as i64).wrapping_neg()),
-                _ => None,
-            };
-            if let Some(n) = n {
-                return Ok((self.make(NUM, Some(n as u64)), j));
-            }
         }
         // SAFETY: the number's bytes are ASCII.
         let text = unsafe { core::str::from_utf8_unchecked(&self.b[i..j]) };
@@ -254,27 +271,36 @@ impl Parser<'_, '_> {
         if !x.is_finite() {
             return Err(("number out of range", i));
         }
-        Ok((self.make(FLOAT, Some(x.to_bits())), j))
+        Ok((self.make(FLOAT, x.to_bits()), j))
     }
 
-    fn text(&self, t: Text) -> &[u8] {
-        match t {
-            Some((a, e)) => &self.b[a..e],
+    /// A parsed string's bytes: `b[a..e]` if it had no escapes (`a < e` or empty), else
+    /// `scratch` (`a` past the input's end).
+    #[inline(always)]
+    fn text(&self, a: usize, e: usize) -> &[u8] {
+        match self.b.get(a..e) {
+            Some(s) => s,
             None => &self.scratch,
         }
     }
 
-    /// The key of text `k`: the `keys` entry of its slot if it has these bytes, else a new one,
-    /// which takes the slot.
-    fn key(&mut self, k: Text) -> StrKey {
-        if self.keys.is_empty() {
+    /// The key of bytes `b` (`text`'s): the `keys` entry of its slot if it has these bytes, else
+    /// a new one, which takes the slot.
+    #[inline(always)]
+    fn key(&mut self, a: usize, e: usize) -> StrKey {
+        if self.keys.is_empty() && self.made < 16 {
             self.made += 1;
-            if self.made <= 16 {
-                return StrKey::from(self.text(k));
-            }
+            return StrKey::from(self.text(a, e));
+        }
+        self.shared_key(a, e)
+    }
+
+    #[inline(never)]
+    fn shared_key(&mut self, a: usize, e: usize) -> StrKey {
+        if self.keys.is_empty() {
             self.keys.resize_with(64, || None);
         }
-        let b = self.text(k);
+        let b = self.text(a, e);
         let slot = key_slot(b);
         if let Some(s) = &self.keys[slot] {
             if crate::text::bytes_eq(s, b) {
@@ -286,18 +312,26 @@ impl Parser<'_, '_> {
         s
     }
 
-    /// The string whose opening quote is at `i`, and the offset after its closing quote.
-    fn string(&mut self, i: usize) -> Result<(Text, usize), Error> {
-        let mut j = plain(self.b, i + 1);
+    /// The string whose opening quote is at `i`: where its bytes are (`text`'s `a` and `e`),
+    /// and the offset after its closing quote.
+    #[inline(always)]
+    fn string(&mut self, i: usize) -> Result<(usize, usize, usize), Error> {
+        let j = plain(self.b, i + 1);
         if self.byte(j) == Some(b'"') {
-            return Ok((Some((i + 1, j)), j + 1));
+            return Ok((i + 1, j, j + 1));
         }
+        self.escaped(i, j)
+    }
+
+    /// `string` from `j`, the first byte after `i` that ends a plain run, on.
+    #[inline(never)]
+    fn escaped(&mut self, i: usize, mut j: usize) -> Result<(usize, usize, usize), Error> {
         self.scratch.clear();
         self.scratch.extend_from_slice(&self.b[i + 1..j]);
         loop {
             match self.byte(j) {
                 None => return Err(("unterminated string starting", i)),
-                Some(b'"') => return Ok((None, j + 1)),
+                Some(b'"') => return Ok((usize::MAX, usize::MAX, j + 1)),
                 Some(b'\\') => {}
                 Some(_) => return Err(("unescaped control character", j)),
             }
@@ -357,15 +391,12 @@ impl Parser<'_, '_> {
         if depth > MAX_DEPTH {
             return Err(("nesting deeper than 128", i));
         }
-        let mut items = Items {
-            t: self.t,
-            v: Vec::new(),
-        };
+        let base = self.items.len();
         let mut j = self.ws(i + 1);
         if self.byte(j) != Some(b']') {
             loop {
                 let (v, k) = self.value(j, depth)?;
-                items.v.push(v);
+                self.items.push(v);
                 j = self.ws(k);
                 match self.byte(j) {
                     Some(b']') => break,
@@ -374,8 +405,9 @@ impl Parser<'_, '_> {
                 }
             }
         }
-        let list = obj::new_list(self.list, core::mem::take(&mut items.v));
-        Ok((self.make(ARR, Some(to_slot(list))), j + 1))
+        let list = obj::new_list(self.list, self.items[base..].to_vec());
+        self.items.truncate(base);
+        Ok((self.make(ARR, to_slot(list)), j + 1))
     }
 
     /// The object whose `{` is at `i`; `depth` includes it. Keys keep the text's order; a
@@ -388,20 +420,26 @@ impl Parser<'_, '_> {
             t: self.t,
             m: HashMap::new(),
         };
+        // A bit per `key_slot` of the keys so far: a key whose bit is clear is new (P28).
+        let mut seen = 0u64;
         let mut j = self.ws(i + 1);
         if self.byte(j) != Some(b'}') {
             loop {
                 if self.byte(j) != Some(b'"') {
                     return Err(("expected a string key", j));
                 }
-                let (k, after) = self.string(j)?;
-                let key = Key::Str(self.key(k));
+                let (a, e, after) = self.string(j)?;
+                let bit = 1 << key_slot(self.text(a, e));
+                let key = Key::Str(self.key(a, e));
                 j = self.ws(after);
                 if self.byte(j) != Some(b':') {
                     return Err(("expected ':'", j));
                 }
                 let (v, after) = self.value(self.ws(j + 1), depth)?;
-                if let Some(old) = fields.m.insert(key, v) {
+                if seen & bit == 0 {
+                    seen |= bit;
+                    fields.m.insert_new(key, v);
+                } else if let Some(old) = fields.m.insert(key, v) {
                     // SAFETY: the replaced value was owned here.
                     unsafe { obj::dec(self.t, from_slot(old)) };
                 }
@@ -414,12 +452,25 @@ impl Parser<'_, '_> {
             }
         }
         let map = obj::new_hash_map(self.map, core::mem::take(&mut fields.m));
-        Ok((self.make(OBJ, Some(to_slot(map))), j + 1))
+        Ok((self.make(OBJ, to_slot(map)), j + 1))
     }
+}
+
+/// The offset of the first byte from `i` on that is not a space, skipping 8 at a time.
+#[inline(always)]
+fn spaces(b: &[u8], mut i: usize) -> usize {
+    while let Some(w) = b.get(i..i + 8) {
+        if w != b"        " {
+            break;
+        }
+        i += 8;
+    }
+    i
 }
 
 /// The offset of the first byte from `i` on that ends a string's plain run: `"`, `\`, a
 /// control byte, or the end. Eight bytes at a time while eight are left.
+#[inline(always)]
 fn plain(b: &[u8], mut i: usize) -> usize {
     const ONES: u64 = 0x0101_0101_0101_0101;
     const HIGH: u64 = 0x8080_8080_8080_8080;

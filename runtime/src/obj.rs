@@ -123,6 +123,7 @@ impl StrKey {
     pub fn object(&self) -> *mut Header {
         self.s.as_ptr()
     }
+
 }
 
 /// The first 8 bytes of `b` (zero-padded) as a big-endian number. Keys whose prefixes differ
@@ -416,7 +417,17 @@ pub unsafe fn slot(t: &Table, p: *mut Header, i: usize) -> *mut u64 {
 }
 
 fn layout(size: usize) -> Layout {
-    Layout::from_size_align(size, 8).unwrap()
+    match Layout::from_size_align(size, 8) {
+        Ok(l) => l,
+        Err(_) => too_large(),
+    }
+}
+
+/// Out of line, so `layout`'s callers set up no frame for the message (P28).
+#[cold]
+#[inline(never)]
+fn too_large() -> ! {
+    panic!("an object larger than isize::MAX")
 }
 
 /// A fresh object of `size` bytes, `rc` 1. The bytes after the header are uninitialized for
@@ -828,8 +839,11 @@ fn not_an_object() -> ! {
 /// # Safety
 /// The module's contract, and `p` has no references left.
 unsafe fn free(t: &Table, mut p: *mut Header) {
-    // The first child that dies is freed next; the others wait in `work`, which allocates only
-    // if an object has two.
+    // The first child that dies is freed next; the others wait in `few`, then in `work`, which
+    // allocates only past `FEW` waiting (P28: a JSON object's values grew it on every free).
+    const FEW: usize = 8;
+    let mut few = [ptr::null_mut::<Header>(); FEW];
+    let mut waiting = 0;
     let mut work = Vec::new();
     // Objects freed, and bytes listed for `heap::add_freed`.
     let mut n: isize = 0;
@@ -850,6 +864,9 @@ unsafe fn free(t: &Table, mut p: *mut Header) {
                 if release(c) {
                     if next.is_null() {
                         next = c;
+                    } else if waiting < FEW {
+                        few[waiting] = c;
+                        waiting += 1;
                     } else {
                         work.push(c);
                     }
@@ -925,13 +942,15 @@ unsafe fn free(t: &Table, mut p: *mut Header) {
             n += 1;
             bytes += free_quiet(p, size);
         }
-        p = if next.is_null() {
-            match work.pop() {
-                Some(c) => c,
-                None => break,
-            }
-        } else {
+        p = if !next.is_null() {
             next
+        } else if let Some(c) = work.pop() {
+            c
+        } else if waiting > 0 {
+            waiting -= 1;
+            few[waiting]
+        } else {
+            break;
         };
     }
     live_add(-n);
