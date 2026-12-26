@@ -415,14 +415,26 @@ fn push_int(src: &str, start: usize, end: usize, v: Option<u64>, tokens: &mut Ve
         }
         _ => {}
     }
-    let neg = tokens.last().is_some_and(|t| t.kind == Kind::Sym("-"));
     let hex = text.starts_with("0x") || text.starts_with("0b");
-    let hint = match v {
-        Some(n) if n == min && neg => format!("Int's smallest is written after a unary `-`: `(-{text})`"),
-        Some(n) if n == min => format!("for Int's smallest, write `-{text}`"),
-        Some(n) if hex => format!("Int is signed 64-bit: as bits this is the Int `{}`", n as i64),
-        _ if hex => "Int is 64-bit: at most 0x7FFF_FFFF_FFFF_FFFF".to_string(),
-        _ => "Int is 64-bit: at most 9223372036854775807".to_string(),
+    let max = if hex {
+        "0x7FFF_FFFF_FFFF_FFFF"
+    } else {
+        "9223372036854775807"
+    };
+    // The `-` before the literal: after an operand, after another `-`, or unary.
+    let minus = match tokens.as_slice() {
+        [.., before, last] if last.kind == Kind::Sym("-") && before.kind == Kind::Sym("-") => "--",
+        [.., before, last] if last.kind == Kind::Sym("-") && ends_operand(before) => "a-",
+        [.., last] if last.kind == Kind::Sym("-") => "-",
+        _ => "",
+    };
+    let hint = match (v, minus) {
+        (Some(n), "a-") if n == min => format!("subtract Int's smallest in two steps: `- {max} - 1`"),
+        (Some(n), "--") if n == min => "negating Int's smallest overflows: drop one `-`".to_string(),
+        (Some(n), "-") if n == min => format!("put Int's smallest in parentheses: `(-{text})`"),
+        (Some(n), _) if n == min => format!("for Int's smallest, write `-{text}`"),
+        (Some(n), _) if hex => format!("Int is signed 64-bit: as bits this is the Int `{}`", n as i64),
+        _ => format!("Int is 64-bit: at most {max}"),
     };
     let msg = match hex {
         true => format!("`{text}` is past Int's largest, 0x7FFF_FFFF_FFFF_FFFF"),
@@ -489,7 +501,7 @@ fn radix_lit(src: &str, start: usize, tokens: &mut Vec<Token>) -> Result<usize, 
     debug_assert_eq!(after, end);
     if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
         let msg = format!("a {name} literal is an `Int`, with no `.`");
-        let hint = "write a `Float` in decimal: `1.5`";
+        let hint = "a `Float` is written in decimal, as `1.5`";
         return Err(err(start, lit_end(bytes, end), &msg, Some(hint)));
     }
     let v = u64::from_str_radix(&body.replace('_', ""), radix).ok();

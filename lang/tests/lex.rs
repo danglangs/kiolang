@@ -418,10 +418,12 @@ fn smallest_int_literal() {
     let t = lex("f(- 9223372036854775808)").unwrap();
     assert_eq!((t[2].span.start, t[2].span.end), (2, 23));
     let msg = "integer literal does not fit in `Int` (i64)";
-    let min = "Int's smallest is written after a unary `-`: `(-9223372036854775808)`";
-    rejects("x -9223372036854775808", (3, 22), msg, Some(min));
-    rejects("- -9223372036854775808", (3, 22), msg, Some(min));
-    rejects("-9223372036854775808.abs()", (1, 20), msg, Some(min));
+    let sub = "subtract Int's smallest in two steps: `- 9223372036854775807 - 1`";
+    rejects("x -9223372036854775808", (3, 22), msg, Some(sub));
+    let twice = "negating Int's smallest overflows: drop one `-`";
+    rejects("- -9223372036854775808", (3, 22), msg, Some(twice));
+    let paren = "put Int's smallest in parentheses: `(-9223372036854775808)`";
+    rejects("-9223372036854775808.abs()", (1, 20), msg, Some(paren));
     assert_eq!(kinds("-9223372036854775808..0")[0], Kind::Int(i64::MIN));
     let max = "Int is 64-bit: at most 9223372036854775807";
     rejects("x = 9223372036854775809", (4, 23), msg, Some(max));
@@ -462,8 +464,10 @@ fn rejects_hex_binary_and_separators() {
         past,
         Some("for Int's smallest, write `-0x8000000000000000`"),
     );
-    let after = "Int's smallest is written after a unary `-`: `(-0x8000000000000000)`";
+    let after = "subtract Int's smallest in two steps: `- 0x7FFF_FFFF_FFFF_FFFF - 1`";
     rejects("x -0x8000000000000000", (3, 21), past, Some(after));
+    let paren = "put Int's smallest in parentheses: `(-0x8000000000000000)`";
+    rejects("f(-0x8000000000000000.abs())", (3, 21), past, Some(paren));
     let ones = "`0xFFFF_FFFF_FFFF_FFFF` is past Int's largest, 0x7FFF_FFFF_FFFF_FFFF";
     rejects(
         "0xFFFF_FFFF_FFFF_FFFF",
@@ -531,7 +535,7 @@ fn rejects_hex_binary_and_separators() {
     rejects("0o17", (0, 4), octal, Some("write it in hex or decimal: `0xF` or `15`"));
     rejects("0o9", (0, 3), octal, Some("write it in hex (`0x..`) or decimal"));
     let dot = "a hex literal is an `Int`, with no `.`";
-    rejects("0x1.5", (0, 5), dot, Some("write a `Float` in decimal: `1.5`"));
+    rejects("0x1.5", (0, 5), dot, Some("a `Float` is written in decimal, as `1.5`"));
 
     let fix = |s: &str| format!("`_` goes only between two digits: `{s}`");
     rejects("0x_1", (0, 4), "`_` cannot come right after `0x`", Some(&fix("0x1")));
