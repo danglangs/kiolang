@@ -192,3 +192,96 @@ markdown::headings: offsets by line lengths when the source has a CR
 markdown::next_line: CRLF counted as one byte
 - { e + 2 } else
 + { e + 1 } else
+---
+# Tables (LIB81): GFM's rules as cmark-gfm renders them, and the bounds that keep their cost.
+markdown::delimiter_row: a left colon read as right
+- if i < n && s.byte_at(i) == 58 { a = 1; i += 1; }
++ if i < n && s.byte_at(i) == 58 { a = 2; i += 1; }
+---
+markdown::delimiter_row: a trailing `|` refused
+- if i + ws_len_at(s, i) == n { return out; }
++
+---
+markdown::delimiter_row: a delimiter row indented 4 columns
+- if indented(l, 4) { return []; }
++
+---
+markdown::row_cells: an escaped `|` splits the cell
+- if s.byte_at(i) == 92 && i + 1 < e && s.byte_at(i + 1) == 124 { esc = true; i += 1; }
++
+---
+markdown::row_cells: an escaped `|` left escaped
+- out.push(if esc { c.replace("\\|", "|") } else { c });
++ out.push(c);
+---
+markdown::row_cells: the leading `|` is a cell
+- if i < e && s.byte_at(i) == 124 { i += 1; }
++
+---
+markdown::head: a lazy header loses its leading whitespace
+- } else if l.lazy == 1 { " " + l.s } else { l.s }
++ } else { l.s.slice(ws_len(l.s), l.s.len()) }
+---
+markdown::table_under: more than 64 columns
+- a.len() <= MAX_COLUMNS &&
++
+---
+markdown::ends_table: a lone `|` is a row
+- if i + ws_len_at(l.s, i) == l.s.len() { return true; }
++
+---
+markdown::ends_table: indented code is a row
+- if l.lazy != 0 || is_blank(l) || indented(l, 4) { return true; }
++ if l.lazy != 0 || is_blank(l) { return true; }
+---
+markdown::ends_table: a list item is a row
+- (may_marker(c) && marker_end(l) >= 0)
++ false
+---
+markdown::ends_table: a ninth `>` ends the table
+- depth < MAX_DEPTH && ((c == 62
++ true && ((c == 62
+---
+markdown::parse: a lazy line is a delimiter row
+- if m.lazy == 0 && !asked && may_delim(lead(m)) {
++ if !asked && may_delim(lead(m)) {
+---
+markdown::parse: a paragraph is asked for a table at every delimiter row
+- asked = true;
++
+---
+markdown::parse: the header is the paragraph's first line
+- if !asked { last = m; }
++
+---
+markdown::parse: the paragraph before a table keeps its `\|`
+- .replace("\\|", "|"))); }
++ )); }
+---
+markdown::lazy_keep: a table is a paragraph, so the line after it is lazy
+- if table_under(last, a) { leaf = 3; continue; }
++ if table_under(last, a) { continue; }
+---
+markdown::lazy_keep: a paragraph is asked for a table at every delimiter row
+- asked = true;
++
+---
+markdown::lazy_keep: the header is the paragraph's first line
+- if !asked { last = x; }   // the next delimiter row's header
++
+---
+markdown::lazy_keep: a lazy line is not the header
+- if !asked { last = x; }   // a lazy line continues the paragraph
++
+---
+markdown::lazy_keep: a paragraph after one asked is not asked
+- asked = false;   // a new paragraph
++
+---
+markdown::render: a table's empty cells padded from another column
+- pad[c] = tds.slice(c, tds.len())
++ pad[c] = tds.slice(0, tds.len() - c)
+---
+markdown::render: a table without rows has a `<tbody>`
+- if rows.len() > 1 {
++ if rows.len() > 0 {

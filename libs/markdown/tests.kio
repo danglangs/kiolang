@@ -74,6 +74,13 @@ fn tables_as_cmark_gfm_renders_them() {
   assert_eq(html("- | a |\n  | - |\n  | b |\n- c"), "<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b</td>\n</tr>\n</tbody>\n</table>\n</li>\n<li>c</li>\n</ul>\n");
   assert_eq(html("- a\n  | b |\n  | - |\n | c |"), "<ul>\n<li>a\n<table>\n<thead>\n<tr>\n<th>b</th>\n</tr>\n</thead>\n</table>\n</li>\n</ul>\n<p>| c |</p>\n");
   assert_eq(html("1. x\n\n   | a |\n   | - |\n   | *b* |\n\n2. y"), "<ol>\n<li>\n<p>x</p>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><em>b</em></td>\n</tr>\n</tbody>\n</table>\n</li>\n<li>\n<p>y</p>\n</li>\n</ol>\n");
+  // A paragraph in a quote: a lazy line is no delimiter row, and is the header when it is the
+  // last line; asked once; a new paragraph asked again. The line after decides the quote's end.
+  assert_eq(html("> | a |\n| - |\n> b"), "<blockquote>\n<p>| a |\n| - |\nb</p>\n</blockquote>\n");
+  assert_eq(html("> a\n> | x | y |\n> | - |\n> | b |\n> | - |\nc"), "<blockquote>\n<p>a\n| x | y |\n| - |\n| b |\n| - |\nc</p>\n</blockquote>\n");
+  assert_eq(html("> a\n> -|-|\n>\n> b\n> :-\nc"), "<blockquote>\n<p>a\n-|-|</p>\n<table>\n<thead>\n<tr>\n<th align=\"left\">b</th>\n</tr>\n</thead>\n</table>\n</blockquote>\n<p>c</p>\n");
+  assert_eq(html("> a|z\n| b |\n> | - |\nd"), "<blockquote>\n<p>a|z</p>\n<table>\n<thead>\n<tr>\n<th>b</th>\n</tr>\n</thead>\n</table>\n</blockquote>\n<p>d</p>\n");
+  assert_eq(html("> a|z\n> | b |\n> | - |\nd"), "<blockquote>\n<p>a|z</p>\n<table>\n<thead>\n<tr>\n<th>b</th>\n</tr>\n</thead>\n</table>\n</blockquote>\n<p>d</p>\n");
 }
 
 // A table has at most 64 columns: a delimiter row with more starts none (README, Cost).
@@ -644,4 +651,17 @@ fn a_deep_list_with_lazy_lines() {
 fn a_deep_list_with_blank_lines() {
   let s = "- ".repeat(8) + "a\n" + "\n".repeat(9000) + " ".repeat(16) + "b\nc\n";
   assert_eq(html(s), bullets(8, "\n<p>a</p>\n<p>b\nc</p>\n"));
+}
+
+// Tables (LIB81): a table of 64 columns whose rows are one cell each, padded with 63 empty ones
+// (a cached string a row), and two-line tables in items opened and closed by tabbed lines.
+#[test]
+fn a_table_of_64_columns_with_short_rows() {
+  let out = html("|a".repeat(64) + "|\n" + "|-".repeat(64) + "|\n" + "a\n".repeat(6600));
+  assert(out.ends_with("<tr>\n<td>a</td>\n" + "<td></td>\n".repeat(63) + "</tr>\n</tbody>\n</table>\n"), "padded");
+}
+
+#[test]
+fn tiny_tables_in_tabbed_items() {
+  assert(html("\t- a\n\t  :-\n\t*\n_\n+ `\n".repeat(345)).ends_with("<p>_</p>\n<ul>\n<li>`</li>\n</ul>\n"), "tables");
 }

@@ -433,8 +433,8 @@ fn head(l: L) -> Str {
 }
 
 // Whether delimiter row alignments `a` start a table under a paragraph whose last line is `l`
-// (read by `head`): as many cells, at most MAX_COLUMNS. A paragraph is asked once, at its first delimiter
-// row: when that one does not start a table, no later one does (as cmark-gfm does).
+// (read by `head`): as many cells, at most MAX_COLUMNS. A paragraph is asked once, at its first
+// delimiter row: when that one does not start a table, no later one does (as cmark-gfm does).
 fn table_under(l: L, a: List<Int>) -> Bool {
   a.len() <= MAX_COLUMNS && row_cells(head(l), 0, MAX_COLUMNS + 1).len() == a.len()
 }
@@ -539,7 +539,7 @@ fn lazy_keep(lines: List<L>, from: Int, depth: Int) -> List<Int> {
       boxes = boxes.slice(0, k);
       leaf = 0;
     } else if x.lazy == 2 {
-      if !asked { last = x; }
+      if !asked { last = x; }   // a lazy line continues the paragraph
       continue;
     } else if leaf == 2 {
       if fence_close(x, f) { leaf = 0; }
@@ -554,7 +554,7 @@ fn lazy_keep(lines: List<L>, from: Int, depth: Int) -> List<Int> {
             asked = true;
           }
         }
-        if !asked { last = x; }
+        if !asked { last = x; }   // the next delimiter row's header
         continue;
       }
     } else if leaf == 3 {
@@ -579,7 +579,7 @@ fn lazy_keep(lines: List<L>, from: Int, depth: Int) -> List<Int> {
       }
       leaf = 1;
       last = x;
-      asked = false;
+      asked = false;   // a new paragraph
       break;
     }
   }
