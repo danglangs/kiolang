@@ -20,7 +20,9 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+- `Str.is_alphanumeric()` (L61): `true` when every character is a letter or digit in any script, as Rust's `char::is_alphanumeric` (`"µs"`, `"日本"`, `"٣"`; not `""`, `"·"`, `"😀"`), the same answer compiled and interpreted. Additive. Nothing breaks.
+
+None breaking.
 
 ## 0.1.35
 

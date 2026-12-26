@@ -3518,6 +3518,7 @@ impl<'m> FuncGen<'_, 'm> {
                     Builtin::ListJoin => ("rt_list_join", Nothing, None),
                     Builtin::StrToLowercase => ("rt_str_to_lowercase", Nothing, None),
                     Builtin::StrToUppercase => ("rt_str_to_uppercase", Nothing, None),
+                    Builtin::StrIsAlphanumeric => ("rt_str_is_alphanumeric", Nothing, None),
                     Builtin::StrSha256 | Builtin::BytesSha256 => ("rt_sha256", Nothing, None),
                     Builtin::Sha256New | Builtin::Sha256Update | Builtin::Sha256Finish => unreachable!("sha256"),
                     Builtin::BytesToHex => ("rt_bytes_to_hex", Nothing, None),

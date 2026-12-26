@@ -1407,6 +1407,7 @@ impl<'a> Lowerer<'a> {
                     (T::Float, "max") => Builtin::FloatMax,
                     (T::Str, "to_lowercase") => Builtin::StrToLowercase,
                     (T::Str, "to_uppercase") => Builtin::StrToUppercase,
+                    (T::Str, "is_alphanumeric") => Builtin::StrIsAlphanumeric,
                     (T::Option(_), "unwrap_or_else") => Builtin::OptionUnwrapOrElse,
                     (T::Result(..), "unwrap_or_else") => Builtin::ResultUnwrapOrElse,
                     (T::Bytes, "sha256") => Builtin::BytesSha256,

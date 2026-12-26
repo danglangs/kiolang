@@ -1301,6 +1301,12 @@ pub unsafe extern "C" fn rt_str_to_uppercase(s: u32) -> u32 {
     unsafe { addr(text::to_uppercase(ptr(s))) }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn rt_str_is_alphanumeric(s: u32) -> bool {
+    // SAFETY: the group's contract.
+    unsafe { text::is_alphanumeric(ptr(s)) }
+}
+
 /// `sha256()` of a `Str` or `Bytes`.
 #[no_mangle]
 pub unsafe extern "C" fn rt_sha256(p: u32) -> u32 {

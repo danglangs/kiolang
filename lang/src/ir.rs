@@ -406,6 +406,7 @@ pub enum Builtin {
     FloatMax,
     StrToLowercase,
     StrToUppercase,
+    StrIsAlphanumeric,
     OptionUnwrapOrElse,
     ResultUnwrapOrElse,
     BytesSha256,

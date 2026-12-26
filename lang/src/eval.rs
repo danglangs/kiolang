@@ -2113,6 +2113,7 @@ fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
         },
         (B::StrToLowercase, Value::Str(s)) => Value::Str(s.to_lowercase().into()),
         (B::StrToUppercase, Value::Str(s)) => Value::Str(s.to_uppercase().into()),
+        (B::StrIsAlphanumeric, Value::Str(s)) => Value::Bool(crate::conv::is_alphanumeric(s)),
         (B::StrSha256, Value::Str(s)) => Value::Bytes(Rc::new(crate::digest::sha256(s.as_bytes()).to_vec())),
         (B::BytesSha256, Value::Bytes(v)) => Value::Bytes(Rc::new(crate::digest::sha256(v).to_vec())),
         (B::Sha256Update, Value::Struct(s, state)) => {

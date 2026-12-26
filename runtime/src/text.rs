@@ -978,6 +978,15 @@ pub unsafe fn to_uppercase(s: *mut Header) -> *mut Header {
     unsafe { case_map(s, b'a') }
 }
 
+/// `Str.is_alphanumeric()` (L61): lang's `conv::is_alphanumeric`, shared with the interpreter.
+///
+/// # Safety
+/// The module's contract.
+pub unsafe fn is_alphanumeric(s: *mut Header) -> bool {
+    // SAFETY: the caller's guarantee.
+    crate::conv::is_alphanumeric(unsafe { str_of(s) })
+}
+
 const HIGH: u64 = 0x8080_8080_8080_8080;
 const ONES: u64 = 0x0101_0101_0101_0101;
 

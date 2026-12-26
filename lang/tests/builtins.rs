@@ -240,6 +240,36 @@ fn main() -> List<Str> {
     assert_eq!(want[4], "\"οδος\"");
 }
 
+/// L61: every character a letter or digit in any script (Rust's `char::is_alphanumeric`).
+#[test]
+fn is_alphanumeric() {
+    let cases = [
+        ("abcXYZ09", true),
+        ("a b", false),
+        ("a-b", false),
+        ("_", false),
+        ("µs", true),
+        ("é", true),
+        ("e\u{301}", false),
+        ("日本語", true),
+        ("٣٤", true),
+        ("Ⅻ", true),
+        ("—", false),
+        ("·", false),
+        ("x·y", false),
+        ("😀", false),
+        ("a😀", false),
+        ("", false),
+    ];
+    let list: Vec<String> = cases.iter().map(|(s, _)| format!("{s:?}.is_alphanumeric()")).collect();
+    let src = format!("fn main() -> List<Bool> {{ [{}] }}", list.join(", "));
+    let want: Vec<String> = cases.iter().map(|(_, b)| b.to_string()).collect();
+    assert_eq!(shows(src.leak()), format!("[{}]", want.join(", ")));
+    for (s, b) in cases {
+        assert_eq!(!s.is_empty() && s.chars().all(char::is_alphanumeric), b, "{s:?}");
+    }
+}
+
 #[test]
 fn unwrap_or_else() {
     let src = r#"
@@ -2176,5 +2206,22 @@ fn sha256_rejections_teach() {
             h.as_deref(),
             Some("take the input as `Bytes` and hash it: `Sha256::new().update(b)`")
         );
+    }
+}
+
+/// L61: the 8-byte ASCII path agrees with Rust's on every ASCII byte at every position of a word,
+/// and on words followed by non-ASCII text.
+#[test]
+fn is_alphanumeric_ascii_words() {
+    let rust = |s: &str| !s.is_empty() && s.chars().all(char::is_alphanumeric);
+    for c in 0u8..128 {
+        for at in 0..17 {
+            let mut s: Vec<u8> = b"aZ09bY18cX27dW36e".to_vec();
+            s[at] = c;
+            let s = String::from_utf8(s).unwrap();
+            for t in [s.clone(), s.clone() + "é", s.clone() + "—"] {
+                assert_eq!(lang::conv::is_alphanumeric(&t), rust(&t), "{t:?}");
+            }
+        }
     }
 }

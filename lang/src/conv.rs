@@ -703,3 +703,27 @@ pub fn lines(h: &[u8]) -> impl Iterator<Item = &[u8]> {
         None => l,
     })
 }
+
+/// `Str.is_alphanumeric()` (L61): `s` is non-empty and every character is alphanumeric, as Rust's
+/// `char::is_alphanumeric` (Unicode Alphabetic or Numeric). ASCII is tested 8 bytes at a time.
+pub fn is_alphanumeric(s: &str) -> bool {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    // Per byte of an ASCII word, the high bit set when the byte is at least `c`.
+    let ge = |w: u64, c: u8| (w + (0x80 - c as u64) * ONES) & HIGH;
+    let b = s.as_bytes();
+    let mut i = 0;
+    for chunk in b.as_chunks::<8>().0 {
+        let w = u64::from_le_bytes(*chunk);
+        if w & HIGH != 0 {
+            break;
+        }
+        // `| 0x20` folds `A-Z` onto `a-z` and moves nothing else into `a-z`.
+        let l = w | (0x20 * ONES);
+        if (ge(w, b'0') & !ge(w, b':')) | (ge(l, b'a') & !ge(l, b'{')) != HIGH {
+            return false;
+        }
+        i += 8;
+    }
+    !b.is_empty() && s[i..].chars().all(char::is_alphanumeric)
+}

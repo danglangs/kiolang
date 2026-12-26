@@ -57,7 +57,8 @@ pub struct Features {
     /// searched and iterated with `for`; `for b in (s).to_bytes()`; `url_encode`, `url_decode`,
     /// `form_decode`, `iso_utc` and `parse_iso_utc` (L29); `byte_at`, `reverse`,
     /// `utf8_valid_up_to`, `to_be_bytes` and `be_int` (L46); `within` and `into_alphabet` (L48);
-    /// `b[i] = v`, `+=`, `-=` and `any`/`all` on `Bytes` (L51); `Sha256` in pieces (L55).
+    /// `b[i] = v`, `+=`, `-=` and `any`/`all` on `Bytes` (L51); `Sha256` in pieces (L55);
+    /// `is_alphanumeric` (L61).
     pub strings: bool,
     /// `HashMap<Int, Int>` and `HashMap<Str, Int>` locals, helper parameters and `main`
     /// results: `HashMap::new()`, copies, `insert`, `remove`, `get`, `len`, `keys`, `==`, and
@@ -1643,8 +1644,10 @@ impl Gen<'_> {
                     "parse_iso_utc",
                     "from_base64",
                     "from_base64url",
+                    "is_alphanumeric",
                 ]);
-                format!("({}).{m}().is_some()", self.str_read(d))
+                let some = if m == "is_alphanumeric" { "" } else { ".is_some()" };
+                format!("({}).{m}(){some}", self.str_read(d))
             }
             _ => format!("({}).contains({})", self.str_read(d), self.str_read(d)),
         }

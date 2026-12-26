@@ -141,3 +141,57 @@ fn case_mapping_and_list_contains() {
     assert!(v.contains("content-type!/CONTENT-TYPE/true/content-type;"), "{v}");
     assert!(v.ends_with("truefalsetruetruefalsetrue"), "{v}");
 }
+
+/// L61: `is_alphanumeric` compiled and interpreted agree, and agree with Rust's, on 2,000 random
+/// strings of 0 to 6 characters: ASCII, letters and digits of other scripts, punctuation,
+/// combining marks, emoji and any scalar value.
+#[test]
+fn is_alphanumeric_matches_the_interpreter() {
+    let pool: Vec<char> = "aZ09 -_.µéß日本٣Ⅻ—·\u{301}\u{345}😀\u{a0}".chars().collect();
+    let mut s = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    let mut words = Vec::new();
+    while words.len() < 2000 {
+        let n = next() % 7;
+        // Half the words are alphanumeric characters only, so both answers are common.
+        let only = next() % 2 == 0;
+        let w: String = (0..n)
+            .map(|_| loop {
+                let c = match next() % 3 {
+                    0 => char::from_u32((next() % 0x11_0000) as u32),
+                    _ => Some(pool[(next() % pool.len() as u64) as usize]),
+                };
+                if let Some(c) = c.filter(|c| !only || c.is_alphanumeric()) {
+                    break c;
+                }
+            })
+            .collect();
+        words.push(w);
+    }
+    let lits: Vec<String> = words.iter().map(|w| format!("{w:?}")).collect();
+    let src = format!(
+        "fn main() -> Str {{
+            let mut out = \"\";
+            for w in [{}] {{ out = out + if w.is_alphanumeric() {{ \"1\" }} else {{ \"0\" }}; }}
+            out
+        }}",
+        lits.join(", ")
+    );
+    let want: String = words
+        .iter()
+        .map(|w| {
+            if !w.is_empty() && w.chars().all(char::is_alphanumeric) {
+                '1'
+            } else {
+                '0'
+            }
+        })
+        .collect();
+    assert_eq!(value(&src), want);
+    assert!(want.contains('0') && want.contains('1'));
+}
