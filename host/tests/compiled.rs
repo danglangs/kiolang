@@ -2673,3 +2673,39 @@ fn json_objects_keep_insertion_order() {
 }"#;
     assert_eq!(value(other), "a,b");
 }
+
+/// L62: hex, binary and `_` literals, interpreted = compiled, at Int's ends, in constants and in
+/// `match` patterns.
+#[test]
+fn hex_and_binary_literals() {
+    let src = r#"const MASK: Int = 0xFFFF_FFFF;
+const MIN: Int = -0x8000_0000_0000_0000;
+const NEG: Int = -0b101;
+fn kind(b: Int) -> Str {
+    match b {
+        0x00 | 0x1b | 0x1F => "control",
+        0x7F | -0x8000_0000_0000_0000 => "edge",
+        0x30 | 0x35 | 0x39 => "digit",
+        0b1000001 => "A",
+        _ => "other",
+    }
+}
+fn main() -> Str {
+    let xs = [0x7FFF_FFFF_FFFF_FFFF, -0x8000_0000_0000_0000, 0b0, MIN, -9223372036854775808, MASK, NEG, 0xEDB88320, 1_000_000];
+    let ks = [0x1b, 0x7f, MIN, 0x35, 65, 66].map(|b| kind(b));
+    xs.map(|x| x.to_str()).join(",") + " " + ks.join(",") + " " + (1_000.5 + 0.0).to_str()
+}
+"#;
+    assert_eq!(
+        value(src),
+        "9223372036854775807,-9223372036854775808,0,-9223372036854775808,-9223372036854775808,4294967295,-5,3988292384,1000000 control,edge,edge,digit,A,other 1000.5"
+    );
+    assert_eq!(
+        error("fn main() -> Int { 0x7FFF_FFFF_FFFF_FFFF + 0b1 }"),
+        "Int overflow"
+    );
+    assert_eq!(
+        error("fn main() -> Int { -0x8000_0000_0000_0000 - 0x1 }"),
+        "Int overflow"
+    );
+}

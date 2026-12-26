@@ -28,7 +28,8 @@ pub mod structs;
 
 /// What programs may contain. Int and Bool expressions with every operator and L29's `Int`
 /// methods (`checked_*` with `unwrap_or`, `pow`, `abs`, `bit_*`, `shl`, `shr`), `let`, `let mut`,
-/// assignment, `+=`, `-=`, `if`/`else`, `return` and the constants `MAX` and `NEG` are always on.
+/// assignment, `+=`, `-=`, `if`/`else`, `return` and the constants `MAX` and `NEG` are always on;
+/// some literals are hex, binary or have `_` (L62).
 pub struct Features {
     /// `while`, `loop` and `for` over a range, with `break` and `continue`.
     pub loops: bool,
@@ -108,7 +109,7 @@ pub fn program(seed: u64, features: &Features) -> String {
         plant: false,
         invariants: Rng::new(seed ^ 0x1a5_0c33),
     };
-    let mut out = String::from("const MAX: Int = 9223372036854775807;\nconst NEG: Int = -7;\n");
+    let mut out = String::from("const MAX: Int = 0x7FFF_FFFF_FFFF_FFFF;\nconst NEG: Int = -0b111;\n");
     if features.adts {
         out += "struct S { a: Int, b: Bool }\nenum K { Z, One(Int), Two(Int, Option<Int>) }\n";
     }
@@ -926,9 +927,9 @@ impl Gen<'_> {
             _ => {
                 let big = [
                     "9223372036854775807",
-                    "4611686018427387904",
-                    "3037000500",
-                    "4294967296",
+                    "0x4000_0000_0000_0000",
+                    "3_037_000_500",
+                    "0x1_0000_0000",
                     "MAX",
                 ];
                 self.rng.pick(&big).to_string()
@@ -1576,13 +1577,10 @@ impl Gen<'_> {
             4 => {
                 let x = self.int(d);
                 let (lo, hi) = match self.rng.below(4) {
-                    0 => (
-                        "-9223372036854775807 - 1".to_string(),
-                        "9223372036854775807".to_string(),
-                    ),
+                    0 => ("-9223372036854775808".to_string(), "9223372036854775807".to_string()),
                     1 => (self.int(d), self.int(d)),
                     _ => {
-                        let lo = *self.rng.pick(&["0", "-5", "3", "-9223372036854775807 - 1", "100"]);
+                        let lo = *self.rng.pick(&["0", "-5", "3", "-0x8000_0000_0000_0000", "100"]);
                         (lo.to_string(), format!("{lo} + {}", 1 + self.rng.below(50)))
                     }
                 };

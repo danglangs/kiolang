@@ -20,7 +20,9 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+- Hex and binary `Int` literals (`0xEDB88320`, `0b1010`), `_` between digits in any number (`4_294_967_295`, `1_000.5`), and the smallest `Int` as a literal after a unary `-` (`-9223372036854775808`, `-0x8000_0000_0000_0000`), also in a `const` (L62). Each was a check error before.
+
+None breaking.
 
 ## 0.1.37
 

@@ -65,7 +65,10 @@ fn int_too_large() {
         }
     );
     assert!(d.msg.contains("does not fit"));
-    assert_eq!(d.hint.as_deref(), Some("Int is 64-bit: at most 9223372036854775807"));
+    assert_eq!(
+        d.hint.as_deref(),
+        Some("for Int's smallest, write `-9223372036854775808`")
+    );
 }
 
 #[test]
@@ -403,14 +406,157 @@ fn rejects_byte_literal() {
     rejects("b'\u{7f}'", (2, 3), tab, Some("write `b'\\x7f'`"));
 }
 
-/// LIB9: `-9223372036854775808` cannot be one literal; the hint shows how to write it.
+/// LIB9, L62: `-9223372036854775808` is one literal after a unary `-`; after an operand the hint
+/// shows how to write it.
 #[test]
-fn rejects_smallest_int_literal_with_its_form() {
+fn smallest_int_literal() {
+    assert_eq!(
+        kinds("x = -9223372036854775808"),
+        [ident("x"), Kind::Sym("="), Kind::Int(i64::MIN)]
+    );
+    assert_eq!(kinds("-9223372036854775808"), [Kind::Int(i64::MIN)]);
+    let t = lex("f(- 9223372036854775808)").unwrap();
+    assert_eq!((t[2].span.start, t[2].span.end), (2, 23));
     let msg = "integer literal does not fit in `Int` (i64)";
-    let min = "write the smallest `Int` as `-9223372036854775807 - 1` (a `const` cannot hold it: use `fn int_min() -> Int { .. }`)";
-    rejects("x = -9223372036854775808", (5, 24), msg, Some(min));
+    let min = "Int's smallest is written after a unary `-`: `(-9223372036854775808)`";
+    rejects("x -9223372036854775808", (3, 22), msg, Some(min));
+    rejects("- -9223372036854775808", (3, 22), msg, Some(min));
+    rejects("-9223372036854775808.abs()", (1, 20), msg, Some(min));
+    assert_eq!(kinds("-9223372036854775808..0")[0], Kind::Int(i64::MIN));
     let max = "Int is 64-bit: at most 9223372036854775807";
-    rejects("x = 9223372036854775808", (4, 23), msg, Some(max));
+    rejects("x = 9223372036854775809", (4, 23), msg, Some(max));
+    let min = "for Int's smallest, write `-9223372036854775808`";
+    rejects("x = 9223372036854775808", (4, 23), msg, Some(min));
+}
+
+/// L62: hex and binary `Int` literals, and `_` between digits.
+#[test]
+fn hex_binary_and_separators() {
+    assert_eq!(
+        kinds("0xEDB88320 0xff 0xFF_FF 0b1010 0b0 0x0 4_294_967_295 0_1"),
+        [3988292384, 255, 65535, 10, 0, 0, 4294967295, 1].map(Kind::Int)
+    );
+    assert_eq!(kinds("0x7FFF_FFFF_FFFF_FFFF"), [Kind::Int(i64::MAX)]);
+    assert_eq!(kinds("(-0x8000_0000_0000_0000)")[1], Kind::Int(i64::MIN));
+    assert_eq!(
+        kinds("-0b1000000000000000000000000000000000000000000000000000000000000000"),
+        [Kind::Int(i64::MIN)]
+    );
+    assert_eq!(
+        kinds("1_000.5 1e1_0 1_0.2_5e+0_1"),
+        [float(1000.5), float(1e10), float(102.5)]
+    );
+    // A method call and a range still follow a literal.
+    assert_eq!(kinds("0xff.abs()")[..3], [Kind::Int(255), Kind::Sym("."), ident("abs")]);
+    assert_eq!(kinds("0x1..0b11"), [Kind::Int(1), Kind::Sym(".."), Kind::Int(3)]);
+    let t = lex("x = 0x1F;").unwrap();
+    assert_eq!((t[2].span.start, t[2].span.end), (4, 8));
+}
+
+#[test]
+fn rejects_hex_binary_and_separators() {
+    let past = "`0x8000000000000000` is past Int's largest, 0x7FFF_FFFF_FFFF_FFFF";
+    rejects(
+        "0x8000000000000000",
+        (0, 18),
+        past,
+        Some("for Int's smallest, write `-0x8000000000000000`"),
+    );
+    let after = "Int's smallest is written after a unary `-`: `(-0x8000000000000000)`";
+    rejects("x -0x8000000000000000", (3, 21), past, Some(after));
+    let ones = "`0xFFFF_FFFF_FFFF_FFFF` is past Int's largest, 0x7FFF_FFFF_FFFF_FFFF";
+    rejects(
+        "0xFFFF_FFFF_FFFF_FFFF",
+        (0, 21),
+        ones,
+        Some("Int is signed 64-bit: as bits this is the Int `-1`"),
+    );
+    let big = "`0x1_0000_0000_0000_0000` is past Int's largest, 0x7FFF_FFFF_FFFF_FFFF";
+    rejects(
+        "0x1_0000_0000_0000_0000",
+        (0, 23),
+        big,
+        Some("Int is 64-bit: at most 0x7FFF_FFFF_FFFF_FFFF"),
+    );
+
+    rejects(
+        "x = 0xG1;",
+        (4, 8),
+        "`G` is not a hex digit",
+        Some("hex digits are 0-9, a-f and A-F"),
+    );
+    rejects(
+        "0b102",
+        (0, 5),
+        "`2` is not a binary digit",
+        Some("binary digits are 0 and 1"),
+    );
+    rejects(
+        "0b1a",
+        (0, 4),
+        "`a` is not a binary digit",
+        Some("binary digits are 0 and 1"),
+    );
+    rejects(
+        "0x;",
+        (0, 2),
+        "`0x` needs hex digits",
+        Some("write at least one after it: `0x0`"),
+    );
+    rejects(
+        "0b",
+        (0, 2),
+        "`0b` needs binary digits",
+        Some("write at least one after it: `0b0`"),
+    );
+    rejects(
+        "0x_",
+        (0, 3),
+        "`0x` needs hex digits",
+        Some("write at least one after it: `0x0`"),
+    );
+    rejects(
+        "0X1F",
+        (0, 4),
+        "a hex literal starts with a lowercase `0x`",
+        Some("write `0x1F`"),
+    );
+    rejects(
+        "0B101",
+        (0, 5),
+        "a binary literal starts with a lowercase `0b`",
+        Some("write `0b101`"),
+    );
+    let octal = "kio has no octal literals";
+    rejects("0o17", (0, 4), octal, Some("write it in hex or decimal: `0xF` or `15`"));
+    rejects("0o9", (0, 3), octal, Some("write it in hex (`0x..`) or decimal"));
+    let dot = "a hex literal is an `Int`, with no `.`";
+    rejects("0x1.5", (0, 5), dot, Some("write a `Float` in decimal: `1.5`"));
+
+    let fix = |s: &str| format!("`_` goes only between two digits: `{s}`");
+    rejects("0x_1", (0, 4), "`_` cannot come right after `0x`", Some(&fix("0x1")));
+    rejects("0b_1", (0, 4), "`_` cannot come right after `0b`", Some(&fix("0b1")));
+    rejects("x = 1_;", (4, 6), "a number cannot end in `_`", Some(&fix("1")));
+    rejects("0xF_", (0, 4), "a number cannot end in `_`", Some(&fix("0xF")));
+    rejects(
+        "1__0",
+        (0, 4),
+        "a number cannot have `_` twice in a row",
+        Some(&fix("1_0")),
+    );
+    rejects(
+        "0xF__F",
+        (0, 6),
+        "a number cannot have `_` twice in a row",
+        Some(&fix("0xF_F")),
+    );
+    let dot = "`_` cannot be next to `.` in a number";
+    rejects("1_.5", (0, 4), dot, Some(&fix("1.5")));
+    rejects("1._5", (0, 4), dot, Some(&fix("1.5")));
+    let e = "`_` cannot be next to `e` in a number";
+    rejects("1e_3", (0, 4), e, Some(&fix("1e3")));
+    rejects("1_e3", (0, 4), e, Some(&fix("1e3")));
+    rejects("1.5e-_3", (0, 7), e, Some(&fix("1.5e-3")));
 }
 
 #[test]

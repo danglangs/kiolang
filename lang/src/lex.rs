@@ -315,6 +315,243 @@ fn digits(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
+/// L62: the end of the number text at `i`, for an error's span: letters, digits and `_`, and a
+/// `.`, or a sign after `e`, that a digit or `_` follows.
+fn lit_end(bytes: &[u8], mut i: usize) -> usize {
+    loop {
+        match bytes.get(i) {
+            Some(c) if c.is_ascii_alphanumeric() || *c == b'_' => i += 1,
+            Some(b'.') if bytes.get(i + 1).is_some_and(|c| c.is_ascii_digit() || *c == b'_') => i += 2,
+            Some(b'+' | b'-')
+                if matches!(bytes[i - 1], b'e' | b'E')
+                    && bytes.get(i + 1).is_some_and(|c| c.is_ascii_digit() || *c == b'_') =>
+            {
+                i += 2
+            }
+            _ => return i,
+        }
+    }
+}
+
+/// L62: the error for a `_` at `at` in the number at `start` that is not between two digits
+/// (`digit` says which bytes are digits; `prefix` is the length of `0x` or `0b`, or 0).
+fn sep_err(src: &str, start: usize, at: usize, digit: fn(&u8) -> bool, prefix: usize) -> Diag {
+    let bytes = src.as_bytes();
+    let end = lit_end(bytes, start);
+    let msg = match (bytes.get(at - 1), bytes.get(at + 1)) {
+        _ if prefix > 0 && at == start + prefix => format!("`_` cannot come right after `{}`", &src[start..at]),
+        (_, Some(b'_')) | (Some(b'_'), _) => "a number cannot have `_` twice in a row".to_string(),
+        (Some(b'.'), _) | (_, Some(b'.')) => "`_` cannot be next to `.` in a number".to_string(),
+        (Some(b'e' | b'E' | b'+' | b'-'), _) | (_, Some(b'e' | b'E')) if prefix == 0 => {
+            "`_` cannot be next to `e` in a number".to_string()
+        }
+        _ => "a number cannot end in `_`".to_string(),
+    };
+    // The literal with each `_` that is not between two digits dropped.
+    let mut fixed = src[start..start + prefix].to_string();
+    let text = &bytes[start + prefix..end];
+    for (k, c) in text.iter().enumerate() {
+        let keep =
+            *c != b'_' || (fixed.bytes().last().is_some_and(|l| digit(&l)) && text.get(k + 1).is_some_and(digit));
+        if keep {
+            fixed.push(*c as char);
+        }
+    }
+    let hint = format!("`_` goes only between two digits: `{fixed}`");
+    err(start, end, &msg, Some(&hint))
+}
+
+/// L62: the index after the digits at `i`, with a `_` only between two digits.
+fn sep_digits(src: &str, start: usize, mut i: usize, digit: fn(&u8) -> bool, prefix: usize) -> Result<usize, Diag> {
+    let bytes = src.as_bytes();
+    while let Some(c) = bytes.get(i) {
+        if digit(c) {
+            i += 1;
+        } else if *c == b'_' && i > start + prefix && bytes.get(i + 1).is_some_and(digit) && digit(&bytes[i - 1]) {
+            i += 2;
+        } else if *c == b'_' {
+            return Err(sep_err(src, start, i, digit, prefix));
+        } else {
+            break;
+        }
+    }
+    Ok(i)
+}
+
+/// Whether the last token is a unary `-` (one that no operand comes before) and not the second of
+/// `- -`, which would negate `Int`'s smallest.
+fn unary_minus(tokens: &[Token]) -> bool {
+    match tokens {
+        [.., before, last] => last.kind == Kind::Sym("-") && !ends_operand(before) && before.kind != Kind::Sym("-"),
+        [last] => last.kind == Kind::Sym("-"),
+        [] => false,
+    }
+}
+
+/// L62: the `Int` value `v` (`None` past `u64`) of the literal `start..end`, pushed as a token. 2^63
+/// is `Int`'s smallest right after a unary `-`, which it joins, unless a method call follows (`-x.f()`
+/// is `-(x.f())`); above `i64::MAX` it is an error.
+fn push_int(src: &str, start: usize, end: usize, v: Option<u64>, tokens: &mut Vec<Token>) -> Result<(), Diag> {
+    let text = &src[start..end];
+    let span = |start| Span { start, end, file: 0 };
+    let min = 1u64 << 63;
+    match v {
+        Some(n) if n < min => {
+            tokens.push(Token {
+                kind: Kind::Int(n as i64),
+                span: span(start),
+            });
+            return Ok(());
+        }
+        Some(n)
+            if n == min && unary_minus(tokens) && (!src[end..].starts_with('.') || src[end..].starts_with("..")) =>
+        {
+            let minus = tokens.pop().expect("a `-`");
+            tokens.push(Token {
+                kind: Kind::Int(i64::MIN),
+                span: span(minus.span.start),
+            });
+            return Ok(());
+        }
+        _ => {}
+    }
+    let neg = tokens.last().is_some_and(|t| t.kind == Kind::Sym("-"));
+    let hex = text.starts_with("0x") || text.starts_with("0b");
+    let hint = match v {
+        Some(n) if n == min && neg => format!("Int's smallest is written after a unary `-`: `(-{text})`"),
+        Some(n) if n == min => format!("for Int's smallest, write `-{text}`"),
+        Some(n) if hex => format!("Int is signed 64-bit: as bits this is the Int `{}`", n as i64),
+        _ if hex => "Int is 64-bit: at most 0x7FFF_FFFF_FFFF_FFFF".to_string(),
+        _ => "Int is 64-bit: at most 9223372036854775807".to_string(),
+    };
+    let msg = match hex {
+        true => format!("`{text}` is past Int's largest, 0x7FFF_FFFF_FFFF_FFFF"),
+        false => "integer literal does not fit in `Int` (i64)".to_string(),
+    };
+    Err(err(start, end, &msg, Some(&hint)))
+}
+
+/// L62: the hex (`0x`) or binary (`0b`) literal at `start`, pushed as a token; the index after it.
+fn radix_lit(src: &str, start: usize, tokens: &mut Vec<Token>) -> Result<usize, Diag> {
+    let bytes = src.as_bytes();
+    let p = bytes[start + 1];
+    let mut end = start + 2;
+    while bytes.get(end).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') {
+        end += 1;
+    }
+    let body = &src[start + 2..end];
+    let fix = |prefix: &str| format!("write `{prefix}{body}`");
+    match p {
+        b'X' => {
+            return Err(err(
+                start,
+                end,
+                "a hex literal starts with a lowercase `0x`",
+                Some(&fix("0x")),
+            ))
+        }
+        b'B' => {
+            return Err(err(
+                start,
+                end,
+                "a binary literal starts with a lowercase `0b`",
+                Some(&fix("0b")),
+            ))
+        }
+        b'o' | b'O' => {
+            let hint = match u64::from_str_radix(&body.replace('_', ""), 8) {
+                Ok(n) => format!("write it in hex or decimal: `0x{n:X}` or `{n}`"),
+                Err(_) => "write it in hex (`0x..`) or decimal".to_string(),
+            };
+            return Err(err(start, end, "kio has no octal literals", Some(&hint)));
+        }
+        _ => {}
+    }
+    let (radix, name, digit): (u32, &str, fn(&u8) -> bool) = match p {
+        b'x' => (16, "hex", u8::is_ascii_hexdigit),
+        _ => (2, "binary", |c| matches!(c, b'0' | b'1')),
+    };
+    if let Some(c) = body.bytes().find(|c| *c != b'_' && !digit(c)) {
+        let c = c as char;
+        let msg = format!("`{c}` is not a {name} digit");
+        let hint = match radix {
+            16 => "hex digits are 0-9, a-f and A-F",
+            _ => "binary digits are 0 and 1",
+        };
+        return Err(err(start, end, &msg, Some(hint)));
+    }
+    if !body.bytes().any(|c| digit(&c)) {
+        let msg = format!("`{}` needs {name} digits", &src[start..start + 2]);
+        let hint = format!("write at least one after it: `{}0`", &src[start..start + 2]);
+        return Err(err(start, end, &msg, Some(&hint)));
+    }
+    let after = sep_digits(src, start, start + 2, digit, 2)?;
+    debug_assert_eq!(after, end);
+    if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
+        let msg = format!("a {name} literal is an `Int`, with no `.`");
+        let hint = "write a `Float` in decimal: `1.5`";
+        return Err(err(start, lit_end(bytes, end), &msg, Some(hint)));
+    }
+    let v = u64::from_str_radix(&body.replace('_', ""), radix).ok();
+    push_int(src, start, end, v, tokens)?;
+    Ok(end)
+}
+
+/// The number literal at `start`, pushed as a token; the index after it. L62: hex and binary
+/// `Int`s, and `_` between digits.
+fn number(src: &str, start: usize, tokens: &mut Vec<Token>) -> Result<usize, Diag> {
+    let bytes = src.as_bytes();
+    if bytes[start] == b'0' && matches!(bytes.get(start + 1), Some(b'x' | b'b' | b'o' | b'X' | b'B' | b'O')) {
+        return radix_lit(src, start, tokens);
+    }
+    let dec: fn(&u8) -> bool = u8::is_ascii_digit;
+    let sep = |at| sep_err(src, start, at, dec, 0);
+    let mut i = sep_digits(src, start, start, dec, 0)?;
+    let mut float = false;
+    if bytes.get(i) == Some(&b'.') {
+        match bytes.get(i + 1) {
+            Some(c) if c.is_ascii_digit() => {
+                i = sep_digits(src, start, i + 1, dec, 0)?;
+                float = true;
+            }
+            Some(b'_') if bytes.get(i + 2).is_some_and(u8::is_ascii_digit) => return Err(sep(i + 1)),
+            // `0..n` is a range, `1.to_float()` a method call.
+            Some(c) if *c == b'.' || *c == b'_' || c.is_ascii_alphabetic() => {}
+            _ => {
+                let hint = format!("write `{}.0`", &src[start..i]);
+                let msg = "a `Float` literal needs a digit after `.`";
+                return Err(err(start, i + 1, msg, Some(&hint)));
+            }
+        }
+    }
+    if let Some(b'e' | b'E') = bytes.get(i) {
+        let sign = usize::from(matches!(bytes.get(i + 1), Some(b'+' | b'-')));
+        match bytes.get(i + 1 + sign) {
+            Some(c) if c.is_ascii_digit() => {
+                i = sep_digits(src, start, i + 1 + sign, dec, 0)?;
+                float = true;
+            }
+            Some(b'_') => return Err(sep(i + 1 + sign)),
+            _ => {}
+        }
+    }
+    let text = src[start..i].replace('_', "");
+    if float {
+        let x: f64 = text.parse().expect("a float literal");
+        if !x.is_finite() {
+            let hint = "Float is f64: at most about 1.8e308";
+            return Err(err(start, i, "float literal does not fit in `Float` (f64)", Some(hint)));
+        }
+        tokens.push(Token {
+            kind: Kind::Float(x.to_bits()),
+            span: Span { start, end: i, file: 0 },
+        });
+    } else {
+        push_int(src, start, i, text.parse::<u64>().ok(), tokens)?;
+    }
+    Ok(i)
+}
+
 /// Whether `t` can end an operand, so that a `.` after it is a field access, as in `x.0`.
 fn ends_operand(t: &Token) -> bool {
     match &t.kind {
@@ -429,52 +666,8 @@ pub fn lex_all(src: &str, errs: &mut Vec<Diag>) -> Result<Vec<Token>, Diag> {
                 ));
             }
             b'0'..=b'9' => {
-                i = digits(bytes, i);
-                let mut float = false;
-                if bytes.get(i) == Some(&b'.') {
-                    match bytes.get(i + 1) {
-                        Some(c) if c.is_ascii_digit() => {
-                            i = digits(bytes, i + 1);
-                            float = true;
-                        }
-                        // `0..n` is a range, `1.to_float()` a method call.
-                        Some(c) if *c == b'.' || *c == b'_' || c.is_ascii_alphabetic() => {}
-                        _ => {
-                            let hint = format!("write `{}.0`", &src[start..i]);
-                            let msg = "a `Float` literal needs a digit after `.`";
-                            return Err(err(start, i + 1, msg, Some(&hint)));
-                        }
-                    }
-                }
-                if let Some(b'e' | b'E') = bytes.get(i) {
-                    let sign = usize::from(matches!(bytes.get(i + 1), Some(b'+' | b'-')));
-                    if bytes.get(i + 1 + sign).is_some_and(u8::is_ascii_digit) {
-                        i = digits(bytes, i + 1 + sign);
-                        float = true;
-                    }
-                }
-                if float {
-                    let x: f64 = src[start..i].parse().expect("a float literal");
-                    if !x.is_finite() {
-                        let hint = "Float is f64: at most about 1.8e308";
-                        return Err(err(start, i, "float literal does not fit in `Float` (f64)", Some(hint)));
-                    }
-                    Kind::Float(x.to_bits())
-                } else {
-                    match src[start..i].parse::<i64>() {
-                        Ok(n) => Kind::Int(n),
-                        Err(_) => {
-                            let neg = tokens.last().is_some_and(|t: &Token| t.kind == Kind::Sym("-"));
-                            let hint = match (neg, &src[start..i]) {
-                                (true, "9223372036854775808") => {
-                                    "write the smallest `Int` as `-9223372036854775807 - 1` (a `const` cannot hold it: use `fn int_min() -> Int { .. }`)"
-                                }
-                                _ => "Int is 64-bit: at most 9223372036854775807",
-                            };
-                            return Err(err(start, i, "integer literal does not fit in `Int` (i64)", Some(hint)));
-                        }
-                    }
-                }
+                i = number(src, start, &mut tokens)?;
+                continue;
             }
             b'b' if bytes.get(i + 1) == Some(&b'\'') => {
                 let (n, end) = byte_lit(src, i)?;
