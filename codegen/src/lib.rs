@@ -990,9 +990,6 @@ const BYTES_DATA: wasm_encoder::MemArg = wasm_encoder::MemArg {
     memory_index: 0,
 };
 
-/// The longest `extend_back` copied inline (P32): DEFLATE's longest match.
-const EXTEND_BACK_INLINE: i64 = 258;
-
 /// Bytes between the runtime's pinned one-character ASCII `Str`s (runtime/src/text.rs `CHAR1`).
 const CHAR1: i32 = 24;
 
@@ -1470,9 +1467,8 @@ impl<'m> FuncGen<'_, 'm> {
     }
 
     /// `b.le_int(at, n)` or `b.be_int(at, n)` (P32) of `Bytes` `b` and `Int` `at` (locals), `n`
-    /// a constant 1 to 8: pushes the `Int`. In bounds (`at >= 0` and `len - n - at >= 0`, both
-    /// as one sign test of their `or`: with `at >= 0` the difference cannot overflow) the bytes
-    /// are loaded here, little-endian as 4-, 2- and 1-byte loads (one 8-byte load for 8), big-
+    /// a constant 1 to 8: pushes the `Int`. In bounds (`0 <= at <= len - n`) the bytes are
+    /// loaded here, little-endian as 4-, 2- and 1-byte loads (one 8-byte load for 8), big-
     /// endian a byte at a time; every load lies in `[at, at + n)`. Out of bounds the runtime
     /// call reports the error at `sites` (count, bounds) and does not return; `None`: known in
     /// bounds, no check.
@@ -1481,17 +1477,16 @@ impl<'m> FuncGen<'_, 'm> {
         let f = self.rt.export(if le { "rt_bytes_le_int" } else { "rt_bytes_be_int" });
         let mut s = self.sink();
         if let Some((count, bounds)) = sites {
+            // Out of bounds: `at < 0` or `at > len - n` (signed; `len - n` cannot overflow).
+            s.local_get(at).i64_const(0).i64_lt_s();
             s.local_get(at)
                 .local_get(b)
                 .i32_load(BYTES_LEN)
                 .i64_extend_i32_u()
                 .i64_const(n)
                 .i64_sub()
-                .local_get(at)
-                .i64_sub()
-                .i64_or()
-                .i64_const(0)
-                .i64_lt_s();
+                .i64_gt_s()
+                .i32_or();
             s.if_(BlockType::Empty)
                 .local_get(b)
                 .local_get(at)
@@ -1573,21 +1568,23 @@ impl<'m> FuncGen<'_, 'm> {
     }
 
     /// `rt_bytes_extend_back` of the unique `Bytes` `b` and the `Int`s `d` and `n` (locals),
-    /// inline when `1 <= d <= len`, `0 <= n <= EXTEND_BACK_INLINE` and `len + n + 7 <= cap`
-    /// (P32); otherwise the runtime grows the object or reports the error. Leaves the object to
-    /// store back.
+    /// inline when `1 <= d <= len` and `0 <= n <= cap - len` (P32); otherwise the runtime grows
+    /// the object or reports the error. Leaves the object to store back.
     ///
-    /// Inline, with `p` the next byte to write and `e = len + n` the end: `D` is the least
-    /// multiple of `d` that is at least 8 (`d` itself from 8 up). Bytes `len` to `len + D - d`
-    /// are copied one at a time from `d` back; from there 8 at a time from `D` back, so each
-    /// 8-byte load reads `[p - D, p - D + 8)`, at or after `len - d` and before `p`: bytes
-    /// already holding the pattern, which repeats every `d` and so every `D`. The last store may
-    /// write up to 7 bytes past `e`, inside the capacity and past `len`, so never read.
+    /// Inline, as `text::extend_back` without growing: with `from` and `p` the addresses of
+    /// bytes `len - d` and `len`, and `e` of byte `len + n`, `memory.copy` copies `k = p - from`
+    /// bytes from `from` to `p` and `p` moves on by `k` (so `k` doubles) while `k < e - p`, then
+    /// the last `e - p <= k`. Each chunk reads from `from` (byte `len - d >= 0`) to at most `p`
+    /// (no overlap, every byte already written) and writes from `p` to at most `e`, inside the
+    /// capacity. `p - from` is a multiple of `d`, so each chunk continues the pattern; `k` stays
+    /// below `2n`, so doubling it cannot wrap.
     fn bytes_extend_back(&mut self, b: u32, d: u32, n: u32, range: u32, size: u32) {
-        let [p, e, big, dd] = [0; 4].map(|_| self.temp(ValType::I32));
+        let [p, e, from, k] = [0; 4].map(|_| self.temp(ValType::I32));
         let f = self.rt.export("rt_bytes_extend_back");
+        let data = BYTES_DATA.offset as i32;
         let mut s = self.sink();
-        // `d - 1 < len` unsigned: `1 <= d <= len`; `n <= K` unsigned: `0 <= n <= K`.
+        // `d - 1 < len` unsigned: `1 <= d <= len`; `n <= cap - len` unsigned: `0 <= n`, and
+        // `len + n <= cap`.
         s.local_get(d)
             .i64_const(1)
             .i64_sub()
@@ -1595,68 +1592,43 @@ impl<'m> FuncGen<'_, 'm> {
             .i32_load(BYTES_LEN)
             .i64_extend_i32_u()
             .i64_lt_u();
-        s.local_get(n).i64_const(EXTEND_BACK_INLINE).i64_le_u().i32_and();
-        s.local_get(b)
-            .i32_load(BYTES_LEN)
-            .i64_extend_i32_u()
-            .local_get(n)
-            .i64_add()
-            .i64_const(7)
-            .i64_add()
+        s.local_get(n)
             .local_get(b)
             .i32_load(BYTES_CAP)
+            .local_get(b)
+            .i32_load(BYTES_LEN)
+            .i32_sub()
             .i64_extend_i32_u()
             .i64_le_u()
             .i32_and();
         s.if_(BlockType::Result(ValType::I32));
-        // `p = b + len`, `e = p + n`, `D = d * ((d + 7) / d)`, `big = p + D - d`.
-        s.local_get(b).local_get(b).i32_load(BYTES_LEN).i32_add().local_tee(p);
-        s.local_get(n).i32_wrap_i64().i32_add().local_set(e);
-        s.local_get(d)
-            .i32_wrap_i64()
-            .local_tee(dd)
-            .i32_const(7)
+        s.local_get(b)
+            .i32_const(data)
             .i32_add()
-            .local_get(dd)
-            .i32_div_u();
-        s.local_get(dd).i32_mul().local_set(dd);
-        s.local_get(p)
-            .local_get(dd)
+            .local_get(b)
+            .i32_load(BYTES_LEN)
             .i32_add()
-            .local_get(d)
+            .local_tee(p)
+            .local_get(n)
             .i32_wrap_i64()
-            .i32_sub()
-            .local_set(big);
-        // A byte at a time while `p < big` and `p < e`.
-        s.block(BlockType::Empty).loop_(BlockType::Empty);
+            .i32_add()
+            .local_set(e);
+        s.local_get(p).local_get(d).i32_wrap_i64().i32_sub().local_set(from);
+        // Whole chunks of `k = p - from` (`d`, doubling) while `k < e - p`, then the rest.
+        s.local_get(d).i32_wrap_i64().local_set(k);
+        s.loop_(BlockType::Empty);
+        s.local_get(k).local_get(e).local_get(p).i32_sub().i32_lt_u();
+        s.if_(BlockType::Empty);
+        s.local_get(p).local_get(from).local_get(k).memory_copy(0, 0);
+        s.local_get(p).local_get(k).i32_add().local_set(p);
+        s.local_get(k).local_get(k).i32_add().local_set(k).br(1);
+        s.end().end();
         s.local_get(p)
-            .local_get(big)
-            .i32_ge_u()
-            .local_get(p)
+            .local_get(from)
             .local_get(e)
-            .i32_ge_u()
-            .i32_or()
-            .br_if(1);
-        s.local_get(p)
             .local_get(p)
-            .local_get(d)
-            .i32_wrap_i64()
             .i32_sub()
-            .i32_load8_u(BYTES_DATA)
-            .i32_store8(BYTES_DATA);
-        s.local_get(p).i32_const(1).i32_add().local_set(p).br(0);
-        s.end().end();
-        // Then 8 at a time while `p < e`.
-        s.block(BlockType::Empty).loop_(BlockType::Empty);
-        s.local_get(p).local_get(e).i32_ge_u().br_if(1);
-        s.local_get(p)
-            .local_get(p)
-            .local_get(dd)
-            .i32_sub()
-            .i64_load(BYTES_DATA)
-            .i64_store(BYTES_DATA);
-        s.local_get(p).i32_const(8).i32_add().local_set(p).br(0);
-        s.end().end();
+            .memory_copy(0, 0);
         s.local_get(b)
             .local_get(b)
             .i32_load(BYTES_LEN)
