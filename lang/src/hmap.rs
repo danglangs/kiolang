@@ -233,9 +233,19 @@ impl<K: HashKey, V> HashMap<K, V> {
 
     /// `insert` of a key the caller knows is absent, without the search (P28: a JSON object's
     /// keys).
+    #[inline]
     pub fn insert_new(&mut self, k: K, v: V) {
         debug_assert!(self.find(&k, self.hash(&k)).is_none(), "insert_new of a present key");
-        self.push(self.hash(&k), k, v);
+        if self.heads.is_empty() && self.entries.len() < SMALL {
+            self.entries.push(Entry {
+                hash: 0,
+                next: EMPTY,
+                kv: Some((k, v)),
+            });
+            self.len += 1;
+        } else {
+            self.push(self.hash(&k), k, v);
+        }
     }
 
     /// `insert` for a key borrowed: `own` makes the key to keep (equal to `k`), called only if

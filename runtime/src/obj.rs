@@ -534,11 +534,13 @@ pub unsafe fn option(t: &Table, opt: u32, none: *mut Header, v: Option<u64>) -> 
 }
 
 /// A `Str` or `Bytes` (by `desc`) holding a copy of `b`.
+#[inline]
 pub fn new_bytes(desc: u32, b: &[u8]) -> *mut Header {
     new_bytes_cap(desc, b, b.len())
 }
 
 /// Like `new_bytes`, with room for `cap` bytes (at least `b.len()`) before it must grow.
+#[inline]
 pub fn new_bytes_cap(desc: u32, b: &[u8], cap: usize) -> *mut Header {
     assert!(desc == desc::STR || desc == desc::BYTES);
     assert!(cap >= b.len());

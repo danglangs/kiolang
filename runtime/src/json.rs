@@ -64,7 +64,6 @@ pub unsafe fn parse(t: &Table, result: u32, s: *mut Header) -> *mut Header {
         scratch: Vec::new(),
         keys: Vec::new(),
         made: 0,
-        items: Vec::new(),
     };
     let (v, slot) = match p.document() {
         Ok(j) => (0, j),
@@ -92,15 +91,17 @@ struct Parser<'a, 't> {
     keys: Vec<Option<StrKey>>,
     /// Keys made before `keys` has its slots.
     made: u32,
-    /// The items of the arrays still open, innermost last, each owned: an array takes its own
-    /// off the top when it closes, into a buffer of its size (P28).
-    items: Vec<u64>,
 }
 
-impl Drop for Parser<'_, '_> {
-    /// Releases the items of the arrays a failed parse left open.
+/// Owned `Json` slots, released if a parse fails before they are put in a list.
+struct Items<'a, 't> {
+    t: &'a Table<'t>,
+    v: Vec<u64>,
+}
+
+impl Drop for Items<'_, '_> {
     fn drop(&mut self) {
-        for &x in &self.items {
+        for &x in &self.v {
             // SAFETY: each is an owned `Json`.
             unsafe { obj::dec(self.t, from_slot(x)) };
         }
@@ -391,12 +392,15 @@ impl<'a, 't> Parser<'a, 't> {
         if depth > MAX_DEPTH {
             return Err(("nesting deeper than 128", i));
         }
-        let base = self.items.len();
+        let mut items = Items {
+            t: self.t,
+            v: Vec::new(),
+        };
         let mut j = self.ws(i + 1);
         if self.byte(j) != Some(b']') {
             loop {
                 let (v, k) = self.value(j, depth)?;
-                self.items.push(v);
+                items.v.push(v);
                 j = self.ws(k);
                 match self.byte(j) {
                     Some(b']') => break,
@@ -405,8 +409,7 @@ impl<'a, 't> Parser<'a, 't> {
                 }
             }
         }
-        let list = obj::new_list(self.list, self.items[base..].to_vec());
-        self.items.truncate(base);
+        let list = obj::new_list(self.list, core::mem::take(&mut items.v));
         Ok((self.make(ARR, to_slot(list)), j + 1))
     }
 
