@@ -993,8 +993,8 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `b.find_any(set, 2)` (`set` two bytes, built once) finding the byte after; then each byte scanned (a hand-written `while` with four `==`: about 70 a byte) (L39) | 200; 26 |
 | `b.find(n)` on a long haystack, each byte: `n` of 1-8 bytes; of 9 or more (two-way, as `Str.find`); `b.split(n)` the same; `b.rfind(n)`, `n` of 2 bytes; of 9 or more (P21) | 4.8; 2.7; 5.8; 3.8; 13.5; 2.5 |
 | `s.byte_at(i % 16)`, as `b[i % 16]` with no `to_bytes` copy (L46) | 29; 29 |
-| `x.to_be_bytes(8)`, freed; `b.be_int(i % 8, 8)` (L46) | 370; 140 |
-| `b.le_int(i % 8, 4)`; `b.be_int(i % 8, 4)`; the hand-written `b.slice(i % 8, i % 8 + 4).reverse().be_int(0, 4)`, freed (L63) | 86; 76; 710 |
+| `x.to_be_bytes(8)`, freed; `b.be_int(i % 8, 8)` (L46; inline since P32) | 370; 55 |
+| `b.le_int(i % 8, 4)`; `b.be_int(i % 8, 4)` (L63; inline with a constant count since P32, was 93 and 80; `le_int` 19-20 for any count, `be_int` about 5 a byte more); the hand-written `b.slice(i % 8, i % 8 + 4).reverse().be_int(0, 4)`, freed | 20; 33; 710 |
 | `b.reverse()` of 16 bytes, freed, then about 13 a byte; `b.utf8_valid_up_to()` of 16 ASCII bytes, then about 2.5 a byte (L46) | 540; 130 |
 | `x.within(lo, hi)` beyond `x % n`; on a span over `i64::MAX` (128-bit) (L48) | 56; 207 |
 | `s.into_alphabet("abc")` of 16 ASCII bytes, freed, then about 25 a byte; with a non-ASCII alphabet, then about 81 a byte (L48) | 940; 2,200 |
@@ -1004,7 +1004,7 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `x.ln()`; `x.exp()` (L60; `x.sqrt()` is 1, a Wasm instruction); `exp` into the subnormal range | 100; 95; 140 |
 | `xs.extend(ys)`, each element: `Int`, or `ys` a temporary (`xs.extend(parts(x))`, moved); `Str` from a list kept (each counted, then dropped); a `for y in ys { xs.push(y); }` loop instead (L42) | 8; 46; 65 to 110 |
 | `[x].repeat(n)`, each element, freed: `Int`; `Str` (each copy counted, then dropped); the `extend` doubling it replaces (`while xs.len() * 2 <= n { xs.extend(xs); }`), `Int` (L64) | 8; 46; 24 |
-| `b.extend_back(d, n)` (L65), a copy of `n` 3, 8, 64, 258 bytes onto a growing buffer: apart (`d = n`); overlapping (`d = 2`); `b.extend(b.slice(f, f + n))`; a `for k in f..f + n { b.push(b[k]); }` loop | 133, 143, 269, 695; 161, 199, 409, 891; 318, 333, 524, 1147; 197, 492, 3811, 15295 |
+| `b.extend_back(d, n)` (L65; inline within the capacity since P32), a copy of `n` 3, 8, 64, 258 bytes onto a growing buffer: apart (`d = n`); overlapping (`d = 2`); `b.extend(b.slice(f, f + n))`; a `for k in f..f + n { b.push(b[k]); }` loop | 83, 93, 220, 646; 102, 131, 315, 779; 318, 333, 524, 1147; 197, 492, 3811, 15295 |
 
 So a `contains` guard before `replace` no longer pays; a case-insensitive compare of ASCII names through `to_lowercase` allocates only when a name has a capital; a `Json` object whose fields are read more than once is cheaper read once into a struct; and a list literal in a function called per item (`[a, b, c]` to loop over) allocates each call, where separate calls do not.
 

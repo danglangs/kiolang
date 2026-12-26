@@ -20,7 +20,9 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+- Compiled code reads `Bytes.le_int` and `be_int` with a constant count inline, and copies `Bytes.extend_back` inline when the bytes fit the capacity (P32); values and errors unchanged. Fuel: `le_int` about 20 a call, was 93; `extend_back` about 50 less a call.
+
+None breaking.
 
 ## 0.1.38
 
