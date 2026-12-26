@@ -39,7 +39,7 @@ markdown::emphasis: a closer that cannot open is kept as an opener
 + openers.push(cur);
 ---
 markdown::parse: a lazy line after a one-line item is left out of it
-- (mk.empty || starts_block(lines[j]))
+- (mk.empty || starts_block(lines[j], raw))
 + true
 ---
 markdown::parse: an empty item takes no indented line
@@ -105,7 +105,7 @@ markdown::parse: lazy lines indented as an item's content end its paragraph as t
 + while e < n && lines[e].lazy == 2 { e += 1; }
 ---
 markdown::lazy_keep: a line that starts a block is taken as lazy
-- if leaf != 1 || is_blank(x) || starts_block(x) { break; }
+- if leaf != 1 || is_blank(x) || starts_block(x, raw) { break; }
 + if leaf != 1 || is_blank(x) { break; }
 ---
 markdown::lazy_keep: a lazy line indented as an item's content is not read as it
@@ -162,8 +162,8 @@ markdown::parse: a setext heading's lines end before its underline
 + Block::Heading(level, text, base + i, base + j - 1)
 ---
 markdown::parse: a quote's lines counted from the container's first line
-- out.push(Block::Quote(parse(g, depth + 1, base + i).blocks));
-+ out.push(Block::Quote(parse(g, depth + 1, base).blocks));
+- out.push(Block::Quote(parse(g, depth + 1, base + i, raw).blocks));
++ out.push(Block::Quote(parse(g, depth + 1, base, raw).blocks));
 ---
 markdown::parse: an item's lines counted from the list's first line
 - depth + 1, base + from);
@@ -285,3 +285,103 @@ markdown::render: a table's empty cells padded from another column
 markdown::render: a table without rows has a `<tbody>`
 - if rows.len() > 1 {
 + if rows.len() > 0 {
+---
+markdown::interrupts: an HTML block of kind 7 ends a paragraph (raw_html, LIB82)
+- || (raw && c == 60 && html_start(l, false) > 0)
++ || (raw && c == 60 && html_start(l, true) > 0)
+---
+markdown::interrupts: an HTML block does not end a paragraph
+- || (raw && c == 60 && html_start(l, false) > 0)
++
+---
+markdown::starts_block: a line of kind 7 is a block where a lazy line may continue a paragraph
+- || (raw && c == 60 && html_start(l, false) > 0)
++ || (raw && c == 60 && html_start(l, true) > 0)
+---
+markdown::starts_block: a line starting an HTML block is taken as a lazy line
+- || (raw && c == 60 && html_start(l, false) > 0)
++
+---
+markdown::ends_table: a line starting an HTML block is a row
+- || (raw && c == 60 && html_start(l, true) > 0)
++
+---
+markdown::plain: a one-line item's HTML block is taken for its text
+- !may_start(c) && !(raw && c == 60 && html_start(l, true) > 0)
++ !may_start(c)
+---
+markdown::html_start: tag names in their case
+- let name = s.slice(a, e).to_lowercase();
++ let name = s.slice(a, e);
+---
+markdown::html_end: an end tag in its case
+- let t = s.to_lowercase();
++ let t = s;
+---
+markdown::parse: an HTML block of kind 6 or 7 runs past a blank line
+- if kind > 5 && is_blank(m) { break; }
++ if false { break; }
+---
+markdown::parse: an HTML block of kind 1-5 ends at a blank line
+- if kind > 5 && is_blank(m) { break; }
++ if is_blank(m) { break; }
+---
+markdown::lazy_keep: a blank line ends an HTML block of kind 1-5
+- } else if leaf != 2 && leaf != 4 { leaf = 0; }
++ } else if leaf != 2 { leaf = 0; }
+---
+markdown::lazy_keep: an HTML block of kind 1-5 does not end at its end line
+- if html_end(x.s, hk) { leaf = 0; }
++ if false { leaf = 0; }
+---
+markdown::lazy_keep: the lines of an HTML block of kind 6 or 7 open blocks
+- } else if leaf == 5 {
++ } else if false {
+---
+markdown::lazy_keep: an HTML block is taken for a paragraph
+- if h > 5 { leaf = 5; } else if html_end(x.s, h) { leaf = 0; } else { hk = h; leaf = 4; }
++ leaf = 1;
+---
+markdown::raw_find: a start past the end's last place searched to the end
+- if from > ends[k] { return -1; }
++
+---
+markdown::inline: raw HTML's ends found again at every start
+- if e == -2 { ends = raw_ends(s); e = raw_at(b, i, ends); }
++ if e == -2 { e = raw_at(b, i, raw_ends(s)); }
+---
+markdown::raw_at: `<!-->` is no comment
+- if i + 4 < n && b[i + 4] == 62 { return i + 5; }
++
+---
+markdown::tag_end: an attribute without whitespace before it
+- if w == j || !(is_letter(c) || c == 95 || c == 58) { return -1; }
++ if !(is_letter(c) || c == 95 || c == 58) { return -1; }
+---
+markdown::tag_end: an unquoted value holding `=`
+- && b[j] != 61 &&
++ &&
+---
+markdown::block_tag: `div` is not a block tag
+- || name == "div" ||
++ ||
+---
+markdown::slug: tags kept in an id
+- if c == 60 {
++ if false {
+---
+markdown::slug: entities kept in an id
+- if c == 38 {
++ if false {
+---
+markdown::slug: letters of other scripts dropped from an id
+- if ch.is_alphanumeric() { out.extend(ch.to_bytes()); }
++
+---
+markdown::named: repeats not numbered
+- m.insert(s, k + 1);
++
+---
+markdown::render: a heading's id from its text without raw HTML
+- o.push("\0" + n.to_str() + inline([], t, raw).join(""));
++ o.push("\0" + n.to_str() + inline([], t, false).join(""));

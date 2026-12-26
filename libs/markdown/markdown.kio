@@ -1,6 +1,7 @@
 // markdown: a CommonMark 0.31.2 subset to HTML, with GFM tables. Pure: no capability parameters.
 // Raw HTML, entities, reference links and images are not supported and come out as
-// escaped text, so the only markup in the output is what the renderer writes.
+// escaped text, so the only markup in the output is what the renderer writes. `to_html_with`
+// may pass raw HTML through (`raw_html`, for trusted sources only) and give headings ids.
 
 // ---------------------------------------------------------------- escaping
 
@@ -41,6 +42,8 @@ fn is_punct(c: Int) -> Bool {
 }
 
 fn is_alnum(c: Int) -> Bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+fn is_letter(c: Int) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
 
 fn is_hex(c: Int) -> Bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) }
 
@@ -348,24 +351,99 @@ fn may_fence(c: Int) -> Bool { c == 96 || c == 126 }
 fn may_hr(c: Int) -> Bool { c == 42 || c == 45 || c == 95 }
 fn may_marker(c: Int) -> Bool { c == 45 || c == 43 || c == 42 || (c >= 48 && c <= 57) }
 
-// A line that is paragraph text wherever it is: no block can start with it.
-fn plain(l: L) -> Bool { !is_blank(l) && !indented(l, 4) && !may_start(lead(l)) }
+// A line that is paragraph text wherever it is: no block can start with it (`raw`: nor an HTML
+// block).
+fn plain(l: L, raw: Bool) -> Bool {
+  if is_blank(l) || indented(l, 4) { return false; }
+  let c = lead(l);
+  !may_start(c) && !(raw && c == 60 && html_start(l, true) > 0)
+}
+
 
 // A line that ends a paragraph in the same container, `depth` containers deep (at MAX_DEPTH a
-// quote or list marker is the paragraph's text).
-fn interrupts(l: L, depth: Int) -> Bool {
+// quote or list marker is the paragraph's text); `raw`: an HTML block of kinds 1-6 too.
+fn interrupts(l: L, depth: Int, raw: Bool) -> Bool {
   if l.lazy == 2 { return false; }
   let c = lead(l);
   (c == 35 && atx(l).is_some()) || (may_hr(c) && is_hr(l)) || (may_fence(c) && fence_open(l).is_some())
     || (depth < MAX_DEPTH && ((c == 62 && quote_start(l)) || (may_marker(c) && interrupting_marker(l))))
+    || (raw && c == 60 && html_start(l, false) > 0)
 }
 
-// A line that starts a block outside a container's paragraph, so it cannot be lazy.
-fn starts_block(l: L) -> Bool {
+// A line that starts a block outside a container's paragraph, so it cannot be lazy. An HTML
+// block of kind 7 cannot start where a lazy line may continue a paragraph, so it is not one.
+fn starts_block(l: L, raw: Bool) -> Bool {
   if l.lazy == 2 { return false; }
   let c = lead(l);
   (may_marker(c) && marker_end(l) >= 0) || (c == 35 && atx(l).is_some()) || (may_hr(c) && is_hr(l))
     || (may_fence(c) && fence_open(l).is_some()) || (c == 62 && quote_start(l))
+    || (raw && c == 60 && html_start(l, false) > 0)
+}
+
+// ---------------------------------------------------------------- HTML blocks (raw_html only)
+
+// Whether lowercase `name` (not empty) is a tag name of an HTML block of kind 6, by its first
+// letter first: a line of `<x` is asked on every line of a paragraph.
+fn block_tag(name: Str) -> Bool {
+  match name.byte_at(0) {
+    b'a' => name == "address" || name == "article" || name == "aside",
+    b'b' => name == "base" || name == "basefont" || name == "blockquote" || name == "body",
+    b'c' => name == "caption" || name == "center" || name == "col" || name == "colgroup",
+    b'd' => name == "dd" || name == "details" || name == "dialog" || name == "dir" || name == "div" || name == "dl" || name == "dt",
+    b'f' => name == "fieldset" || name == "figcaption" || name == "figure" || name == "footer" || name == "form" || name == "frame" || name == "frameset",
+    b'h' => name == "h1" || name == "h2" || name == "h3" || name == "h4" || name == "h5" || name == "h6" || name == "head" || name == "header" || name == "hr" || name == "html",
+    b'i' => name == "iframe",
+    b'l' => name == "legend" || name == "li" || name == "link",
+    b'm' => name == "main" || name == "menu" || name == "menuitem",
+    b'n' => name == "nav" || name == "noframes",
+    b'o' => name == "ol" || name == "optgroup" || name == "option",
+    b'p' => name == "p" || name == "param",
+    b's' => name == "search" || name == "section" || name == "summary",
+    b't' => name == "table" || name == "tbody" || name == "td" || name == "tfoot" || name == "th" || name == "thead" || name == "title" || name == "tr" || name == "track",
+    b'u' => name == "ul",
+    _ => false,
+  }
+}
+
+// The kind of HTML block `l` starts, CommonMark's 1-7 (kind 7, a whole tag alone on the line,
+// only when `seven`: it cannot interrupt a paragraph), or 0.
+fn html_start(l: L, seven: Bool) -> Int {
+  if l.lazy == 2 || indented(l, 4) { return 0; }
+  let s = l.s;
+  let n = s.len();
+  let i = ws_len(s);
+  if i + 1 >= n || s.byte_at(i) != 60 { return 0; }
+  let c = s.byte_at(i + 1);
+  if c == 33 {
+    if s.slice(i, n).starts_with("<!--") { return 2; }
+    if s.slice(i, n).starts_with("<![CDATA[") { return 5; }
+    return if i + 2 < n && is_letter(s.byte_at(i + 2)) { 4 } else { 0 };
+  }
+  if c == 63 { return 3; }
+  let a = if c == 47 { i + 2 } else { i + 1 };
+  if a >= n || !is_letter(s.byte_at(a)) { return 0; }
+  let mut e = a;
+  while e < n && (is_alnum(s.byte_at(e)) || s.byte_at(e) == 45) { e += 1; }
+  let name = s.slice(a, e).to_lowercase();
+  let after = if e < n { s.byte_at(e) } else { 32 };
+  if c != 47 && (is_ws(after) || after == 62) && (name == "pre" || name == "script" || name == "style" || name == "textarea") { return 1; }
+  if (is_ws(after) || after == 62 || (after == 47 && e + 1 < n && s.byte_at(e + 1) == 62)) && block_tag(name) { return 6; }
+  if seven {
+    let t = tag_end(s.to_bytes(), i);
+
+    if t > 0 && t + ws_len_at(s, t) == n { return 7; }
+  }
+  0
+}
+
+// Whether line `s` ends an HTML block of kind 1-5.
+fn html_end(s: Str, kind: Int) -> Bool {
+  if kind == 1 {
+    if !s.contains("</") { return false; }
+    let t = s.to_lowercase();
+    return t.contains("</pre>") || t.contains("</script>") || t.contains("</style>") || t.contains("</textarea>");
+  }
+  if kind == 2 { s.contains("-->") } else if kind == 3 { s.contains("?>") } else if kind == 4 { s.contains(">") } else { s.contains("]]>") }
 }
 
 // ---------------------------------------------------------------- tables (GFM 0.29)
@@ -440,8 +518,9 @@ fn table_under(l: L, a: List<Int>) -> Bool {
 }
 
 // A line that is not a row of the table above it, `depth` containers deep: blank, `|` alone, lazy,
-// or starting another block (indented code, or any block a line may start outside a paragraph).
-fn ends_table(l: L, depth: Int) -> Bool {
+// or starting another block (indented code, or any block a line may start outside a paragraph;
+// `raw`: an HTML block of any kind).
+fn ends_table(l: L, depth: Int, raw: Bool) -> Bool {
   if l.lazy != 0 || is_blank(l) || indented(l, 4) { return true; }
   let c = lead(l);
   if c == 124 {
@@ -450,6 +529,7 @@ fn ends_table(l: L, depth: Int) -> Bool {
   }
   (c == 35 && atx(l).is_some()) || (may_hr(c) && is_hr(l)) || (may_fence(c) && fence_open(l).is_some())
     || (depth < MAX_DEPTH && ((c == 62 && quote_start(l)) || (may_marker(c) && marker_end(l) >= 0)))
+    || (raw && c == 60 && html_start(l, true) > 0)
 }
 
 // ---------------------------------------------------------------- blocks
@@ -462,7 +542,9 @@ enum Block {
   Quote(List<Block>),
   Items(Bool, Int, Bool, List<List<Block>>),        // ordered, start, tight, items
   Table(List<Int>, List<List<Str>>),                // alignments, rows (the header first)
+  Html(Str),                                        // raw HTML lines, each with its line end
 }
+
 
 // `gap`: a blank line between two of the blocks.
 struct Parsed { blocks: List<Block>, gap: Bool }
@@ -488,17 +570,19 @@ fn same_list(a: Marker, b: Marker) -> Bool { a.ordered == b.ordered && a.ch == b
 
 // Each line's `keep`, decided once for every level in one pass, as `parse` reads the lines: the
 // open containers, outermost first (-1 a quote, else an item's content column), and the block
-// the last line is in (`leaf`: 1 a paragraph, 2 a fence `f`, 0 neither). A line that is not a
+// the last line is in (`leaf`: 1 a paragraph, 2 a fence `f`, 3 a table, 4 an HTML block of kind
+// `hk` 1-5, 5 one of kind 6 or 7 (`raw` only), 0 none). A line that is not a
 // container's line is a lazy line of it when a paragraph is open, and it is not blank and starts
 // no block (it goes on to the containers inside as `taken`); otherwise it ends the container and
 // those inside, and opens blocks after the ones it keeps. From line `from`, where a container
 // `depth` deep starts (the one `parse` reads when a line that may be lazy first comes), until
 // the containers are all closed. The `keep` of each line read, in order.
-fn lazy_keep(lines: List<L>, from: Int, depth: Int) -> List<Int> {
+fn lazy_keep(lines: List<L>, from: Int, depth: Int, raw: Bool) -> List<Int> {
   let mut out: List<Int> = [];
   let mut boxes: List<Int> = [];
   let mut leaf = 0;
   let mut f = Fence { ch: 0, len: 0, indent: 0, info: "" };
+  let mut hk = 0;
   let mut empty = -1;                           // an empty item opened on the line before
   let mut last = lines[from];                   // the paragraph's last line (leaf 1); leaf 3 a table
   let mut asked = false;                        // whether the paragraph has had a delimiter row
@@ -511,7 +595,7 @@ fn lazy_keep(lines: List<L>, from: Int, depth: Int) -> List<Int> {
       while k < boxes.len() && boxes[k] >= 0 && k != empty { k += 1; }
       out.push(depth + k);
       empty = -1;
-      if k < boxes.len() { boxes = boxes.slice(0, k); leaf = 0; } else if leaf != 2 { leaf = 0; }
+      if k < boxes.len() { boxes = boxes.slice(0, k); leaf = 0; } else if leaf != 2 && leaf != 4 { leaf = 0; }
       continue;
     }
     while k < boxes.len() {
@@ -529,7 +613,7 @@ fn lazy_keep(lines: List<L>, from: Int, depth: Int) -> List<Int> {
         if is_blank(x) { x = L { s: "", col: 0, lazy: 0, keep: -1 }; k += 1; continue; }
         if indented(x, w) { x = strip_cols(x, w); k += 1; continue; }
       }
-      if leaf != 1 || is_blank(x) || starts_block(x) { break; }
+      if leaf != 1 || is_blank(x) || starts_block(x, raw) { break; }
       x = taken(x);
       k += 1;
     }
@@ -544,9 +628,14 @@ fn lazy_keep(lines: List<L>, from: Int, depth: Int) -> List<Int> {
     } else if leaf == 2 {
       if fence_close(x, f) { leaf = 0; }
       continue;
+    } else if leaf == 4 {
+      if html_end(x.s, hk) { leaf = 0; }
+      continue;
+    } else if leaf == 5 {
+      continue;
     } else if leaf == 1 {
       if is_blank(x) || (x.lazy == 0 && setext(x) > 0) { leaf = 0; continue; }
-      if !interrupts(x, depth + k) {
+      if !interrupts(x, depth + k, raw) {
         if x.lazy == 0 && !asked && may_delim(lead(x)) {
           let a = delimiter_row(x);
           if a.len() > 0 {
@@ -558,12 +647,20 @@ fn lazy_keep(lines: List<L>, from: Int, depth: Int) -> List<Int> {
         continue;
       }
     } else if leaf == 3 {
-      if !ends_table(x, depth + k) { continue; }
+      if !ends_table(x, depth + k, raw) { continue; }
     }
     // The blocks `x` opens after the containers it keeps.
     loop {
       if is_blank(x) || (x.lazy == 0 && indented(x, 4)) { leaf = 0; break; }
       let c = lead(x);
+      if raw && c == 60 {
+        let h = html_start(x, true);
+        if h > 0 {
+          if h > 5 { leaf = 5; } else if html_end(x.s, h) { leaf = 0; } else { hk = h; leaf = 4; }
+          break;
+        }
+      }
+
       if may_fence(c) {
         if let Some(o) = fence_open(x) { f = o; leaf = 2; break; }
       }
@@ -591,11 +688,12 @@ fn parsed(b: Block) -> Parsed { Parsed { blocks: [b], gap: false } }
 // `parse([l, ..], depth)`: the blocks one line opens, without a list of lines; `tail` is the
 // text of the lines taken lazily after it (each with a line end before it), when all are and
 // none starts with whitespace (so no item reads it as its content): they end its paragraph.
-// `at`: the index of `l`'s source line.
-fn one_line(l: L, depth: Int, tail: Str, at: Int) -> Parsed {
+// `at`: the index of `l`'s source line; `raw`: HTML blocks are read.
+fn one_line(l: L, depth: Int, tail: Str, at: Int, raw: Bool) -> Parsed {
   if is_blank(l) { return Parsed { blocks: [], gap: false }; }
   if l.lazy == 0 && indented(l, 4) { return parsed(Block::Code("", strip_cols(l, 4).s + "\n")); }
   let c = if l.lazy == 2 { -1 } else { lead(l) };
+  if raw && c == 60 && html_start(l, true) > 0 { return parsed(Block::Html(l.s + tail + "\n")); }
   if may_start(c) {
     if may_fence(c) {
       if let Some(f) = fence_open(l) { return parsed(Block::Code(unescape(f.info).split(" ")[0].split("\t")[0], "")); }
@@ -605,14 +703,14 @@ fn one_line(l: L, depth: Int, tail: Str, at: Int) -> Parsed {
     }
     if may_hr(c) && is_hr(l) { return parsed(Block::Rule); }
     if c == 62 && depth < MAX_DEPTH && quote_start(l) {
-      return parsed(Block::Quote(one_line(strip_quote(l), depth + 1, tail, at).blocks));
+      return parsed(Block::Quote(one_line(strip_quote(l), depth + 1, tail, at, raw).blocks));
     }
     if may_marker(c) && depth < MAX_DEPTH {
       if let Some(mk) = marker(l) {
         if mk.empty { return parsed(Block::Items(mk.ordered, mk.start, true, [[]])); }
         let x = content(mk);
-        if plain(x) { return parsed(Block::Items(mk.ordered, mk.start, true, [[Block::Para(trim_ws(strip_all(x).s + tail))]])); }
-        return parsed(Block::Items(mk.ordered, mk.start, true, [one_line(x, depth + 1, tail, at).blocks]));
+        if plain(x, raw) { return parsed(Block::Items(mk.ordered, mk.start, true, [[Block::Para(trim_ws(strip_all(x).s + tail))]])); }
+        return parsed(Block::Items(mk.ordered, mk.start, true, [one_line(x, depth + 1, tail, at, raw).blocks]));
       }
     }
   }
@@ -620,17 +718,18 @@ fn one_line(l: L, depth: Int, tail: Str, at: Int) -> Parsed {
 }
 
 // The blocks of `lines`, `depth` containers deep; `base`: the index of the first one's source
-// line (a container's lines are one for each of its source lines, in order).
-fn parse(input: List<L>, depth: Int, base: Int) -> Parsed {
+// line (a container's lines are one for each of its source lines, in order); `raw`: HTML blocks
+// are read.
+fn parse(input: List<L>, depth: Int, base: Int, raw: Bool) -> Parsed {
   let mut lines = input;
   let n = lines.len();
-  if n == 1 { return one_line(lines[0], depth, "", base); }
+  if n == 1 { return one_line(lines[0], depth, "", base, raw); }
   let mut e = 1;
   while e < n && lines[e].lazy == 2 && !is_ws(lines[e].s.byte_at(0)) { e += 1; }
   if e == n {
     let mut tail = "".to_bytes();
     for t in 1..n { tail.push(10); tail.extend(lines[t].s.to_bytes()); }
-    return one_line(lines[0], depth, tail.to_str(), base);
+    return one_line(lines[0], depth, tail.to_str(), base, raw);
   }
   let mut out: List<Block> = [];
   let mut gap = false;
@@ -658,6 +757,27 @@ fn parse(input: List<L>, depth: Int, base: Int) -> Parsed {
     }
     // Most lines are text: only these first bytes can start another block.
     let c = if l.lazy == 2 { -1 } else { lead(l) };
+    if raw && c == 60 {
+      let kind = html_start(l, true);
+      if kind > 0 {
+        // Its lines as they are, to its end condition's line or before a blank line.
+        let mut body = l.s.to_bytes();
+        body.push(10);
+        let mut open = kind > 5 || !html_end(l.s, kind);
+        let mut j = i + 1;
+        while open && j < n {
+          let m = lines[j];
+          if kind > 5 && is_blank(m) { break; }
+          body.extend(m.s.to_bytes());
+          body.push(10);
+          if kind < 6 && html_end(m.s, kind) { open = false; }
+          j += 1;
+        }
+        out.push(Block::Html(body.to_str()));
+        i = j;
+        continue;
+      }
+    }
     if may_start(c) {
     if may_fence(c) {
     if let Some(f) = fence_open(l) {
@@ -694,8 +814,8 @@ fn parse(input: List<L>, depth: Int, base: Int) -> Parsed {
         // A line that may be lazy: the first one asked about decides the container's lines at
         // once (the ones in `g` too).
         if m.keep < 0 {
-          if is_blank(m) || is_blank(g[g.len() - 1]) || starts_block(m) { break; }
-          let ks = lazy_keep(lines, i, depth);
+          if is_blank(m) || is_blank(g[g.len() - 1]) || starts_block(m, raw) { break; }
+          let ks = lazy_keep(lines, i, depth, raw);
           for t in 0..ks.len() {
             lines[i + t] = L { keep: ks[t], ..lines[i + t] };
             if t < g.len() { g[t] = L { keep: ks[t], ..g[t] }; }
@@ -705,7 +825,7 @@ fn parse(input: List<L>, depth: Int, base: Int) -> Parsed {
         g.push(taken(lines[j]));
         j += 1;
       }
-      out.push(Block::Quote(parse(g, depth + 1, base + i).blocks));
+      out.push(Block::Quote(parse(g, depth + 1, base + i, raw).blocks));
       i = j;
       continue;
     }
@@ -722,8 +842,8 @@ fn parse(input: List<L>, depth: Int, base: Int) -> Parsed {
           // An item of one line, empty or of text, and the next line not in it (the end, or a
           // line less indented than its content that starts a block or follows an empty item):
           // its blocks as the loop below and `parse` would find them, without building its lines.
-          let alone = j >= n || (!is_blank(lines[j]) && !indented(lines[j], mk.w) && (mk.empty || starts_block(lines[j])));
-          if alone && (mk.empty || plain(content(mk))) {
+          let alone = j >= n || (!is_blank(lines[j]) && !indented(lines[j], mk.w) && (mk.empty || starts_block(lines[j], raw)));
+          if alone && (mk.empty || plain(content(mk), raw)) {
             items.push(if mk.empty { [] } else { [Block::Para(trim_ws(strip_all(content(mk)).s))] });
             trailing = false;
             if j >= n || is_hr(lines[j]) { break; }
@@ -754,9 +874,9 @@ fn parse(input: List<L>, depth: Int, base: Int) -> Parsed {
               if is_blank(m) { g.push(L { s: "", col: 0, lazy: 0, keep: -1 }); j += 1; continue; }
               if indented(m, mk.w) { g.push(strip_cols(m, mk.w)); j += 1; continue; }
               if m.keep < 0 {
-                if is_blank(g[g.len() - 1]) || starts_block(m) { break; }
+                if is_blank(g[g.len() - 1]) || starts_block(m, raw) { break; }
                 let at = j - g.len();
-                let ks = lazy_keep(lines, at, depth);
+                let ks = lazy_keep(lines, at, depth, raw);
                 for u in 0..ks.len() {
                   lines[at + u] = L { keep: ks[u], ..lines[at + u] };
                   if u < g.len() { g[u] = L { keep: ks[u], ..g[u] }; }
@@ -771,7 +891,7 @@ fn parse(input: List<L>, depth: Int, base: Int) -> Parsed {
           let mut k = g.len();
           while k > 1 && is_blank(g[k - 1]) { k -= 1; }
           trailing = k < g.len();
-          let p = parse(if k < g.len() { g.slice(0, k) } else { g }, depth + 1, base + from);
+          let p = parse(if k < g.len() { g.slice(0, k) } else { g }, depth + 1, base + from, raw);
           items.push(p.blocks);
           if p.gap { loose = true; }
           // Blank lines an empty item left unread: the list may still go on after them.
@@ -807,7 +927,7 @@ fn parse(input: List<L>, depth: Int, base: Int) -> Parsed {
         let s = setext(m);
         if s > 0 { level = s; j += 1; break; }
       }
-      if interrupts(m, depth) { break; }
+      if interrupts(m, depth, raw) { break; }
       if m.lazy == 0 && !asked && may_delim(lead(m)) {
         let a = delimiter_row(m);
         if a.len() > 0 {
@@ -825,7 +945,8 @@ fn parse(input: List<L>, depth: Int, base: Int) -> Parsed {
       if h > 0 { out.push(Block::Para(trim_ws(if h == 1 { ps[0] } else { ps.slice(0, h).join("\n") }).replace("\\|", "|"))); }
       let mut rows: List<List<Str>> = [row_cells(head(last), 0, aligns.len())];
       j += 1;
-      while j < n && !ends_table(lines[j], depth) { rows.push(row_cells(lines[j].s, ws_len(lines[j].s), aligns.len())); j += 1; }
+      while j < n && !ends_table(lines[j], depth, raw) { rows.push(
+row_cells(lines[j].s, ws_len(lines[j].s), aligns.len())); j += 1; }
       out.push(Block::Table(aligns, rows));
       i = j;
       continue;
@@ -1130,8 +1251,8 @@ fn next_special(b: Bytes, i: Int) -> Int {
   match b.find_any(SPECIAL.to_bytes(), e) { Some(x) => x, None => n }
 }
 
-// `s`'s inlines as HTML, pushed onto `out`.
-fn inline(out: List<Str>, s: Str) -> List<Str> {
+// `s`'s inlines as HTML, pushed onto `out`; `raw`: raw HTML passed through.
+fn inline(out: List<Str>, s: Str, raw: Bool) -> List<Str> {
   let mut o = out;
   // Short text without markup (a list item's word) is itself, with no copy to scan.
   let n = s.len();
@@ -1154,6 +1275,7 @@ fn inline(out: List<Str>, s: Str) -> List<Str> {
   // run of `k` from there on starts (-1 for none), so a later run with no closer costs
   // nothing: searching again for each run would cost the rest of the text each time.
   let mut last = brackets;   // the same empty list until either is pushed to
+  let mut ends = brackets;   // raw HTML's terminators' last offsets (`raw_ends`), when first needed
   let mut searched = false;
   // Whether a `*` (`_`) run that can open has been read, and whether a later one can close:
   // without such a pair `emphasis` changes nothing.
@@ -1269,6 +1391,11 @@ fn inline(out: List<Str>, s: Str) -> List<Str> {
     }
     if c == 60 {
       if let Some(a) = autolink(s, b, i) { buf.extend(a.html.to_bytes()); i = a.end; continue; }
+      if raw {
+        let mut e = raw_at(b, i, ends);
+        if e == -2 { ends = raw_ends(s); e = raw_at(b, i, ends); }
+        if e > 0 { buf.extend(b.slice(i, e)); i = e; continue; }
+      }
       buf.extend(LT.to_bytes());
       i += 1;
       continue;
@@ -1298,7 +1425,85 @@ fn inline(out: List<Str>, s: Str) -> List<Str> {
   o
 }
 
+// ---------------------------------------------------------------- raw HTML (raw_html only)
+
+// Where the last `-->`, `?>`, `>` and `]]>` of `s` start (-1 for none). A search for one from past
+// its last start fails at once: without that, text of many `<!--` with no `-->` would be read to
+// its end from each. (A quoted attribute value needs none: each start holds its own quote, so a
+// search for the closing one stops at the next start's.)
+fn raw_ends(s: Str) -> List<Int> {
+  let mut out: List<Int> = [];
+  for t in ["-->", "?>", ">", "]]>"] { out.push(match s.rfind(t) { Some(k) => k, None => -1 }); }
+  out
+}
+
+// The end of `t` (k its index in `raw_ends`) found from `from`, or -1; -2 when `ends` is not
+// yet known.
+fn raw_find(b: Bytes, from: Int, t: Str, k: Int, ends: List<Int>) -> Int {
+  if ends.len() == 0 { return -2; }
+  if from > ends[k] { return -1; }
+  match b.find_from(t.to_bytes(), from) { Some(e) => e + t.len(), None => -1 }
+}
+
+// The end of the raw HTML at `b[i]` (a `<`): an open or closing tag, a comment, a processing
+// instruction, a declaration or CDATA, as CommonMark reads them; -1 when none starts there, -2
+// when it takes `ends` and they are not yet known (`[]`).
+fn raw_at(b: Bytes, i: Int, ends: List<Int>) -> Int {
+  let n = b.len();
+  if i + 1 >= n { return -1; }
+  let c = b[i + 1];
+  if c == 63 { return raw_find(b, i + 2, "?>", 1, ends); }
+  if c != 33 { return tag_end(b, i); }
+  if i + 3 < n && b[i + 2] == 45 && b[i + 3] == 45 {
+    if i + 4 < n && b[i + 4] == 62 { return i + 5; }
+    if i + 5 < n && b[i + 4] == 45 && b[i + 5] == 62 { return i + 6; }
+    return raw_find(b, i + 4, "-->", 0, ends);
+  }
+  if i + 8 < n && b.slice(i, i + 9) == "<![CDATA[".to_bytes() { return raw_find(b, i + 9, "]]>", 3, ends); }
+  if i + 2 < n && is_letter(b[i + 2]) { return raw_find(b, i + 3, ">", 2, ends); }
+  -1
+}
+
+// The end of the open or closing tag at `b[i]`, or -1: `<name`, attributes (` name`, ` name=v`,
+// `v` unquoted, in `'` or in `"`), then `>` or `/>`; `</name>`. Whitespace may hold one line end.
+fn tag_end(b: Bytes, i: Int) -> Int {
+  let n = b.len();
+  let close = i + 1 < n && b[i + 1] == 47;
+  let mut j = if close { i + 2 } else { i + 1 };
+  if j >= n || !is_letter(b[j]) { return -1; }
+  while j < n && (is_alnum(b[j]) || b[j] == 45) { j += 1; }
+  if close {
+    j = skip_space(b, j);
+    return if j < n && b[j] == 62 { j + 1 } else { -1 };
+  }
+  loop {
+    let w = skip_space(b, j);
+    if w >= n { return -1; }
+    let c = b[w];
+    if c == 62 { return w + 1; }
+    if c == 47 { return if w + 1 < n && b[w + 1] == 62 { w + 2 } else { -1 }; }
+    if w == j || !(is_letter(c) || c == 95 || c == 58) { return -1; }
+    j = w + 1;
+    while j < n && (is_alnum(b[j]) || b[j] == 95 || b[j] == 46 || b[j] == 58 || b[j] == 45) { j += 1; }
+    let eq = skip_space(b, j);
+    if eq < n && b[eq] == 61 {
+      let v = skip_space(b, eq + 1);
+      if v >= n { return -1; }
+      let q = b[v];
+      if q == 34 || q == 39 {
+        let Some(e) = b.find_from(b.slice(v, v + 1), v + 1) else { return -1; };
+        j = e + 1;
+      } else {
+        j = v;
+        while j < n && b[j] > 32 && b[j] != 34 && b[j] != 39 && b[j] != 61 && b[j] != 60 && b[j] != 62 && b[j] != 96 { j += 1; }
+        if j == v { return -1; }
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------- rendering
+
 
 // The output is a list of pieces, none empty, joined once at the end.
 fn put(out: List<Str>, s: Str) -> List<Str> {
@@ -1317,22 +1522,30 @@ fn cr(out: List<Str>) -> List<Str> {
   o
 }
 
-fn render(out: List<Str>, b: Block, tight: Bool) -> List<Str> {
+// `raw`: raw HTML passed through; `ids`: a heading is one piece for `number` to give its id, NUL
+// (never in the text: `lines_in` replaces it), its level, its HTML, and then a line end.
+fn render(out: List<Str>, b: Block, tight: Bool, raw: Bool, ids: Bool) -> List<Str> {
   let mut o = out;
   match b {
     Block::Para(t) => {
-      if tight { return inline(o, t); }
+      if tight { return inline(o, t, raw); }
       o = cr(o);
       o.push("<p>");
-      o = inline(o, t);
+      o = inline(o, t, raw);
       o.push("</p>\n");
     }
     Block::Heading(n, t, _, _) => {
       o = cr(o);
+      if ids {
+        o.push("\0" + n.to_str() + inline([], t, raw).join(""));
+        o.push("\n");
+        return o;
+      }
       o.push("<h" + n.to_str() + ">");
-      o = inline(o, t);
+      o = inline(o, t, raw);
       o.push("</h" + n.to_str() + ">\n");
     }
+    Block::Html(t) => { o = cr(o); o.push(t); }
     Block::Rule => { o = cr(o); o.push("<hr />\n"); }
     Block::Code(info, text) => {
       o = cr(o);
@@ -1343,7 +1556,7 @@ fn render(out: List<Str>, b: Block, tight: Bool) -> List<Str> {
     Block::Quote(bs) => {
       o = cr(o);
       o.push("<blockquote>\n");
-      for x in bs { o = render(o, x, false); }
+      for x in bs { o = render(o, x, false, raw, ids); }
       o = cr(o);
       o.push("</blockquote>\n");
     }
@@ -1353,7 +1566,7 @@ fn render(out: List<Str>, b: Block, tight: Bool) -> List<Str> {
       else { o.push(if ordered { "<ol>\n" } else { "<ul>\n" }); }
       for item in items {
         o.push("<li>");
-        for x in item { o = render(o, x, tight2); }
+        for x in item { o = render(o, x, tight2, raw, ids); }
         o.push("</li>\n");
       }
       o.push(if ordered { "</ol>\n" } else { "</ul>\n" });
@@ -1364,7 +1577,7 @@ fn render(out: List<Str>, b: Block, tight: Bool) -> List<Str> {
       let h = rows[0];
       for k in 0..aligns.len() {
         o.push(cell_tag(false, aligns[k]));
-        o = inline(o, h[k]);
+        o = inline(o, h[k], raw);
         o.push("</th>\n");
       }
       o.push("</tr>\n</thead>\n");
@@ -1380,7 +1593,7 @@ fn render(out: List<Str>, b: Block, tight: Bool) -> List<Str> {
           let r = rows[k];
           for c in 0..r.len() {
             o.push(tds[c]);
-            o = inline(o, r[c]);
+            o = inline(o, r[c], raw);
             o.push("</td>\n");
           }
           let c = r.len();
@@ -1407,19 +1620,95 @@ fn cell_tag(td: Bool, a: Int) -> Str {
 }
 
 // Markdown to HTML. Any text is accepted; what is not Markdown is shown as escaped text.
-pub fn to_html(src: Str) -> Str {
-  let p = parse(split_lines(src), 0, 0);
+pub fn to_html(src: Str) -> Str { to_html_with(src, Options { ids: false, raw_html: false }) }
+
+// What `to_html_with` adds to `to_html`. `ids`: each heading gets `id="slug"` (`Heading.id`).
+// `raw_html`: CommonMark's HTML blocks and inline raw HTML pass through as written. Only for
+// a trusted source (your own docs), never for user input: the HTML reaches the page unchecked.
+pub struct Options { ids: Bool, raw_html: Bool }
+
+pub fn to_html_with(src: Str, o: Options) -> Str {
+  let p = parse(split_lines(src), 0, 0, o.raw_html);
   let mut out: List<Str> = [];
-  for b in p.blocks { out = render(out, b, false); }
+  for b in p.blocks { out = render(out, b, false, o.raw_html, o.ids); }
+  if o.ids { out = number(out); }
   out.join("")
+}
+
+// ---------------------------------------------------------------- heading ids
+
+// GitHub's anchor for a heading whose inline HTML is `h`: its text (tags dropped, an entity
+// dropped whole: the renderer writes `&` only in the five `escape` writes), lowercased, letters,
+// digits, `-` and `_` kept, a space or line end to `-`, anything else dropped.
+fn slug(h: Str) -> Str {
+  let low = h.to_lowercase();
+  let b = low.to_bytes();
+  let mut out = "".to_bytes();
+  let mut i = 0;
+  while i < b.len() {
+    let c = b[i];
+    if c == 60 {
+      // A tag: to its `>` outside quotes.
+      let mut q = 0;
+      i += 1;
+      while i < b.len() && !(q == 0 && b[i] == 62) {
+        if q == 0 && (b[i] == 34 || b[i] == 39) { q = b[i]; } else if b[i] == q { q = 0; }
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    if c == 38 {
+      while i < b.len() && b[i] != 59 { i += 1; }
+      i += 1;
+      continue;
+    }
+    if c < 128 {
+      if c == 32 || c == 10 { out.push(45); } else if is_alnum(c) || c == 45 || c == 95 { out.push(c); }
+      i += 1;
+      continue;
+    }
+    let n = if c < 224 { 2 } else if c < 240 { 3 } else { 4 };
+    let ch = low.slice(i, i + n);
+    if ch.is_alphanumeric() { out.extend(ch.to_bytes()); }
+    i += n;
+  }
+  out.to_str()
+}
+
+// `s` numbered as a repeat of the slugs in `seen` (`-1`, `-2`, ..), and `seen` with it counted.
+struct Named { id: Str, seen: Map<Str, Int> }
+
+fn named(s: Str, seen: Map<Str, Int>) -> Named {
+  let mut m = seen;
+  let k = m.get(s).unwrap_or(0);
+  m.insert(s, k + 1);
+  Named { id: if k > 0 { s + "-" + k.to_str() } else { s }, seen: m }
+}
+
+// `render`'s pieces with each heading's (`ids`) as `<hN id="..">..</hN>`, in document order.
+fn number(ps: List<Str>) -> List<Str> {
+  let mut out = ps;
+  let mut seen: Map<Str, Int> = Map::new();
+  for k in 0..ps.len() {
+    let p = ps[k];
+    if p.byte_at(0) != 0 { continue; }
+    let n = p.slice(1, 2);
+    let h = p.slice(2, p.len());
+    let x = named(slug(h), seen);
+    seen = x.seen;
+    out[k] = ["<h", n, " id=\"", escape(x.id), "\">", h, "</h", n, ">"].join("");
+  }
+  out
 }
 
 // ---------------------------------------------------------------- outline
 
 // A heading `to_html` renders as `<hN>`: `text` its inline source as the renderer reads it
 // (trimmed, a setext heading's lines joined by line ends); `start..end` the bytes of its lines
-// in the source, line ends included, so the text after it up to the next is `src.slice(end, next.start)`.
-pub struct Heading { level: Int, text: Str, start: Int, end: Int }
+// in the source, line ends included, so the text after it up to the next is `src.slice(end, next.start)`;
+// `id` the one `to_html_with` gives it with `ids`.
+pub struct Heading { level: Int, text: Str, start: Int, end: Int, id: Str }
 
 // Every heading of `src` in order, from the blocks `to_html` renders: one inside a quote or a
 // list item is listed, one inside code is not.
@@ -1427,7 +1716,7 @@ pub fn headings(src: Str) -> List<Heading> {
   let nul = src.contains("\0");
   let cr = src.contains("\r");
   let lines = lines_in(src, nul, cr);
-  let hs = outline([], parse(lines, 0, 0).blocks);
+  let hs = outline([], parse(lines, 0, 0, false).blocks);
   if hs.len() == 0 { return hs; }
   // Line indices to byte offsets: by the lines' lengths when they are the source's, else by
   // finding the line ends (LF, CRLF or a lone CR, as `lines_in` reads them).
@@ -1437,11 +1726,14 @@ pub fn headings(src: Str) -> List<Heading> {
   let mut line = 0;
   let mut pos = 0;
   let changed = nul || cr;                      // the lines are not the source's bytes
+  let mut seen: Map<Str, Int> = Map::new();
   for h in hs {
+    let x = named(slug(inline([], h.text, false).join("")), seen);
+    seen = x.seen;
     while line < h.start { pos = if changed { next_line(b, ends, pos) } else { pos + lines[line].s.len() + 1 }; line += 1; }
     let start = pos;
     while line < h.end { pos = if changed { next_line(b, ends, pos) } else { pos + lines[line].s.len() + 1 }; line += 1; }
-    out.push(Heading { start: start, end: pos.min(b.len()), ..h });
+    out.push(Heading { start: start, end: pos.min(b.len()), id: x.id, ..h });
   }
   out
 }
@@ -1451,7 +1743,8 @@ fn outline(out: List<Heading>, bs: List<Block>) -> List<Heading> {
   let mut o = out;
   for b in bs {
     match b {
-      Block::Heading(n, t, a, e) => o.push(Heading { level: n, text: t, start: a, end: e }),
+      Block::Heading(n, t, a, e) => o.push(Heading { level: n, text: t, start: a, end: e, id: "" }),
+
       Block::Quote(xs) => { o = outline(o, xs); }
       Block::Items(_, _, _, items) => { for item in items { o = outline(o, item); } }
       _ => {}
