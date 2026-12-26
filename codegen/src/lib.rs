@@ -3078,6 +3078,22 @@ impl<'m> FuncGen<'_, 'm> {
             if let Val::One(t) = args[0].1 {
                 self.dec(t);
             }
+        } else if op == Mut::BytesExtendBack {
+            // As `push`, with the two `Int`s and the two error sites.
+            let range = self.site(span, lang::conv::EXTEND_BACK_RANGE);
+            let size = self.site(span, lang::conv::EXTEND_BACK_SIZE);
+            if let Some(a) = slot {
+                self.sink().local_get(a);
+            }
+            self.sink().local_get(cur);
+            self.get(args[0].0, args[0].1);
+            self.get(args[1].0, args[1].1);
+            self.sink().i32_const(range as i32).i32_const(size as i32);
+            self.call_rt("rt_bytes_extend_back");
+            match slot {
+                Some(_) => self.sink().i64_extend_i32_u().i64_store(SLOT),
+                None => self.sink().local_set(cur),
+            };
         } else if op == Mut::ListExtend {
             // As `BytesExtend`, but the list changes in place (its elements live apart from
             // its object), so nothing is stored back. `rt_list_extend` shares the argument's

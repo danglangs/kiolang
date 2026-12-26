@@ -513,6 +513,8 @@ pub enum Mut {
     ListSortByKey,
     ListReverse,
     BytesExtend,
+    /// `b.extend_back(dist, n)`: `n` bytes appended, each the byte `dist` before it (L65).
+    BytesExtendBack,
     /// `xs.extend(ys)`: `ys`'s elements appended in order (L42).
     ListExtend,
 }

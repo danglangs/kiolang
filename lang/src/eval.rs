@@ -797,6 +797,24 @@ impl<'a> Interp<'a> {
             }),
             (Value::List(vals), Mut::ListReverse, ..) => Rc::make_mut(vals).reverse(),
             (Value::Bytes(b), Mut::BytesExtend, Value::Bytes(more), _) => Rc::make_mut(b).extend_from_slice(&more),
+            (Value::Bytes(b), Mut::BytesExtendBack, Value::Int(dist), Some(Value::Int(n))) => {
+                use crate::conv::{RepeatErr, EXTEND_BACK_RANGE, EXTEND_BACK_SIZE};
+                let text = match crate::conv::extend_back_len(b.len(), dist, n) {
+                    Ok(total) => {
+                        let b = Rc::make_mut(b);
+                        b.reserve(total - b.len());
+                        while b.len() < total {
+                            b.push(b[b.len() - dist as usize]);
+                        }
+                        return Ok(Value::Unit);
+                    }
+                    Err(RepeatErr::Count) => EXTEND_BACK_RANGE,
+                    Err(RepeatErr::Size) => EXTEND_BACK_SIZE,
+                };
+                let len = b.len().to_string();
+                let msg = text.replace("{a}", &dist.to_string()).replace("{b}", &n.to_string());
+                return Err(fail(span, &msg.replace("{c}", &len)));
+            }
             (Value::List(vals), Mut::ListExtend, Value::List(more), _) => {
                 Rc::make_mut(vals).extend(Rc::unwrap_or_clone(more))
             }

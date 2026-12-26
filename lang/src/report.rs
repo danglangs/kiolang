@@ -697,12 +697,13 @@ pub fn contract_clauses(p: &Program) -> Vec<ContractClause> {
 /// The locals block `b` assigns or changes with a method (`push`, `insert`, ..), by their root
 /// name.
 fn assigned(b: &Block) -> BTreeSet<&str> {
-    const CHANGES: [&str; 9] = [
+    const CHANGES: [&str; 10] = [
         "push",
         "pop",
         "insert",
         "remove",
         "extend",
+        "extend_back",
         "sort",
         "sort_by",
         "sort_by_key",

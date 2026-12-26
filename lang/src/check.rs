@@ -2304,6 +2304,7 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
         (Ty::Str, "to_lowercase" | "to_uppercase") => Some((vec![], Ty::Str)),
         (Ty::Str, "is_alphanumeric") => Some((vec![], Ty::Bool)),
         (Ty::Bytes, "extend") => Some((vec![Ty::Bytes], Ty::Unit)),
+        (Ty::Bytes, "extend_back") => Some((vec![Ty::Int, Ty::Int], Ty::Unit)),
         (Ty::Bytes | Ty::Str, "sha256") => Some((vec![], Ty::Bytes)),
         (Ty::Bytes, "to_hex") => Some((vec![], Ty::Str)),
         (Ty::Str, "from_hex") => Some((vec![], Ty::Option(Box::new(Ty::Bytes)))),
@@ -2455,6 +2456,7 @@ const METHODS: &[&str] = &[
     "exp",
     "expect",
     "extend",
+    "extend_back",
     "filter",
     "find",
     "find_any",
@@ -4389,7 +4391,7 @@ impl<'a> Checker<'a> {
             (
                 Ty::List(_),
                 "push" | "sort" | "pop" | "sort_by" | "sort_by_key" | "reverse" | "extend"
-            ) | (Ty::Bytes, "push" | "extend")
+            ) | (Ty::Bytes, "push" | "extend" | "extend_back")
                 | (Ty::Map(..) | Ty::HashMap(..), "insert" | "remove")
         ) {
             self.mutation_target(recv, name, &recv_ty)?;
@@ -5380,7 +5382,7 @@ impl<'a> Checker<'a> {
     fn mutation_target(&mut self, recv: &Expr, method: &str, recv_ty: &Ty) -> Result<(), Diag> {
         let (noun, to) = match (recv_ty, method) {
             (Ty::List(_), "sort" | "sort_by" | "sort_by_key" | "reverse" | "extend") => ("list", ""),
-            (Ty::Bytes, "extend") => ("bytes", ""),
+            (Ty::Bytes, "extend" | "extend_back") => ("bytes", ""),
             (Ty::List(_), "pop") => ("list", " from"),
             (Ty::List(_), _) => ("list", " to"),
             (Ty::Bytes, _) => ("bytes", " to"),

@@ -322,6 +322,80 @@ fn main() -> List<Str> {
     assert_eq!(shows(src), r#"["abcd", "ab", "", "xyxy", "123", "1000"]"#);
 }
 
+/// L65: `extend_back`'s copies, overlapping or not, and its errors.
+#[test]
+fn bytes_extend_back() {
+    let src = r#"
+struct B { b: List<Bytes> }
+fn main() -> List<Str> {
+    let mut run = "xa".to_bytes();
+    run.extend_back(1, 5);
+    let mut lt = "abc".to_bytes();
+    let keep = lt;
+    lt.extend_back(2, 7);
+    let mut eq = "abc".to_bytes();
+    eq.extend_back(3, 3);
+    let mut gt = "abcdef".to_bytes();
+    gt.extend_back(5, 2);
+    let mut zero = "ab".to_bytes();
+    zero.extend_back(2, 0);
+    let mut n = B { b: ["12".to_bytes()] };
+    n.b[0].extend_back(2, 3);
+    let mut big = "ab".to_bytes();
+    big.extend_back(2, 300);
+    [run.to_str(), lt.to_str(), keep.to_str(), eq.to_str(), gt.to_str(), zero.to_str(), n.b[0].to_str(),
+     big.len().to_str(), big.slice(296, 302).to_str()]
+}"#;
+    assert_eq!(
+        shows(src),
+        r#"["xaaaaaa", "abcbcbcbcb", "abc", "abcabc", "abcdefbc", "ab", "12121", "302", "ababab"]"#
+    );
+    let range = |a: &str, b: &str, c: &str| {
+        format!("extend_back({a}, {b}) on length {c}: the distance must be 1 to the length and the count 0 or more")
+    };
+    let cases = [
+        (
+            "fn main() { let mut b = \"ab\".to_bytes(); b.extend_back(0, 1); }",
+            range("0", "1", "2"),
+        ),
+        (
+            "fn main() { let mut b = \"ab\".to_bytes(); b.extend_back(3, 1); }",
+            range("3", "1", "2"),
+        ),
+        (
+            "fn main() { let mut b = \"ab\".to_bytes(); b.extend_back(-1, 1); }",
+            range("-1", "1", "2"),
+        ),
+        (
+            "fn main() { let mut b = \"ab\".to_bytes(); b.extend_back(1, -1); }",
+            range("1", "-1", "2"),
+        ),
+        (
+            "fn main() { let mut b = \"\".to_bytes(); b.extend_back(1, 0); }",
+            range("1", "0", "0"),
+        ),
+        (
+            "fn main() { let mut b = \"ab\".to_bytes(); b.extend_back(1, 2147483623); }",
+            "extend_back(1, 2147483623) on length 2: the result would be over 2147483624 bytes".to_string(),
+        ),
+    ];
+    for (src, msg) in cases {
+        let at = &src[src.find("b.extend_back").unwrap()..src.rfind(';').unwrap()];
+        assert_eq!(exec(src).unwrap_err(), (msg, at.to_string()), "{src}");
+    }
+    assert_eq!(
+        rejects("fn main() { let b = \"ab\".to_bytes(); b.extend_back(1, 1); }"),
+        (
+            "cannot `extend_back` `b`, it is not `mut`".to_string(),
+            Some("declare it with `let mut`".to_string())
+        )
+    );
+    assert_eq!(
+        rejects("fn main() { let mut b = \"ab\".to_bytes(); b.extend_back(1); }").0,
+        "`extend_back` takes 2 arguments, found 1"
+    );
+}
+
 /// FIPS 180 test vectors (NIST's examples), and lengths around the padding's block edge.
 #[test]
 fn sha256_vectors() {

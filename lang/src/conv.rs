@@ -325,6 +325,23 @@ pub fn list_repeat_len(len: usize, n: i64) -> Result<usize, RepeatErr> {
     }
 }
 
+/// `Bytes.extend_back`'s errors (L65); `{a}` is the distance, `{b}` the count, `{c}` the length.
+pub const EXTEND_BACK_RANGE: &str =
+    "extend_back({a}, {b}) on length {c}: the distance must be 1 to the length and the count 0 or more";
+pub const EXTEND_BACK_SIZE: &str = "extend_back({a}, {b}) on length {c}: the result would be over 2147483624 bytes";
+
+/// The length after `b.extend_back(dist, n)` (L65) on `len` bytes, at most `STR_MAX`. `Count`:
+/// `dist` outside 1 to `len` or `n` negative.
+pub fn extend_back_len(len: usize, dist: i64, n: i64) -> Result<usize, RepeatErr> {
+    if dist < 1 || dist as u64 > len as u64 || n < 0 {
+        return Err(RepeatErr::Count);
+    }
+    match (len as u64).checked_add(n as u64) {
+        Some(total) if total <= STR_MAX as u64 => Ok(total as usize),
+        _ => Err(RepeatErr::Size),
+    }
+}
+
 /// `b.find_any(set, from)` (L39): the first index at or after `from` whose byte is in `set`.
 /// `from` is 0 to `b.len()` (the caller checks).
 pub fn find_any(b: &[u8], set: &[u8], from: usize) -> Option<usize> {

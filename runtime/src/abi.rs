@@ -1403,6 +1403,22 @@ pub unsafe extern "C" fn rt_bytes_extend(b: u32, more: u32) -> u32 {
     unsafe { addr(text::extend(table(), ptr(b), ptr(more))) }
 }
 
+/// `b.extend_back(dist, n)` (L65): returns the `Bytes` to store back, as `rt_bytes_push`.
+/// Errors, with `dist`, `n` and the length (`trap3`): `dist` outside 1 to the length or `n`
+/// negative at `range`; a result over `STR_MAX` bytes at `size`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_bytes_extend_back(b: u32, dist: i64, n: i64, range: u32, size: u32) -> u32 {
+    // SAFETY: the group's contract.
+    unsafe {
+        let len = text::len(ptr(b));
+        match conv::extend_back_len(len as usize, dist, n) {
+            Ok(_) => addr(text::extend_back(table(), ptr(b), dist as usize, n as usize)),
+            Err(conv::RepeatErr::Count) => trap3(range, dist, n, len),
+            Err(conv::RepeatErr::Size) => trap3(size, dist, n, len),
+        }
+    }
+}
+
 /// `l.sort_by_key(f)`, given `keys`, `f` of each element in order (a `List<Int>` or
 /// `List<Str>`, borrowed).
 #[no_mangle]

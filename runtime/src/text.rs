@@ -1491,6 +1491,46 @@ pub unsafe fn ct_eq(a: *mut Header, b: *mut Header) -> bool {
     unsafe { crate::digest::ct_eq(obj::bytes(a), obj::bytes(b)) }
 }
 
+/// `bytes.extend_back(dist, n)` (L65), checked by the caller (`conv::extend_back_len`): `n`
+/// bytes appended, byte `len + i` a copy of byte `len - dist + i`. Returns the `Bytes` to store
+/// back, as `push`. A copy longer than `dist` repeats: the bytes are copied in chunks from
+/// `len - dist`, each as long as what lies between that and the end so far (`dist`, then
+/// doubling), so a chunk never overlaps itself or reads a byte not yet written.
+///
+/// # Safety
+/// The module's contract; `b` is a `Bytes` with count 1.
+pub unsafe fn extend_back(t: &Table, b: *mut Header, dist: usize, n: usize) -> *mut Header {
+    // SAFETY: the caller's guarantee; `len` and `cap` are at 8 and 12, with `cap` bytes of room.
+    // Every chunk reads `[from, from + k)` and writes `[at, at + k)` with `from + k <= at` and
+    // `at + k <= needed <= cap`.
+    unsafe {
+        debug_assert!((*b).rc == 1);
+        let len = *obj::field::<u32>(b, 8) as usize;
+        let cap = *obj::field::<u32>(b, 12) as usize;
+        assert!(1 <= dist && dist <= len);
+        let needed = len.checked_add(n).expect("over 4 GiB");
+        let len32 = u32::try_from(needed).expect("over 4 GiB");
+        let b = if needed <= cap {
+            b
+        } else {
+            let q = obj::new_bytes_cap(desc::BYTES, obj::bytes(b), grown(needed, cap));
+            obj::dec(t, b);
+            q
+        };
+        let data = obj::field::<u8>(b, obj::BYTES_DATA);
+        let from = len - dist;
+        let mut at = len;
+        while at < needed {
+            // `at - from` is a multiple of `dist`, so the chunk continues the pattern.
+            let k = (at - from).min(needed - at);
+            core::ptr::copy_nonoverlapping(data.add(from), data.add(at), k);
+            at += k;
+        }
+        *obj::field::<u32>(b, 8) = len32;
+        b
+    }
+}
+
 /// `bytes.extend(more)`. Returns the `Bytes` to store back, as `push`: `b` itself if it had
 /// room, else a larger copy (at least doubled) and `b` freed. `more` is borrowed and is not `b`.
 ///
