@@ -1420,7 +1420,7 @@ fn grants_diff(new: (&String, &Vec<u8>), old: Option<&(String, Vec<u8>)>) -> (Ve
 /// Then each grant of `extra` (the flags after `--grants`, R1d4), marked `(command line)`.
 fn bound(g: &str, bytes: &[u8], extra: &[String]) -> Vec<String> {
     let text = std::str::from_utf8(bytes).unwrap_or_default();
-    let Ok(mut flags) = captured(true, || grants_flags(text, g, &[])).0 else {
+    let Ok(mut flags) = captured(true, || grants_flags(text, g, extra)).0 else {
         return vec![];
     };
     let in_file = flags.len() / 2;
@@ -2530,7 +2530,7 @@ fn fake_change(t: &TestGrants, f: &str) -> Option<(usize, usize)> {
 fn read_only_dbs(grants: Option<&(String, Vec<u8>)>, extra: &[String]) -> Vec<String> {
     let text = grants.map_or("", |(_, b)| std::str::from_utf8(b).unwrap_or_default());
     let g = grants.map_or("", |(g, _)| g.as_str());
-    let mut flags = captured(true, || grants_flags(text, g, &[])).0.unwrap_or_default();
+    let mut flags = captured(true, || grants_flags(text, g, extra)).0.unwrap_or_default();
     flags.extend(extra.iter().cloned());
     (flags.chunks(2))
         .filter(|p| p[0] == "--db")

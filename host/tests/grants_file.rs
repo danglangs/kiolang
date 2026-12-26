@@ -121,11 +121,153 @@ fn a_flag_given_once_in_both_places_is_refused() {
         err.contains(&format!("`--fuel` is given twice in {g}, lines 1 and 3")),
         "{err}"
     );
-    // A grant of one name in both places is two grants of it.
-    let g = write(t.path(), "both.grants", &format!("--dir input={input}\n--clock now\n"));
-    let (code, _, err) = kio(&["run", &app, "--grants", &g, "--clock", "now=fixed:1"]);
+    // A grant of one name twice on the command line is two grants of it.
+    let g = write(t.path(), "both.grants", &format!("--dir input={input}\n"));
+    let (code, _, err) = kio(&["run", &app, "--grants", &g, "--clock", "now", "--clock", "now=fixed:1"]);
     assert_eq!(code, 1);
     assert!(err.contains("grant `now` is given more than once"), "{err}");
+}
+
+/// H104: a grant on the command line replaces the file's grant of that name.
+#[test]
+fn a_command_line_grant_replaces_the_files() {
+    let (t, app, input) = setup();
+    let g = write(
+        t.path(),
+        "app.grants",
+        &format!("--dir input={input}\n--clock now=fixed:5\n"),
+    );
+    let audit = t.path().join("a.jsonl");
+    let audit = audit.to_str().unwrap();
+    let (code, out, err) = kio(&["run", &app, "--grants", &g, "--clock", "now=fixed:7", "--audit", audit]);
+    assert_eq!((code, out.as_str()), (0, "hi 7\n"), "{err}");
+    let head: serde_json::Value =
+        serde_json::from_str(std::fs::read_to_string(audit).unwrap().lines().next().unwrap()).unwrap();
+    assert_eq!(head["overrode"], serde_json::json!(["now"]));
+    assert_eq!(head["cli_grants"][0], "--clock now=fixed:7");
+    // Absent when the command line replaces nothing.
+    std::fs::remove_file(audit).unwrap();
+    let (code, _, err) = kio(&["run", &app, "--grants", &g, "--audit", audit]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!std::fs::read_to_string(audit).unwrap().contains("overrode"));
+    // `kio check --grants` names the file's line it replaced.
+    let (code, out, err) = kio(&["check", &app, "--grants", &g, "--clock", "now"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        format!("main : input read, now now_ms\nnow: from the command line (overrides {g}:2)\n")
+    );
+    // A path of the file's grant is not looked at once replaced.
+    let away = write(
+        t.path(),
+        "away.grants",
+        "--dir input=/nonexistent/h104\n--clock now=fixed:0\n",
+    );
+    let (code, out, err) = kio(&["run", &app, "--grants", &away, "--dir", &format!("input={input}")]);
+    assert_eq!((code, out.as_str()), (0, "hi 0\n"), "{err}");
+}
+
+/// H104: the file's grant is dropped with its modifiers; within one source a name is still
+/// given once.
+#[test]
+fn the_files_modifiers_go_with_its_grant() {
+    let t = tempfile::tempdir().unwrap();
+    let post = write(
+        t.path(),
+        "post.kio",
+        "fn main(target: Http) -> Result<(), HttpErr> {\n  let _ = target.send(\"POST\", \"/x\", [], \"\".to_bytes(), 0)?;\n  Ok(())\n}\n",
+    );
+    let idle = write(t.path(), "idle.kio", "fn main(target: Http) -> Str { \"ok\" }\n");
+    let g = write(
+        t.path(),
+        "app.grants",
+        "--http target=https://a.example\n--http-methods target=POST\n--http-header target=Authorization:env:P4_UNSET\n",
+    );
+    // The file's `--http-methods` is not applied to the command line's grant.
+    let (code, _, err) = kio(&["check", &post, "--grants", &g, "--http", "target=https://b.example"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("`--http target` grants only GET"), "{err}");
+    let (code, out, err) = kio(&[
+        "check",
+        &post,
+        "--grants",
+        &g,
+        "--http",
+        "target=https://b.example",
+        "--http-methods",
+        "target=POST",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.ends_with(&format!("target: from the command line (overrides {g}:1)\n")),
+        "{out}"
+    );
+    // Nor its `--http-header`, whose variable is unset: the run starts.
+    let (code, out, err) = kio(&["run", &idle, "--grants", &g]);
+    assert_eq!(code, 2, "{out}{err}");
+    let (code, out, err) = kio(&["run", &idle, "--grants", &g, "--http", "target=https://b.example"]);
+    assert_eq!((code, out.as_str()), (0, "ok\n"), "{err}");
+    // A modifier alone on the command line adds to the file's grant; a second list of methods
+    // is refused, naming the way to replace the grant.
+    let plain = write(t.path(), "plain.grants", "--http target=https://a.example\n");
+    let (code, _, err) = kio(&["check", &post, "--grants", &plain, "--http-methods", "target=POST"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = kio(&["check", &post, "--grants", &g, "--http-methods", "target=PUT"]);
+    assert_eq!(code, 2);
+    assert!(
+        err.contains(&format!(
+            "`--http-methods target` is given in {g}:2 and on the command line"
+        )),
+        "{err}"
+    );
+    assert!(
+        err.contains("to replace the file's grant, give `--http target=..` on the command line too"),
+        "{err}"
+    );
+    // Twice in the file is refused though the command line replaces it, as before.
+    let twice = write(
+        t.path(),
+        "twice.grants",
+        "--http target=https://a.example\n--kv target=:memory:\n",
+    );
+    for extra in [&[][..], &["--http", "target=https://b.example"]] {
+        let (code, _, err) = kio(&[&["check", &idle, "--grants", &twice][..], extra].concat());
+        assert_eq!(code, 1);
+        assert!(err.contains("grant `target` is given more than once"), "{err}");
+    }
+    let methods = write(
+        t.path(),
+        "methods.grants",
+        "--http target=https://a.example\n--http-methods target=POST\n--http-methods target=PUT\n",
+    );
+    let (code, _, err) = kio(&[
+        "check",
+        &idle,
+        "--grants",
+        &methods,
+        "--http",
+        "target=https://b.example",
+    ]);
+    assert_eq!(code, 2);
+    assert!(
+        err.contains(&format!(
+            "`--http-methods target` is given twice in {methods}, lines 2 and 3"
+        )),
+        "{err}"
+    );
+    // Twice on the command line is refused as before.
+    let (code, _, err) = kio(&[
+        "check",
+        &idle,
+        "--grants",
+        &g,
+        "--http",
+        "target=https://b.example",
+        "--http",
+        "target=https://c.example",
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("grant `target` is given more than once"), "{err}");
 }
 
 #[test]

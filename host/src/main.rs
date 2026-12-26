@@ -689,6 +689,8 @@ impl std::fmt::Display for GrantsFile {
 struct Grants {
     file: Option<GrantsFile>,
     cli: Vec<String>,
+    /// Each grant name the command line gives over the file's, and the file's line (H104).
+    overrode: Overrides,
 }
 
 impl Grants {
@@ -697,6 +699,7 @@ impl Grants {
         kio_host::Given {
             grants_sha256: self.file.as_ref().map(|g| g.sha256.clone()),
             cli_grants: self.cli.clone(),
+            overrode: self.overrode.iter().map(|(n, _)| n.clone()).collect(),
         }
     }
 }
@@ -734,7 +737,14 @@ fn with_grants(flags: &[&str]) -> Result<(Vec<String>, Grants), i32> {
         })
         .collect();
     let Some(path) = path else {
-        return Ok((hashed(pinned(rest, false)?), Grants { file: None, cli }));
+        return Ok((
+            hashed(pinned(rest, false)?),
+            Grants {
+                file: None,
+                cli,
+                overrode: vec![],
+            },
+        ));
     };
     let (text, sha256) = match read_regular(path.as_ref(), GRANTS_MAX, false) {
         Ok(bytes) => {
@@ -749,10 +759,10 @@ fn with_grants(flags: &[&str]) -> Result<(Vec<String>, Grants), i32> {
         }
         Err(e) => return Err(fail(format!("--grants {path}: {e}"))),
     };
-    let mut out = grants_flags(&text, &path, &rest)?;
+    let (mut out, overrode) = file_flags(&text, &path, &rest)?;
     out.extend(rest);
     let file = Some(GrantsFile { path, sha256 });
-    Ok((hashed(pinned(out, true)?), Grants { file, cli }))
+    Ok((hashed(pinned(out, true)?), Grants { file, cli, overrode }))
 }
 
 /// `flags`, once the running kio is hashed if the audit log or `--json` will name it (a pin
@@ -888,9 +898,41 @@ fn read_regular(path: &std::path::Path, max: u64, nofollow: bool) -> Result<Vec<
 }
 
 /// The flags of the grants file `path`, whose contents are `text`, each followed by its value;
-/// `rest` is the command line's other flags, which a `ONCE` flag must not repeat.
+/// `rest` is the command line's other flags, which a `ONCE` flag must not repeat and whose
+/// grants replace the file's of the same name (H104).
 fn grants_flags(text: &str, path: &str, rest: &[String]) -> Result<Vec<String>, i32> {
+    file_flags(text, path, rest).map(|(flags, _)| flags)
+}
+
+/// Each grant name the command line replaced, with the file's first line naming it.
+type Overrides = Vec<(String, String)>;
+
+/// The flags that grant a name: on the command line, one replaces the grants file's grant of
+/// that name (H104).
+const GRANT_FLAGS: [&str; 10] = [
+    "--dir", "--http", "--kv", "--db", "--rng", "--clock", "--log", "--hmac", "--secret", "--value",
+];
+
+/// The grant name a grant flag or a modifier of one (`--http-methods`, `--http-header`,
+/// `--http-record`) names: its value up to the first `=`, or all of it (`--rng r`).
+fn grant_name<'a>(flag: &str, value: &'a str) -> Option<&'a str> {
+    let named = GRANT_FLAGS.contains(&flag) || ["--http-methods", "--http-header", "--http-record"].contains(&flag);
+    named.then(|| value.split_once('=').map_or(value, |(n, _)| n))
+}
+
+/// `grants_flags`, and each grant name the command line `rest` gives that the file names too,
+/// with the file's first line naming it (`app.grants:3`). Every line of the file for such a
+/// name, the grant and its modifiers, is dropped (H104): the command line's grant replaces it.
+fn file_flags(text: &str, path: &str, rest: &[String]) -> Result<(Vec<String>, Overrides), i32> {
     let mut out: Vec<String> = Vec::new();
+    let mut overrode: Overrides = Vec::new();
+    // Each line dropped for the command line's grant, by what it sets, and its line number.
+    let mut dropped: Vec<(String, usize)> = Vec::new();
+    // The names the command line grants itself.
+    let cli: Vec<&str> = (rest.chunks(2))
+        .filter(|p| GRANT_FLAGS.contains(&p[0].as_str()))
+        .filter_map(|p| grant_name(&p[0], p.get(1)?))
+        .collect();
     (GRANTS_LINES.lock().unwrap_or_else(PoisonError::into_inner)).clear();
     // Each `ONCE` flag in the file and its line.
     let mut once: Vec<(&str, usize)> = Vec::new();
@@ -941,11 +983,51 @@ fn grants_flags(text: &str, path: &str, rest: &[String]) -> Result<Vec<String>, 
             }
             once.push((flag, i + 1));
         }
+        if let Some(name) = grant_name(flag, value) {
+            if cli.contains(&name) {
+                // Dropped, but a name given twice in the file is still refused: a second grant
+                // line is kept for `bind`'s "given more than once" (exit 1, as before H104).
+                let header = value
+                    .split_once('=')
+                    .and_then(|(_, h)| h.split_once(':'))
+                    .map(|(h, _)| h);
+                let key = match flag {
+                    f if GRANT_FLAGS.contains(&f) => format!("grant `{name}`"),
+                    "--http-header" => format!("`--http-header {name}={}`", header.unwrap_or("").to_ascii_lowercase()),
+                    _ => format!("`{flag} {name}`"),
+                };
+                let twice = dropped.iter().find(|(k, _)| *k == key);
+                if twice.is_some() && GRANT_FLAGS.contains(&flag) {
+                    out.push(flag.into());
+                    out.push(value.into());
+                    continue;
+                }
+                if let Some((_, n)) = twice {
+                    return Err(fail(format!(
+                        "{key} is given twice in {path}, lines {n} and {}\n  hint: give it once",
+                        i + 1
+                    )));
+                }
+                dropped.push((key, i + 1));
+                if !overrode.iter().any(|(n, _)| n == name) {
+                    overrode.push((name.to_string(), at));
+                }
+                continue;
+            }
+            // A modifier alone on the command line adds to the file's grant; `--http-methods`
+            // takes one list a grant.
+            let also = |p: &[String]| p[0] == flag && p.get(1).and_then(|v| grant_name(flag, v)) == Some(name);
+            if flag == "--http-methods" && rest.chunks(2).any(also) {
+                return Err(fail(format!(
+                    "`--http-methods {name}` is given in {at} and on the command line\n  hint: list every method in one place; to replace the file's grant, give `--http {name}=..` on the command line too"
+                )));
+            }
+        }
         out.push(flag.into());
         out.push(value.into());
         (GRANTS_LINES.lock().unwrap_or_else(PoisonError::into_inner)).push((at, format!("{flag} {value}")));
     }
-    Ok(out)
+    Ok((out, overrode))
 }
 
 /// Each line of the grants file read last, as `(file:line, line)`, so a path in one that does
@@ -1843,6 +1925,9 @@ fn run_program(
                 for (name, origin) in https.iter().filter(|(_, o)| o.origins() > 1) {
                     let methods = origin.granted_methods().join(" ");
                     println!("{name}: Http {} ({methods})", origin.labels());
+                }
+                for (name, at) in &given.overrode {
+                    println!("{name}: from the command line (overrides {at})");
                 }
                 0
             }
@@ -3398,6 +3483,7 @@ fn run_once(tests: &Tests, t: &lang::TestFn, case: Option<(lang::prop::Case, boo
             let grants = Grants {
                 file: tests.grants_file.clone(),
                 cli: Vec::new(),
+                overrode: Vec::new(),
             };
             run_program(&tests.prog, &flags, &grants, false, Some(run), None, false)
         }

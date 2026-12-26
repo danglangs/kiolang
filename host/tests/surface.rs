@@ -540,12 +540,15 @@ fn generate(z3: Option<&str>) -> Surface {
 
     let lines: Vec<String> = grants.chunks(2).map(|f| format!("{} {}\n", f[0], f[1])).collect();
     write(&run, &[("all.grants", &lines.concat())]);
-    // The same run from a grants file: `grants_sha256` a string (REL6).
+    // The same run from a grants file: `grants_sha256` a string (REL6); `--value` replaces the
+    // file's, so the start line has `overrode` (H104).
     let args = [
         "run",
         "all.kio",
         "--grants",
         "all.grants",
+        "--value",
+        "v=V",
         "--audit",
         "b.jsonl",
         "--json",

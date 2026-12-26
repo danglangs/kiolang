@@ -721,6 +721,35 @@ fn end_line_names_the_method_and_path() {
     }
 }
 
+/// H104: under `--listen` a command-line grant replaces the grants file's, and the audit header
+/// says so.
+#[test]
+fn a_command_line_grant_replaces_the_files_under_listen() {
+    let public = tempfile::tempdir().unwrap();
+    std::fs::write(public.path().join("a.txt"), "hello").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let g = dir.path().join("app.grants");
+    std::fs::write(&g, "--dir public=/nonexistent/h104\n").unwrap();
+    let log = dir.path().join("audit.log");
+    let public = format!("public={}", public.path().display());
+    let kio = start_args(&[
+        "run",
+        "../examples/serve/app.kio",
+        "--grants",
+        g.to_str().unwrap(),
+        "--dir",
+        &public,
+        "--listen",
+        "127.0.0.1:0",
+        "--audit",
+        log.to_str().unwrap(),
+    ]);
+    assert_eq!(send(kio.port, "GET", "/a.txt", b""), (200, b"hello".to_vec()));
+    let text = std::fs::read_to_string(&log).unwrap();
+    let head: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(head["overrode"], serde_json::json!(["public"]));
+}
+
 /// H10: `Incoming` and `Outgoing` bind by type, so any parameter names serve.
 #[test]
 fn http_grants_bind_by_type() {

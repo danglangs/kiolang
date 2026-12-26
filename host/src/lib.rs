@@ -4638,17 +4638,25 @@ pub fn kio_sha256() -> std::result::Result<&'static str, String> {
 pub struct Given {
     pub grants_sha256: Option<String>,
     pub cli_grants: Vec<String>,
+    /// Each grant name the command line gave over the grants file's (H104).
+    pub overrode: Vec<String>,
 }
 
 impl Given {
-    /// The start line's last keys: `"kio"`, `"kio_sha256"`, `"grants_sha256"`, `"cli_grants"`.
+    /// The start line's last keys: `"kio"`, `"kio_sha256"`, `"grants_sha256"`, `"cli_grants"`,
+    /// and `"overrode"` when the command line replaced a grant of the file.
     fn fields(&self) -> String {
         let cli: Vec<String> = self.cli_grants.iter().map(|f| json(f)).collect();
+        let over: Vec<String> = self.overrode.iter().map(|f| json(f)).collect();
         format!(
-            r#""kio":"{KIO_VERSION}","kio_sha256":{},"grants_sha256":{},"cli_grants":[{}]"#,
+            r#""kio":"{KIO_VERSION}","kio_sha256":{},"grants_sha256":{},"cli_grants":[{}]{}"#,
             kio_sha256_taken().map_or("null".into(), json),
             self.grants_sha256.as_deref().map_or("null".into(), json),
-            cli.join(",")
+            cli.join(","),
+            match over.is_empty() {
+                true => String::new(),
+                false => format!(r#","overrode":[{}]"#, over.join(",")),
+            }
         )
     }
 }

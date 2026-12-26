@@ -4907,3 +4907,29 @@ fn l58b_invariants_added_removed_and_changed() {
         );
     }
 }
+
+/// H104: a grant flag after `--grants G` replaces G's grant of that name, its modifiers and
+/// `:ro` too: the binds line and Not checked read the replacement.
+#[test]
+fn a_grant_after_the_file_replaces_the_files() {
+    let app = "fn main(db: Db, day: Value) -> Result<Str, DbErr> {\n  let _ = db.exec(\"CREATE TABLE t (x)\", [])?;\n  Ok(day.get())\n}\n";
+    let t = tree(&[
+        ("old/app.kio", app),
+        ("new/app.kio", app),
+        ("new/app.grants", "--db db=feeds.db:ro\n--value day=2026-01-01\n"),
+    ]);
+    let args = ["new/app.kio", "--base", "old/app.kio", "--grants", "new/app.grants"];
+    // The file's `:ro` refuses `exec`.
+    let (code, out, _) = review_in(t.path(), &args, false);
+    assert_eq!(code, 1, "{out}");
+    let args = [&args[..], &["--db", "db=:memory:", "--value", "day=2026-11-20"]].concat();
+    let (code, out, err) = review_in(t.path(), &args, false);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("binds new/app.kio's main: db=:memory: (command line), day=2026-11-20 (command line)\n"),
+        "{out}"
+    );
+    assert!(!out.contains("feeds.db") && !out.contains("2026-01-01"), "{out}");
+    // Not checked reads the replacement's `:memory:`, not the file's `:ro`.
+    assert!(out.contains("db: Db exec: the SQL text and what it changes"), "{out}");
+}

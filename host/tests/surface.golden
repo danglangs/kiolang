@@ -231,6 +231,8 @@ audit start limits.spool number
 audit start limits.spool_out number
 audit start limits.stack number
 audit start limits.timeout_secs number
+audit start overrode array
+audit start overrode[] string
 audit start program_hash string
 audit start wasmtime string
 cli check --all
