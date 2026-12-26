@@ -139,7 +139,7 @@ fn key_slot(b: &[u8]) -> usize {
     }
 }
 
-impl<'a, 't> Parser<'a, 't> {
+impl Parser<'_, '_> {
     fn document(&mut self) -> Result<u64, Error> {
         let (v, i) = self.value(self.ws(0), 0)?;
         let end = self.ws(i);
