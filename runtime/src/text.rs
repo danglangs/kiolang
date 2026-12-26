@@ -613,7 +613,7 @@ fn tail_equal(s: &[u8], i: usize, c: u8) -> u64 {
 
 /// `s`, fewer than 8 bytes, as a little-endian word, zero-padded: two loads that may overlap
 /// (P12), where a loop over the bytes costs about 25 fuel a byte.
-fn tail_word(s: &[u8]) -> u64 {
+pub(crate) fn tail_word(s: &[u8]) -> u64 {
     let n = s.len();
     assert!(n < 8);
     let two = |a: usize| u64::from(u16::from_le_bytes(*s[a..].first_chunk().expect("2 bytes")));

@@ -231,6 +231,32 @@ impl<K: HashKey, V> HashMap<K, V> {
         }
     }
 
+    /// Whether the map has an index (it then answers `get` by hash); else its entries, which
+    /// have no holes, are searched in order.
+    pub fn indexed(&self) -> bool {
+        !self.heads.is_empty()
+    }
+
+    /// `get` on a map without an index, for the key `is` accepts (one key at most): searched
+    /// from the entry after the one the last `get` found, wrapping around, so fields read in
+    /// their order are each found first (P28: a JSON object's fields).
+    #[inline]
+    pub fn get_unindexed(&self, is: impl Fn(&K) -> bool) -> Option<&V> {
+        debug_assert!(self.heads.is_empty(), "get_unindexed of an indexed map");
+        let from = match self.last.get() {
+            EMPTY => 0,
+            i => i as usize + 1,
+        };
+        let (head, tail) = self.entries.split_at(from.min(self.entries.len()));
+        let has = |e: &Entry<K, V>| e.kv.as_ref().is_some_and(|(k, _)| is(k));
+        let i = match tail.iter().position(has) {
+            Some(i) => from + i,
+            None => head.iter().position(has)?,
+        };
+        self.last.set(i as u32);
+        self.entries[i].kv.as_ref().map(|(_, v)| v)
+    }
+
     /// `insert` of a key the caller knows is absent, without the search (P28: a JSON object's
     /// keys).
     #[inline]

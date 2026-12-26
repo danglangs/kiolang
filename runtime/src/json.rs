@@ -650,15 +650,45 @@ pub unsafe fn get(t: &Table, opt: u32, none: *mut Header, j: *mut Header, k: *mu
 /// # Safety
 /// The module's contract for the `Json` that `v` and `x` are; `k` is a `Str`.
 pub unsafe fn get_opt(v: u32, x: u64, k: *mut Header) -> Option<u64> {
-    // SAFETY: the caller's guarantee; `k` outlives the probe.
+    // SAFETY: the caller's guarantee.
     unsafe {
         let found = match v {
-            OBJ => (*obj::field::<HashMap>(from_slot(x), obj::HEADER))
-                .get(&*Key::probe(k))
-                .copied(),
+            OBJ => field(x, k),
             _ => None,
         };
         found.inspect(|&f| obj::inc(from_slot(f)))
+    }
+}
+
+/// The value at key `k` of the `Map<Str, Json>` `m`, borrowed. An unindexed map (at most 8
+/// keys, as most objects are) is searched by length and bytes, without the probe's prefixes,
+/// from the field after the last one found (P28).
+///
+/// # Safety
+/// `m` is a `Map<Str, Json>` and `k` a `Str`, both outliving the value's use.
+#[inline(always)]
+unsafe fn field(m: u64, k: *mut Header) -> Option<u64> {
+    // SAFETY: the caller's guarantee; `k` outlives the probe.
+    unsafe {
+        let m = &*obj::field::<HashMap>(from_slot(m), obj::HEADER);
+        if m.indexed() {
+            return m.get(&*Key::probe(k)).copied();
+        }
+        let k = obj::bytes(k);
+        match k.len() < 8 {
+            true => {
+                let w = crate::text::tail_word(k);
+                m.get_unindexed(|key| match key {
+                    Key::Str(s) => s.len() == k.len() && crate::text::tail_word(s) == w,
+                    Key::Int(_) => false,
+                })
+            }
+            false => m.get_unindexed(|key| match key {
+                Key::Str(s) => crate::text::bytes_eq(s, k),
+                Key::Int(_) => false,
+            }),
+        }
+        .copied()
     }
 }
 
@@ -717,11 +747,9 @@ pub unsafe fn get_as_opt(v: u32, x: u64, k: *mut Header, want: u32) -> Option<u6
     if v != OBJ {
         return None;
     }
-    // SAFETY: the caller's guarantee; `k` outlives the probe, and the value found outlives
-    // this call.
+    // SAFETY: the caller's guarantee; the value found outlives this call.
     unsafe {
-        let found = (*obj::field::<HashMap>(from_slot(x), obj::HEADER)).get(&*Key::probe(k))?;
-        let (fv, fx) = parts(from_slot(*found));
+        let (fv, fx) = parts(from_slot(field(x, k)?));
         as_variant_opt(fv, fx, want)
     }
 }
