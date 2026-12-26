@@ -194,7 +194,7 @@ impl<'a, 't> Parser<'a, 't> {
         match self.byte(i) {
             Some(b'"') => {
                 let (a, e, j) = self.string(i)?;
-                let s = obj::new_bytes(desc::STR, self.text(a, e));
+                let s = obj::new_str(self.text(a, e));
                 Ok((self.make(STR, to_slot(s)), j))
             }
             Some(b'0'..=b'9' | b'-') => self.number(i),

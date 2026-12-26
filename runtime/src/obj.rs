@@ -146,7 +146,7 @@ fn prefix(b: &[u8]) -> u64 {
 impl From<&[u8]> for StrKey {
     fn from(b: &[u8]) -> StrKey {
         // SAFETY: a new `Str`, whose one reference the key takes.
-        unsafe { StrKey::of(new_bytes(desc::STR, b)) }
+        unsafe { StrKey::of(new_str(b)) }
     }
 }
 
@@ -533,14 +533,24 @@ pub unsafe fn option(t: &Table, opt: u32, none: *mut Header, v: Option<u64>) -> 
 }
 
 /// A `Str` or `Bytes` (by `desc`) holding a copy of `b`.
-#[inline]
 pub fn new_bytes(desc: u32, b: &[u8]) -> *mut Header {
     new_bytes_cap(desc, b, b.len())
 }
 
+/// `new_bytes(desc::STR, b)` in its caller: the JSON parser's strings and keys (P28).
+#[inline(always)]
+pub fn new_str(b: &[u8]) -> *mut Header {
+    bytes_object(desc::STR, b, b.len())
+}
+
 /// Like `new_bytes`, with room for `cap` bytes (at least `b.len()`) before it must grow.
-#[inline]
 pub fn new_bytes_cap(desc: u32, b: &[u8], cap: usize) -> *mut Header {
+    bytes_object(desc, b, cap)
+}
+
+/// `new_bytes_cap`'s body.
+#[inline(always)]
+fn bytes_object(desc: u32, b: &[u8], cap: usize) -> *mut Header {
     assert!(desc == desc::STR || desc == desc::BYTES);
     assert!(cap >= b.len());
     let len = u32::try_from(b.len()).expect("over 4 GiB");
