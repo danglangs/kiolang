@@ -2165,12 +2165,15 @@ mod tests {
             ".from_base64()",
             ".within(",
             ".into_alphabet(",
-            "Sha256::new().update(",
             "\"a+b%20c\"",
             "\"%zz\"",
             "\"2026-02-30\"",
         ] {
             assert!(all.matches(m).count() > 10, "{m}: {}", all.matches(m).count());
+        }
+        // L55's and L66's pieces share one arm, each half of it.
+        for m in ["Sha256::new().update(", ".to_bytes().crc32(0); "] {
+            assert!(all.matches(m).count() > 5, "{m}: {}", all.matches(m).count());
         }
     }
 }
