@@ -1409,3 +1409,29 @@ fn extend_grows_and_borrows() {
     }
     assert_eq!(obj::live(), base);
 }
+
+/// L65: `extend_back` against a byte-at-a-time copy, for every `dist` and `n` up to 40 from
+/// buffers with and without room; nothing live after.
+#[test]
+fn bytes_extend_back() {
+    let _g = lock();
+    let base = obj::live();
+    // SAFETY: `b` is a live, unshared `Bytes`, always the latest returned.
+    unsafe {
+        for start in [1usize, 5, 16, 33] {
+            let seed: Vec<u8> = (0..start as u8).map(|i| i.wrapping_mul(37) ^ 0x5a).collect();
+            for dist in 1..=start {
+                for n in 0..40 {
+                    let mut want = seed.clone();
+                    for _ in 0..n {
+                        want.push(want[want.len() - dist]);
+                    }
+                    let b = text::extend_back(&T, text::new_bytes(&seed), dist, n);
+                    assert_eq!(obj::bytes(b), &want[..], "{start} {dist} {n}");
+                    dec(b);
+                }
+            }
+        }
+    }
+    assert_eq!(obj::live(), base);
+}
