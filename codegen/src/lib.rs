@@ -1429,6 +1429,27 @@ impl<'m> FuncGen<'_, 'm> {
             .end();
     }
 
+    /// Traps unless index `i` (an `i64` local) is in bounds of list `l`, with `rt_list_at`'s
+    /// error at `site`.
+    fn list_check(&mut self, l: u32, i: u32, site: u32) {
+        let trap = self.rt.export("rt_trap");
+        let mut s = self.sink();
+        s.local_get(i)
+            .local_get(l)
+            .i32_load(LIST_LEN)
+            .i64_extend_i32_u()
+            .i64_ge_u();
+        s.if_(BlockType::Empty)
+            .i32_const(site as i32)
+            .local_get(i)
+            .local_get(l)
+            .i32_load(LIST_LEN)
+            .i64_extend_i32_u()
+            .call(trap)
+            .unreachable()
+            .end();
+    }
+
     /// Pushes the address of element `i` (an `i64` local, known in bounds) of list `l`.
     fn list_elem(&mut self, l: u32, i: u32) {
         self.sink()
@@ -2993,7 +3014,9 @@ impl<'m> FuncGen<'_, 'm> {
             return;
         }
         let a = a.unwrap_or_else(|| self.temp(ValType::I32));
-        self.step_slot(&place.steps[last], cur, a, &temps, &sites, &mut k);
+        // P33: an element with no count is stored inline, its bounds checked in place.
+        let inline = !slot_ptr(&value.ty);
+        self.step_slot(&place.steps[last], cur, a, &temps, &sites, &mut k, inline);
         match (op, temps[n]) {
             (None, v) => {
                 // The slot takes the value, then the old one is dropped.
@@ -3334,7 +3357,7 @@ impl<'m> FuncGen<'_, 'm> {
         let (cur, a) = (self.temp(ValType::I32), self.temp(ValType::I32));
         self.sink().local_get(root).local_set(cur);
         for step in steps {
-            self.step_slot(step, cur, a, temps, sites, k);
+            self.step_slot(step, cur, a, temps, sites, k, false);
             self.sink().local_get(a).local_get(a).i64_load(SLOT).i32_wrap_i64();
             self.unique_top();
             self.sink().local_tee(cur).i64_extend_i32_u().i64_store(SLOT);
@@ -3344,8 +3367,18 @@ impl<'m> FuncGen<'_, 'm> {
 
     /// Sets local `a` to the address of the slot that `step` names in the container in `cur`:
     /// a field's, or a list element's after its bounds check (index `temps[*k]`, then `*k`
-    /// moves on).
-    fn step_slot(&mut self, step: &ir::PlaceStep, cur: u32, a: u32, temps: &[Val], sites: &[u32], k: &mut usize) {
+    /// moves on), inline if `inline`, else by `rt_list_at`.
+    #[allow(clippy::too_many_arguments)]
+    fn step_slot(
+        &mut self,
+        step: &ir::PlaceStep,
+        cur: u32,
+        a: u32,
+        temps: &[Val],
+        sites: &[u32],
+        k: &mut usize,
+        inline: bool,
+    ) {
         match step {
             ir::PlaceStep::Field(f) => {
                 let off = RECORD_SLOTS as i32 + 8 * *f as i32;
@@ -3354,6 +3387,10 @@ impl<'m> FuncGen<'_, 'm> {
             ir::PlaceStep::Index(..) => {
                 match temps[*k] {
                     Val::One(i) if sites[*k] == NO_CHECK => self.list_elem(cur, i),
+                    Val::One(i) if inline => {
+                        self.list_check(cur, i, sites[*k]);
+                        self.list_elem(cur, i);
+                    }
                     Val::One(i) => {
                         self.sink().local_get(cur).local_get(i).i32_const(sites[*k] as i32);
                         self.call_rt("rt_list_at");
