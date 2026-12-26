@@ -166,8 +166,8 @@ markdown::parse: a quote's lines counted from the container's first line
 + out.push(Block::Quote(parse(g, depth + 1, base, raw).blocks));
 ---
 markdown::parse: an item's lines counted from the list's first line
-- depth + 1, base + from);
-+ depth + 1, base + i);
+- depth + 1, base + from, raw);
++ depth + 1, base + i, raw);
 ---
 markdown::one_line: a heading on a line alone at the container's first line
 - Block::Heading(h.level, h.text, at, at + 1)

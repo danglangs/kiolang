@@ -359,7 +359,6 @@ fn plain(l: L, raw: Bool) -> Bool {
   !may_start(c) && !(raw && c == 60 && html_start(l, true) > 0)
 }
 
-
 // A line that ends a paragraph in the same container, `depth` containers deep (at MAX_DEPTH a
 // quote or list marker is the paragraph's text); `raw`: an HTML block of kinds 1-6 too.
 fn interrupts(l: L, depth: Int, raw: Bool) -> Bool {
@@ -430,7 +429,6 @@ fn html_start(l: L, seven: Bool) -> Int {
   if (is_ws(after) || after == 62 || (after == 47 && e + 1 < n && s.byte_at(e + 1) == 62)) && block_tag(name) { return 6; }
   if seven {
     let t = tag_end(s.to_bytes(), i);
-
     if t > 0 && t + ws_len_at(s, t) == n { return 7; }
   }
   0
@@ -544,7 +542,6 @@ enum Block {
   Table(List<Int>, List<List<Str>>),                // alignments, rows (the header first)
   Html(Str),                                        // raw HTML lines, each with its line end
 }
-
 
 // `gap`: a blank line between two of the blocks.
 struct Parsed { blocks: List<Block>, gap: Bool }
@@ -660,7 +657,6 @@ fn lazy_keep(lines: List<L>, from: Int, depth: Int, raw: Bool) -> List<Int> {
           break;
         }
       }
-
       if may_fence(c) {
         if let Some(o) = fence_open(x) { f = o; leaf = 2; break; }
       }
@@ -945,8 +941,7 @@ fn parse(input: List<L>, depth: Int, base: Int, raw: Bool) -> Parsed {
       if h > 0 { out.push(Block::Para(trim_ws(if h == 1 { ps[0] } else { ps.slice(0, h).join("\n") }).replace("\\|", "|"))); }
       let mut rows: List<List<Str>> = [row_cells(head(last), 0, aligns.len())];
       j += 1;
-      while j < n && !ends_table(lines[j], depth, raw) { rows.push(
-row_cells(lines[j].s, ws_len(lines[j].s), aligns.len())); j += 1; }
+      while j < n && !ends_table(lines[j], depth, raw) { rows.push(row_cells(lines[j].s, ws_len(lines[j].s), aligns.len())); j += 1; }
       out.push(Block::Table(aligns, rows));
       i = j;
       continue;
@@ -1504,7 +1499,6 @@ fn tag_end(b: Bytes, i: Int) -> Int {
 
 // ---------------------------------------------------------------- rendering
 
-
 // The output is a list of pieces, none empty, joined once at the end.
 fn put(out: List<Str>, s: Str) -> List<Str> {
   let mut o = out;
@@ -1744,7 +1738,6 @@ fn outline(out: List<Heading>, bs: List<Block>) -> List<Heading> {
   for b in bs {
     match b {
       Block::Heading(n, t, a, e) => o.push(Heading { level: n, text: t, start: a, end: e, id: "" }),
-
       Block::Quote(xs) => { o = outline(o, xs); }
       Block::Items(_, _, _, items) => { for item in items { o = outline(o, item); } }
       _ => {}

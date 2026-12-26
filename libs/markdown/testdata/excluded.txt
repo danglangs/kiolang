@@ -1,5 +1,6 @@
 # CommonMark 0.31.2 spec examples not in spec.json: example, section, why.
 # spec.json holds every other example, its expected HTML with ' written &#39;.
+# With raw_html (to_html_with), the 71 in spec-raw.json render exactly too: those of raw HTML, 31 and 201.
 21	Backslash escapes	raw HTML is escaped
 23	Backslash escapes	reference links are not supported
 25	Entity and numeric character references	entity references are not decoded

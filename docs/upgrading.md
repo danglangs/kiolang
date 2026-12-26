@@ -20,7 +20,9 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+- libs/markdown (LIB82): `to_html_with(src, Options { ids, raw_html })`: `ids` gives each heading GitHub's id (`<h2 id="slug">`, repeats `-1`, `-2`); `raw_html` passes CommonMark's HTML blocks and inline raw HTML through, for a trusted source only, never user input. `to_html` is unchanged byte for byte (0-0.3% more fuel); `Heading` gains `id`. A program vendoring markdown re-pins (`kio deps repin .`).
+
+Breaking [libs] for a program that builds a `markdown::Heading` literal (LIB82: it has an `id` field): `grep -rn 'markdown::Heading {' --include='*.kio' .`
 
 ## 0.1.36
 

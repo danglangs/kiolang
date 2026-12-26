@@ -186,6 +186,7 @@ fn raw_html_blocks() {
   // In containers: a block's lines are the container's; 8 deep.
   assert_eq(raw("> <div>\n> a\nb"), "<blockquote>\n<div>\na\n</blockquote>\n<p>b</p>\n");
   assert_eq(raw("> <pre>\n>\n> a\nb"), "<blockquote>\n<pre>\n\na\n</blockquote>\n<p>b</p>\n");
+  assert_eq(raw("- <pre>\n\n  a\nb"), "<ul>\n<li>\n<pre>\n\na\n</li>\n</ul>\n<p>b</p>\n");
   assert_eq(raw("> <pre>\n> </pre>\n> a\nb"), "<blockquote>\n<pre>\n</pre>\n<p>a\nb</p>\n</blockquote>\n");
   assert_eq(raw("- <div>\n- a"), "<ul>\n<li>\n<div>\n</li>\n<li>a</li>\n</ul>\n");
   assert_eq(raw(">".repeat(8) + " <div>\n" + ">".repeat(8) + " *a*"), quotes(8, "<div>\n*a*\n"));
@@ -207,7 +208,6 @@ fn raw_html_inline() {
   // Not raw HTML: a quote left open, a name that is not one; then the text is escaped as ever.
   assert_eq(raw("<a b=\"c>\n\nx"), "<p>&lt;a b=&quot;c&gt;</p>\n<p>x</p>\n");
   assert_eq(raw("<a b=\"\" c d=e=> <1a> <a/b> <a b=\"c\"d>"), "<p>&lt;a b=&quot;&quot; c d=e=&gt; &lt;1a&gt; &lt;a/b&gt; &lt;a b=&quot;c&quot;d&gt;</p>\n");
-
   // A code span and raw HTML: whichever starts first; emphasis around a tag.
   assert_eq(raw("`<b>` <a href=\"`\">`"), "<p><code>&lt;b&gt;</code> <a href=\"`\">`</p>\n");
   assert_eq(raw("*<b>*</b>"), "<p><em><b></em></b></p>\n");
