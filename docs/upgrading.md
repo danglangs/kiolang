@@ -23,6 +23,7 @@ A **break**: a program that checked stops checking; the same program, input and 
 - Hex and binary `Int` literals (`0xEDB88320`, `0b1010`), `_` between digits in any number (`4_294_967_295`, `1_000.5`), and the smallest `Int` as a literal after a unary `-` (`-9223372036854775808`, `-0x8000_0000_0000_0000`), also in a `const` (L62). Each was a check error before.
 - New built-ins `Bytes.le_int(at, n)` and `Int.to_le_bytes(n)`, the little-endian mirrors of `be_int` and `to_be_bytes` (L63). A hand-written `b.slice(at, at + n).reverse().be_int(0, n)` keeps working at about eight times the fuel; to find one: `grep -rn 'reverse().be_int' --include='*.kio' .`
 - New built-in `List.repeat(n)`: a new list of the elements `n` times, as `Str.repeat` (L64). A list of `n` zeros built by `push` or by doubling with `extend` keeps working at 3-4 times the fuel; `[0].repeat(n)` replaces it.
+- New built-in `Bytes.extend_back(dist, n)`: appends `n` bytes copied from `dist` back, repeating when `n > dist` (an LZ77 match) (L65). A `push` loop or `b.extend(b.slice(..))` keeps working at 1.5-20 times the fuel.
 
 None breaking.
 

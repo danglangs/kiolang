@@ -1004,6 +1004,7 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `x.ln()`; `x.exp()` (L60; `x.sqrt()` is 1, a Wasm instruction); `exp` into the subnormal range | 100; 95; 140 |
 | `xs.extend(ys)`, each element: `Int`, or `ys` a temporary (`xs.extend(parts(x))`, moved); `Str` from a list kept (each counted, then dropped); a `for y in ys { xs.push(y); }` loop instead (L42) | 8; 46; 65 to 110 |
 | `[x].repeat(n)`, each element, freed: `Int`; `Str` (each copy counted, then dropped); the `extend` doubling it replaces (`while xs.len() * 2 <= n { xs.extend(xs); }`), `Int` (L64) | 8; 46; 24 |
+| `b.extend_back(d, n)` (L65), a copy of `n` 3, 8, 64, 258 bytes onto a growing buffer: apart (`d = n`); overlapping (`d = 2`); `b.extend(b.slice(f, f + n))`; a `for k in f..f + n { b.push(b[k]); }` loop | 133, 143, 269, 695; 161, 199, 409, 891; 318, 333, 524, 1147; 197, 492, 3811, 15295 |
 
 So a `contains` guard before `replace` no longer pays; a case-insensitive compare of ASCII names through `to_lowercase` allocates only when a name has a capital; a `Json` object whose fields are read more than once is cheaper read once into a struct; and a list literal in a function called per item (`[a, b, c]` to loop over) allocates each call, where separate calls do not.
 
