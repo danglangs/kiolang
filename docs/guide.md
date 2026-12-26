@@ -1003,6 +1003,7 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `s.is_alphanumeric()` (L61) of one character: ASCII; `µ`, `日`, `é`; then each byte of a long string: ASCII (8 at a time); non-ASCII, a Unicode table search (`日` to `é`) | 60; 294, 270, 396; 5; 79 to 181 |
 | `x.ln()`; `x.exp()` (L60; `x.sqrt()` is 1, a Wasm instruction); `exp` into the subnormal range | 100; 95; 140 |
 | `xs.extend(ys)`, each element: `Int`, or `ys` a temporary (`xs.extend(parts(x))`, moved); `Str` from a list kept (each counted, then dropped); a `for y in ys { xs.push(y); }` loop instead (L42) | 8; 46; 65 to 110 |
+| `[x].repeat(n)`, each element, freed: `Int`; `Str` (each copy counted, then dropped); the `extend` doubling it replaces (`while xs.len() * 2 <= n { xs.extend(xs); }`), `Int` (L64) | 8; 46; 24 |
 
 So a `contains` guard before `replace` no longer pays; a case-insensitive compare of ASCII names through `to_lowercase` allocates only when a name has a capital; a `Json` object whose fields are read more than once is cheaper read once into a struct; and a list literal in a function called per item (`[a, b, c]` to loop over) allocates each call, where separate calls do not.
 
