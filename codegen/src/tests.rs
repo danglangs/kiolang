@@ -961,3 +961,57 @@ fn range_facts_skip_checks() {
     assert_eq!(sites("let mut c = x; if c <= 48 { } c + 8"), [OVERFLOW]);
     assert_eq!(sites("let mut c = x; if c > 48 { 0 } else { c + 8 }"), [OVERFLOW]);
 }
+
+/// P30: a list or `Bytes` index has no bounds check where a length fact and the index's range
+/// show it in bounds (reads and writes, `&&`, `!`, a guard that leaves), and keeps it wherever
+/// the fact does not hold: a `pop` or reassignment between guard and access, the guard's
+/// `else`, an index whose range reaches `k`, a loop's second pass, a guard inside a block that
+/// has ended, a bound that may be smaller, a condition that changes the length.
+#[test]
+fn len_facts_skip_index_checks() {
+    let checks = |body: &str| {
+        let src = format!(
+            "fn main(v: Value) -> Int {{ let x = v.get().parse_int().unwrap_or(0); let mut xs: List<Int> = []; xs.push(x); let mut bs = v.get().to_bytes(); let mut ls = [xs]; let mut r = 0; {body} }}"
+        );
+        let sites = compile(&module(&src)).unwrap().sites;
+        sites.iter().filter(|s| s.template == OUT_OF_BOUNDS).count()
+    };
+    for body in [
+        "if xs.len() >= 4 { xs[3] + xs[x.bit_and(3)] } else { 0 }",
+        "if xs.len() > 3 && bs.len() == 2 { xs[3] + bs[x.bit_and(1)] } else { 0 }",
+        "if 4 <= xs.len() { xs[0] } else { 0 }",
+        "if !(xs.len() < 4) { xs[3] } else { 0 }",
+        "if xs.len() < 256 { return 0; } xs[x.bit_and(255)]",
+        "if xs.len() < 4 || bs.len() < 4 { return 0; } xs[3] + bs[3]",
+        "if xs.len() <= 3 { return 0; } xs[3] = 7; xs[x.bit_and(3)] += 1; xs[3]",
+        "if bs.len() < 4 { return 0; } bs[3] = 7; bs[x.bit_and(3)] += 1; bs[3]",
+        "if ls.len() < 2 { return 0; } ls[1].push(x); r",
+        "let k = 4; if xs.len() < k { return 0; } for i in 0..k { r += xs[i]; } r",
+        "let mut k = 4; if xs.len() < k { return 0; } k = 9; xs[3] + k",
+        "while xs.len() > 3 { r += xs[3]; xs.pop(); } r",
+        "let mut j = 0; while j < 3 { if xs.len() < 4 { break; } r += xs[3]; j += 1; } r",
+        "if x >= 0 && x < 4 && xs.len() >= 4 { xs[x] } else { 0 }",
+    ] {
+        assert_eq!(checks(body), 0, "{body}");
+    }
+    for body in [
+        "if xs.len() < 4 { return 0; } xs.pop(); xs[3]",
+        "if xs.len() < 4 { return 0; } xs = [x]; xs[3]",
+        "if xs.len() >= 4 { 0 } else { xs[3] }",
+        "if xs.len() < 4 { xs[3] } else { 0 }",
+        "if xs.len() < 4 { return 0; } xs[x.bit_and(4)]",
+        "if xs.len() < 4 { return 0; } xs[0 - x.bit_and(3)]",
+        "if xs.len() < 4 { return 0; } xs[x]",
+        "if xs.len() < 4 { return 0; } let mut j = 0; while j < 2 { r += xs[3]; xs.pop(); j += 1; } r",
+        "if x > 0 { if xs.len() < 4 { return 0; } } xs[3]",
+        "let mut k = 4; if x > 9 { k = 2; } if xs.len() < k { return 0; } xs[3]",
+        "if xs.len() < 4 || { xs.pop(); false } { return 0; } xs[3]",
+        "if xs.len() >= 4 && { xs.pop(); true } { xs[3] } else { 0 }",
+        "if xs.len() < 4 { r = 1; } xs[3]",
+        "if xs.len() < 4 { return 0; } bs[3]",
+        "if xs.len() < 4 { return 0; } xs[3] = { xs.pop(); 1 }; r",
+        "if xs.len() != 4 { return 0; } xs[4]",
+    ] {
+        assert_eq!(checks(body), 1, "{body}");
+    }
+}

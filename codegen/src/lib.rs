@@ -766,6 +766,16 @@ fn facts_kept(s: &ir::Stmt, x: ir::LocalId) -> bool {
     }
 }
 
+/// Whether running `b` never reaches its end (P30): a statement at its top level returns,
+/// breaks, continues or has type `!`, or its tail has type `!`.
+fn leaves(b: &ir::Block) -> bool {
+    b.stmts.iter().any(|s| match &s.kind {
+        StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => true,
+        StmtKind::Expr(e) | StmtKind::Let(_, e) => e.ty == Ty::Never,
+        _ => false,
+    }) || b.tail.as_ref().is_some_and(|e| e.ty == Ty::Never)
+}
+
 /// Whether `e` is an `if` whose conditions (its `else if`s' too) do not write `x`.
 fn if_keeps(e: &ir::Expr, x: ir::LocalId) -> bool {
     match &e.kind {
@@ -1129,6 +1139,7 @@ fn func<'m>(
         bounded: Vec::new(),
         ranges: ranges::locals(f, &[]),
         ranged: Vec::new(),
+        lens: Vec::new(),
         code: Vec::new(),
         prof,
         prof_op: None,
@@ -1216,6 +1227,8 @@ struct FuncGen<'a, 'm> {
     /// Each local's range, and the facts `(x, range)` that hold here (ranges.rs, P29).
     ranges: Vec<ranges::Range>,
     ranged: Vec<(ir::LocalId, ranges::Range)>,
+    /// The facts `(xs, k)`, `xs.len() >= k`, that hold here (ranges.rs `len_facts`, P30).
+    lens: Vec<(ir::LocalId, i64)>,
     code: Vec<u8>,
     /// `compile_profiled` only: the profile's row names (P10).
     prof: Option<&'a mut Vec<String>>,
@@ -1286,6 +1299,8 @@ enum Open {
 const OVERFLOW: &str = "Int overflow";
 const DIV_ZERO: &str = "division by zero";
 const OUT_OF_BOUNDS: &str = "index {a} out of bounds for length {b}";
+/// In place of an index's error site: the index is known in bounds and has no check (P30).
+const NO_CHECK: u32 = u32::MAX;
 /// `{c}` is the length, which the runtime passes through its `EXTRA` site.
 const SLICE_BOUNDS: &str = "slice {a}..{b} out of bounds for length {c}";
 /// `Rng`'s, `Clock`'s and `Dir.read_range`'s argument checks (`arg_check`); the texts are
@@ -1384,6 +1399,11 @@ impl<'m> FuncGen<'_, 'm> {
     /// of bounds, the runtime reports the error at `site` and does not return (`unreachable`
     /// tells Cranelift so: nothing need survive the call, C25).
     fn list_get(&mut self, l: u32, i: u32, site: u32) {
+        if site == NO_CHECK {
+            self.list_elem(l, i);
+            self.sink().i64_load(SLOT);
+            return;
+        }
         let f = self.rt.export("rt_list_get");
         let mut s = self.sink();
         s.local_get(i)
@@ -1407,6 +1427,18 @@ impl<'m> FuncGen<'_, 'm> {
             .call(f)
             .unreachable()
             .end();
+    }
+
+    /// Pushes the address of element `i` (an `i64` local, known in bounds) of list `l`.
+    fn list_elem(&mut self, l: u32, i: u32) {
+        self.sink()
+            .local_get(l)
+            .i32_load(LIST_ELEMS)
+            .local_get(i)
+            .i32_wrap_i64()
+            .i32_const(3)
+            .i32_shl()
+            .i32_add();
     }
 
     /// `rt_bytes_get` of `Bytes` `b` at index `i` (locals), inline when `i` is in bounds: pushes
@@ -2375,20 +2407,36 @@ impl<'m> FuncGen<'_, 'm> {
     /// tail where a value is wanted diverges.
     fn block(&mut self, b: &ir::Block, want: bool) {
         let mark = self.owned.len();
+        let lens = self.lens.clone();
         for s in &b.stmts {
             self.bounded.retain(|&(i, b)| !bounds::stmt_writes(s, i, b));
             self.ranged
                 .retain(|&(x, _)| !bounds::stmt_writes(s, x, x) || facts_kept(s, x));
+            self.lens.retain(|&(x, _)| !bounds::stmt_len_writes(s, x));
             self.stmt(s);
             self.ranged.retain(|&(x, _)| !bounds::stmt_writes(s, x, x));
+            // After `if c { .. }` whose block always leaves, `c` was false (P30). Ranges are
+            // taken now: the facts left held while `c` ran, as `s` does not write their locals.
+            if let StmtKind::Expr(ir::Expr {
+                kind: ExprKind::If(c, then, None),
+                ..
+            }) = &s.kind
+            {
+                if leaves(then) {
+                    self.len_facts(c, false, &[]);
+                }
+            }
         }
         if let Some(e) = &b.tail {
             self.bounded.retain(|&(i, b)| !bounds::expr_writes(e, i, b));
             self.ranged
                 .retain(|&(x, _)| !bounds::expr_writes(e, x, x) || if_keeps(e, x));
+            self.lens.retain(|&(x, _)| !bounds::expr_len_writes(e, x));
             self.expr(e);
             self.ranged.retain(|&(x, _)| !bounds::expr_writes(e, x, x));
         }
+        // The block's own guards' facts end with it; facts it dropped stay dropped.
+        self.lens.retain(|f| lens.contains(f));
         self.end_scope(mark);
         if b.tail.is_none() && want {
             self.sink().unreachable();
@@ -2514,11 +2562,11 @@ impl<'m> FuncGen<'_, 'm> {
                 }
                 self.sink().i32_eqz();
                 self.br_if(brk);
-                let saved = (self.bounded.clone(), self.ranged.clone());
+                let saved = (self.bounded.clone(), self.ranged.clone(), self.lens.clone());
                 bounds::facts(cond, &[], &self.nonneg, &mut self.bounded);
                 self.range_facts(cond, &[]);
                 self.loop_body(body, brk, cont);
-                (self.bounded, self.ranged) = saved;
+                (self.bounded, self.ranged, self.lens) = saved;
             }
             StmtKind::Loop(body) => {
                 let brk = self.open(Open::Block, BlockType::Empty);
@@ -2862,20 +2910,23 @@ impl<'m> FuncGen<'_, 'm> {
     fn byte_store(&mut self, b: u32, i: u32, site: u32, op: Option<BinOp>, v: u32, span: Span) {
         let trap = self.rt.export("rt_trap");
         let mut s = self.sink();
-        s.local_get(i)
-            .local_get(b)
-            .i32_load(BYTES_LEN)
-            .i64_extend_i32_u()
-            .i64_ge_u();
-        s.if_(BlockType::Empty)
-            .i32_const(site as i32)
-            .local_get(i)
-            .local_get(b)
-            .i32_load(BYTES_LEN)
-            .i64_extend_i32_u()
-            .call(trap)
-            .unreachable()
-            .end();
+        // `NO_CHECK`: in bounds (`indexes`).
+        if site != NO_CHECK {
+            s.local_get(i)
+                .local_get(b)
+                .i32_load(BYTES_LEN)
+                .i64_extend_i32_u()
+                .i64_ge_u();
+            s.if_(BlockType::Empty)
+                .i32_const(site as i32)
+                .local_get(i)
+                .local_get(b)
+                .i32_load(BYTES_LEN)
+                .i64_extend_i32_u()
+                .call(trap)
+                .unreachable()
+                .end();
+        }
         let x = match op {
             None => v,
             Some(op) => {
@@ -3074,14 +3125,21 @@ impl<'m> FuncGen<'_, 'm> {
         self.owned.truncate(mark);
     }
 
-    /// The index expressions of `place`, and a bounds-error site for each.
+    /// The index expressions of `place`, and a bounds-error site for each: `NO_CHECK` for a
+    /// first step `xs[i]` that a length fact and `i`'s range show in bounds (P30). The fact holds
+    /// through the statement, which does not change `xs`'s length (`block` drops it otherwise),
+    /// and `i`'s range holds for the value it yields.
     fn indexes<'p>(&mut self, place: &'p ir::Place) -> (Vec<&'p ir::Expr>, Vec<u32>) {
         let mut xs = Vec::new();
         let mut sites = Vec::new();
-        for step in &place.steps {
+        for (n, step) in place.steps.iter().enumerate() {
             if let ir::PlaceStep::Index(i, span) = step {
                 xs.push(i);
-                sites.push(self.site(*span, OUT_OF_BOUNDS));
+                let root = ranges::len_ok(place.root, self.range(i), &self.lens);
+                sites.push(match n == 0 && root {
+                    true => NO_CHECK,
+                    false => self.site(*span, OUT_OF_BOUNDS),
+                });
             }
         }
         (xs, sites)
@@ -3133,6 +3191,7 @@ impl<'m> FuncGen<'_, 'm> {
             }
             ir::PlaceStep::Index(..) => {
                 match temps[*k] {
+                    Val::One(i) if sites[*k] == NO_CHECK => self.list_elem(cur, i),
                     Val::One(i) => {
                         self.sink().local_get(cur).local_get(i).i32_const(sites[*k] as i32);
                         self.call_rt("rt_list_at");
@@ -3260,11 +3319,11 @@ impl<'m> FuncGen<'_, 'm> {
                 self.expr(a);
                 self.open(Open::If, BlockType::Result(ValType::I32));
                 if *op == BinOp::And {
-                    let saved = (self.bounded.clone(), self.ranged.clone());
+                    let saved = (self.bounded.clone(), self.ranged.clone(), self.lens.clone());
                     bounds::facts(a, &[b], &self.nonneg, &mut self.bounded);
                     self.range_facts(a, &[b]);
                     self.expr(b);
-                    (self.bounded, self.ranged) = saved;
+                    (self.bounded, self.ranged, self.lens) = saved;
                     self.sink().else_().i32_const(0);
                 } else {
                     self.sink().i32_const(1).else_();
@@ -3379,11 +3438,11 @@ impl<'m> FuncGen<'_, 'm> {
                 let bt = self.block_type(&e.ty);
                 self.expr(cond);
                 self.open(Open::If, bt);
-                let saved = (self.bounded.clone(), self.ranged.clone());
+                let saved = (self.bounded.clone(), self.ranged.clone(), self.lens.clone());
                 bounds::facts(cond, &[], &self.nonneg, &mut self.bounded);
                 self.range_facts(cond, &[]);
                 self.block(then, want);
-                (self.bounded, self.ranged) = saved;
+                (self.bounded, self.ranged, self.lens) = saved;
                 if let Some(els) = els {
                     self.sink().else_();
                     self.expr(els);
@@ -3725,10 +3784,11 @@ impl<'m> FuncGen<'_, 'm> {
                     self.unbox_owned_top(&e.ty);
                 }
             }
-            ExprKind::Index(base, i) if base.ty == Ty::Bytes && self.in_bounds(base, i) => {
+            // In bounds by C25's `i < b.len()` or by a length fact and `i`'s range (P30).
+            ExprKind::Index(base, i) if base.ty == Ty::Bytes && (self.in_bounds(base, i) || self.len_ok(base, i)) => {
                 self.borrowing(&[&**base, &**i], |g, temps, _| {
                     let [Val::One(b), Val::One(i)] = temps else {
-                        unreachable!("two locals")
+                        unreachable!("a local and an Int")
                     };
                     g.sink()
                         .local_get(*b)
@@ -3749,7 +3809,11 @@ impl<'m> FuncGen<'_, 'm> {
             }
             ExprKind::Index(base, i) => {
                 // The element as a slot, then +1 as a value, before a temporary base is dropped.
-                let site = self.site(e.span, OUT_OF_BOUNDS);
+                // No check where a length fact and `i`'s range show it in bounds (P30).
+                let site = match self.len_ok(base, i) {
+                    true => NO_CHECK,
+                    false => self.site(e.span, OUT_OF_BOUNDS),
+                };
                 self.borrowing(&[&**base, &**i], |g, temps, _| {
                     match temps {
                         [Val::One(l), Val::One(i)] => g.list_get(*l, *i, site),
@@ -3989,6 +4053,7 @@ impl<'m> FuncGen<'_, 'm> {
             std::mem::take(&mut self.bounded),
             std::mem::replace(&mut self.ranges, ranges::locals(callee, ranges)),
             std::mem::take(&mut self.ranged),
+            std::mem::take(&mut self.lens),
         );
         let mark = self.owned.len();
         for (i, l) in callee.locals[..callee.params as usize].iter().enumerate() {
@@ -4013,6 +4078,7 @@ impl<'m> FuncGen<'_, 'm> {
             self.bounded,
             self.ranges,
             self.ranged,
+            self.lens,
         ) = saved;
     }
 
@@ -5454,7 +5520,7 @@ impl<'m> FuncGen<'_, 'm> {
         ranges::of(e, &|x| ranges::local(x, &self.ranges, &self.nonneg, &self.ranged))
     }
 
-    /// Adds the range facts `cond` being true gives (`ranges::facts`).
+    /// Adds the range facts `cond` being true gives (`ranges::facts`), then its length facts.
     fn range_facts(&mut self, cond: &ir::Expr, rest: &[&ir::Expr]) {
         let mut found = Vec::new();
         ranges::facts(
@@ -5464,6 +5530,30 @@ impl<'m> FuncGen<'_, 'm> {
             &mut found,
         );
         self.ranged.extend(found);
+        self.len_facts(cond, true, rest);
+    }
+
+    /// Adds the length facts `cond` evaluating to `holds` gives (`ranges::len_facts`). The range
+    /// facts used may include those `cond` gives when true: they hold throughout `cond`, which
+    /// does not write their locals.
+    fn len_facts(&mut self, cond: &ir::Expr, holds: bool, rest: &[&ir::Expr]) {
+        let mut found = Vec::new();
+        ranges::len_facts(
+            cond,
+            holds,
+            rest,
+            &|x| ranges::local(x, &self.ranges, &self.nonneg, &self.ranged),
+            &mut found,
+        );
+        self.lens.extend(found);
+    }
+
+    /// Whether `base[i]` is in bounds by a length fact and `i`'s range (P30): `base` a local.
+    fn len_ok(&self, base: &ir::Expr, i: &ir::Expr) -> bool {
+        match base.kind {
+            ExprKind::Local(xs) => ranges::len_ok(xs, self.range(i), &self.lens),
+            _ => false,
+        }
     }
 
     /// `e` as an `Arg` if reading it runs no code: an `Int` local or constant.

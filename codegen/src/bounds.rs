@@ -28,7 +28,7 @@ pub(crate) fn nonneg(f: &ir::Func, seed: &[bool]) -> Vec<bool> {
     block_writes(&f.body, &mut |id, w| {
         let value = match w {
             Write::Set(e) | Write::Add(e) | Write::Range(e, _) => Some(e),
-            Write::Other => None,
+            Write::Elem | Write::Other => None,
         };
         writes.push((id, value))
     });
@@ -125,8 +125,26 @@ pub(crate) enum Write<'e> {
     Add(&'e Expr),
     /// A `for` variable counting from `a` (inclusive) up to `b` (exclusive), then `b` at its last head.
     Range(&'e Expr, &'e Expr),
+    /// In place, through a path below it (`xs[i] = v`, `xs[i].push(v)`): an element changes, not
+    /// the local's own length (P30).
+    Elem,
     /// Any other way.
     Other,
+}
+
+/// Whether running `s` may change the length of the `List` or `Bytes` in local `x`, or rebind
+/// it: any write but `Write::Elem`.
+pub(crate) fn stmt_len_writes(s: &Stmt, x: LocalId) -> bool {
+    let mut hit = false;
+    stmt_writes_each(s, &mut |id, w| hit |= id == x && !matches!(w, Write::Elem));
+    hit
+}
+
+/// As `stmt_len_writes`, for evaluating `e`.
+pub(crate) fn expr_len_writes(e: &Expr, x: LocalId) -> bool {
+    let mut hit = false;
+    expr_writes_each(e, &mut |id, w| hit |= id == x && !matches!(w, Write::Elem));
+    hit
 }
 
 /// Calls `f` with every local a write in `b` sets, and how (`Write`).
@@ -149,7 +167,8 @@ fn stmt_writes_each<'e>(s: &'e Stmt, f: &mut impl FnMut(LocalId, Write<'e>)) {
             let w = match (place.steps.is_empty(), op) {
                 (true, None) => Write::Set(value),
                 (true, Some(BinOp::Add)) => Write::Add(value),
-                _ => Write::Other,
+                (true, _) => Write::Other,
+                (false, _) => Write::Elem,
             };
             f(place.root, w);
         }
@@ -225,7 +244,8 @@ fn expr_writes_each<'e>(e: &'e Expr, f: &mut impl FnMut(LocalId, Write<'e>)) {
         ExprKind::Mutate(place, _, args) => {
             place_writes(place, f);
             args.iter().for_each(|x| expr_writes_each(x, f));
-            f(place.root, Write::Other);
+            let w = if place.steps.is_empty() { Write::Other } else { Write::Elem };
+            f(place.root, w);
         }
         ExprKind::StructLit(_, inits) => inits.iter().for_each(|(_, x)| expr_writes_each(x, f)),
         ExprKind::Match(scrut, arms) => {

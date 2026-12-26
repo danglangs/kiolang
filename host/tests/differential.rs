@@ -998,3 +998,164 @@ fn checked_add_sub_agree() {
     let at = src.find("v + 1").unwrap();
     assert_eq!(c.0, End::Done(Err(("Int overflow".to_string(), at, at + 5))));
 }
+
+/// `body` in a `main` with `a` and `b` (as `arith_run`), `xs` a list of `a` elements (`0, 10,
+/// 20, ..`), `bs` `a` bytes (`1, 2, 3, ..`) and `ls` a list of `a` one-element lists: compiled
+/// and interpreted agree; the run's end and the source.
+fn index_run(body: &str, a: i64, b: i64) -> (End, String) {
+    let src = format!(
+        "fn n(s: Str) -> Int {{ s.parse_int().unwrap_or(0) }}
+fn mk(k: Int) -> List<Int> {{ let mut xs: List<Int> = []; for i in 0..k {{ xs.push(i * 10); }} xs }}
+fn mkb(k: Int) -> Bytes {{ let mut bs = \"\".to_bytes(); for i in 0..k {{ bs.push(i.bit_and(127) + 1); }} bs }}
+fn mkl(k: Int) -> List<List<Int>> {{ let mut ls: List<List<Int>> = []; for i in 0..k {{ ls.push([i]); }} ls }}
+fn get3(xs: List<Int>) -> Int {{ if xs.len() < 4 {{ return -1; }} xs[3] }}
+fn main() -> Int {{
+  let a = n(\"{a}\");
+  let b = n(\"{b}\");
+  let mut xs = mk(a);
+  let mut bs = mkb(a);
+  let mut ls = mkl(a);
+  let mut r = 0;
+  r += xs.len() + bs.len() + ls.len() + get3(xs) - 3 * a;
+  {body}
+}}"
+    );
+    let params = lang::check(&src, &CapTable::v0())
+        .unwrap_or_else(|d| panic!("{src}\n{d:?}"))
+        .main_params();
+    let (c, i) = (compiled(&src, &params), interpreted(&src, &params));
+    assert_eq!(c, i, "{src}");
+    (c.0, src)
+}
+
+/// P30: a list or `Bytes` index whose check a length fact and the index's range drop gives the
+/// interpreter's value; and wherever the fact does not hold, the check stays and stops the run
+/// with the interpreter's message and span: a `pop` or reassignment between guard and access,
+/// the guard's `else`, an index whose range reaches `k`, a loop's second pass after a `pop`, a
+/// guard in a block that has ended, a condition that changes the length, a negative index.
+#[test]
+fn index_facts_agree() {
+    // (body, the index that is out of bounds or "" for none, a, b)
+    let mut cases: Vec<(&str, &str, i64, i64)> = vec![];
+    // Facts that hold: the value, for lengths around `k` (a shorter one takes the guard's way).
+    for a in [0, 3, 4, 5, 256] {
+        for b in [0, 1, 3, 4, 255, -1] {
+            for body in [
+                "if xs.len() >= 4 { xs[3] + xs[b.bit_and(3)] } else { -2 }",
+                "if xs.len() > 3 && bs.len() == 4 { xs[3] + bs[b.bit_and(3)] } else { -2 }",
+                "if 4 <= xs.len() { xs[0] } else { -2 }",
+                "if !(xs.len() < 4) { xs[3] } else { -2 }",
+                "if xs.len() < 256 { return -2; } xs[b.bit_and(255)] + bs[b.bit_and(255)]",
+                "if xs.len() < 4 || bs.len() < 4 { return -2; } xs[3] + bs[3]",
+                "if xs.len() <= 3 { return -2; } xs[3] = 7; xs[b.bit_and(3)] += 1; xs[3] * 100 + xs[b.bit_and(3)]",
+                "if bs.len() < 4 { return -2; } bs[3] = 7; bs[b.bit_and(3)] += 1; bs[3] * 1000 + bs[b.bit_and(3)]",
+                "if ls.len() < 2 { return -2; } ls[1].push(b); ls[1][0] = 5; ls[1][1] + ls[1][0] + ls[1].len()",
+                "let k = 4; if xs.len() < k { return -2; } for i in 0..k { r += xs[i]; } r",
+                "let mut k = 4; if xs.len() < k { return -2; } k = 9; xs[3] + k",
+                "while xs.len() > 3 { r += xs[3]; xs.pop(); } r",
+                "let mut j = 0; while j < 3 { if xs.len() < 4 { break; } r += xs[3]; j += 1; } r",
+                "let mut j = 0; while j < 3 { j += 1; if xs.len() < 4 { continue; } r += xs[3]; } r",
+                "if b >= 0 && b < 4 && xs.len() >= 4 { xs[b] } else { -2 }",
+                "if xs.len() < 4 { return -2; } let ys = xs; xs.push(1); ys[3] + xs[3]",
+                "r + get3(xs)",
+            ] {
+                cases.push((body, "", a, b));
+            }
+        }
+    }
+    // Facts that do not hold: the check stays and stops the run, at `at`.
+    for (body, at, a, b) in [
+        ("if xs.len() < 4 { return -2; } xs.pop(); xs[3]", "xs[3]", 4, 0),
+        ("if xs.len() < 4 { return -2; } xs = mk(b); xs[3]", "xs[3]", 4, 2),
+        ("if bs.len() < 4 { return -2; } bs = mkb(b); bs[3]", "bs[3]", 4, 2),
+        ("if xs.len() >= 4 { 0 } else { xs[3] }", "xs[3]", 2, 0),
+        ("if xs.len() < 4 { xs[3] } else { 0 }", "xs[3]", 3, 0),
+        (
+            "if xs.len() < 4 { return -2; } xs[b.bit_and(4)]",
+            "xs[b.bit_and(4)]",
+            4,
+            4,
+        ),
+        (
+            "if xs.len() < 4 { return -2; } xs[0 - b.bit_and(3)]",
+            "xs[0 - b.bit_and(3)]",
+            4,
+            1,
+        ),
+        ("if xs.len() < 4 { return -2; } xs[b]", "xs[b]", 4, 4),
+        (
+            "if xs.len() < 4 { return -2; } let mut j = 0; while j < 2 { r += xs[3]; xs.pop(); j += 1; } r",
+            "xs[3]",
+            4,
+            0,
+        ),
+        ("if a > 9 { if xs.len() < 4 { return -2; } } xs[3]", "xs[3]", 2, 0),
+        (
+            "let mut k = 4; if b > 9 { k = 2; } if xs.len() < k { return -2; } xs[3]",
+            "xs[3]",
+            3,
+            10,
+        ),
+        (
+            "if xs.len() < 4 || { xs.pop(); false } { return -2; } xs[3]",
+            "xs[3]",
+            4,
+            0,
+        ),
+        (
+            "if xs.len() >= 4 && { xs.pop(); true } { xs[3] } else { 0 }",
+            "xs[3]",
+            4,
+            0,
+        ),
+        ("if xs.len() < 4 { r = 1; } xs[3]", "xs[3]", 2, 0),
+        ("if xs.len() < 4 { return -2; } bs = mkb(1); bs[3]", "bs[3]", 4, 0),
+        (
+            "if xs.len() < 4 { return -2; } xs[3] = { xs.pop(); 1 }; r",
+            "xs[3]",
+            4,
+            0,
+        ),
+        ("if xs.len() != 4 { return -2; } xs[4]", "xs[4]", 4, 0),
+        (
+            "if bs.len() < 4 { return -2; } bs = bs.slice(0, 3); bs[3] = 1; r",
+            "bs[3]",
+            4,
+            0,
+        ),
+        (
+            "if ls.len() < 2 { return -2; } ls.pop(); ls[1].push(b); r",
+            "ls[1]",
+            2,
+            0,
+        ),
+        (
+            "if xs.len() < 4 { return -2; } let mut j = 0; while j < 2 { xs[3] = j; xs.pop(); j += 1; } r",
+            "xs[3]",
+            4,
+            0,
+        ),
+    ] {
+        cases.push((body, at, a, b));
+    }
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let chunk = cases.len().div_ceil(threads);
+    std::thread::scope(|s| {
+        for part in cases.chunks(chunk) {
+            s.spawn(move || {
+                for &(body, at, a, b) in part {
+                    let (end, src) = index_run(body, a, b);
+                    if at.is_empty() {
+                        assert!(matches!(&end, End::Done(Ok(_))), "{src}\n{end:?}");
+                    } else {
+                        let start = src.find(body).unwrap() + body.find(at).unwrap();
+                        assert!(
+                            matches!(&end, End::Done(Err((m, s, _))) if m.contains("out of bounds") && *s == start),
+                            "{src}\n{end:?}"
+                        );
+                    }
+                }
+            });
+        }
+    });
+}

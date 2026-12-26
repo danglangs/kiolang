@@ -81,7 +81,7 @@ pub(crate) fn locals(f: &ir::Func, seed: &[Range]) -> Vec<Range> {
                     (Some(a), Some(b)) => Some(hull(a, b)),
                     _ => None,
                 },
-                Write::Add(_) | Write::Other => Some(FULL),
+                Write::Add(_) | Write::Elem | Write::Other => Some(FULL),
             };
             let i = id.0 as usize;
             let new = match (r[i], v) {
@@ -265,4 +265,86 @@ pub(crate) fn local(x: LocalId, own: &[Range], nonneg: &[bool], facts: &[(LocalI
         }
     }
     r
+}
+
+/// The length facts (P30) `(xs, k)`, each saying `xs.len() >= k` for a `List` or `Bytes` local
+/// `xs`, that `cond` evaluating to `holds` gives: when true, from `cond` or an operand of its
+/// `&&`s; when false, from `cond` or an operand of its `||`s (`!` flips). Each comparison is
+/// `xs.len()` with an `Int` expression `e`, either way round, and `k` is a number taken from
+/// `e`'s range (`local`: what is known while `cond` runs): `len >= e`, `len == e` and a false
+/// `len < e` or `len != e` give `len >= e >= lo`; `len > e` and a false `len <= e` give
+/// `len >= lo + 1`. Since `k` is a number, a later write to a local `e` reads does not matter.
+/// Dropped where `cond` or `rest` (run after it, before the code using the facts) may change
+/// `xs`'s length or rebind it (`bounds::expr_len_writes`); only the function's own code can.
+pub(crate) fn len_facts(
+    cond: &Expr,
+    holds: bool,
+    rest: &[&Expr],
+    local: &impl Fn(LocalId) -> Range,
+    out: &mut Vec<(LocalId, i64)>,
+) {
+    let mut found = Vec::new();
+    len_parts(cond, holds, local, &mut found);
+    let kept = |&(x, _): &(LocalId, i64)| {
+        !bounds::expr_len_writes(cond, x) && !rest.iter().any(|e| bounds::expr_len_writes(e, x))
+    };
+    out.extend(found.into_iter().filter(kept));
+}
+
+fn len_parts(cond: &Expr, holds: bool, local: &impl Fn(LocalId) -> Range, out: &mut Vec<(LocalId, i64)>) {
+    let (op, a, b) = match &cond.kind {
+        ExprKind::Unary(ir::UnOp::Not, x) => return len_parts(x, !holds, local, out),
+        ExprKind::Binary(op, a, b, _) => (*op, &**a, &**b),
+        _ => return,
+    };
+    // Both operands of a true `&&` or a false `||` are evaluated and hold as `holds`.
+    match (op, holds) {
+        (BinOp::And, true) | (BinOp::Or, false) => {
+            len_parts(a, holds, local, out);
+            len_parts(b, holds, local, out);
+            return;
+        }
+        _ => {}
+    }
+    if a.ty != Ty::Int {
+        return;
+    }
+    // `e < xs.len()` as `xs.len() > e`.
+    let (op, x, e) = match (len_local(a), len_local(b)) {
+        (Some(x), _) => (op, x, b),
+        (_, Some(x)) => match op {
+            BinOp::Lt => (BinOp::Gt, x, a),
+            BinOp::Le => (BinOp::Ge, x, a),
+            BinOp::Gt => (BinOp::Lt, x, a),
+            BinOp::Ge => (BinOp::Le, x, a),
+            op => (op, x, a),
+        },
+        _ => return,
+    };
+    let lo = of(e, local).0;
+    let k = match (op, holds) {
+        (BinOp::Ge | BinOp::Eq, true) | (BinOp::Lt | BinOp::Ne, false) => lo,
+        (BinOp::Gt, true) | (BinOp::Le, false) => lo.saturating_add(1),
+        _ => return,
+    };
+    if k > 0 {
+        out.push((x, k));
+    }
+}
+
+/// `xs` when `e` is `xs.len()` on a `List` or `Bytes` local `xs`.
+fn len_local(e: &Expr) -> Option<LocalId> {
+    match &e.kind {
+        ExprKind::Builtin(Builtin::ListLen | Builtin::BytesLen, xs, _) => match xs.kind {
+            ExprKind::Local(xs) => Some(xs),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `xs[i]` is in bounds for local `xs` where `facts` hold and `i` is in range `ri`:
+/// `0 <= lo` and `hi < k` for some fact `xs.len() >= k`, so `0 <= i <= hi < k <= xs.len()`.
+pub(crate) fn len_ok(xs: LocalId, ri: Range, facts: &[(LocalId, i64)]) -> bool {
+    ri.0 >= 0 && facts.iter().any(|&(y, k)| y == xs && ri.1 < k)
 }
