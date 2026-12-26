@@ -82,6 +82,8 @@ markdown::to_html_with("# Tests\n## `kio test` -- flags!\n# Tests", markdown::Op
 
 ## Trusted raw HTML
 
+> **`ids` on user input:** a post's `# config` becomes `id="config"`, which can collide with the page's own ids or shadow a global the page leaves undefined (`window.config`). GitHub prefixes user content's ids (`user-content-`); do the same when the source is not yours.
+
 > **`raw_html` is for a source you trust, such as your own docs. Never turn it on for user input:** a post's `<script>` or `<img onerror=..>` then reaches the page as written. A server that renders what users write calls `to_html`.
 
 With `raw_html`, CommonMark's HTML blocks pass through as written: kinds 1-5 (`<pre>`, `<script>`, `<style>`, `<textarea>`; `<!--`; `<?`; `<!X`; `<![CDATA[`) to the line that holds their end, kinds 6 (a block tag such as `<div>` or `<table>`) and 7 (any whole tag alone on its line) to a blank line. Kinds 1-6 end a paragraph, kind 7 does not; nor does kind 7 start a block where a lazy line may continue a paragraph (`> a\n<x>` is one quoted paragraph, as CommonMark 0.31.2 and commonmark.js read it; cmark-gfm 0.29 starts a block). Inline, tags, closing tags, comments, processing instructions, declarations and CDATA pass through. A line that starts an HTML block ends a table (in `to_html` it is a row). What stays: a link's scheme check (`[x](javascript:..)` is still `x`), escaping of text and code, and the nesting limit. `headings` reads without raw HTML: a heading inside a `<pre>` block is listed there though `to_html_with` shows it raw.
