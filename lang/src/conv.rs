@@ -473,8 +473,8 @@ pub fn crc32(b: &[u8], crc: i64) -> Option<i64> {
     // Two 8-byte steps a pass: compiled to Wasm, the loop's own cost is shared by 16 bytes.
     let (pairs, rest) = b.as_chunks::<16>();
     for w in pairs {
-        let (a, b) = w.split_at(8);
-        c = crc32_8(crc32_8(c, a), b);
+        let (x, y) = w.split_at(8);
+        c = crc32_8(crc32_8(c, x), y);
     }
     let (eights, rest) = rest.as_chunks::<8>();
     for w in eights {
