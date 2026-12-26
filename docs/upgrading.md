@@ -20,7 +20,13 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
+None yet.
+
+## 0.1.37
+
 - libs/markdown (LIB82): `to_html_with(src, Options { ids, raw_html })`: `ids` gives each heading GitHub's id (`<h2 id="slug">`, repeats `-1`, `-2`); `raw_html` passes CommonMark's HTML blocks and inline raw HTML through, for a trusted source only, never user input. `to_html` is unchanged byte for byte (0-0.3% more fuel); `Heading` gains `id`. A program vendoring markdown re-pins (`kio deps repin .`).
+- Compiled `parse_json` 26% cheaper on small objects, 40% on a large pretty document, and `Json` field reads 25-43% (P28); values and errors unchanged.
+- Checked `Int` `+`/`-` 8-13 fuel (was 19-22) and constant shifts 4 (was 12) in compiled code; checks a range proves unneeded are dropped (P29). Overflow still stops the run, with the same message. A run near its `--fuel` limit now has more room.
 
 Breaking [libs] for a program that builds a `markdown::Heading` literal (LIB82: it has an `id` field): `grep -rn 'markdown::Heading {' --include='*.kio' .`
 
