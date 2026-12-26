@@ -864,6 +864,8 @@ json run used.io number
 json run used.kio string
 json run used.kio_sha256 string
 json run used.ms number
+json run used.overrode array
+json run used.overrode[] string
 json run used.peak_memory number
 json run used.wasmtime string
 json run value null|string

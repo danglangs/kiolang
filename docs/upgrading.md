@@ -21,7 +21,7 @@ A **break**: a program that checked stops checking; the same program, input and 
 ## Unreleased
 
 - `Str.is_alphanumeric()` (L61): `true` when every character is a letter or digit in any script, as Rust's `char::is_alphanumeric` (`"µs"`, `"日本"`, `"٣"`; not `""`, `"·"`, `"😀"`), the same answer compiled and interpreted. Additive. Nothing breaks.
-- A grant on the command line replaces the grants file's grant of that name (H104), in `kio run`, `--listen`, `kio check --grants` and `kio review`'s grant flags: the file's lines for that name (the grant, its `--http-methods`, `--http-header`s) are dropped, where the name in both was refused as given more than once (exit 1). A name twice in one place is still refused. `kio check --grants` prints `db: from the command line (overrides app.grants:3)` per replaced grant; the audit `start` line gains `"overrode":["db"]` (absent when none). Nothing breaks: an error becomes accepted.
+- A grant on the command line replaces the grants file's grant of that name (H104), in `kio run`, `--listen`, `kio check --grants` and `kio review`'s grant flags: when the file grants that name too, its lines for it (the grant, its `--http-methods`, `--http-header`s) are dropped after their form is checked, where the name in both was refused as given more than once (exit 1). A name twice in one place is still refused. `kio check --grants` prints `db: from the command line (overrides app.grants:3)` per replaced grant; the audit `start` line and `kio run --json`'s `used` gain `"overrode":["db"]` (absent when none). A file's modifier for a name it does not grant still applies to the command line's grant. Nothing breaks: an error becomes accepted.
 
 None breaking.
 

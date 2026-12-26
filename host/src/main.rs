@@ -112,6 +112,13 @@ fn cli() -> i32 {
             "kio": kio_host::KIO_VERSION, "kio_sha256": kio_host::kio_sha256().ok(),
             "grants_sha256": o.given.grants_sha256, "cli_grants": o.given.cli_grants})
     });
+    // H104: as in the audit `start` line, only when the command line replaced a grant.
+    let used = used.map(|mut u| {
+        if !o.given.overrode.is_empty() {
+            u["overrode"] = json!(o.given.overrode);
+        }
+        u
+    });
     let line = json!({
         "ok": o.errors.is_empty(),
         "value": o.value,
@@ -904,7 +911,7 @@ fn grants_flags(text: &str, path: &str, rest: &[String]) -> Result<Vec<String>, 
     file_flags(text, path, rest).map(|(flags, _)| flags)
 }
 
-/// Each grant name the command line replaced, with the file's first line naming it.
+/// Each grant name the command line replaced, with the file's line granting it.
 type Overrides = Vec<(String, String)>;
 
 /// The flags that grant a name: on the command line, one replaces the grants file's grant of
@@ -920,18 +927,123 @@ fn grant_name<'a>(flag: &str, value: &'a str) -> Option<&'a str> {
     named.then(|| value.split_once('=').map_or(value, |(n, _)| n))
 }
 
-/// `grants_flags`, and each grant name the command line `rest` gives that the file names too,
-/// with the file's first line naming it (`app.grants:3`). Every line of the file for such a
-/// name, the grant and its modifiers, is dropped (H104): the command line's grant replaces it.
+/// Why a grants-file line dropped for the command line's grant (H104) would be refused, as
+/// `run_program` refuses it under `kio run`: its form only, nothing read or opened.
+fn dropped_form(flag: &str, value: &str) -> Result<(), i32> {
+    if flag == "--http-record" {
+        return Err(fail(
+            "`--http-record` is not a flag of kio run\n  hint: it records a fake's requests for kio test".into(),
+        ));
+    }
+    let name = match value.split_once('=') {
+        Some((n, _)) => n,
+        None => value,
+    };
+    let named = value.contains('=') || matches!(flag, "--rng" | "--clock");
+    if named && !name.is_empty() && !is_ident(name) {
+        return Err(fail(format!(
+            "{flag}: `{}` is not a grant name\n  hint: name the parameter it grants (letters, digits, _): `{flag} name=..`",
+            kio_host::escape_line(name)
+        )));
+    }
+    let any = || Origin::parse("https://a.example").expect("a valid origin");
+    let spec = value.split_once('=').map(|(_, s)| s);
+    let usage = match flag {
+        "--http" => match spec {
+            Some(o) if !name.is_empty() => {
+                let hint = match o.starts_with("fake:") {
+                    true => format!("\n  hint: grant a host (--http {name}=https://hooks.example); a fake belongs in the grants file kio test reads"),
+                    false => String::new(),
+                };
+                return Origin::parse(o)
+                    .map(|_| ())
+                    .map_err(|e| fail(format!("--http {name}={o}: {e}{hint}")));
+            }
+            _ => "expected name=host or name=host,host,..",
+        },
+        "--http-methods" => match spec {
+            Some(list) if !name.is_empty() && !list.is_empty() => {
+                return (any().allow_methods(list)).map_err(|e| fail(format!("--http-methods {value}: {e}")))
+            }
+            _ => "expected name=GET,POST,..",
+        },
+        "--http-header" => {
+            let mut https = vec![(name.to_string(), any())];
+            return (http_header(value, &mut https, &[], &[], true))
+                .map_err(|e| refuse(flag_error("--http-header", header_label(value), &e)));
+        }
+        "--hmac" => {
+            return hmac(value, &[], &[], true)
+                .map(|_| ())
+                .map_err(|e| refuse(flag_error("--hmac", name, &e)))
+        }
+        "--secret" => {
+            return (secret_grant(value, &[], &[], true).map(|_| ()))
+                .map_err(|e| refuse(flag_error("--secret", name, &e)))
+        }
+        "--value" => match spec {
+            Some(text) if !name.is_empty() => {
+                return (ValueText::new(text.to_string()).map(|_| ()))
+                    .map_err(|e| refuse(format!("--value {name}: {e}")))
+            }
+            _ => "expected name=TEXT",
+        },
+        "--kv" | "--db" => match spec {
+            Some(":memory::ro") => {
+                // As `run_program`: a usage error for `--kv`, a refused grant for `--db`.
+                let what = if flag == "--kv" { "store" } else { "database" };
+                let msg = format!(
+                    "{flag} {value}: an in-memory {what} is never read-only\n  hint: drop `:ro`; only this process can write it"
+                );
+                return Err(if flag == "--kv" { fail(msg) } else { refuse(msg) });
+            }
+            Some(s) if flag == "--kv" && !name.is_empty() && kio_host::kv::contended(name, s).is_some() => {
+                return Err(refuse(kio_host::kv::contended_refusal(value)))
+            }
+            Some(s) if !name.is_empty() && !s.is_empty() => return Ok(()),
+            _ => "expected name=path, name=path:ro or name=:memory:",
+        },
+        "--rng" | "--clock" if name.is_empty() => "expected a name",
+        "--rng" => {
+            return RngSpec::parse(spec)
+                .map(|_| ())
+                .map_err(|e| fail(format!("{flag} {value}: {e}")))
+        }
+        "--clock" => {
+            return ClockSpec::parse(spec)
+                .map(|_| ())
+                .map_err(|e| fail(format!("{flag} {value}: {e}")))
+        }
+        "--log" => match spec.map(kio_host::log_split) {
+            Some((t, _)) if !name.is_empty() && !t.is_empty() => return Ok(()),
+            _ => "expected name=path or name=- (stderr), optionally ending in :json",
+        },
+        _ if spec.is_some() => return Ok(()),
+        _ => "expected name=path or name=path:ro",
+    };
+    Err(fail(format!("{flag} {value}: {usage}")))
+}
+
+/// `grants_flags`, and each grant name the command line `rest` grants that the file grants too,
+/// with the file's line granting it (`app.grants:3`). Every line of the file for such a name,
+/// the grant and its modifiers, is dropped (H104), once its form is checked: the command line's
+/// grant replaces it. A name the file only modifies (`--http-methods`) is kept, as before.
 fn file_flags(text: &str, path: &str, rest: &[String]) -> Result<(Vec<String>, Overrides), i32> {
     let mut out: Vec<String> = Vec::new();
     let mut overrode: Overrides = Vec::new();
     // Each line dropped for the command line's grant, by what it sets, and its line number.
     let mut dropped: Vec<(String, usize)> = Vec::new();
-    // The names the command line grants itself.
+    // The names the file grants (not a modifier alone: that one adds to the command line's grant).
+    let granted: Vec<&str> = (text.lines())
+        .filter_map(|l| l.trim().split_once(' '))
+        .filter(|(f, _)| GRANT_FLAGS.contains(f))
+        .filter_map(|(f, v)| grant_name(f, v.trim_start()))
+        .collect();
+    // The names the command line grants itself that the file grants too.
     let cli: Vec<&str> = (rest.chunks(2))
         .filter(|p| GRANT_FLAGS.contains(&p[0].as_str()))
         .filter_map(|p| grant_name(&p[0], p.get(1)?))
+        .filter(|n| granted.contains(n))
         .collect();
     (GRANTS_LINES.lock().unwrap_or_else(PoisonError::into_inner)).clear();
     // Each `ONCE` flag in the file and its line.
@@ -985,6 +1097,8 @@ fn file_flags(text: &str, path: &str, rest: &[String]) -> Result<(Vec<String>, O
         }
         if let Some(name) = grant_name(flag, value) {
             if cli.contains(&name) {
+                // The file parses the same whatever the command line says.
+                dropped_form(flag, value)?;
                 // Dropped, but a name given twice in the file is still refused: a second grant
                 // line is kept for `bind`'s "given more than once" (exit 1, as before H104).
                 let header = value
@@ -1009,17 +1123,21 @@ fn file_flags(text: &str, path: &str, rest: &[String]) -> Result<(Vec<String>, O
                     )));
                 }
                 dropped.push((key, i + 1));
-                if !overrode.iter().any(|(n, _)| n == name) {
+                if GRANT_FLAGS.contains(&flag) {
                     overrode.push((name.to_string(), at));
                 }
                 continue;
             }
-            // A modifier alone on the command line adds to the file's grant; `--http-methods`
+            // A modifier alone adds to the other place's grant; `--http-methods`
             // takes one list a grant.
             let also = |p: &[String]| p[0] == flag && p.get(1).and_then(|v| grant_name(flag, v)) == Some(name);
             if flag == "--http-methods" && rest.chunks(2).any(also) {
+                let replace = match granted.contains(&name) {
+                    true => format!("; to replace the file's grant, give `--http {name}=..` on the command line too"),
+                    false => String::new(),
+                };
                 return Err(fail(format!(
-                    "`--http-methods {name}` is given in {at} and on the command line\n  hint: list every method in one place; to replace the file's grant, give `--http {name}=..` on the command line too"
+                    "`--http-methods {name}` is given in {at} and on the command line\n  hint: list every method in one place{replace}"
                 )));
             }
         }

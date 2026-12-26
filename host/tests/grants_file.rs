@@ -145,6 +145,14 @@ fn a_command_line_grant_replaces_the_files() {
         serde_json::from_str(std::fs::read_to_string(audit).unwrap().lines().next().unwrap()).unwrap();
     assert_eq!(head["overrode"], serde_json::json!(["now"]));
     assert_eq!(head["cli_grants"][0], "--clock now=fixed:7");
+    // `kio run --json`'s `used` too, absent when nothing is replaced.
+    let (code, out, err) = kio(&["run", &app, "--grants", &g, "--clock", "now=fixed:7", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["used"]["overrode"], serde_json::json!(["now"]));
+    let (_, out, _) = kio(&["run", &app, "--grants", &g, "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["used"].get("overrode").is_none(), "{out}");
     // Absent when the command line replaces nothing.
     std::fs::remove_file(audit).unwrap();
     let (code, _, err) = kio(&["run", &app, "--grants", &g, "--audit", audit]);
@@ -484,4 +492,103 @@ fn a_missing_path_names_its_line_and_the_path_tried() {
     let (code, err) = run(&["run", &app, "--secret", "s=file:key.txt"]);
     assert_eq!(code, 2, "{err}");
     assert!(err.starts_with("kio: --secret s: cannot read key.txt"), "{err}");
+}
+
+/// H104 review: a name the file only modifies is not replaced: its `--http-methods` and
+/// `--http-header` apply to the command line's grant, as before, and nothing is `overrode`.
+#[test]
+fn a_files_modifier_alone_applies_to_the_command_lines_grant() {
+    let t = tempfile::tempdir().unwrap();
+    let post = write(
+        t.path(),
+        "post.kio",
+        "fn main(target: Http) -> Result<(), HttpErr> {\n  let _ = target.send(\"POST\", \"/x\", [], \"\".to_bytes(), 0)?;\n  Ok(())\n}\n",
+    );
+    let idle = write(t.path(), "idle.kio", "fn main(target: Http) -> Str { \"ok\" }\n");
+    let g = write(
+        t.path(),
+        "mods.grants",
+        "--http-methods target=POST\n--http-header target=Authorization:env:H104_TOK\n",
+    );
+    let real = "target=https://b.example";
+    // POST is allowed; check names no replaced grant.
+    let (code, out, err) = kio(&["check", &post, "--grants", &g, "--http", real]);
+    assert_eq!((code, out.as_str()), (0, "main : target send POST\n"), "{err}");
+    // The header is injected: its variable is read, and the audit shows it; no `overrode`.
+    let (code, _, err) = kio(&["run", &idle, "--grants", &g, "--http", real]);
+    assert_eq!(code, 2);
+    assert!(err.contains("`H104_TOK` is not set"), "{err}");
+    let audit = t.path().join("a.jsonl");
+    let out = Command::new(env!("CARGO_BIN_EXE_kio"))
+        .args([
+            "run",
+            &idle,
+            "--grants",
+            &g,
+            "--http",
+            real,
+            "--audit",
+            audit.to_str().unwrap(),
+        ])
+        .env("H104_TOK", "secret")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let head = std::fs::read_to_string(&audit).unwrap();
+    let head = head.lines().next().unwrap();
+    assert!(head.contains("methods=GET,POST injects=authorization"), "{head}");
+    assert!(!head.contains("overrode"), "{head}");
+}
+
+/// H104 review: a line dropped for the command line's grant is still checked for its form, so
+/// the file parses the same whatever the command line says; check names the grant's line.
+#[test]
+fn a_replaced_grants_lines_are_still_checked() {
+    let t = tempfile::tempdir().unwrap();
+    let idle = write(t.path(), "idle.kio", "fn main(target: Http) -> Str { \"ok\" }\n");
+    let real = "target=https://b.example";
+    for (line, err_has) in [
+        (
+            "--http-methods target=",
+            "--http-methods target=: expected name=GET,POST,..",
+        ),
+        ("--http-methods target=FETCH", "--http-methods target=FETCH:"),
+        (
+            "--http-header target=Authorization",
+            "--http-header target: expected name=Header:env:VAR",
+        ),
+        (
+            "--http-header target=Authorization:inline-key",
+            "--http-header target=Authorization:",
+        ),
+        ("--http-record target=sent", "`--http-record` is not a flag of kio run"),
+        (
+            "--http target=fake:t.http",
+            "a fake belongs in the grants file kio test reads",
+        ),
+    ] {
+        let g = write(
+            t.path(),
+            "bad.grants",
+            &format!("--http target=https://a.example\n{line}\n"),
+        );
+        let (code, _, err) = kio(&["check", &idle, "--grants", &g, "--http", real]);
+        assert_eq!(code, 2, "{line}: {err}");
+        assert!(err.contains(err_has), "{line}: {err}");
+        assert!(!err.contains("inline-key"), "{err}");
+        let (code, _, _) = kio(&["check", &idle, "--grants", &g]);
+        assert_eq!(code, 2, "{line}");
+    }
+    // The grant's own line is named, not a modifier before it.
+    let g = write(
+        t.path(),
+        "late.grants",
+        "--http-methods target=POST\n--http target=https://a.example\n",
+    );
+    let (code, out, err) = kio(&["check", &idle, "--grants", &g, "--http", real]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.ends_with(&format!("target: from the command line (overrides {g}:2)\n")),
+        "{out}"
+    );
 }
