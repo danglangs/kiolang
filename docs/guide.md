@@ -994,6 +994,7 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `b.find(n)` on a long haystack, each byte: `n` of 1-8 bytes; of 9 or more (two-way, as `Str.find`); `b.split(n)` the same; `b.rfind(n)`, `n` of 2 bytes; of 9 or more (P21) | 4.8; 2.7; 5.8; 3.8; 13.5; 2.5 |
 | `s.byte_at(i % 16)`, as `b[i % 16]` with no `to_bytes` copy (L46) | 29; 29 |
 | `x.to_be_bytes(8)`, freed; `b.be_int(i % 8, 8)` (L46) | 370; 140 |
+| `b.le_int(i % 8, 4)`; `b.be_int(i % 8, 4)`; the hand-written `b.slice(i % 8, i % 8 + 4).reverse().be_int(0, 4)`, freed (L63) | 86; 76; 710 |
 | `b.reverse()` of 16 bytes, freed, then about 13 a byte; `b.utf8_valid_up_to()` of 16 ASCII bytes, then about 2.5 a byte (L46) | 540; 130 |
 | `x.within(lo, hi)` beyond `x % n`; on a span over `i64::MAX` (128-bit) (L48) | 56; 207 |
 | `s.into_alphabet("abc")` of 16 ASCII bytes, freed, then about 25 a byte; with a non-ASCII alphabet, then about 81 a byte (L48) | 940; 2,200 |
