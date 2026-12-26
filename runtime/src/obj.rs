@@ -123,7 +123,6 @@ impl StrKey {
     pub fn object(&self) -> *mut Header {
         self.s.as_ptr()
     }
-
 }
 
 /// The first 8 bytes of `b` (zero-padded) as a big-endian number. Keys whose prefixes differ

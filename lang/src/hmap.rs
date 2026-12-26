@@ -511,8 +511,9 @@ mod tests {
     }
 
     /// Random operations against a list of pairs in insertion order, the meaning `HashMap`
-    /// promises: inserts, replacements, removes and re-inserts, with spread keys and with keys
-    /// in few hash classes (so chains pass `TREEIFY`), checked in full after every step.
+    /// promises: inserts (half of new keys by `insert_new`), replacements, removes and
+    /// re-inserts, with spread keys and with keys in few hash classes (so chains pass
+    /// `TREEIFY`), checked in full after every step, `get_unindexed` too while unindexed.
     #[test]
     fn matches_an_ordered_list() {
         let rounds = if cfg!(miri) { 300 } else { 20_000 };
@@ -539,13 +540,20 @@ mod tests {
                             None
                         }
                     };
-                    assert_eq!(m.insert(k, step), old);
+                    match old.is_none() && rand(2) == 0 {
+                        true => m.insert_new(k, step),
+                        false => assert_eq!(m.insert(k, step), old),
+                    }
                 }
                 assert_eq!(m.len(), want.len());
                 assert!(m.iter().map(|(k, v)| (*k, *v)).eq(want.iter().copied()));
                 for x in 0..60 {
                     let k = K(x, classes as u32);
-                    assert_eq!(m.get(&k), want.iter().find(|(y, _)| *y == k).map(|(_, v)| v));
+                    let v = want.iter().find(|(y, _)| *y == k).map(|(_, v)| v);
+                    assert_eq!(m.get(&k), v);
+                    if !m.indexed() {
+                        assert_eq!(m.get_unindexed(|y| *y == k), v);
+                    }
                 }
             }
             if classes == 1 {

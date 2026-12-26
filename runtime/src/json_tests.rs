@@ -459,3 +459,170 @@ fn objects_keep_order_and_share_keys() {
     dec(src);
     assert_eq!(obj::live(), before);
 }
+
+/// A random JSON text (P28): objects of up to 12 keys from a small set (so keys repeat, share
+/// `key_slot`s, and pass 8), arrays, numbers of 1 to 22 digits with signs, fractions and
+/// exponents, strings with escapes, control bytes and non-ASCII, and whitespace runs (spaces
+/// of up to 20, tabs, newlines) between tokens.
+fn random_json(rng: &mut Rng, depth: usize, out: &mut String) {
+    const KEYS: [&str; 14] = [
+        "a",
+        "b",
+        "ab",
+        "ba",
+        "id",
+        "di",
+        "name",
+        "naem",
+        "x_long_key_name",
+        "x_long_key_nbme",
+        "",
+        "é",
+        "ts",
+        "st",
+    ];
+    let ws = |rng: &mut Rng, out: &mut String| match rng.below(4) {
+        0 => out.push_str(&" ".repeat(rng.below(21))),
+        1 => out.push_str("\n    \t"),
+        _ => {}
+    };
+    ws(rng, out);
+    match rng.below(if depth >= 6 { 4 } else { 6 }) {
+        0 => {
+            let n = if rng.below(20) == 0 { 5 } else { 3 };
+            out.push_str(["null", "true", "false", "nul", "tru"][rng.below(n)]);
+        }
+        1 => {
+            if rng.below(2) == 0 {
+                out.push('-');
+            }
+            let digits = 1 + rng.below(22);
+            for i in 0..digits {
+                let d = rng.below(10) as u8;
+                out.push(char::from(if i == 0 && digits > 1 && d == 0 { b'1' } else { b'0' + d }));
+            }
+            if rng.below(4) == 0 {
+                out.push('.');
+                out.push_str(&format!("{}", rng.next() % 1000));
+            }
+            if rng.below(6) == 0 {
+                out.push_str(["e", "E+", "e-"][rng.below(3)]);
+                out.push_str(&format!("{}", rng.below(400)));
+            }
+        }
+        2 | 3 => {
+            out.push('"');
+            for _ in 0..rng.below(30) {
+                match rng.below(12) {
+                    0 => out.push_str(["\\n", "\\\"", "\\\\", "\\/", "\\u00e9", "\\ud83d\\ude00", "\\t"][rng.below(7)]),
+                    1 => out.push(['é', '€', '😀'][rng.below(3)]),
+                    2 if rng.below(10) == 0 => out.push('\u{1}'),
+                    _ => out.push(char::from(b'a' + rng.below(26) as u8)),
+                }
+            }
+            out.push('"');
+        }
+        4 => {
+            out.push('[');
+            for i in 0..rng.below(10) {
+                if i > 0 {
+                    out.push(',');
+                }
+                random_json(rng, depth + 1, out);
+            }
+            ws(rng, out);
+            out.push(']');
+        }
+        _ => {
+            out.push('{');
+            for i in 0..rng.below(13) {
+                if i > 0 {
+                    out.push(',');
+                }
+                ws(rng, out);
+                out.push_str(&format!("\"{}\"", KEYS[rng.below(KEYS.len())]));
+                ws(rng, out);
+                out.push(':');
+                random_json(rng, depth + 1, out);
+            }
+            ws(rng, out);
+            out.push('}');
+        }
+    }
+    ws(rng, out);
+}
+
+/// P28: random JSON texts, valid and broken, parse to the same value or the same error as the
+/// interpreter's, and free all they made.
+#[test]
+fn random_documents_agree() {
+    let _l = lock();
+    let before = obj::live();
+    let mut rng = Rng(0x7032_385f_6a73);
+    let alphabet = b"{}[]\":,.-+eE0123456789\\untrfals \t\n";
+    for _ in 0..if cfg!(miri) { 30 } else { 4000 } {
+        let mut s = String::new();
+        random_json(&mut rng, 0, &mut s);
+        same(&s);
+        let mut b = s.into_bytes();
+        for _ in 0..1 + rng.below(2) {
+            let i = rng.below(b.len() + 1);
+            match rng.below(3) {
+                0 if i < b.len() => b[i] = alphabet[rng.below(alphabet.len())],
+                1 if i < b.len() => drop(b.remove(i)),
+                _ => b.insert(i, alphabet[rng.below(alphabet.len())]),
+            }
+        }
+        if let Ok(s) = core::str::from_utf8(&b) {
+            same(s);
+        }
+    }
+    assert_eq!(obj::live(), before);
+}
+
+/// P28: `get` finds each field of objects of 1 to 12 keys (searched in order up to 8, by hash
+/// past), read in any order and more than once, and misses keys that are absent or differ
+/// only in length or a late byte.
+#[test]
+fn get_reads_fields_in_any_order() {
+    let _l = lock();
+    let before = obj::live();
+    let mut rng = Rng(0x6765_7473);
+    let names = |n: usize| {
+        (0..n)
+            .map(|i| format!("{}{i}", "k".repeat(1 + i % 10)))
+            .collect::<Vec<_>>()
+    };
+    for n in 1..=12 {
+        let keys = names(n);
+        let doc = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| format!("\"{k}\":{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let src = obj::new_bytes(desc::STR, format!("{{{doc}}}").as_bytes());
+        // SAFETY: as in `accessors`.
+        unsafe {
+            let r = json::parse(&T, RESULT, src);
+            let j = from_slot(*obj::slot(&T, r, 0));
+            let (v, x) = (json::OBJ, obj::payload(j));
+            let get = |k: &str| {
+                let k = obj::new_bytes(desc::STR, k.as_bytes());
+                let found = json::get_as_opt(v, x, k, json::NUM);
+                dec(k);
+                found
+            };
+            for _ in 0..3 * n {
+                let i = rng.below(n);
+                assert_eq!(get(&keys[i]), Some(i as u64), "{} of {n}", keys[i]);
+            }
+            for k in ["", "k", "k00", "kkkkkkkkkkkkkkkkkkkkkkkkk9", "kkkkkkkkkkk10x"] {
+                assert_eq!(get(k), None, "{k} of {n}");
+            }
+            dec(r);
+        }
+        dec(src);
+    }
+    assert_eq!(obj::live(), before);
+}

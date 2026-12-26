@@ -45,7 +45,11 @@ fn json_descs(t: &Table, result: u32) -> (u32, u32, u32) {
     let json = t.slots[variants(result)[0].slots.start as usize];
     let vs = variants(json);
     assert!(vs.len() == 7 && vs[0].slots.len == 0 && vs[1..].iter().all(|v| v.slots.len == 1));
-    (json, t.slots[vs[5].slots.start as usize], t.slots[vs[6].slots.start as usize])
+    (
+        json,
+        t.slots[vs[5].slots.start as usize],
+        t.slots[vs[6].slots.start as usize],
+    )
 }
 
 /// `s.parse_json()` as a `Result<Json, Str>` of descriptor `result`.
@@ -199,7 +203,9 @@ impl<'a, 't> Parser<'a, 't> {
             Some(b't') if self.b[i..].starts_with(b"true") => Ok((self.make(BOOL, 1), i + 4)),
             Some(b'f') if self.b[i..].starts_with(b"false") => Ok((self.make(BOOL, 0), i + 5)),
             // SAFETY: `json_descs` checked that `Null` has no slots.
-            Some(b'n') if self.b[i..].starts_with(b"null") => Ok((to_slot(unsafe { obj::alloc_unfilled(self.json, Some(NULL), 0) }), i + 4)),
+            Some(b'n') if self.b[i..].starts_with(b"null") => {
+                Ok((to_slot(unsafe { obj::alloc_unfilled(self.json, Some(NULL), 0) }), i + 4))
+            }
             Some(b't') => Err(("expected 'true'", i)),
             Some(b'f') => Err(("expected 'false'", i)),
             Some(b'n') => Err(("expected 'null'", i)),
