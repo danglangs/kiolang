@@ -341,6 +341,7 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 | L64 | `List.repeat(n)`, as `Str.repeat`: 8 fuel an `Int` element (doubling `memory.copy`s), 46 a `Str` with its count; kio-web unzip's tables from `[0].repeat(n)` (branch l64): many.zip 483 -> 437 M fuel (-9.5%), big.zip 5.77 -> 5.73 G, deflate6.zip 110.4 -> 109.9 M (open_questions 1210) |
 | L65 | `Bytes.extend_back(dist, n)`, an in-place LZ77 copy: 133-695 fuel for 3-258 bytes against 197-15,295 for a `push` loop; kio-web unzip's match copy (branch l65): big.zip 5.73 -> 4.63 G fuel (-19%), 145 -> 156 MB/s; deflate6.zip 109.9 -> 65.4 M (-41%), 113 -> 129 MB/s; many.zip 437 -> 428 M (open_questions 1211) |
 | P32 | `le_int`/`be_int` with a constant count and `extend_back` within the capacity inline in compiled code: `le_int` 93 -> 20 fuel (four indexed loads 70), `extend_back` about 50 less a call; kio-web unzip with its bit buffer by `le_int` (branch p32): big.zip 4.63 -> 4.19 G fuel (-9.4%), 155 -> 178 MB/s; deflate6.zip -5.8%; many.zip -3.4% (open_questions 1212, 1213) |
+| P33 | `xs[i] = v`, `+=`, `-=` on a `List` of `Int`, `Float` or `Bool` stores inline with an inline bounds check: 44 -> 29 fuel a store, `List<Str>` unchanged; kio-web unzip many.zip 413 -> 392 M fuel (-5.2%), big.zip -0.5% (open_questions 1214, 1215) |
 
 ## Next
 
