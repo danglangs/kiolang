@@ -443,7 +443,8 @@ fn run_errors_are_escaped_in_text() {
     );
     let (code, _, err) = kio_in(&tmp, &["run", &e]);
     assert_eq!(code, 1);
-    assert_eq!(err, format!("error: {want}\n"));
+    // H105: `main`'s `Err` keeps its line ends, each following line indented.
+    assert_eq!(err, "error: x\n  ok: forged\\r\\u{1b}[2J\n");
 
     // A diagnostic quoting a source character escapes it too.
     let l = c.file("l.kio", "fn main() -> Int { 1 \u{1b}[2J }\n");
@@ -489,6 +490,41 @@ fn main_ok_prints_its_payload() {
     let compiled = kio_host::Kio::new(limits()).unwrap().run(&src, vec![]);
     let interp = kio_host::Interp::new(limits()).unwrap().run(&src, vec![]);
     assert_eq!(compiled.unwrap().unwrap().value, interp.unwrap().unwrap().value);
+}
+
+/// H105: `main`'s `Err(Str)` prints as lines, every one after the first indented two spaces, so
+/// none starts as a host line (`error:`) does; any other control character is still escaped, and
+/// `--json`'s `error` and the exit code are unchanged. A non-`Str` error is unchanged.
+#[test]
+fn main_err_prints_as_indented_lines() {
+    let c =
+        Case::new("fn main() -> Result<(), Str> { Err(\"broken links:\\na.html -> b.html\\nc.html -> d.html\") }\n");
+    let tmp = c.dir.path().join("tmp");
+    let want = "error: broken links:\n  a.html -> b.html\n  c.html -> d.html\n";
+    assert_eq!(kio_in(&tmp, &["run", &c.app]), (1, String::new(), want.to_string()));
+    let (code, out, _) = kio_in(&tmp, &["run", "--json", &c.app]);
+    assert_eq!(code, 1);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        j["errors"][0]["message"],
+        "broken links:\na.html -> b.html\nc.html -> d.html"
+    );
+
+    let esc = "let mut b = \"\".to_bytes(); b.push(27);";
+    let forge = c.file(
+        "f.kio",
+        &format!("fn main() -> Result<(), Str> {{ {esc}\n  Err(\"x\\nerror: forged\\n\" + b.to_str() + \"[2J\") }}\n"),
+    );
+    let (code, _, err) = kio_in(&tmp, &["run", &forge]);
+    assert_eq!(code, 1);
+    assert_eq!(err, "error: x\n  error: forged\n  \\u{1b}[2J\n");
+    assert!(!err.lines().skip(1).any(|l| l.starts_with("error:")), "{err}");
+
+    let int = c.file("i.kio", "fn main() -> Result<(), Int> { Err(3) }\n");
+    assert_eq!(
+        kio_in(&tmp, &["run", &int]),
+        (1, String::new(), "error: 3\n".to_string())
+    );
 }
 
 /// L47 (b): compiled, an `assert_eq` failure shows `left:` and `right:` on lines of their own,

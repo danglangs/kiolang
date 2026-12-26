@@ -592,3 +592,19 @@ fn a_replaced_grants_lines_are_still_checked() {
         "{out}"
     );
 }
+
+/// H105: `kio check` given a grant flag and no `--grants FILE` names the rule, not the usage.
+#[test]
+fn check_with_grant_flags_and_no_grants_file() {
+    let (_t, app, input) = setup();
+    let (code, out, err) = kio(&[
+        "check",
+        &app,
+        "--dir",
+        &format!("input={input}"),
+        "--clock",
+        "now=fixed:5",
+    ]);
+    let want = "kio: `--dir` needs `--grants FILE`: `kio check` binds grants only from a file\n  hint: give `--grants FILE` first (an empty file works); the flags after it replace or add to its grants\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (2, "", want));
+}

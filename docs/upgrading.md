@@ -27,6 +27,8 @@ None breaking.
 
 Scripts: `--http-methods api=..` in both the grants file and on the command line (exit 2 as before) reads `` `--http-methods api` is given in app.grants:2 and on the command line `` with the hint "list every method in one place; to replace the file's grant, give `--http api=..` on the command line too" (was `` `api` is given more than once ``).
 
+Scripts: `kio run` prints `main`'s `Err(Str)` holding `\n` as lines, each after the first indented two spaces (H105; was one line with `\n` escaped; `--json` and exit 1 unchanged), so a script matching `^error: ` still matches the first line only: `grep -rn 'error: .*\\n' .` finds scripts expecting the escaped form. `kio check prog.kio --dir ..` without `--grants` (exit 2 as before) reads `` `--dir` needs `--grants FILE`: `kio check` binds grants only from a file `` (was the usage).
+
 ## 0.1.35
 
 - `Str.to_lowercase`/`to_uppercase` on long mostly-ASCII text (P27): 7.5 fuel a byte on kio's docs (was 99.8), output unchanged; a long string that no mapping changes comes back as the receiver. Nothing breaks.

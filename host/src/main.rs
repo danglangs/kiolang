@@ -152,6 +152,12 @@ fn command(args: &[String]) -> i32 {
             "`kio check --base` compares authority without a grants file\n  hint: `kio review NEW --base OLD --grants G` compares and binds G".into(),
         ),
         ["check", path, ref flags @ ..] if flags.contains(&"--grants") => run(path, flags, true),
+        ["check", _, ref flags @ ..] if flags.iter().any(|f| GRANT_FLAGS.contains(f)) => {
+            let flag = flags.iter().find(|f| GRANT_FLAGS.contains(f)).unwrap();
+            fail(format!(
+                "`{flag}` needs `--grants FILE`: `kio check` binds grants only from a file\n  hint: give `--grants FILE` first (an empty file works); the flags after it replace or add to its grants"
+            ))
+        }
         ["mcp", ..] if json_out() => {
             fail("`--json` reports one run or check; `kio mcp` serves many\n  hint: drop --json".into())
         }
@@ -2308,13 +2314,16 @@ fn run_program(
             if !params.is_empty() {
                 eprintln!("{printed}");
             }
-            // Like Rust's `main`: `()` and `Ok(())` print nothing, `Err(e)` goes to stderr, escaped
-            // to one line, and fails the run. `Ok(v)` prints `v` as a `main` returning it would
-            // (H62): a `Str` raw on stdout, the program's output channel; other values in source form.
+            // Like Rust's `main`: `()` and `Ok(())` print nothing, `Err(e)` goes to stderr and
+            // fails the run. `Ok(v)` prints `v` as a `main` returning it would (H62): a `Str` raw on
+            // stdout, the program's output channel; other values in source form. An `Err(Str)`'s
+            // lines each follow two spaces after the first (H105), so none starts where a host
+            // line does; any other control character is escaped.
             use lang::check::Ty;
             let str_err = matches!(checked.main_ret(), Some(Ty::Result(_, e)) if **e == Ty::Str);
             if out.failed && str_err {
-                eprintln!("error: {}", kio_host::escape_line(&out.value));
+                let lines: Vec<String> = out.value.split('\n').map(kio_host::escape_line).collect();
+                eprintln!("error: {}", lines.join("\n  "));
             } else if out.failed {
                 eprintln!("error: {}", out.value);
             } else if let Some(v) = main_value(&out.value, checked.main_ret()) {
