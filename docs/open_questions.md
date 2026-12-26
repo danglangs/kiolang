@@ -1206,3 +1206,7 @@ Decisions taken without the owner, cheap to undo. Each: the question, what was c
 | 1200 | P29: a shift's count check | skipped when the count's range is 0 to 63 (`shl(8)`, `shr(e.bit_and(15))`), by the same ranges | `shift` always checks |
 | 1201 | P29: a length's range | 0 to 2^32-1, from the runtime's 32-bit length fields | `FULL` for lengths in `ranges::of` |
 | 1202 | P29: the bench baseline | not updated: gate.py prints the drops (fib -38%, mandel -31%) as notes | `python3 bench/gate.py --update` on CI's toolchain |
+| 1203 | P30: what a length bound is | a number, `e`'s least when the condition runs: `xs.len() >= n` gives nothing for `xs[i]` with `i < n` unless `n`'s range is known | track `(xs, n)` pairs beside `i < n` facts, as C25's `bounded` |
+| 1204 | P30: which guards give a fact | `if c { .. }` without `else` whose block always leaves (top-level `return`, `break`, `continue`, or type `!`); not an `if`/`else`, not `assert`, not after a `while` | widen `leaves` and the `block` test |
+| 1205 | P30: what drops a length fact | any write to the local but an element store or a mutation below it (`Write::Elem`); `sort` and `reverse` drop it though they keep the length | `stmt_len_writes` as `stmt_writes` |
+| 1206 | P30: which checks go | `List` and `Bytes` reads and a place's first index; not `Str.byte_at`, not a place's later indexes (`xs[i][j]`'s `j`) | `len_ok` false |
