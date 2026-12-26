@@ -167,6 +167,11 @@ def blocks(lines, base, seen):
             out.append(f'<h{level} id="{hid}">{inline(text, base)}'
                        f'<a class="anchor" href="#{hid}" aria-label="link to this section">#</a></h{level}>')
             i += 1
+        elif line.startswith("<!--"):
+            # A comment ends at `-->`, not at the next blank line: a block may follow it directly.
+            while i < n and "-->" not in lines[i]:
+                i += 1
+            i += 1
         elif line.startswith("<"):
             chunk = []
             while i < n and lines[i].strip():
