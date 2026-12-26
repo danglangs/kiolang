@@ -60,7 +60,7 @@ pub struct Features {
     /// `form_decode`, `iso_utc` and `parse_iso_utc` (L29); `byte_at`, `reverse`,
     /// `utf8_valid_up_to`, `to_be_bytes` and `be_int` (L46), `to_le_bytes` and `le_int` (L63); `within` and `into_alphabet` (L48);
     /// `b[i] = v`, `+=`, `-=` and `any`/`all` on `Bytes` (L51); `Sha256` in pieces (L55);
-    /// `is_alphanumeric` (L61).
+    /// `is_alphanumeric` (L61); `extend_back` (L65).
     pub strings: bool,
     /// `HashMap<Int, Int>` and `HashMap<Str, Int>` locals, helper parameters and `main`
     /// results: `HashMap::new()`, copies, `insert`, `remove`, `get`, `len`, `keys`, `==`, and
@@ -1622,7 +1622,8 @@ impl Gen<'_> {
         }
     }
 
-    /// L51: `{ let mut y = (s).to_bytes(); y[i] op v; if y.any(|e| e < k) { .. } else { .. } }`.
+    /// L51: `{ let mut y = (s).to_bytes(); y[i] op v; if y.any(|e| e < k) { .. } else { .. } }`,
+    /// at times with an `extend_back` after the store (L65).
     /// Mostly in range (the text padded to 3 bytes, a byte below 256 by `=`); otherwise an index
     /// or a byte out of range, or `+=`/`-=` past 0..=255: an error both ways.
     fn byte_store(&mut self, d: u32) -> String {
@@ -1631,6 +1632,13 @@ impl Gen<'_> {
         let k = self.rng.below(257);
         let m = if self.rng.chance(50) { "any" } else { "all" };
         let i = self.rng.below(5);
+        // L65, with no draw of its own so other seeds' text is unchanged: half the time an
+        // `extend_back` of the stored byte's neighbours, overlapping when `n > dist`, and out of
+        // range (an error both ways) when the text is shorter than `dist`.
+        let back = match k % 2 {
+            0 => format!(" {y}.extend_back({}, {});", 1 + k % 7 / 2, x % 40),
+            _ => String::new(),
+        };
         let (s, i, op, x) = if self.rng.chance(75) {
             (format!("({s}) + \"abc\""), i % 3, "=", format!("{}", x % 256))
         } else {
@@ -1638,7 +1646,7 @@ impl Gen<'_> {
             (s, i, op, x.to_string())
         };
         format!(
-            "{{ let mut {y} = ({s}).to_bytes(); {y}[{i}] {op} {x}; \
+            "{{ let mut {y} = ({s}).to_bytes(); {y}[{i}] {op} {x};{back} \
              if {y}.{m}(|{e}| {e} < {k}) {{ {y}.to_str_lossy().len() }} else {{ {y}.len() + {y}[0] }} }}"
         )
     }
@@ -2096,6 +2104,7 @@ mod tests {
             // L51
             ".any(|by",
             ".all(|by",
+            ".extend_back(",
             "] = ",
             "] += ",
             "] -= ",
