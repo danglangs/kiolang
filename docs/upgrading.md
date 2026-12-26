@@ -22,6 +22,7 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 - Compiled code reads `Bytes.le_int` and `be_int` with a constant count inline, and copies `Bytes.extend_back` inline when the bytes fit the capacity (P32); values and errors unchanged. Fuel: `le_int` about 20 a call, was 93; `extend_back` about 50 less a call.
 - Compiled code stores `xs[i] = v`, `+=` and `-=` on a `List` of `Int`, `Float` or `Bool` inline (P33); values and errors unchanged. Fuel: about 29 a store, was 44.
+- New built-in `Bytes.crc32(crc)`: CRC-32 (zip's, gzip's, PNG's; zlib's `crc32`) continuing from `crc`, 0 to start (L66). A table loop in kio keeps working at about four times the fuel (36 a byte against 8.4).
 
 None breaking.
 
