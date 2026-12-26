@@ -990,6 +990,9 @@ const BYTES_DATA: wasm_encoder::MemArg = wasm_encoder::MemArg {
     memory_index: 0,
 };
 
+/// The longest `extend_back` copied inline (P32): DEFLATE's longest match.
+const EXTEND_BACK_INLINE: i64 = 258;
+
 /// Bytes between the runtime's pinned one-character ASCII `Str`s (runtime/src/text.rs `CHAR1`).
 const CHAR1: i32 = 24;
 
@@ -1466,6 +1469,73 @@ impl<'m> FuncGen<'_, 'm> {
             .end();
     }
 
+    /// `b.le_int(at, n)` or `b.be_int(at, n)` (P32) of `Bytes` `b` and `Int` `at` (locals), `n`
+    /// a constant 1 to 8: pushes the `Int`. In bounds (`at >= 0` and `len - n - at >= 0`, both
+    /// as one sign test of their `or`: with `at >= 0` the difference cannot overflow) the bytes
+    /// are loaded here, little-endian as 4-, 2- and 1-byte loads (one 8-byte load for 8), big-
+    /// endian a byte at a time; every load lies in `[at, at + n)`. Out of bounds the runtime
+    /// call reports the error at `sites` (count, bounds) and does not return; `None`: known in
+    /// bounds, no check.
+    fn int_bytes(&mut self, le: bool, b: u32, at: u32, n: i64, sites: Option<(u32, u32)>) {
+        let a = self.temp(ValType::I32);
+        let f = self.rt.export(if le { "rt_bytes_le_int" } else { "rt_bytes_be_int" });
+        let mut s = self.sink();
+        if let Some((count, bounds)) = sites {
+            s.local_get(at)
+                .local_get(b)
+                .i32_load(BYTES_LEN)
+                .i64_extend_i32_u()
+                .i64_const(n)
+                .i64_sub()
+                .local_get(at)
+                .i64_sub()
+                .i64_or()
+                .i64_const(0)
+                .i64_lt_s();
+            s.if_(BlockType::Empty)
+                .local_get(b)
+                .local_get(at)
+                .i64_const(n)
+                .i32_const(count as i32)
+                .i32_const(bounds as i32)
+                .call(f)
+                .unreachable()
+                .end();
+        }
+        s.local_get(b).local_get(at).i32_wrap_i64().i32_add().local_set(a);
+        let at_byte = |o: i64| wasm_encoder::MemArg {
+            offset: BYTES_DATA.offset + o as u64,
+            align: 0,
+            memory_index: 0,
+        };
+        let mut o = 0;
+        while o < n {
+            let k = match (le, n - o) {
+                (false, _) => 1,
+                (true, 8) => 8,
+                (true, r) if r >= 4 => 4,
+                (true, r) if r >= 2 => 2,
+                _ => 1,
+            };
+            s.local_get(a);
+            match k {
+                8 => s.i64_load(at_byte(o)),
+                4 => s.i64_load32_u(at_byte(o)),
+                2 => s.i64_load16_u(at_byte(o)),
+                _ => s.i64_load8_u(at_byte(o)),
+            };
+            // Byte `o` is worth `256^o` little-endian, `256^(n - 1 - o)` big-endian.
+            let shift = if le { o } else { n - 1 - o };
+            if shift > 0 {
+                s.i64_const(8 * shift).i64_shl();
+            }
+            if o > 0 {
+                s.i64_or();
+            }
+            o += k;
+        }
+    }
+
     /// Whether `b` and `i` are locals for which `0 <= i < b.len()` holds here (C25).
     fn in_bounds(&self, b: &ir::Expr, i: &ir::Expr) -> bool {
         match (&b.kind, &i.kind) {
@@ -1500,6 +1570,109 @@ impl<'m> FuncGen<'_, 'm> {
         s.local_get(l).local_get(n).i32_const(1).i32_add().i32_store(BYTES_LEN);
         s.local_get(l);
         s.else_().local_get(l).local_get(v).i32_const(site as i32).call(f).end();
+    }
+
+    /// `rt_bytes_extend_back` of the unique `Bytes` `b` and the `Int`s `d` and `n` (locals),
+    /// inline when `1 <= d <= len`, `0 <= n <= EXTEND_BACK_INLINE` and `len + n + 7 <= cap`
+    /// (P32); otherwise the runtime grows the object or reports the error. Leaves the object to
+    /// store back.
+    ///
+    /// Inline, with `p` the next byte to write and `e = len + n` the end: `D` is the least
+    /// multiple of `d` that is at least 8 (`d` itself from 8 up). Bytes `len` to `len + D - d`
+    /// are copied one at a time from `d` back; from there 8 at a time from `D` back, so each
+    /// 8-byte load reads `[p - D, p - D + 8)`, at or after `len - d` and before `p`: bytes
+    /// already holding the pattern, which repeats every `d` and so every `D`. The last store may
+    /// write up to 7 bytes past `e`, inside the capacity and past `len`, so never read.
+    fn bytes_extend_back(&mut self, b: u32, d: u32, n: u32, range: u32, size: u32) {
+        let [p, e, big, dd] = [0; 4].map(|_| self.temp(ValType::I32));
+        let f = self.rt.export("rt_bytes_extend_back");
+        let mut s = self.sink();
+        // `d - 1 < len` unsigned: `1 <= d <= len`; `n <= K` unsigned: `0 <= n <= K`.
+        s.local_get(d)
+            .i64_const(1)
+            .i64_sub()
+            .local_get(b)
+            .i32_load(BYTES_LEN)
+            .i64_extend_i32_u()
+            .i64_lt_u();
+        s.local_get(n).i64_const(EXTEND_BACK_INLINE).i64_le_u().i32_and();
+        s.local_get(b)
+            .i32_load(BYTES_LEN)
+            .i64_extend_i32_u()
+            .local_get(n)
+            .i64_add()
+            .i64_const(7)
+            .i64_add()
+            .local_get(b)
+            .i32_load(BYTES_CAP)
+            .i64_extend_i32_u()
+            .i64_le_u()
+            .i32_and();
+        s.if_(BlockType::Result(ValType::I32));
+        // `p = b + len`, `e = p + n`, `D = d * ((d + 7) / d)`, `big = p + D - d`.
+        s.local_get(b).local_get(b).i32_load(BYTES_LEN).i32_add().local_tee(p);
+        s.local_get(n).i32_wrap_i64().i32_add().local_set(e);
+        s.local_get(d)
+            .i32_wrap_i64()
+            .local_tee(dd)
+            .i32_const(7)
+            .i32_add()
+            .local_get(dd)
+            .i32_div_u();
+        s.local_get(dd).i32_mul().local_set(dd);
+        s.local_get(p)
+            .local_get(dd)
+            .i32_add()
+            .local_get(d)
+            .i32_wrap_i64()
+            .i32_sub()
+            .local_set(big);
+        // A byte at a time while `p < big` and `p < e`.
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(p)
+            .local_get(big)
+            .i32_ge_u()
+            .local_get(p)
+            .local_get(e)
+            .i32_ge_u()
+            .i32_or()
+            .br_if(1);
+        s.local_get(p)
+            .local_get(p)
+            .local_get(d)
+            .i32_wrap_i64()
+            .i32_sub()
+            .i32_load8_u(BYTES_DATA)
+            .i32_store8(BYTES_DATA);
+        s.local_get(p).i32_const(1).i32_add().local_set(p).br(0);
+        s.end().end();
+        // Then 8 at a time while `p < e`.
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(p).local_get(e).i32_ge_u().br_if(1);
+        s.local_get(p)
+            .local_get(p)
+            .local_get(dd)
+            .i32_sub()
+            .i64_load(BYTES_DATA)
+            .i64_store(BYTES_DATA);
+        s.local_get(p).i32_const(8).i32_add().local_set(p).br(0);
+        s.end().end();
+        s.local_get(b)
+            .local_get(b)
+            .i32_load(BYTES_LEN)
+            .local_get(n)
+            .i32_wrap_i64()
+            .i32_add()
+            .i32_store(BYTES_LEN);
+        s.local_get(b);
+        s.else_()
+            .local_get(b)
+            .local_get(d)
+            .local_get(n)
+            .i32_const(range as i32)
+            .i32_const(size as i32)
+            .call(f)
+            .end();
     }
 
     /// `rt_str_append` of the `Str` on the stack under the top one, inline when the first holds
@@ -3079,17 +3252,18 @@ impl<'m> FuncGen<'_, 'm> {
                 self.dec(t);
             }
         } else if op == Mut::BytesExtendBack {
-            // As `push`, with the two `Int`s and the two error sites.
+            // As `push`, with the two `Int`s and the two error sites; short copies inline (P32).
             let range = self.site(span, lang::conv::EXTEND_BACK_RANGE);
             let size = self.site(span, lang::conv::EXTEND_BACK_SIZE);
+            let (d, n) = (self.temp(ValType::I64), self.temp(ValType::I64));
+            self.get(args[0].0, args[0].1);
+            self.sink().local_set(d);
+            self.get(args[1].0, args[1].1);
+            self.sink().local_set(n);
             if let Some(a) = slot {
                 self.sink().local_get(a);
             }
-            self.sink().local_get(cur);
-            self.get(args[0].0, args[0].1);
-            self.get(args[1].0, args[1].1);
-            self.sink().i32_const(range as i32).i32_const(size as i32);
-            self.call_rt("rt_bytes_extend_back");
+            self.bytes_extend_back(cur, d, n, range, size);
             match slot {
                 Some(_) => self.sink().i64_extend_i32_u().i64_store(SLOT),
                 None => self.sink().local_set(cur),
@@ -3545,6 +3719,33 @@ impl<'m> FuncGen<'_, 'm> {
                 self.expr(recv);
                 self.scalar_builtin(*b);
             }
+            // `le_int` and `be_int` with a constant count of 1 to 8 load inline (P32); no bounds
+            // check where a length fact and `at`'s range show `0 <= at` and `at + n <= len()`.
+            ExprKind::Builtin(b @ (Builtin::BytesLeInt | Builtin::BytesBeInt), recv, args)
+                if folded(&args[1]).is_some_and(|n| (1..=8).contains(&n)) =>
+            {
+                let n = folded(&args[1]).unwrap();
+                let le = *b == Builtin::BytesLeInt;
+                let (count, bounds) = match le {
+                    true => (lang::conv::LE_INT_COUNT, lang::conv::LE_INT_BOUNDS),
+                    false => (lang::conv::BE_INT_COUNT, lang::conv::BE_INT_BOUNDS),
+                };
+                let sites = match self.len_ok(recv, &args[0], n) {
+                    true => None,
+                    false => Some((self.site(e.span, count), self.site(e.span, bounds))),
+                };
+                let row = self.builtin_row(*b);
+                self.borrowing(&[&**recv, &args[0]], |g, temps, _| match temps {
+                    [Val::One(b), Val::One(at)] => {
+                        g.hook(row, false);
+                        g.int_bytes(le, *b, *at, n, sites);
+                        g.hook(row, true);
+                    }
+                    _ => {
+                        g.sink().unreachable();
+                    }
+                });
+            }
             // The `Option` and `Result` built-ins test the tag (C8c1).
             ExprKind::Builtin(Builtin::OptionUnwrapOr | Builtin::ResultUnwrapOr, recv, args) => {
                 self.unwrap_or(recv, &args[0], &e.ty)
@@ -3813,7 +4014,9 @@ impl<'m> FuncGen<'_, 'm> {
                 }
             }
             // In bounds by C25's `i < b.len()` or by a length fact and `i`'s range (P30).
-            ExprKind::Index(base, i) if base.ty == Ty::Bytes && (self.in_bounds(base, i) || self.len_ok(base, i)) => {
+            ExprKind::Index(base, i)
+                if base.ty == Ty::Bytes && (self.in_bounds(base, i) || self.len_ok(base, i, 1)) =>
+            {
                 self.borrowing(&[&**base, &**i], |g, temps, _| {
                     let [Val::One(b), Val::One(i)] = temps else {
                         unreachable!("a local and an Int")
@@ -3838,7 +4041,7 @@ impl<'m> FuncGen<'_, 'm> {
             ExprKind::Index(base, i) => {
                 // The element as a slot, then +1 as a value, before a temporary base is dropped.
                 // No check where a length fact and `i`'s range show it in bounds (P30).
-                let site = match self.len_ok(base, i) {
+                let site = match self.len_ok(base, i, 1) {
                     true => NO_CHECK,
                     false => self.site(e.span, OUT_OF_BOUNDS),
                 };
@@ -5576,10 +5779,12 @@ impl<'m> FuncGen<'_, 'm> {
         self.lens.extend(found);
     }
 
-    /// Whether `base[i]` is in bounds by a length fact and `i`'s range (P30): `base` a local.
-    fn len_ok(&self, base: &ir::Expr, i: &ir::Expr) -> bool {
+    /// Whether `base[i]` to `base[i + n - 1]` are in bounds by a length fact and `i`'s range
+    /// (P30, P32): `base` a local.
+    fn len_ok(&self, base: &ir::Expr, i: &ir::Expr, n: i64) -> bool {
+        let (lo, hi) = self.range(i);
         match base.kind {
-            ExprKind::Local(xs) => ranges::len_ok(xs, self.range(i), &self.lens),
+            ExprKind::Local(xs) => ranges::len_ok(xs, (lo, hi.saturating_add(n - 1)), &self.lens),
             _ => false,
         }
     }
