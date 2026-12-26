@@ -18,7 +18,7 @@ kio is Rust syntax without references, traits, tuples or macros: values are copi
 | `.unwrap()`, `.expect(..)` | `?`, `unwrap_or(..)`, `let Some(x) = .. else { .. };` or `match` |
 | `x.len() as i64`, `usize` | everything is `Int` |
 | `break value` | a `let mut` set before `break` |
-| a closure that captures a client, `move || client.get(..)` | the closure takes it as a parameter, `\|a\| a.get(..)`, and the capability is passed beside it (below) |
+| a closure that captures a client, `move \|\| client.get(..)` | the closure takes it as a parameter, `\|a\| a.get(..)`, and the capability is passed beside it (below) |
 
 ## Lines and counts
 
