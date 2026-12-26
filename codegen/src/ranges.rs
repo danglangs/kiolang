@@ -53,18 +53,22 @@ fn meet(a: Range, b: Range) -> Range {
 /// write's value, found by iterating from no values; a local still growing after a few rounds
 /// gets `FULL`. A parameter starts with `seed`'s range, else `FULL`. A non-`Int` local: `FULL`.
 pub(crate) fn locals(f: &ir::Func, seed: &[Range]) -> Vec<Range> {
+    let mut writes = Vec::new();
+    bounds::block_writes(&f.body, &mut |id, w| writes.push((id, w)));
+    // A local only codegen writes (an invariant's iteration count) may hold any `Int`.
+    let written: Vec<bool> = (0..f.locals.len())
+        .map(|i| writes.iter().any(|(id, _)| id.0 as usize == i))
+        .collect();
     let mut r: Vec<Option<Range>> = f
         .locals
         .iter()
         .enumerate()
         .map(|(i, l)| match (l.ty == Ty::Int, i < f.params as usize) {
             (true, true) => Some(seed.get(i).copied().unwrap_or(FULL)),
-            (true, false) => None,
-            (false, _) => Some(FULL),
+            (true, false) if written[i] => None,
+            _ => Some(FULL),
         })
         .collect();
-    let mut writes = Vec::new();
-    bounds::block_writes(&f.body, &mut |id, w| writes.push((id, w)));
     let mut round = 0;
     loop {
         let mut grew = vec![false; r.len()];
@@ -101,7 +105,6 @@ pub(crate) fn locals(f: &ir::Func, seed: &[Range]) -> Vec<Range> {
             }
         }
     }
-    // A local never written is never read.
     r.into_iter().map(|x| x.unwrap_or(FULL)).collect()
 }
 
