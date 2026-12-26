@@ -3686,6 +3686,8 @@ impl<'m> FuncGen<'_, 'm> {
                     Builtin::IntToBeBytes => ("rt_int_to_be_bytes", Nothing, Some(lang::conv::TO_BE_COUNT)),
                     Builtin::BytesBeInt => ("rt_bytes_be_int", Nothing, Some(lang::conv::BE_INT_COUNT)),
                     Builtin::BytesReverse => ("rt_bytes_reverse", Nothing, None),
+                    Builtin::IntToLeBytes => ("rt_int_to_le_bytes", Nothing, Some(lang::conv::TO_LE_COUNT)),
+                    Builtin::BytesLeInt => ("rt_bytes_le_int", Nothing, Some(lang::conv::LE_INT_COUNT)),
                     Builtin::IntWithin => ("rt_int_within", Nothing, Some(lang::conv::WITHIN_EMPTY)),
                     Builtin::StrIntoAlphabet => ("rt_str_into_alphabet", Nothing, Some(lang::conv::ALPHABET_EMPTY)),
                     Builtin::StrByteAt => unreachable!("bytes_get"),
@@ -3753,6 +3755,12 @@ impl<'m> FuncGen<'_, 'm> {
                 }
                 if *b == Builtin::BytesBeInt {
                     sites.push(self.site(e.span, lang::conv::BE_INT_BOUNDS));
+                }
+                if *b == Builtin::IntToLeBytes {
+                    sites.push(self.site(e.span, lang::conv::TO_LE_FIT));
+                }
+                if *b == Builtin::BytesLeInt {
+                    sites.push(self.site(e.span, lang::conv::LE_INT_BOUNDS));
                 }
                 if *b == Builtin::StrIntoAlphabet {
                     sites.push(self.site(e.span, lang::conv::ALPHABET_SIZE));

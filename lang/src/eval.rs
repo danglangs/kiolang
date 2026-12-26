@@ -1939,30 +1939,38 @@ fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
             Err(crate::conv::AlphabetErr::Empty) => return Err(fail(span, crate::conv::ALPHABET_EMPTY)),
             Err(crate::conv::AlphabetErr::Size) => return Err(fail(span, crate::conv::ALPHABET_SIZE)),
         },
-        (B::IntToBeBytes, Value::Int(x)) => {
+        (B::IntToBeBytes | B::IntToLeBytes, Value::Int(x)) => {
             let Some(Value::Int(n)) = arg else {
                 unreachable!("checked argument")
             };
-            use crate::conv::{BeErr, TO_BE_COUNT, TO_BE_FIT};
-            let text = match crate::conv::to_be_bytes(*x, n) {
+            use crate::conv::{BeErr, TO_BE_COUNT, TO_BE_FIT, TO_LE_COUNT, TO_LE_FIT};
+            let (r, count, fit) = match b {
+                B::IntToBeBytes => (crate::conv::to_be_bytes(*x, n), TO_BE_COUNT, TO_BE_FIT),
+                _ => (crate::conv::to_le_bytes(*x, n), TO_LE_COUNT, TO_LE_FIT),
+            };
+            let text = match r {
                 Ok(b) => return Ok(Value::Bytes(Rc::new(b))),
-                Err(BeErr::Count) => TO_BE_COUNT,
-                Err(_) => TO_BE_FIT,
+                Err(BeErr::Count) => count,
+                Err(_) => fit,
             };
             return Err(fail(
                 span,
                 &text.replace("{a}", &x.to_string()).replace("{b}", &n.to_string()),
             ));
         }
-        (B::BytesBeInt, Value::Bytes(v)) => {
+        (B::BytesBeInt | B::BytesLeInt, Value::Bytes(v)) => {
             let (Some(Value::Int(at)), Some(Value::Int(n))) = (arg, arg2) else {
                 unreachable!("checked arguments")
             };
-            use crate::conv::{BeErr, BE_INT_BOUNDS, BE_INT_COUNT};
-            let text = match crate::conv::be_int(v, at, n) {
+            use crate::conv::{BeErr, BE_INT_BOUNDS, BE_INT_COUNT, LE_INT_BOUNDS, LE_INT_COUNT};
+            let (r, count, bounds) = match b {
+                B::BytesBeInt => (crate::conv::be_int(v, at, n), BE_INT_COUNT, BE_INT_BOUNDS),
+                _ => (crate::conv::le_int(v, at, n), LE_INT_COUNT, LE_INT_BOUNDS),
+            };
+            let text = match r {
                 Ok(r) => return Ok(Value::Int(r)),
-                Err(BeErr::Count) => BE_INT_COUNT,
-                Err(_) => BE_INT_BOUNDS,
+                Err(BeErr::Count) => count,
+                Err(_) => bounds,
             };
             let text = text.replace("{a}", &at.to_string()).replace("{b}", &n.to_string());
             return Err(fail(span, &text.replace("{c}", &v.len().to_string())));

@@ -922,7 +922,7 @@ fn methods() {
     );
     ok("fn main() { let a: List<Str> = \"a\".split(\",\"); let b: List<Str> = \"a\".lines(); let c: Str = \"a\".trim(); let d: Bool = \"a\".contains(\"a\") && \"a\".starts_with(\"a\"); let e: Option<Int> = \"1\".parse_int(); }");
     assert_eq!(reject("fn main() { \"a\".split(1); }").0, "expected Str, found Int");
-    assert_eq!(hint("fn main() { 1.zzzzzz(); }"), "Int has: abs, bit_and, bit_or, bit_xor, checked_add, checked_mul, checked_pow, checked_sub, cmp, iso_utc, max, min, pow, shl, shr, to_be_bytes, to_float, to_str, within");
+    assert_eq!(hint("fn main() { 1.zzzzzz(); }"), "Int has: abs, bit_and, bit_or, bit_xor, checked_add, checked_mul, checked_pow, checked_sub, cmp, iso_utc, max, min, pow, shl, shr, to_be_bytes, to_float, to_le_bytes, to_str, within");
     assert_eq!(hint("fn main() { true.len(); }"), "Bool has: to_str");
     let src = "fn main() { \"a\".len(1); }";
     assert_eq!(reject(src).0, "`len` takes 0 arguments, found 1");

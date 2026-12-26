@@ -316,6 +316,8 @@ fn the_runtime_exports_every_operation() {
         "rt_int_to_be_bytes",
         "rt_bytes_be_int",
         "rt_bytes_reverse",
+        "rt_int_to_le_bytes",
+        "rt_bytes_le_int",
         "rt_int_within",
         "rt_str_into_alphabet",
         "rt_sha256_new",

@@ -480,6 +480,9 @@ pub enum Builtin {
     BytesBeInt,
     BytesReverse,
     StrByteAt,
+    /// L63 (lang/src/conv.rs).
+    IntToLeBytes,
+    BytesLeInt,
     /// L48 (lang/src/conv.rs).
     IntWithin,
     StrIntoAlphabet,

@@ -333,6 +333,11 @@ pub const TO_BE_COUNT: &str = "Int.to_be_bytes({b}): the byte count must be 1 to
 pub const TO_BE_FIT: &str = "Int.to_be_bytes({b}): {a} is not 0 to 256^{b} - 1; `to_be_bytes(8)` takes any Int";
 pub const BE_INT_COUNT: &str = "Bytes.be_int({a}, {b}): the byte count must be 1 to 8";
 pub const BE_INT_BOUNDS: &str = "Bytes.be_int({a}, {b}): out of bounds for length {c}; check `at + n <= len()` first";
+/// L63's, the same with the little-endian names.
+pub const TO_LE_COUNT: &str = "Int.to_le_bytes({b}): the byte count must be 1 to 8";
+pub const TO_LE_FIT: &str = "Int.to_le_bytes({b}): {a} is not 0 to 256^{b} - 1; `to_le_bytes(8)` takes any Int";
+pub const LE_INT_COUNT: &str = "Bytes.le_int({a}, {b}): the byte count must be 1 to 8";
+pub const LE_INT_BOUNDS: &str = "Bytes.le_int({a}, {b}): out of bounds for length {c}; check `at + n <= len()` first";
 
 pub enum BeErr {
     Count,
@@ -355,15 +360,31 @@ pub fn to_be_bytes(x: i64, n: i64) -> Result<Vec<u8>, BeErr> {
 /// `b.be_int(at, n)` (L46): bytes `at` to `at + n` big-endian, unsigned for `n` 1 to 7, signed
 /// (two's complement) for 8.
 pub fn be_int(b: &[u8], at: i64, n: i64) -> Result<i64, BeErr> {
+    Ok(int_bytes(b, at, n)?.iter().fold(0u64, |r, &c| r << 8 | u64::from(c)) as i64)
+}
+
+/// `x.to_le_bytes(n)` (L63): `to_be_bytes` with the bytes reversed, least significant first.
+pub fn to_le_bytes(x: i64, n: i64) -> Result<Vec<u8>, BeErr> {
+    let mut b = to_be_bytes(x, n)?;
+    b.reverse();
+    Ok(b)
+}
+
+/// `b.le_int(at, n)` (L63): `be_int` with the bytes read least significant first.
+pub fn le_int(b: &[u8], at: i64, n: i64) -> Result<i64, BeErr> {
+    Ok(int_bytes(b, at, n)?.iter().rev().fold(0u64, |r, &c| r << 8 | u64::from(c)) as i64)
+}
+
+/// The `n` bytes from `at` that `be_int` and `le_int` read, or their error.
+fn int_bytes(b: &[u8], at: i64, n: i64) -> Result<&[u8], BeErr> {
     if !(1..=8).contains(&n) {
         return Err(BeErr::Count);
     }
     let n = n as usize;
-    let at = match usize::try_from(at) {
-        Ok(at) if at <= b.len() && b.len() - at >= n => at,
-        _ => return Err(BeErr::Bounds),
-    };
-    Ok(b[at..at + n].iter().fold(0u64, |r, &c| r << 8 | u64::from(c)) as i64)
+    match usize::try_from(at) {
+        Ok(at) if at <= b.len() && b.len() - at >= n => Ok(&b[at..at + n]),
+        _ => Err(BeErr::Bounds),
+    }
 }
 
 /// `b.utf8_valid_up_to()` (L46): the length of the longest valid UTF-8 prefix, as Rust's

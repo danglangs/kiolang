@@ -57,7 +57,7 @@ pub struct Features {
     /// `match` on literals, and `split`, `lines` and `chars` into `List<Str>` locals, indexed, counted,
     /// searched and iterated with `for`; `for b in (s).to_bytes()`; `url_encode`, `url_decode`,
     /// `form_decode`, `iso_utc` and `parse_iso_utc` (L29); `byte_at`, `reverse`,
-    /// `utf8_valid_up_to`, `to_be_bytes` and `be_int` (L46); `within` and `into_alphabet` (L48);
+    /// `utf8_valid_up_to`, `to_be_bytes` and `be_int` (L46), `to_le_bytes` and `le_int` (L63); `within` and `into_alphabet` (L48);
     /// `b[i] = v`, `+=`, `-=` and `any`/`all` on `Bytes` (L51); `Sha256` in pieces (L55);
     /// `is_alphanumeric` (L61).
     pub strings: bool,
@@ -1548,7 +1548,8 @@ impl Gen<'_> {
 
     /// L46: `byte_at` (sometimes out of range), `utf8_valid_up_to` of reversed bytes (a
     /// non-ASCII character reversed is not UTF-8), and `to_be_bytes` then `be_int`, reversed
-    /// too (a value that does not fit is an error both ways); L48's `into_alphabet`, and
+    /// too (a value that does not fit is an error both ways), and L63's little-endian pair the
+    /// same way; L48's `into_alphabet`, and
     /// `within` mostly on a non-empty range, at times one spanning more than `i64::MAX` or an
     /// empty one (an error). L51: a byte stored by index into a copy of a string's bytes, then
     /// `any` or `all` over them. L55: a `Sha256` state updated twice against `sha256` of the
@@ -1596,9 +1597,14 @@ impl Gen<'_> {
                 } else {
                     x
                 };
-                format!("({x}).to_be_bytes({n}).be_int(0, {n})")
+                let e = if self.rng.chance(50) { "be" } else { "le" };
+                format!("({x}).to_{e}_bytes({n}).{e}_int(0, {n})")
             }
-            _ => format!("({}).to_be_bytes(8).reverse().be_int(0, 8)", self.int(d)),
+            _ => {
+                let w = if self.rng.chance(50) { "be" } else { "le" };
+                let r = if self.rng.chance(50) { "be" } else { "le" };
+                format!("({}).to_{w}_bytes(8).reverse().{r}_int(0, 8)", self.int(d))
+            }
         }
     }
 

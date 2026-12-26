@@ -1119,6 +1119,28 @@ pub unsafe extern "C" fn rt_bytes_be_int(b: u32, at: i64, n: i64, count: u32, bo
     }
 }
 
+/// `x.to_le_bytes(n)` (L63), as `rt_int_to_be_bytes`.
+#[no_mangle]
+pub extern "C" fn rt_int_to_le_bytes(x: i64, n: i64, count: u32, fit: u32) -> u32 {
+    match conv::to_le_bytes(x, n) {
+        Ok(b) => addr(obj::new_bytes(desc::BYTES, &b)),
+        Err(conv::BeErr::Count) => rt_trap(count, x, n),
+        Err(_) => rt_trap(fit, x, n),
+    }
+}
+
+/// `b.le_int(at, n)` (L63), as `rt_bytes_be_int`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_bytes_le_int(b: u32, at: i64, n: i64, count: u32, bounds: u32) -> i64 {
+    // SAFETY: the group's contract.
+    let b = unsafe { obj::bytes(ptr(b)) };
+    match conv::le_int(b, at, n) {
+        Ok(r) => r,
+        Err(conv::BeErr::Count) => trap3(count, at, n, b.len() as i64),
+        Err(_) => trap3(bounds, at, n, b.len() as i64),
+    }
+}
+
 /// `x.within(lo, hi)` (L48). Error: `hi <= lo` at `site`, with `lo` and `hi`.
 #[no_mangle]
 pub extern "C" fn rt_int_within(x: i64, lo: i64, hi: i64, site: u32) -> i64 {

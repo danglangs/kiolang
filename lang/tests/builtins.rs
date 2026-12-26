@@ -1681,6 +1681,92 @@ fn main() -> List<Str> {
     );
 }
 
+/// L63: `to_le_bytes(n)` and `le_int(at, n)`, `be_int`'s rules with the byte order reversed;
+/// each round-trips.
+#[test]
+fn le_bytes() {
+    let src = r#"
+fn main() -> List<Str> {
+    let mut out: List<Str> = [];
+    for n in [1, 4, 7, 8] {
+        let top = if n == 8 { -1 } else { (1).shl(8 * n) - 1 };
+        let b = top.to_le_bytes(n);
+        out.push(n.to_str() + ":" + b.to_hex() + "=" + b.le_int(0, n).to_str());
+    }
+    let b = h("0102030405060780");
+    out.push(b.le_int(0, 1).to_str() + " " + b.le_int(0, 4).to_str() + " " + b.le_int(1, 7).to_str() + " " + b.le_int(0, 8).to_str());
+    let xs = [0, 1, 255, 258, 1234567890123, -2, 9223372036854775807, -9223372036854775807 - 1];
+    let mut ok = true;
+    for x in xs {
+        ok = ok && x.to_le_bytes(8).le_int(0, 8) == x && x.to_le_bytes(8).reverse() == x.to_be_bytes(8);
+        if x >= 0 && x < 65536 {
+            ok = ok && x.to_le_bytes(2).le_int(0, 2) == x;
+        }
+    }
+    out.push(ok.to_str() + " " + (258).to_le_bytes(3).to_hex());
+    out
+}
+
+fn h(s: Str) -> Bytes {
+    s.from_hex().unwrap_or("".to_bytes())
+}"#;
+    assert_eq!(
+        shows(src),
+        r#"["1:ff=255", "4:ffffffff=4294967295", "7:ffffffffffffff=72057594037927935", "8:ffffffffffffffff=-1", "1 67305985 36036519454311170 -9221395093405892095", "true 020100"]"#
+    );
+    let cases = [
+        (
+            "fn main() -> Bytes { (256).to_le_bytes(1) }",
+            "Int.to_le_bytes(1): 256 is not 0 to 256^1 - 1; `to_le_bytes(8)` takes any Int",
+        ),
+        (
+            "fn main() -> Bytes { (-1).to_le_bytes(7) }",
+            "Int.to_le_bytes(7): -1 is not 0 to 256^7 - 1; `to_le_bytes(8)` takes any Int",
+        ),
+        (
+            "fn main() -> Bytes { (1).to_le_bytes(0) }",
+            "Int.to_le_bytes(0): the byte count must be 1 to 8",
+        ),
+        (
+            "fn main() -> Bytes { (1).to_le_bytes(9) }",
+            "Int.to_le_bytes(9): the byte count must be 1 to 8",
+        ),
+        (
+            "fn main() -> Int { \"ab\".to_bytes().le_int(0, 0) }",
+            "Bytes.le_int(0, 0): the byte count must be 1 to 8",
+        ),
+        (
+            "fn main() -> Int { \"ab\".to_bytes().le_int(0, 9) }",
+            "Bytes.le_int(0, 9): the byte count must be 1 to 8",
+        ),
+        (
+            "fn main() -> Int { \"ab\".to_bytes().le_int(1, 2) }",
+            "Bytes.le_int(1, 2): out of bounds for length 2; check `at + n <= len()` first",
+        ),
+        (
+            "fn main() -> Int { \"ab\".to_bytes().le_int(-1, 1) }",
+            "Bytes.le_int(-1, 1): out of bounds for length 2; check `at + n <= len()` first",
+        ),
+        (
+            "fn main() -> Int { \"\".to_bytes().le_int(9223372036854775807, 8) }",
+            "Bytes.le_int(9223372036854775807, 8): out of bounds for length 0; check `at + n <= len()` first",
+        ),
+    ];
+    for (src, msg) in cases {
+        let (m, at) = fails(src);
+        assert_eq!(m, msg, "{src}");
+        assert!(at.contains("to_le_bytes(") || at.contains("le_int("), "{src}: {at}");
+    }
+    let (msg, hint) = rejects("fn main() -> Int { \"ab\".to_bytes().le_int(0) }");
+    assert_eq!(
+        (msg.as_str(), hint.as_deref()),
+        (
+            "`le_int` takes 2 arguments, found 1",
+            Some("`Bytes.le_int` is declared as `le_int(Int, Int) -> Int`")
+        )
+    );
+}
+
 /// L46: `Bytes.reverse()` returns a new value; as a statement, which would do nothing, it is
 /// refused with a hint.
 #[test]
