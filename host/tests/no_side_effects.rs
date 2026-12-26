@@ -245,11 +245,16 @@ fn a_database_granted_twice_is_not_created() {
         &format!("--db db={}\n--kv store=:memory:\n--log out=-\n", s.work("flow.db")),
     );
     let x = format!("db={}", s.work("x.db"));
-    let args: Vec<String> = ["run", &prog, "--grants", &g, "--db", &x]
+    let args: Vec<String> = ["run", &prog, "--grants", &g, "--db", &x, "--db", &x]
         .iter()
         .map(|a| a.to_string())
         .collect();
     s.refused(&args, 2, "`db` is granted twice\n  hint: give each database one name");
+    // H104: once on the command line, it replaces the file's; the file's database is not created.
+    let (code, err) = kio(&args[..6].iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(code, 0, "{err}");
+    assert!(std::path::Path::new(&s.work("x.db")).exists());
+    assert!(!std::path::Path::new(&s.work("flow.db")).exists());
 }
 
 /// A `--db` naming a dangling symlink to another grant's new database: `Db::open`'s message,
