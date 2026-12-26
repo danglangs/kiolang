@@ -237,21 +237,22 @@ impl<K: HashKey, V> HashMap<K, V> {
         !self.heads.is_empty()
     }
 
-    /// `get` on a map without an index, for the key `is` accepts (one key at most): searched
-    /// from the entry after the one the last `get` found, wrapping around, so fields read in
-    /// their order are each found first (P28: a JSON object's fields).
+    /// `get` on a map without an index, for the key `is` accepts (one key at most): the entry
+    /// after the one the last `get` found is tried first, then that one, then all in order, so
+    /// fields read in their order, or one field again, are found at once (P28: a JSON object's
+    /// fields).
     #[inline]
     pub fn get_unindexed(&self, is: impl Fn(&K) -> bool) -> Option<&V> {
         debug_assert!(self.heads.is_empty(), "get_unindexed of an indexed map");
-        let from = match self.last.get() {
-            EMPTY => 0,
-            i => i as usize + 1,
-        };
-        let (head, tail) = self.entries.split_at(from.min(self.entries.len()));
         let has = |e: &Entry<K, V>| e.kv.as_ref().is_some_and(|(k, _)| is(k));
-        let i = match tail.iter().position(has) {
-            Some(i) => from + i,
-            None => head.iter().position(has)?,
+        let last = self.last.get();
+        let next = if last == EMPTY { 0 } else { last as usize + 1 };
+        let i = match self.entries.get(next) {
+            Some(e) if has(e) => next,
+            _ => match self.entries.get(last as usize) {
+                Some(e) if has(e) => last as usize,
+                _ => self.entries.iter().position(has)?,
+            },
         };
         self.last.set(i as u32);
         self.entries[i].kv.as_ref().map(|(_, v)| v)

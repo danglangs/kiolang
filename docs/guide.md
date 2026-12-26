@@ -888,7 +888,7 @@ fn main(input: Dir) -> Result<Int, IoErr> { Ok(fast(input.read("access.log")?.to
 `parse_json` over a hand-written scanner, which is also wrong on the first escaped quote:
 
 ```
-// The total of qty * price over the orders. Fuel: slow 4,515,300; fast 2,900,729.
+// The total of qty * price over the orders. Fuel: slow 4,466,970; fast 2,470,696.
 fn slow(text: Str) -> Int {
   let mut total = 0;
   let mut qty = 0;
@@ -978,7 +978,7 @@ A call costs a fixed part whatever its input's size. Per call on short inputs (P
 | `"short-value".slice(2, 7)` | 280 |
 | `"hello".to_lowercase()`, already lowercase (gives back the receiver); `"Hello".to_lowercase()`; non-ASCII `"Ärger"` (P14); then each byte of long text: ASCII, kio's docs, Cyrillic, CJK (P27) | 150; 370; 1,050; 4.5; 7.5; 39 to 123; 30 |
 | `xs.contains(s)` on 4 short words, `List<Str>`, a match; none; `List<Int>` (P14) | 200; 240; 170 |
-| `m.get("email")` on a 4-key `Map<Str, Int>`; `j.get("email")` on a 4-key `Json` object (P19; L45: its keys compared in insertion order, unhashed) | 370; 373 |
+| `m.get("email")` on a 4-key `Map<Str, Int>`; `j.get("email")` on a 4-key `Json` object (P19; L45: its keys compared unhashed, P28: from the field after the last one found); its 4 fields read in order, each | 370; 279; 267 |
 | `m.insert(k, v)` then `m.remove(k)` on a `Map<Str, Json>` (a JSON object, hashed past 8 keys) of 10; 1,000; 10,000 keys; `m.get(k)` there (L45) | 1,150; 1,140; 1,150; 430; 430; 430 |
 | `m.keys()` on a 4-key `Map<Str, Int>` (the keys' own `Str`s, shared; the list freed) (P19) | 850 |
 | `m.insert(k, v)` of a new `Str` key into a `Map` of 10; 1,000; 10,000 short keys (`"k123"`) (P19) | 770; 1,490; 1,800 |
