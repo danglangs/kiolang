@@ -268,8 +268,7 @@ Compiled to native code through Wasm, steady execution runs at 1.1-2x Rust on mo
 
 - **Available today:** everything under [What works](#what-works), in the [latest release](https://github.com/danglangs/kiolang/releases/latest).
 - **Being evaluated:** outside developers reviewing real changes (W1 in [product-todo](docs/product-todo.md)); a deterministic evidence gate on fresh agent changes ([G7-G10](docs/proposals/g3-hybrid.md): 0 of 23 incorrect merged and 24 of 25 correct with review; the gate alone accepts 11 of 25 correct, and reading contracts it accepted none of 114 planted contract bugs); contracts checked in tests, set beside Truss's proofs ([TR1](docs/proposals/truss-comparison.md)).
-- **New in v0.1.37:** checked `+`/`-` and shifts 2-3x cheaper in compiled code, checks a range proves unneeded dropped (P29: fib -38%); compiled `parse_json` 26-40% cheaper (P28); opt-in heading ids and trusted raw HTML in libs/markdown (LIB82); kio-web logstats, 200 MB of access logs in 4.2 MB of memory (LIB83), and unzip, zip and DEFLATE in kio (LIB84).
-- **On main, not yet released:** index bounds checks dropped where a length guard proves them (P30); hex and binary literals, `_` in numbers (L62); `Bytes.le_int`, `List.repeat` and `Bytes.extend_back` (L63-L65: kio-web unzip 19-41% less fuel).
+- **New in v0.1.38:** `Bytes.le_int`, `List.repeat` and `Bytes.extend_back` (L63-L65: kio-web unzip 19-41% less fuel); bounds checks dropped where a length guard proves them (P30); hex and binary literals, `_` in numbers (L62).
 - **Next:** a fresh gate set with contracts and an A/B review arm (G11: in progress, paused; [contracts](docs/proposals/contracts.md)); concurrency in the language only when `send_all` rounds and worker processes fall short; package structure and typed JSON decoding when apps justify them (counted in [next-2026-12](docs/proposals/next-2026-12.md): not yet).
 
 Where work stands: [docs/status.md](docs/status.md).
