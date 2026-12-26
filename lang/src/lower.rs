@@ -1444,6 +1444,7 @@ impl<'a> Lowerer<'a> {
                     (T::Int, "cmp") => Builtin::IntCmp,
                     (T::Str, "cmp") => Builtin::StrCmp,
                     (T::Str, "repeat") => Builtin::StrRepeat,
+                    (T::List(_), "repeat") => Builtin::ListRepeat,
                     (T::Bytes, "find_any") => Builtin::BytesFindAny,
                     (T::Bytes, "find_from") => Builtin::BytesFindFrom,
                     (T::Bytes, "utf8_valid_up_to") => Builtin::BytesUtf8ValidUpTo,

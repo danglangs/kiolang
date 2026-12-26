@@ -379,6 +379,34 @@ pub unsafe fn list_slice(t: &Table, p: *mut Header, a: i64, b: i64) -> Option<*m
     }
 }
 
+/// `xs.repeat(n)` (L64): a new list of `p`'s descriptor, its elements `n` times in order, each
+/// copy shared. The slots are copied in doubling blocks, a few `memory.copy`s (charged a fuel a
+/// byte, 8 a slot), where a loop a slot costs more: Wasm offsets are not folded into its loads.
+///
+/// # Safety
+/// `p` is a `List`.
+pub unsafe fn list_repeat(t: &Table, p: *mut Header, n: i64) -> Result<*mut Header, crate::conv::RepeatErr> {
+    // SAFETY: the caller's guarantee.
+    unsafe {
+        let src = elems(p);
+        let len = crate::conv::list_repeat_len(src.len(), n)?;
+        let mut out: Vec<u64> = Vec::with_capacity(len);
+        if len > 0 {
+            out.extend_from_slice(src);
+            while out.len() < len {
+                out.extend_from_within(..out.len().min(len - out.len()));
+            }
+            if t.is_ptr(elem(t, p)) {
+                // `src`'s own references are the list's; every copy holds a new one.
+                for &v in &out {
+                    obj::inc(from_slot(v));
+                }
+            }
+        }
+        Ok(obj::new_list((*p).desc, out))
+    }
+}
+
 /// `xs.join(sep)` on a `List<Str>`: a new `Str`.
 ///
 /// # Safety

@@ -2278,6 +2278,7 @@ fn method(caps: &CapTable, recv: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
         (Ty::Int, "cmp") => Some((vec![Ty::Int], Ty::Int)),
         (Ty::Str, "cmp") => Some((vec![Ty::Str], Ty::Int)),
         (Ty::Str, "repeat") => Some((vec![Ty::Int], Ty::Str)),
+        (Ty::List(t), "repeat") => Some((vec![Ty::Int], Ty::List(t.clone()))),
         (Ty::Bytes, "find_any") => Some((vec![Ty::Bytes, Ty::Int], Ty::Option(Box::new(Ty::Int)))),
         (Ty::Bytes, "find_from") => Some((vec![Ty::Bytes, Ty::Int], Ty::Option(Box::new(Ty::Int)))),
         (Ty::Bytes, "utf8_valid_up_to") => Some((vec![], Ty::Int)),
@@ -4026,6 +4027,12 @@ impl<'a> Checker<'a> {
                 Ty::Bytes if matches!(&e.kind, ExprKind::Method(_, m, _) if m == "reverse") => {
                     let msg = "`Bytes.reverse()` returns the reversed bytes and leaves its receiver as it is";
                     let hint = "use the result: `b = b.reverse();` (a `List`'s `reverse` changes it in place)";
+                    return Err(err(e.span, msg.to_string(), Some(hint)));
+                }
+                // L64: as `Bytes.reverse`.
+                Ty::List(_) if matches!(&e.kind, ExprKind::Method(_, m, _) if m == "repeat") => {
+                    let msg = "`List.repeat(..)` returns the repeated list and leaves its receiver as it is";
+                    let hint = "use the result: `let ys = xs.repeat(n);`";
                     return Err(err(e.span, msg.to_string(), Some(hint)));
                 }
                 ref ty if *ty == sha256() && matches!(&e.kind, ExprKind::Method(_, m, _) if m == "update") => {

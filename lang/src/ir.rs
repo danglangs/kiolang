@@ -486,6 +486,8 @@ pub enum Builtin {
     /// L48 (lang/src/conv.rs).
     IntWithin,
     StrIntoAlphabet,
+    /// L64 (lang/src/conv.rs `list_repeat_len`).
+    ListRepeat,
     /// L55 (lang/src/digest.rs `Sha256`). `Sha256::new()` is this on `()`; a `Sha256` value
     /// is a struct whose one field, a `Bytes`, is the state as `digest::Sha256::to_bytes` gives it.
     Sha256New,

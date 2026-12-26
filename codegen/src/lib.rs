@@ -3679,6 +3679,7 @@ impl<'m> FuncGen<'_, 'm> {
                     Builtin::IntPow => ("rt_int_pow", Nothing, Some(POW_NEGATIVE)),
                     Builtin::IntCheckedPow => ("rt_int_checked_pow_u", Nothing, Some(lang::conv::CHECKED_POW_NEGATIVE)),
                     Builtin::StrRepeat => ("rt_str_repeat", Nothing, Some(lang::conv::REPEAT_COUNT)),
+                    Builtin::ListRepeat => ("rt_list_repeat", Nothing, Some(lang::conv::LIST_REPEAT_COUNT)),
                     Builtin::BytesFindAny => ("rt_bytes_find_any_u", Nothing, Some(lang::conv::FIND_ANY_FROM)),
                     Builtin::BytesFindFrom => ("rt_bytes_find_from_u", Nothing, Some(lang::conv::FIND_FROM_AT)),
                     Builtin::IntCmp | Builtin::StrCmp => unreachable!("int_method, rt_str_cmp"),
@@ -3749,6 +3750,9 @@ impl<'m> FuncGen<'_, 'm> {
                 }
                 if *b == Builtin::StrRepeat {
                     sites.push(self.site(e.span, lang::conv::REPEAT_SIZE));
+                }
+                if *b == Builtin::ListRepeat {
+                    sites.push(self.site(e.span, lang::conv::LIST_REPEAT_SIZE));
                 }
                 if *b == Builtin::IntToBeBytes {
                     sites.push(self.site(e.span, lang::conv::TO_BE_FIT));

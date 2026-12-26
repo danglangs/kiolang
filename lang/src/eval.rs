@@ -2027,6 +2027,18 @@ fn builtin(recv: &Value, b: Builtin, (arg, arg2): Args, span: Span) -> Res {
             };
             return Err(fail(span, &text.replace("{a}", &n.to_string())));
         }
+        (B::ListRepeat, Value::List(v)) => {
+            let Some(Value::Int(n)) = arg else {
+                unreachable!("checked argument")
+            };
+            use crate::conv::{RepeatErr, LIST_REPEAT_COUNT, LIST_REPEAT_SIZE};
+            let text = match crate::conv::list_repeat_len(v.len(), n) {
+                Ok(len) => return Ok(Value::List(Rc::new(v.iter().cycle().take(len).cloned().collect()))),
+                Err(RepeatErr::Count) => LIST_REPEAT_COUNT,
+                Err(RepeatErr::Size) => LIST_REPEAT_SIZE,
+            };
+            return Err(fail(span, &text.replace("{a}", &n.to_string())));
+        }
         (B::BytesFindAny, Value::Bytes(v)) => {
             let (Some(Value::Bytes(set)), Some(Value::Int(from))) = (arg, arg2) else {
                 unreachable!("checked arguments")

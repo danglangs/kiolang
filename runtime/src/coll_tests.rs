@@ -1073,6 +1073,48 @@ fn reverse_slice_join_sort_by_key() {
     assert_eq!(obj::live(), before);
 }
 
+/// L64: `repeat` copies the slots in order, each `Str` gaining a count per copy; 0 copies and an
+/// empty list give an empty list, and the errors take nothing. Nothing leaks.
+#[test]
+fn repeat_counts_each_copy() {
+    let _l = lock();
+    let before = obj::live();
+    let p = strs(&["a", "b"]);
+    let q = ints(&[1, 2, 3]);
+    let e = ints(&[]);
+    // SAFETY: `p` is a `List<Str>`, `q` and `e` `List<Int>`s.
+    unsafe {
+        let r = coll::list_repeat(&T, p, 3).ok().unwrap();
+        let a = from_slot(obj::elems(p)[0]);
+        assert_eq!((coll::list_len(r), rc(a), rc(p)), (6, 4, 1));
+        let got: alloc::vec::Vec<_> = (0..6).map(|i| str_at(r, i)).collect();
+        assert_eq!(got, [b"a", b"b", b"a", b"b", b"a", b"b"]);
+        dec(r);
+        assert_eq!(rc(a), 1);
+        for (n, want) in [(0, &[][..]), (1, &[1, 2, 3][..]), (5, &[1, 2, 3].repeat(5)[..])] {
+            let r = coll::list_repeat(&T, q, n).ok().unwrap();
+            assert_eq!(contents(r), want);
+            dec(r);
+        }
+        let r = coll::list_repeat(&T, e, i64::MAX).ok().unwrap();
+        assert_eq!(coll::list_len(r), 0);
+        dec(r);
+        assert!(matches!(
+            coll::list_repeat(&T, p, -1),
+            Err(crate::conv::RepeatErr::Count)
+        ));
+        assert!(matches!(
+            coll::list_repeat(&T, p, 1 << 27),
+            Err(crate::conv::RepeatErr::Size)
+        ));
+        assert_eq!(rc(a), 1);
+    }
+    for x in [p, q, e] {
+        dec(x);
+    }
+    assert_eq!(obj::live(), before);
+}
+
 /// L42: `extend` from a shared list shares each element (counts raised, the source kept); from
 /// a unique one moves them (counts unchanged, the source left empty). Nothing leaks either way.
 #[test]

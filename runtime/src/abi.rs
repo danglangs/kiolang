@@ -1304,6 +1304,18 @@ pub unsafe extern "C" fn rt_list_slice(l: u32, a: i64, b: i64, site: u32) -> u32
     }
 }
 
+/// `l.repeat(n)` (L64). Errors, with `n`: a negative `n` at `count`; a result over `LIST_MAX`
+/// elements at `size`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_list_repeat(l: u32, n: i64, count: u32, size: u32) -> u32 {
+    // SAFETY: the group's contract.
+    match unsafe { coll::list_repeat(table(), ptr(l), n) } {
+        Ok(p) => addr(p),
+        Err(conv::RepeatErr::Count) => rt_trap(count, n, 0),
+        Err(conv::RepeatErr::Size) => rt_trap(size, n, 0),
+    }
+}
+
 /// `l.join(sep)` on a `List<Str>`.
 #[no_mangle]
 pub unsafe extern "C" fn rt_list_join(l: u32, sep: u32) -> u32 {

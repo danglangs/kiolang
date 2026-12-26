@@ -1539,6 +1539,66 @@ fn main() -> List<Str> {
     );
 }
 
+/// L64: `xs.repeat(n)`, a new list of `xs`'s elements `n` times; `xs` is unchanged, so the call
+/// alone is refused. A negative count, or a result over 268435455 elements, stops the run.
+#[test]
+fn list_repeat() {
+    let src = r#"
+struct P { name: Str, tags: List<Str> }
+struct R { a: List<Int>, b: List<Int>, zero: List<Int>, one: List<Str>, empty: List<Int>, huge: List<Str>,
+           strs: List<Str>, lists: List<List<Str>>, ps: List<P>, keep: List<List<Str>> }
+fn main() -> R {
+    let keep = [["w"], ["x", "y"]];
+    let mut lists = keep.repeat(2);
+    lists[0].push("z");
+    let mut ps = [P { name: "p".repeat(2), tags: ["t"] }].repeat(2);
+    ps[1].tags.push("u");
+    let e: List<Int> = [];
+    let none: List<Str> = [];
+    R { a: [0].repeat(3), b: [1, 2].repeat(2), zero: [7].repeat(0), one: ["s" + "t"].repeat(1), empty: e.repeat(5),
+        huge: none.repeat(9223372036854775807), strs: ["a", "b".repeat(2)].repeat(2), lists: lists, ps: ps,
+        keep: keep }
+}"#;
+    assert_eq!(
+        shows(src),
+        r#"R { a: [0, 0, 0], b: [1, 2, 1, 2], zero: [], one: ["st"], empty: [], huge: [], strs: ["a", "bb", "a", "bb"], lists: [["w", "z"], ["x", "y"], ["w"], ["x", "y"]], ps: [P { name: "pp", tags: ["t"] }, P { name: "pp", tags: ["t", "u"] }], keep: [["w"], ["x", "y"]] }"#
+    );
+    assert_eq!(
+        fails("fn main() -> List<Int> { [1].repeat(-1) }"),
+        (
+            "List.repeat(-1): the count must be 0 or more".into(),
+            "[1].repeat(-1)".into()
+        )
+    );
+    let size = |n: &str| format!("List.repeat({n}): the result would be over 268435455 elements");
+    assert_eq!(
+        fails("fn main() -> List<Int> { [1, 2].repeat(134217728) }"),
+        (size("134217728"), "[1, 2].repeat(134217728)".into())
+    );
+    assert_eq!(
+        fails("fn main() -> List<Int> { [1].repeat(9223372036854775807) }"),
+        (size("9223372036854775807"), "[1].repeat(9223372036854775807)".into())
+    );
+    let src = "fn main() -> Int {\n    let xs = [1];\n    xs.repeat(2);\n    xs.len()\n}";
+    let d = check(src, &CapTable::v0()).unwrap_err();
+    assert_eq!(
+        (
+            d[0].msg.as_str(),
+            d[0].hint.as_deref(),
+            &src[d[0].span.start..d[0].span.end]
+        ),
+        (
+            "`List.repeat(..)` returns the repeated list and leaves its receiver as it is",
+            Some("use the result: `let ys = xs.repeat(n);`"),
+            "xs.repeat(2)"
+        )
+    );
+    assert_eq!(
+        rejects("fn main() -> List<Int> { [1].repeat(\"2\") }").0,
+        "expected Int, found Str"
+    );
+}
+
 /// L39: `find_any(set, from)`: the first index at or after `from` whose byte is in `set`;
 /// `from` is 0 to the length.
 #[test]

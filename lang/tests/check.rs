@@ -1346,7 +1346,7 @@ fn builtins_l4b() {
     );
     assert_eq!(
         hint("fn main() { let mut xs = [1]; xs.zzzzzz(); }"),
-        "List<Int> has: all, any, contains, extend, filter, is_empty, join, len, map, pop, push, reverse, slice, sort, sort_by, sort_by_key"
+        "List<Int> has: all, any, contains, extend, filter, is_empty, join, len, map, pop, push, repeat, reverse, slice, sort, sort_by, sort_by_key"
     );
 }
 
@@ -2208,7 +2208,7 @@ fn builtins_that_take_functions_reject() {
             "fn main() { [1].sum(); }".to_string(),
             "no method `sum` on List<Int>",
             "[1].sum()",
-            "List<Int> has: all, any, contains, extend, filter, is_empty, join, len, map, pop, push, reverse, slice, sort, sort_by, sort_by_key",
+            "List<Int> has: all, any, contains, extend, filter, is_empty, join, len, map, pop, push, repeat, reverse, slice, sort, sort_by, sort_by_key",
         ),
     ];
     for (src, msg, at, h) in cases {

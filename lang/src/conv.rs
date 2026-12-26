@@ -306,6 +306,25 @@ pub fn repeat(s: &[u8], n: i64) -> Result<Vec<u8>, RepeatErr> {
     }
 }
 
+/// The longest `List` `repeat` builds (L64): the largest 8-aligned allocation a 32-bit memory
+/// allows (2^31 - 8) in 8-byte slots, so a longer one is its size error rather than a refused
+/// allocation.
+pub const LIST_MAX: i64 = 268435455;
+/// `List.repeat`'s errors; `{a}` is the count.
+pub const LIST_REPEAT_COUNT: &str = "List.repeat({a}): the count must be 0 or more";
+pub const LIST_REPEAT_SIZE: &str = "List.repeat({a}): the result would be over 268435455 elements";
+
+/// The length of `xs.repeat(n)` (L64) for a list of `len` elements, at most `LIST_MAX`.
+pub fn list_repeat_len(len: usize, n: i64) -> Result<usize, RepeatErr> {
+    if n < 0 {
+        return Err(RepeatErr::Count);
+    }
+    match (len as u64).checked_mul(n as u64) {
+        Some(total) if total <= LIST_MAX as u64 => Ok(total as usize),
+        _ => Err(RepeatErr::Size),
+    }
+}
+
 /// `b.find_any(set, from)` (L39): the first index at or after `from` whose byte is in `set`.
 /// `from` is 0 to `b.len()` (the caller checks).
 pub fn find_any(b: &[u8], set: &[u8], from: usize) -> Option<usize> {
