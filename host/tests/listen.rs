@@ -1756,7 +1756,16 @@ fn spooled_bodies_stay_under_the_budget_and_a_declared_length_is_checked_first()
     let (status, _, _) = Slow::start(port, 10 << 30, &body[..16]).finish(b"");
     assert_eq!(status, 413);
     assert!(start.elapsed() < std::time::Duration::from_secs(3));
-    assert_eq!(kio_host::spooled_bytes(), 0);
+    // The PUT before it releases its spool just after its response is sent.
+    let start = std::time::Instant::now();
+    while kio_host::spooled_bytes() != 0 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{}",
+            kio_host::spooled_bytes()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 /// The in-process tests that spool hold this: `spooled_bytes` is the process's count.
