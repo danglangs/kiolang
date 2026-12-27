@@ -342,7 +342,10 @@ impl<'a, 't> Reader<'a, 't> {
 unsafe fn insert(t: &Table, p: *mut Header, kd: u32, k: u64, v: u64) {
     // SAFETY: the caller's guarantee.
     unsafe {
-        coll::map_insert(t, p, k, v);
+        match obj::key_slots(t, kd) {
+            Some(_) => coll::rec_map_insert(t, p, k, v),
+            None => coll::map_insert(t, p, k, v),
+        }
         if t.is_ptr(kd) {
             obj::dec(t, from_slot(k));
         }

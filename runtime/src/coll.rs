@@ -44,28 +44,6 @@ unsafe fn hash_map<'a>(p: *mut Header) -> &'a mut HashMap {
     unsafe { &mut *field(p, BODY) }
 }
 
-/// A `HashMap` object's table: `Plain` for `Int` or `Str` keys, `Rec` with the key struct's
-/// slot descriptors for struct keys (L67).
-enum Hashed<'a, 't> {
-    Plain(&'a mut HashMap),
-    Rec(&'a mut RecHashMap, &'t [u32]),
-}
-
-/// The table of `HashMap` `p`, whose key descriptor is `key`.
-///
-/// # Safety
-/// `p` is a `HashMap` of key descriptor `key`, live for `'a`.
-unsafe fn hashed<'a, 't>(t: &Table<'t>, p: *mut Header, key: u32) -> Hashed<'a, 't> {
-    // SAFETY: the caller's guarantee; a `HashMap` object holds a `RecHashMap` at BODY when its
-    // keys are structs (`map_new`), else a `HashMap`.
-    unsafe {
-        match obj::key_slots(t, key) {
-            Some(slots) => Hashed::Rec(&mut *field(p, BODY), slots),
-            None => Hashed::Plain(hash_map(p)),
-        }
-    }
-}
-
 /// The element descriptor of list `p`.
 unsafe fn elem(t: &Table, p: *mut Header) -> u32 {
     // SAFETY: `p` is live.
@@ -237,12 +215,9 @@ pub fn map_new(t: &Table, desc: u32) -> *mut Header {
 pub unsafe fn map_len(t: &Table, p: *mut Header) -> i64 {
     // SAFETY: the caller's guarantee.
     unsafe {
-        match kv(t, p) {
-            (key, _, true) => match hashed(t, p, key) {
-                Hashed::Plain(m) => m.len() as i64,
-                Hashed::Rec(m, _) => m.len() as i64,
-            },
-            _ => map(p).len() as i64,
+        match kv(t, p).2 {
+            true => hash_map(p).len() as i64,
+            false => map(p).len() as i64,
         }
     }
 }
@@ -253,6 +228,9 @@ pub unsafe fn map_len(t: &Table, p: *mut Header) -> i64 {
 /// # Safety
 /// `p` is a map, and `list_desc` is the list of its key type.
 pub unsafe fn map_keys(t: &Table, p: *mut Header, list_desc: u32) -> *mut Header {
+    // A struct-key map has `rec_map_keys` (L67b).
+    // SAFETY: `p` is live.
+    assert!(matches!(unsafe { kv(t, p) }.0, desc::INT | desc::STR));
     let slot = |k: &Key| match k {
         Key::Int(n) => *n as u64,
         Key::Str(s) => {
@@ -261,19 +239,11 @@ pub unsafe fn map_keys(t: &Table, p: *mut Header, list_desc: u32) -> *mut Header
             to_slot(s.object())
         }
     };
-    let shared = |k: &RecKey| {
-        // SAFETY: the map keeps the struct alive; the list holds a new reference.
-        unsafe { obj::inc(k.object()) };
-        to_slot(k.object())
-    };
     // SAFETY: the caller's guarantee.
     let keys = unsafe {
-        match kv(t, p) {
-            (key, _, true) => match hashed(t, p, key) {
-                Hashed::Plain(m) => m.keys().map(slot).collect(),
-                Hashed::Rec(m, _) => m.keys().map(shared).collect(),
-            },
-            _ => map(p).keys().map(slot).collect(),
+        match kv(t, p).2 {
+            true => hash_map(p).keys().map(slot).collect(),
+            false => map(p).keys().map(slot).collect(),
         }
     };
     debug_assert!(matches!(t.desc(list_desc), Desc::List { .. }));
@@ -299,14 +269,11 @@ pub unsafe fn map_get(t: &Table, p: *mut Header, k: u64, option_desc: u32, none:
 pub unsafe fn map_lookup(t: &Table, p: *mut Header, k: u64) -> Option<u64> {
     // SAFETY: the caller's guarantee.
     unsafe {
-        let (key, value, is_hashed) = kv(t, p);
-        let v = match is_hashed {
-            true => match hashed(t, p, key) {
-                Hashed::Plain(m) => m.get(&probe(key, k)).copied(),
-                Hashed::Rec(m, slots) => m.get(&RecKey::probe(from_slot(k), slots)).copied(),
-            },
+        let (key, value, hashed) = kv(t, p);
+        let k = probe(key, k);
+        let v = match hashed {
+            true => hash_map(p).get(&k).copied(),
             false => {
-                let k = probe(key, k);
                 // Remember the entry for an `insert` of the same key (`MapBody::last`).
                 let b = map_body(p);
                 let e = b.map.get_key_value(&*k);
@@ -531,18 +498,11 @@ pub unsafe fn option_ok_or(t: &Table, o: *mut Header, e: u64, result_desc: u32) 
 pub unsafe fn map_insert(t: &Table, p: *mut Header, k: u64, v: u64) {
     // SAFETY: the caller's guarantee.
     unsafe {
-        let (key, value, is_hashed) = kv(t, p);
-        if is_hashed {
+        let (key, value, hashed) = kv(t, p);
+        if hashed {
             // One search; the entry the last `get` found first (hmap.rs). A key already present
             // is found by a probe and kept.
-            let old = match hashed(t, p, key) {
-                Hashed::Plain(m) => m.insert_with(&probe(key, k), || key_of(key, k), v),
-                Hashed::Rec(m, slots) => {
-                    let s = from_slot(k);
-                    m.insert_with(&RecKey::probe(s, slots), || RecKey::shared(s, slots), v)
-                }
-            };
-            if let Some(old) = old {
+            if let Some(old) = hash_map(p).insert_with(&probe(key, k), || key_of(key, k), v) {
                 release(t, value, old);
             }
             return;
@@ -573,12 +533,9 @@ pub unsafe fn map_insert(t: &Table, p: *mut Header, k: u64, v: u64) {
 pub unsafe fn map_remove(t: &Table, p: *mut Header, k: u64) {
     // SAFETY: the caller's guarantee.
     unsafe {
-        let (key, value, is_hashed) = kv(t, p);
-        let old = match is_hashed {
-            true => match hashed(t, p, key) {
-                Hashed::Plain(m) => m.remove(&probe(key, k)),
-                Hashed::Rec(m, slots) => m.remove(&RecKey::probe(from_slot(k), slots)),
-            },
+        let (key, value, hashed) = kv(t, p);
+        let old = match hashed {
+            true => hash_map(p).remove(&probe(key, k)),
             false => {
                 let b = map_body(p);
                 b.last = None;
@@ -586,6 +543,89 @@ pub unsafe fn map_remove(t: &Table, p: *mut Header, k: u64) {
             }
         };
         if let Some(old) = old {
+            release(t, value, old);
+        }
+    }
+}
+
+/// The table of `HashMap` `p`, whose keys are structs (L67), and the key struct's slot
+/// descriptors. Any other map is a panic, which is a trap: its keys have the `map_` functions,
+/// which test nothing for struct keys (L67b).
+///
+/// # Safety
+/// `p` is a map, live for `'a`.
+unsafe fn rec_map<'a, 't>(t: &Table<'t>, p: *mut Header) -> (&'a mut RecHashMap, &'t [u32], u32) {
+    // SAFETY: the caller's guarantee; a `HashMap` of struct keys holds a `RecHashMap` at BODY
+    // (`map_new`).
+    unsafe {
+        let (key, value, hashed) = kv(t, p);
+        let slots = obj::key_slots(t, key).filter(|_| hashed);
+        (&mut *field(p, BODY), slots.expect("a HashMap with struct keys"), value)
+    }
+}
+
+/// `map_len` of a `HashMap` with struct keys.
+///
+/// # Safety
+/// `p` is a map.
+pub unsafe fn rec_map_len(t: &Table, p: *mut Header) -> i64 {
+    // SAFETY: the caller's guarantee.
+    unsafe { rec_map(t, p).0.len() as i64 }
+}
+
+/// `map_keys` of a `HashMap` with struct keys: each key's struct, shared.
+///
+/// # Safety
+/// `p` is a map, and `list_desc` is the list of its key type.
+pub unsafe fn rec_map_keys(t: &Table, p: *mut Header, list_desc: u32) -> *mut Header {
+    let shared = |k: &RecKey| {
+        // SAFETY: the map keeps the struct alive; the list holds a new reference.
+        unsafe { obj::inc(k.object()) };
+        to_slot(k.object())
+    };
+    // SAFETY: the caller's guarantee.
+    let keys = unsafe { rec_map(t, p).0.keys().map(shared).collect() };
+    debug_assert!(matches!(t.desc(list_desc), Desc::List { .. }));
+    obj::new_list(list_desc, keys)
+}
+
+/// `map_lookup` of a `HashMap` with struct keys; `k` is a struct, read not consumed.
+///
+/// # Safety
+/// `p` is a map; `k` is a key of its key type.
+pub unsafe fn rec_map_lookup(t: &Table, p: *mut Header, k: u64) -> Option<u64> {
+    // SAFETY: the caller's guarantee; `k` outlives the probe.
+    unsafe {
+        let (m, slots, value) = rec_map(t, p);
+        let v = m.get(&RecKey::probe(from_slot(k), slots)).copied();
+        v.map(|v| share(t, value, v))
+    }
+}
+
+/// `map_insert` of a `HashMap` with struct keys: a new key shares `k`'s struct.
+///
+/// # Safety
+/// `p` is a unique map; `k` is a key of its key type.
+pub unsafe fn rec_map_insert(t: &Table, p: *mut Header, k: u64, v: u64) {
+    // SAFETY: the caller's guarantee; `k` outlives the probe.
+    unsafe {
+        let (m, slots, value) = rec_map(t, p);
+        let s = from_slot(k);
+        if let Some(old) = m.insert_with(&RecKey::probe(s, slots), || RecKey::shared(s, slots), v) {
+            release(t, value, old);
+        }
+    }
+}
+
+/// `map_remove` of a `HashMap` with struct keys.
+///
+/// # Safety
+/// `p` is a unique map; `k` is a key of its key type.
+pub unsafe fn rec_map_remove(t: &Table, p: *mut Header, k: u64) {
+    // SAFETY: the caller's guarantee; `k` outlives the probe.
+    unsafe {
+        let (m, slots, value) = rec_map(t, p);
+        if let Some(old) = m.remove(&RecKey::probe(from_slot(k), slots)) {
             release(t, value, old);
         }
     }

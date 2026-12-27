@@ -393,6 +393,7 @@ impl HashKey for RecKey {
 /// The slot descriptors of key type `key` if it is a struct, which can be a `HashMap` key only
 /// if it has a slot and each is an `Int`, a `Bool` or a `Str` (the checker's rule, L67; another
 /// struct is a panic, which is a trap); `None` for any other type.
+#[inline(never)]
 pub fn key_slots<'t>(t: &Table<'t>, key: u32) -> Option<&'t [u32]> {
     if key == desc::INT || key == desc::STR {
         return None;
@@ -406,6 +407,13 @@ pub fn key_slots<'t>(t: &Table<'t>, key: u32) -> Option<&'t [u32]> {
         "descriptor {key} is not a key type"
     );
     Some(slots)
+}
+
+/// Whether key type `key` is a struct, by `key_slots`: a `bool`, so `desc_plan` sets up no stack
+/// frame for `key_slots`' result, which would cost fuel at every start (L67b).
+#[inline(never)]
+pub fn rec_key(t: &Table, key: u32) -> bool {
+    key_slots(t, key).is_some()
 }
 
 /// `dec` of a struct key's object, whose slots are `slots` (`key_slots`), which needs no
@@ -952,7 +960,7 @@ fn desc_plan(t: &Table, d: Desc) -> Plan {
         },
         Desc::Map { value, .. } if t.is_ptr(value) => Kind::MapOfPtrs,
         Desc::Map { .. } => Kind::Map,
-        Desc::HashMap { key, value } if key_slots(t, key).is_some() => match t.is_ptr(value) {
+        Desc::HashMap { key, value } if rec_key(t, key) => match t.is_ptr(value) {
             true => Kind::RecHashMapOfPtrs,
             false => Kind::RecHashMap,
         },
@@ -1146,12 +1154,7 @@ unsafe fn free(t: &Table, mut p: *mut Header) {
                 }
                 // Each key's struct is dropped with the table (`RecKey`), its `Str`s with it.
                 Kind::RecHashMap | Kind::RecHashMapOfPtrs => {
-                    if kind == Kind::RecHashMapOfPtrs {
-                        (*field::<RecHashMap>(p, HEADER))
-                            .values()
-                            .for_each(|&v| child(from_slot(v)));
-                    }
-                    ptr::drop_in_place(field::<RecHashMap>(p, HEADER));
+                    free_rec_hash_map(p, kind == Kind::RecHashMapOfPtrs, &mut work);
                     HEADER + size_of::<RecHashMap>()
                 }
                 Kind::Enum | Kind::Scalar => not_an_object(),
@@ -1170,6 +1173,28 @@ unsafe fn free(t: &Table, mut p: *mut Header) {
     }
     live_add(-n);
     heap::add_freed(bytes);
+}
+
+/// `free`'s part for a `HashMap` with struct keys: each value whose last reference this was goes
+/// on `work` when `ptrs` (its values are pointers), then the table is dropped, and so each key
+/// (`RecKey`). Out of line, so `free`'s loop does not grow (L67b).
+///
+/// # Safety
+/// `p` is such a `HashMap` being freed.
+#[inline(never)]
+unsafe fn free_rec_hash_map(p: *mut Header, ptrs: bool, work: &mut Vec<*mut Header>) {
+    // SAFETY: the caller's guarantee: `p` is unreferenced, so its values are ours to release.
+    unsafe {
+        if ptrs {
+            for &v in (*field::<RecHashMap>(p, HEADER)).values() {
+                let c = from_slot(v);
+                if release(c) {
+                    work.push(c);
+                }
+            }
+        }
+        ptr::drop_in_place(field::<RecHashMap>(p, HEADER));
+    }
 }
 
 /// `free`'s part for a `ListOfLeaves`: its dying elements, which hold no pointers, freed in

@@ -827,6 +827,41 @@ pub unsafe extern "C" fn rt_map_remove(m: u32, k: i64) {
     unsafe { coll::map_remove(table(), ptr(m), k as u64) }
 }
 
+// A `HashMap` with struct keys (L67b): codegen calls these for its `len`, `keys`, `get`,
+// `insert` and `remove`, so the `rt_map_` operations test nothing for struct keys.
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_rec_map_len(m: u32) -> i64 {
+    // SAFETY: the group's contract.
+    unsafe { coll::rec_map_len(table(), ptr(m)) }
+}
+
+/// `desc` is `List<K>`.
+#[no_mangle]
+pub unsafe extern "C" fn rt_rec_map_keys(desc: u32, m: u32) -> u32 {
+    // SAFETY: the group's contract.
+    unsafe { addr(coll::rec_map_keys(table(), ptr(m), desc)) }
+}
+
+/// `m.get(k)`, unboxed as `rt_map_get_u`; `k` is a struct pointer.
+#[no_mangle]
+pub unsafe extern "C" fn rt_rec_map_get_u(m: u32, k: i64) -> u32 {
+    // SAFETY: the group's contract.
+    unboxed(unsafe { coll::rec_map_lookup(table(), ptr(m), k as u64) })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_rec_map_insert(m: u32, k: i64, v: i64) {
+    // SAFETY: the group's contract.
+    unsafe { coll::rec_map_insert(table(), ptr(m), k as u64, v as u64) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rt_rec_map_remove(m: u32, k: i64) {
+    // SAFETY: the group's contract.
+    unsafe { coll::rec_map_remove(table(), ptr(m), k as u64) }
+}
+
 // Unboxed `Option` results (C8c1): each `_u` operation is its boxed namesake without the
 // `Option` object, returning the tag and leaving the payload in `rt_scratch`'s word, so a hit
 // allocates nothing. The boxed exports stay. A `Json` receiver comes unboxed too, as its variant and

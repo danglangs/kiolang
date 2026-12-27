@@ -968,19 +968,19 @@ fn hash_map_struct_keys_free_what_they_hold() {
     // each key is a live struct the test owns.
     unsafe {
         let held = key(0);
-        coll::map_insert(&T, m, held, to_slot(ints(&[-1])));
+        coll::rec_map_insert(&T, m, held, to_slot(ints(&[-1])));
         // The map shares the struct: one reference more.
         assert_eq!(rc(from_slot(held)), 2);
         for i in 1..names.len() {
             let k = key(i);
-            coll::map_insert(&T, m, k, to_slot(ints(&[i as i64])));
+            coll::rec_map_insert(&T, m, k, to_slot(ints(&[i as i64])));
             dec(from_slot(k));
         }
         // An equal struct finds the entry and is not kept.
         let k = key(0);
-        coll::map_insert(&T, m, k, to_slot(ints(&[0])));
+        coll::rec_map_insert(&T, m, k, to_slot(ints(&[0])));
         assert_eq!(rc(from_slot(k)), 1);
-        let g = coll::map_lookup(&T, m, k).unwrap();
+        let g = coll::rec_map_lookup(&T, m, k).unwrap();
         assert_eq!(contents(from_slot(g)), [0]);
         dec(from_slot(g));
         dec(from_slot(k));
@@ -990,15 +990,15 @@ fn hash_map_struct_keys_free_what_they_hold() {
         assert_eq!(rc(from_slot(held)), 5);
         for i in (0..names.len()).step_by(2) {
             let k = key(i);
-            coll::map_remove(&T, c, k);
-            coll::map_insert(&T, c, k, to_slot(ints(&[])));
-            coll::map_remove(&T, c, k);
+            coll::rec_map_remove(&T, c, k);
+            coll::rec_map_insert(&T, c, k, to_slot(ints(&[])));
+            coll::rec_map_remove(&T, c, k);
             dec(from_slot(k));
         }
         assert_eq!(rc(from_slot(held)), 3);
-        assert_eq!(coll::map_len(&T, m), names.len() as i64);
-        assert_eq!(coll::map_len(&T, c), (names.len() / 2) as i64);
-        let ks = coll::map_keys(&T, m, LIST_KEY);
+        assert_eq!(coll::rec_map_len(&T, m), names.len() as i64);
+        assert_eq!(coll::rec_map_len(&T, c), (names.len() / 2) as i64);
+        let ks = coll::rec_map_keys(&T, m, LIST_KEY);
         assert_eq!(rc(from_slot(held)), 4);
         let k0 = coll::list_get(&T, ks, 0).unwrap();
         assert_eq!(k0, held);

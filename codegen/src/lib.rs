@@ -581,6 +581,18 @@ impl<'m> Shapes<'m> {
 
 /// Whether a slot holding a value of `t` is a pointer to a counted object (an enum is boxed
 /// in a slot).
+/// The struct-key `HashMap` operation (L67b) for `Int`/`Str`-key map operation `name`.
+fn rec_map_op(name: &'static str) -> &'static str {
+    match name {
+        "rt_map_get_u" => "rt_rec_map_get_u",
+        "rt_map_len" => "rt_rec_map_len",
+        "rt_map_keys" => "rt_rec_map_keys",
+        "rt_map_insert" => "rt_rec_map_insert",
+        "rt_map_remove" => "rt_rec_map_remove",
+        n => n,
+    }
+}
+
 fn slot_ptr(t: &Ty) -> bool {
     matches!(
         t,
@@ -3303,11 +3315,15 @@ impl<'m> FuncGen<'_, 'm> {
                     self.slot_in(&x.ty);
                 }
             }
-            self.call_rt(match op {
+            let name = match op {
                 Mut::ListPush => "rt_list_push",
                 Mut::MapInsert => "rt_map_insert",
                 Mut::MapRemove => "rt_map_remove",
                 op => unreachable!("{op:?} is handled above"),
+            };
+            self.call_rt(match args.first() {
+                Some((k, _)) if op != Mut::ListPush && matches!(k.ty, Ty::Struct(_)) => rec_map_op(name),
+                _ => name,
             });
             for b in boxes {
                 self.dec(b);
@@ -3963,6 +3979,12 @@ impl<'m> FuncGen<'_, 'm> {
                     | Builtin::BytesAll
                     | Builtin::OptionUnwrapOrElse
                     | Builtin::ResultUnwrapOrElse => unreachable!("with_fn"),
+                };
+                // A `HashMap` with struct keys has operations of its own (L67b), so an `Int` or
+                // `Str` key's take no detour.
+                let name = match (&recv.ty, name) {
+                    (Ty::HashMap(k, _), _) if matches!(**k, Ty::Struct(_)) => rec_map_op(name),
+                    _ => name,
                 };
                 let mut pre = self.pre(pre, &e.ty);
                 // `rt_err_to_str` takes the enum, numbered as `lang::conv::ERR_ENUMS`.

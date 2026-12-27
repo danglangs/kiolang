@@ -168,6 +168,9 @@ impl<'t> Table<'t> {
         )
     }
 
+    // Inlined: called out of line, its slice comes back through a stack frame, which cost
+    // `obj::plans` fuel at every start (L67b).
+    #[inline]
     pub fn slots(&self, s: Slice) -> &'t [u32] {
         &self.slots[s.start as usize..][..s.len as usize]
     }
