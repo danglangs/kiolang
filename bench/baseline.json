@@ -1,5 +1,5 @@
 {
-  "kio": "kio 0.1.38 (f0d777276758)",
+  "kio": "kio 0.1.39 (43b3ecedda48)",
   "fuel_model": 1,
   "wasmtime": "50.0.1",
   "engine": "c8730b254c66fadf",
@@ -11,72 +11,72 @@
     },
     "fib": {
       "value": "9227465",
-      "fuel": 656941719,
+      "fuel": 612150664,
       "peak_memory": 1310720
     },
     "loop": {
       "value": "30993",
-      "fuel": 1830005974,
+      "fuel": 1740005974,
       "peak_memory": 1310720
     },
     "strings": {
       "value": "588890",
-      "fuel": 60030433,
+      "fuel": 59630366,
       "peak_memory": 3670016
     },
     "list": {
       "value": "1577147139",
-      "fuel": 929449528,
+      "fuel": 917449522,
       "peak_memory": 18415616
     },
     "map": {
       "value": "4770177159354",
-      "fuel": 292804944,
+      "fuel": 292301876,
       "peak_memory": 4849664
     },
     "hashmap": {
       "value": "4770177159354",
-      "fuel": 206462755,
+      "fuel": 205909499,
       "peak_memory": 5439488
     },
     "tree": {
       "value": "523822424596",
-      "fuel": 1152654771,
+      "fuel": 1124343297,
       "peak_memory": 93913088
     },
     "closures": {
       "value": "333334000000",
-      "fuel": 196820047,
+      "fuel": 191486711,
       "peak_memory": 26542080
     },
     "mandel": {
       "value": "3968704681311",
-      "fuel": 197664767,
+      "fuel": 197664765,
       "peak_memory": 1310720
     },
     "json": {
       "value": "1048619",
-      "fuel": 572850762,
+      "fuel": 564789023,
       "peak_memory": 16121856
     },
     "json_builtin": {
       "value": "1048619",
-      "fuel": 159467458,
+      "fuel": 159466741,
       "peak_memory": 15925248
     },
     "csv": {
       "value": "657846262417",
-      "fuel": 162334868,
-      "peak_memory": 8323072
+      "fuel": 161823805,
+      "peak_memory": 8388608
     },
     "logscan": {
       "value": "476232435",
-      "fuel": 249406732,
+      "fuel": 248249123,
       "peak_memory": 3932160
     },
     "records": {
       "value": "4374326005253",
-      "fuel": 142239917,
+      "fuel": 142002536,
       "peak_memory": 11796480
     },
     "chars": {
@@ -86,7 +86,7 @@
     },
     "map_insert": {
       "value": "1000",
-      "fuel": 1717856,
+      "fuel": 1715856,
       "peak_memory": 1310720
     }
   }

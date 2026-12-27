@@ -8,6 +8,7 @@
 
 mod bounds;
 mod data;
+mod forward;
 mod inline;
 mod moves;
 mod ranges;
@@ -1159,7 +1160,7 @@ fn func<'m>(
     g.release(0);
     g.sink().end();
     let mut body = Function::new_with_locals_types(g.decls);
-    body.raw(g.code);
+    body.raw(forward::forward(&g.code));
     ((params, sh.types(&f.ret)), body)
 }
 
