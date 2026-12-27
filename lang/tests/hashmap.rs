@@ -300,10 +300,13 @@ fn generic_functions_and_types() {
     assert_eq!(shown(src), "v01");
     let (msg, at) = reject("fn f<T>(m: HashMap<T, Int>) {} fn main() {}");
     assert_eq!((msg.as_str(), at.as_str()), ("`T` cannot be a HashMap key", "T"));
-    assert_eq!(
-        hint("fn f<T>(m: HashMap<T, Int>) {} fn main() {}"),
-        "HashMap keys must be Int or Str"
-    );
+    assert_eq!(hint("fn f<T>(m: HashMap<T, Int>) {} fn main() {}"), KEY_HINT);
+    // A bound does not make `T` a key.
+    for b in ["Eq", "Ord"] {
+        let src = format!("fn f<T: {b}>(m: HashMap<T, Int>) {{}} fn main() {{}}");
+        assert_eq!(reject(&src).0, "`T` cannot be a HashMap key");
+        assert_eq!(hint(&src), KEY_HINT);
+    }
     // A type may hold itself through a `HashMap`.
     ok("struct Tree { kids: HashMap<Str, Tree> } fn main() {}");
     ok("fn main() -> Bool { let a: HashMap<Str, List<Int>> = HashMap::new(); a == a }");
@@ -365,21 +368,94 @@ fn hashmap_is_not_map() {
     );
 }
 
+const KEY_HINT: &str = "HashMap keys are Int, Str, or a struct of Int, Str and Bool fields";
+
 #[test]
-fn keys_must_be_int_or_str() {
+fn keys_must_be_int_str_or_a_struct_of_them() {
     for src in [
         "fn f(m: HashMap<Bool, Int>) {} fn main() {}",
-        "struct K { a: Int } fn f(m: HashMap<K, Int>) {} fn main() {}",
         "fn f(m: HashMap<List<Int>, Int>) {} fn main() {}",
         "fn f(m: HashMap<fn(Int), Int>) {} fn main() {}",
         "fn main() { let m: HashMap<Float, Int> = HashMap::new(); }",
+        "fn f(m: HashMap<Option<Int>, Int>) {} fn main() {}",
     ] {
         assert!(reject(src).0.ends_with("cannot be a HashMap key"), "{src}");
-        assert_eq!(hint(src), "HashMap keys must be Int or Str", "{src}");
+        assert_eq!(hint(src), KEY_HINT, "{src}");
     }
     let (msg, at) = reject("fn f(m: HashMap<Bool, Int>) {} fn main() {}");
     assert_eq!((msg.as_str(), at.as_str()), ("`Bool` cannot be a HashMap key", "Bool"));
     ok("fn f(m: HashMap<Int, HashMap<Str, Int>>, n: Map<Int, HashMap<Int, Int>>) {} fn main() {}");
+}
+
+/// L67: a struct of `Int`, `Str` and `Bool` fields is a `HashMap` key, generic instances
+/// included; anything else in a field, or no field, is not. `Map` keys stay `Int` or `Str`.
+#[test]
+fn struct_keys() {
+    for src in [
+        "struct K { a: Int } fn f(m: HashMap<K, Int>) {} fn main() {}",
+        "struct K { a: Int, s: Str, b: Bool } fn main() { let m: HashMap<K, List<K>> = HashMap::new(); }",
+        "struct P<T, U> { a: T, b: U, c: Int } fn f(m: HashMap<P<Str, Bool>, Int>) {} fn main() {}",
+        "struct K { a: Int } struct S { m: HashMap<K, S> } fn main() {}",
+        "struct S { m: HashMap<K, Int> } struct K { a: Str } fn main() {}",
+    ] {
+        ok(src);
+    }
+    let cases = [
+        ("struct I { a: Int } struct K { i: I } fn f(m: HashMap<K, Int>) {}", "K"),
+        ("enum E { A, B } fn f(m: HashMap<E, Int>) {}", "E"),
+        ("struct K { a: Int, f: Float } fn f(m: HashMap<K, Int>) {}", "K"),
+        ("struct K { a: List<Int> } fn f(m: HashMap<K, Int>) {}", "K"),
+        ("struct K { a: Option<Int> } fn f(m: HashMap<K, Int>) {}", "K"),
+        ("struct K { a: Bytes } fn f(m: HashMap<K, Int>) {}", "K"),
+        ("struct K {} fn f(m: HashMap<K, Int>) {}", "K"),
+        (
+            "struct P<T> { a: T, b: Int } fn f(m: HashMap<P<Float>, Int>) {}",
+            "P<Float>",
+        ),
+        ("struct P<T> { a: T } fn f<U>(m: HashMap<P<U>, Int>) {}", "P<U>"),
+        (
+            "struct K { a: Int } struct S { m: HashMap<P, Int> } struct P { k: K }",
+            "P",
+        ),
+    ];
+    for (src, ty) in cases {
+        let src = format!("{src} fn main() {{}}");
+        let (msg, at) = reject(&src);
+        assert_eq!(msg, format!("`{ty}` cannot be a HashMap key"), "{src}");
+        assert_eq!(at, ty, "{src}");
+        assert_eq!(hint(&src), KEY_HINT, "{src}");
+    }
+    let src = "struct K { a: Int } fn f(m: Map<K, Int>) {} fn main() {}";
+    assert_eq!(reject(src).0, "`K` cannot be a Map key");
+    assert_eq!(hint(src), "Map keys must be Int or Str; a struct key needs a `HashMap`");
+}
+
+/// L67 in the interpreter: equality field by field, insertion order, keys and display as structs.
+#[test]
+fn struct_keys_run() {
+    let src = r#"struct K { r: Int, s: Str, b: Bool }
+        fn main() -> HashMap<K, Int> {
+          let mut m: HashMap<K, Int> = HashMap::new();
+          m.insert(K { r: 2, s: "x", b: true }, 1);
+          m.insert(K { r: 1, s: "x", b: true }, 2);
+          m.insert(K { r: 2, s: "x", b: false }, 3);
+          m.insert(K { r: 2, s: "x", b: true }, 4);
+          m.remove(K { r: 1, s: "x", b: true });
+          m.insert(K { r: 1, s: "x", b: true }, 5);
+          m
+        }"#;
+    assert_eq!(
+        shown(src),
+        r#"{K { r: 2, s: "x", b: true }: 4, K { r: 2, s: "x", b: false }: 3, K { r: 1, s: "x", b: true }: 5}"#
+    );
+    let src = r#"struct P<T> { a: T, n: Int }
+        fn main() -> Int {
+          let mut m: HashMap<P<Str>, Int> = HashMap::new();
+          m.insert(P { a: "k", n: 1 }, 10);
+          let ks = m.keys();
+          m.get(P { a: "k", n: 1 }).unwrap_or(0) + m.get(P { a: "k", n: 2 }).unwrap_or(0) + ks[0].n
+        }"#;
+    assert_eq!(int(src), Value::Int(11));
 }
 
 #[test]

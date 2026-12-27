@@ -19,9 +19,12 @@ const LIST_FLOAT: u32 = 18;
 const HASH_STR_INT: u32 = 19;
 const HASH_INT_STR: u32 = 20;
 const HASH_STR_LIST: u32 = 21;
+const KEY: u32 = 22; // struct { Int, Str, Bool }
+const HASH_KEY_LIST: u32 = 23;
+const LIST_KEY: u32 = 24;
 
 const NAME: Name = Name { off: 0, len: 0 };
-const DESCS: [Desc; 22] = [
+const DESCS: [Desc; 25] = [
     Desc::Unit,
     Desc::Int,
     Desc::Bool,
@@ -77,9 +80,28 @@ const DESCS: [Desc; 22] = [
         key: desc::STR,
         value: LIST_INT,
     },
+    Desc::Record {
+        name: NAME,
+        slots: Slice { start: 6, len: 3 },
+    },
+    Desc::HashMap {
+        key: KEY,
+        value: LIST_INT,
+    },
+    Desc::List { elem: KEY },
 ];
-const SLOTS: [u32; 6] = [desc::INT, desc::STR, CHAIN, desc::STR, LIST_INT, LIST_INT];
-const FIELDS: [Name; 6] = [Name { off: 0, len: 0 }; 6];
+const SLOTS: [u32; 9] = [
+    desc::INT,
+    desc::STR,
+    CHAIN,
+    desc::STR,
+    LIST_INT,
+    LIST_INT,
+    desc::INT,
+    desc::STR,
+    desc::BOOL,
+];
+const FIELDS: [Name; 9] = [Name { off: 0, len: 0 }; 9];
 const fn variant(start: u32, len: u32) -> Variant {
     Variant {
         name: NAME,
@@ -909,6 +931,85 @@ fn hash_map_frees_what_it_holds() {
         dec(ks);
         assert!(!eq(HASH_STR_LIST, m, c));
         dec(c);
+    }
+    dec(m);
+    assert_eq!(obj::live(), before);
+}
+
+/// L67: a `HashMap` with struct keys holds a reference to each key's struct (shared, not
+/// copied) through growth, compaction after removes, sorted buckets (keys whose `Str`s collide,
+/// with equal `Int` and `Bool`) and copy-on-write; `keys` shares them; freeing the map, and
+/// each struct the program held, frees every key struct and its `Str` once.
+#[test]
+fn hash_map_struct_keys_free_what_they_hold() {
+    let _l = lock();
+    let before = obj::live();
+    let n = if cfg!(miri) { 60 } else { 2_000 };
+    let parts = crate::hmap::colliding_parts(2, 8);
+    let mut names: alloc::vec::Vec<alloc::vec::Vec<u8>> = parts[0]
+        .iter()
+        .flat_map(|a| parts[1].iter().map(move |b| [&a[..], &b[..]].concat()))
+        .collect();
+    let colliding = names.len();
+    names.extend((0..n).map(|i| alloc::format!("key {i}").into_bytes()));
+    // Key `i`: (0, a colliding `Str`, true) for the first ones, so they share one hash.
+    let key = |i: usize| {
+        let p = obj::alloc(&T, KEY, 0);
+        // SAFETY: `p` is a new struct of three slots, which take the values' references.
+        unsafe {
+            *obj::slot(&T, p, 0) = if i < colliding { 0 } else { (i % 7) as u64 };
+            *obj::slot(&T, p, 1) = to_slot(obj::new_bytes(desc::STR, &names[i]));
+            *obj::slot(&T, p, 2) = u64::from(i < colliding || i.is_multiple_of(2));
+        }
+        to_slot(p)
+    };
+    let m = coll::map_new(&T, HASH_KEY_LIST);
+    // SAFETY: `m` is a unique `HashMap<KEY, List<Int>>` (and `c`, a copy, once made unique);
+    // each key is a live struct the test owns.
+    unsafe {
+        let held = key(0);
+        coll::map_insert(&T, m, held, to_slot(ints(&[-1])));
+        // The map shares the struct: one reference more.
+        assert_eq!(rc(from_slot(held)), 2);
+        for i in 1..names.len() {
+            let k = key(i);
+            coll::map_insert(&T, m, k, to_slot(ints(&[i as i64])));
+            dec(from_slot(k));
+        }
+        // An equal struct finds the entry and is not kept.
+        let k = key(0);
+        coll::map_insert(&T, m, k, to_slot(ints(&[0])));
+        assert_eq!(rc(from_slot(k)), 1);
+        let g = coll::map_lookup(&T, m, k).unwrap();
+        assert_eq!(contents(from_slot(g)), [0]);
+        dec(from_slot(g));
+        dec(from_slot(k));
+        // Held by the program, the entry and, its bucket being sorted, the bucket's tree.
+        assert_eq!(rc(from_slot(held)), 3);
+        let c = callee(m);
+        assert_eq!(rc(from_slot(held)), 5);
+        for i in (0..names.len()).step_by(2) {
+            let k = key(i);
+            coll::map_remove(&T, c, k);
+            coll::map_insert(&T, c, k, to_slot(ints(&[])));
+            coll::map_remove(&T, c, k);
+            dec(from_slot(k));
+        }
+        assert_eq!(rc(from_slot(held)), 3);
+        assert_eq!(coll::map_len(&T, m), names.len() as i64);
+        assert_eq!(coll::map_len(&T, c), (names.len() / 2) as i64);
+        let ks = coll::map_keys(&T, m, LIST_KEY);
+        assert_eq!(rc(from_slot(held)), 4);
+        let k0 = coll::list_get(&T, ks, 0).unwrap();
+        assert_eq!(k0, held);
+        dec(from_slot(k0));
+        dec(ks);
+        assert!(!eq(HASH_KEY_LIST, m, c) && eq(HASH_KEY_LIST, c, c));
+        let d = callee(c);
+        assert!(eq(HASH_KEY_LIST, c, d));
+        dec(d);
+        dec(c);
+        dec(from_slot(held));
     }
     dec(m);
     assert_eq!(obj::live(), before);

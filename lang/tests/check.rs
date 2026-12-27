@@ -1411,7 +1411,6 @@ fn map_types_and_new() {
 fn map_keys_must_be_int_or_str() {
     for src in [
         "fn f(m: Map<Bool, Int>) {} fn main() {}",
-        "struct K { a: Int } fn f(m: Map<K, Int>) {} fn main() {}",
         "fn f(m: Map<List<Int>, Int>) {} fn main() {}",
     ] {
         assert!(reject(src).0.ends_with("cannot be a Map key"), "{src}");

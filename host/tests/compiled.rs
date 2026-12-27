@@ -2382,6 +2382,124 @@ fn hash_map_colliding_keys_stay_fast() {
     assert!(t.elapsed().as_secs() < 30, "interpreted: {:?}", t.elapsed());
 }
 
+/// L67: struct keys, every `HashMap` method, both ways: a key built inline, from a local, from a
+/// field and from a generic instance; `get`, `insert` over an existing key, `remove`, `keys`,
+/// iteration, display, `==` against a copy changed in a callee, a struct key holding a `Str`
+/// that is also a value and a `HashMap` nested as a value.
+#[test]
+fn hash_map_struct_keys() {
+    let src = r#"struct K { route: Int, name: Str, ok: Bool }
+        struct P<T> { a: T, b: Int }
+        struct W { k: K }
+        fn bump(m: HashMap<K, Int>, k: K) -> HashMap<K, Int> { let mut m = m; m.insert(k, 99); m }
+        fn main() -> Str {
+          let mut m: HashMap<K, Int> = HashMap::new();
+          m.insert(K { route: 1, name: "a", ok: true }, 10);
+          m.insert(K { route: 2, name: "bbbbbbbbbbbbbbbbbbbb", ok: false }, 20);
+          m.insert(K { route: 1, name: "a", ok: true }, 11);
+          m.insert(K { route: 1, name: "a", ok: false }, 12);
+          let k = K { route: 2, name: "bbbbbbbbbbbbbbbbbbbb", ok: false };
+          let w = W { k: K { route: -9223372036854775807 - 1, name: "", ok: true } };
+          m.insert(w.k, 30);
+          let g = m.get(k).unwrap_or(-1) + m.get(w.k).unwrap_or(-1) + m.get(K { route: 3, name: "a", ok: true }).unwrap_or(-100);
+          m.remove(K { route: 9, name: "z", ok: true });
+          let n = bump(m, k);
+          let mut o = m;
+          o.remove(k);
+          let mut s = "";
+          for x in m.keys() { s = s + x.name + x.route.to_str() + if x.ok { "t" } else { "f" } + ","; }
+          let mut q: HashMap<P<Str>, HashMap<K, List<Str>>> = HashMap::new();
+          let mut inner: HashMap<K, List<Str>> = HashMap::new();
+          inner.insert(k, [k.name]);
+          q.insert(P { a: "x", b: 1 }, inner);
+          q.insert(P { a: "x", b: 2 }, HashMap::new());
+          q.remove(P { a: "x", b: 2 });
+          let e: HashMap<K, Int> = HashMap::new();
+          let f: HashMap<K, Int> = HashMap::new();
+          s + "|" + g.to_str() + "|" + m.len().to_str() + o.len().to_str() + n.len().to_str()
+            + "|" + if m == n { "eq" } else { "ne" } + if m == m { "eq" } else { "ne" } + if e == f { "eq" } else { "ne" }
+            + "|" + q.get(P { a: "x", b: 1 }).unwrap_or(HashMap::new()).get(k).unwrap_or([]).len().to_str() + q.len().to_str()
+        }"#;
+    assert_eq!(
+        value(src),
+        "a1t,bbbbbbbbbbbbbbbbbbbb2f,a1f,-9223372036854775808t,|-50|434|neeqeq|11"
+    );
+    // Display shows each key as its struct.
+    let src = r#"struct K { r: Int, s: Str }
+        fn main() -> HashMap<K, Bool> { let mut m: HashMap<K, Bool> = HashMap::new(); m.insert(K { r: 2, s: "x" }, true); m.insert(K { r: 1, s: "y" }, false); m }"#;
+    assert_eq!(value(src), r#"{K { r: 2, s: "x" }: true, K { r: 1, s: "y" }: false}"#);
+}
+
+/// L67's property: random keys `K { a, s, b }` (a few `Int`s with the extremes, `Str`s whose
+/// hashes all collide (`colliding_parts`) or not, both `Bool`s), so many keys share a bucket and
+/// buckets become sorted, under random inserts, removes and lookups on a map and on a copy; the
+/// result, the map and the copy, compiled = interpreted. Under `KIO_TEST_HEAP=1` a leaked or
+/// twice-freed key fails the run.
+#[test]
+fn hash_map_struct_keys_property() {
+    let lit = |p: &[u8]| {
+        let s = std::str::from_utf8(p).unwrap();
+        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    };
+    let parts = lang::hmap::colliding_parts(2, 4);
+    let mut strs: Vec<String> = Vec::new();
+    for x in &parts[0] {
+        for y in &parts[1] {
+            strs.push(lit(&[&x[..], &y[..]].concat()));
+        }
+    }
+    strs.extend(["\"\"", "\"a\"", "\"ab\"", "\"a longer string than twelve\""].map(String::from));
+    let ints = ["0", "1", "-1", "9223372036854775807", "-9223372036854775807 - 1"];
+    let mut state: u64 = 0x6b69_6f4c_3637;
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    // The most keys of `m` with one hash at once, which must pass `TREEIFY` (a sorted bucket).
+    let mut most = 0;
+    for _ in 0..6 {
+        let mut ops = Vec::new();
+        let mut present = std::collections::HashSet::new();
+        for i in 0..300 {
+            let (a, si, b) = (next(ints.len()), next(strs.len()), next(2) == 1);
+            let k = format!("K {{ a: {}, s: ss[{si}], b: {b} }}", ints[a]);
+            let op = next(10);
+            match op {
+                0..=4 => _ = present.insert((a, si, b)),
+                6 | 7 => _ = present.remove(&(a, si, b)),
+                _ => {}
+            }
+            let same = |&&(x, y, z): &&(usize, usize, bool)| x == a && z == b && y < 16;
+            most = most.max(present.iter().filter(same).count());
+            ops.push(match op {
+                0..=4 => format!("m.insert({k}, {i});"),
+                5 => format!("c.insert({k}, {i});"),
+                6 | 7 => format!("m.remove({k});"),
+                8 => format!("sum = (sum * 31 + m.get({k}).unwrap_or(-1)) % 1000000007;"),
+                _ => format!("if c == m {{ sum += 1; }} c = m; c.remove({k});"),
+            });
+        }
+        let src = format!(
+            "struct K {{ a: Int, s: Str, b: Bool }}
+             struct R {{ sum: Int, m: HashMap<K, Int>, c: HashMap<K, Int>, ks: List<K> }}
+             fn main() -> R {{
+               let ss = [{}];
+               let mut m: HashMap<K, Int> = HashMap::new();
+               let mut c: HashMap<K, Int> = HashMap::new();
+               let mut sum = 0;
+               {}
+               R {{ sum: sum, m: m, c: c, ks: m.keys() }}
+             }}",
+            strs.join(", "),
+            ops.join("\n")
+        );
+        value(&src);
+    }
+    assert!(most > lang::hmap::TREEIFY, "{most}");
+}
+
 /// P16: a container taken out of an enum payload or a struct field at its last use, changed
 /// and put back, changes in place: 2,000 inserts cost at most 2.2 times 1,000 (each was a
 /// whole copy: 180.6 M fuel for 1,000 and 724.5 M for 2,000 through a `Json::Obj`).

@@ -71,26 +71,40 @@ pub enum Value {
 // Lists, structs and enums hold values inline, so keep `Value` small: 40 bytes on 64-bit targets.
 const _: () = assert!(std::mem::size_of::<Value>() <= 40);
 
-/// A `Map` key: an `Int` or a `Str`.
+/// A `Map` key: an `Int` or a `Str`; a `HashMap` key may also be a struct of `Int`, `Str` and
+/// `Bool` fields (L67), ordered field by field.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
     Int(i64),
     Str(String),
+    /// Only as a struct key's field.
+    Bool(bool),
+    /// A struct key: the struct and its fields in declaration order.
+    Struct(StructId, Box<[Key]>),
 }
 
 impl Key {
-    fn from_value(v: Value) -> Key {
-        match v {
+    pub(crate) fn from_value(v: Value) -> Key {
+        Key::of(v).expect("checked key")
+    }
+
+    /// The key of `v`, if `v` can be one.
+    pub(crate) fn of(v: Value) -> Option<Key> {
+        Some(match v {
             Value::Int(n) => Key::Int(n),
             Value::Str(s) => Key::Str(s.to_string()),
-            _ => unreachable!("checked key"),
-        }
+            Value::Bool(b) => Key::Bool(b),
+            Value::Struct(s, vs) => Key::Struct(s, vs.into_iter().map(Key::of).collect::<Option<_>>()?),
+            _ => return None,
+        })
     }
 
     pub(crate) fn to_value(&self) -> Value {
         match self {
             Key::Int(n) => Value::Int(*n),
             Key::Str(s) => Value::Str(s.as_str().into()),
+            Key::Bool(b) => Value::Bool(*b),
+            Key::Struct(s, ks) => Value::Struct(*s, ks.iter().map(Key::to_value).collect()),
         }
     }
 }
@@ -100,6 +114,8 @@ impl HashKey for Key {
         match self {
             Key::Int(n) => hmap::hash_int(*n),
             Key::Str(s) => hmap::hash_bytes(s.as_bytes()),
+            Key::Bool(b) => hmap::hash_int(i64::from(*b)),
+            Key::Struct(_, ks) => hmap::hash_fields(ks.iter().map(HashKey::hash)),
         }
     }
 }

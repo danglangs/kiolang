@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 macro_rules! id {
     ($($name:ident),*) => {$(
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         pub struct $name(pub u32);
     )*};
 }

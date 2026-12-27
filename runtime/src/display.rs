@@ -7,7 +7,7 @@
 //! so a deep value costs heap, not stack.
 
 use crate::desc::{self, Desc, Table};
-use crate::obj::{self, field, from_slot, HashMap, Header, Key, Map, HEADER};
+use crate::obj::{self, field, from_slot, to_slot, HashMap, Header, Key, Map, RecHashMap, HEADER};
 use alloc::vec::Vec;
 use core::fmt::Write;
 
@@ -132,6 +132,15 @@ unsafe fn expand<'a>(t: &Table<'a>, d: u32, v: u64, out: &mut Vec<u8>, work: &mu
                 value,
                 (*field::<Map>(p, HEADER)).iter().rev().map(|(k, v)| (k, v.get())),
             ),
+            // A struct key shows as the struct it holds (L67).
+            Desc::HashMap { key, value } if obj::key_slots(t, key).is_some() => shown_entries(
+                work,
+                value,
+                (*field::<RecHashMap>(p, HEADER))
+                    .iter()
+                    .rev()
+                    .map(|(k, &v)| (Item::Val(key, to_slot(k.object())), v)),
+            ),
             Desc::HashMap { key, value } => entries(
                 work,
                 key,
@@ -182,14 +191,23 @@ unsafe fn expand<'a>(t: &Table<'a>, d: u32, v: u64, out: &mut Vec<u8>, work: &mu
 
 /// Pushes a map's `{k: v, ..}`, its entries given last first.
 fn entries<'a>(work: &mut Vec<Item<'a>>, key: u32, value: u32, items: impl Iterator<Item = (&'a Key, u64)>) {
+    let items = items.map(|(k, e)| {
+        let k = match k {
+            Key::Int(n) => Item::Val(key, *n as u64),
+            Key::Str(s) => Item::Quoted(s),
+        };
+        (k, e)
+    });
+    shown_entries(work, value, items);
+}
+
+/// `entries` with each key's item made.
+fn shown_entries<'a>(work: &mut Vec<Item<'a>>, value: u32, items: impl Iterator<Item = (Item<'a>, u64)>) {
     work.push(Item::Text(b"}"));
     separated(work, items, |work, (k, e)| {
         work.push(Item::Val(value, e));
         work.push(Item::Text(b": "));
-        work.push(match k {
-            Key::Int(n) => Item::Val(key, *n as u64),
-            Key::Str(s) => Item::Quoted(s),
-        });
+        work.push(k);
     });
     work.push(Item::Text(b"{"));
 }

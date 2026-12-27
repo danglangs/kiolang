@@ -147,6 +147,9 @@ pub enum Kind {
     MapOfPtrs,
     HashMap,
     HashMapOfPtrs,
+    /// A `HashMap` with struct keys (L67), its values pointers or not.
+    RecHashMap,
+    RecHashMapOfPtrs,
     /// `Unit`, `Int`, `Bool`, `Float`: not an object.
     Scalar,
 }

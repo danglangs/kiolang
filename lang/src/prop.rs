@@ -165,13 +165,9 @@ fn gen(m: &Module, ty: &Ty, r: &mut Rng, size: usize, depth: usize) -> Value {
     }
 }
 
-/// A map key from a generated `Int` or `Str`.
+/// A map key from a generated `Int`, `Str` or struct of them and `Bool`s.
 fn key(v: Value) -> Key {
-    match v {
-        Value::Int(n) => Key::Int(n),
-        Value::Str(s) => Key::Str(s.to_string()),
-        _ => unreachable!("checked key"),
-    }
+    Key::from_value(v)
 }
 
 /// Whether `ty` holds enum `e`, through any struct, enum or container; `seen` are the structs
@@ -810,11 +806,7 @@ impl Decoder<'_> {
             Ty::Map(kt, t) | Ty::HashMap(kt, t) => {
                 let (mut sorted, mut hashed) = (BTreeMap::new(), HashMap::new());
                 for i in 0..self.len(slot)? {
-                    let key = match self.part(kt, slot, 2 * i + 1, depth)? {
-                        Value::Int(n) => Key::Int(n),
-                        Value::Str(s) => Key::Str(s.to_string()),
-                        _ => return Err(MALFORMED),
-                    };
+                    let key = Key::of(self.part(kt, slot, 2 * i + 1, depth)?).ok_or(MALFORMED)?;
                     let v = self.part(t, slot, 2 * i + 2, depth)?;
                     match ty {
                         Ty::Map(..) => _ = sorted.insert(key, v),

@@ -351,7 +351,7 @@ pub fn encode(j: &Value) -> String {
                     out.push(':');
                     next = Some(x);
                 }
-                Some((Key::Int(_), _)) => unreachable!("checked Map<Str, Json>"),
+                Some(_) => unreachable!("checked Map<Str, Json>"),
                 None => {
                     out.push('}');
                     stack.pop();

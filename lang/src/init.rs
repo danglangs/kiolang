@@ -462,11 +462,7 @@ impl<'a> Reader<'a> {
                 let n = self.count(2)?;
                 let (mut sorted, mut hashed) = (BTreeMap::new(), HashMap::new());
                 for _ in 0..n {
-                    let key = match self.value(k)? {
-                        Value::Int(n) => Key::Int(n),
-                        Value::Str(s) => Key::Str(s.to_string()),
-                        _ => return None,
-                    };
+                    let key = Key::of(self.value(k)?)?;
                     let v = self.value(t)?;
                     match ty {
                         Ty::Map(..) => _ = sorted.insert(key, v),

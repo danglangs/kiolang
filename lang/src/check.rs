@@ -1352,9 +1352,18 @@ fn resolve(
             ("List", [a]) => Ok(Ty::List(Box::new(resolve(a, caps, structs, enums, scope)?))),
             ("Map" | "HashMap", [k, v]) => {
                 let key = resolve(k, caps, structs, enums, scope)?;
-                if !matches!(key, Ty::Int | Ty::Str) {
+                let ok = match n.as_str() {
+                    "Map" => matches!(key, Ty::Int | Ty::Str),
+                    _ => hash_key(&key, structs, scope),
+                };
+                if !ok {
                     let msg = format!("`{key}` cannot be a {n} key");
-                    return Err(err(k.span, msg, Some(&format!("{n} keys must be Int or Str"))));
+                    let hint = match (n.as_str(), &key) {
+                        ("Map", Ty::Struct(..)) => "Map keys must be Int or Str; a struct key needs a `HashMap`",
+                        ("Map", _) => "Map keys must be Int or Str",
+                        _ => "HashMap keys are Int, Str, or a struct of Int, Str and Bool fields",
+                    };
+                    return Err(err(k.span, msg, Some(hint)));
                 }
                 let (k, v) = (Box::new(key), Box::new(resolve(v, caps, structs, enums, scope)?));
                 Ok(if n == "Map" { Ty::Map(k, v) } else { Ty::HashMap(k, v) })
@@ -1388,6 +1397,34 @@ fn resolve(
                 Err(d)
             }
         },
+    }
+}
+
+/// Whether `ty` can be a `HashMap` key (L67): `Int`, `Str`, or a struct (an instance, for a
+/// generic one) with at least one field, each `Int`, `Str` or `Bool`. A struct is accepted while
+/// fields are being resolved the first time (`scope.types` is `None`) and checked on the second.
+fn hash_key(ty: &Ty, structs: &HashMap<String, Struct>, scope: Scope) -> bool {
+    match ty {
+        Ty::Int | Ty::Str => true,
+        Ty::Struct(k, args) => {
+            let Some((fields, _)) = scope.types else {
+                return true;
+            };
+            let (Some(fs), Some(s)) = (fields.get(k), structs.get(k)) else {
+                return false;
+            };
+            let binds: Vec<(String, Ty)> = s
+                .tparams
+                .iter()
+                .map(|t| t.name.clone())
+                .zip(args.iter().cloned())
+                .collect();
+            !fs.is_empty()
+                && fs
+                    .iter()
+                    .all(|(_, t)| matches!(subst(t, &binds), Ty::Int | Ty::Str | Ty::Bool))
+        }
+        _ => false,
     }
 }
 

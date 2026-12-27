@@ -20,7 +20,9 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+- A `HashMap` key may be a struct whose fields are each `Int`, `Str` or `Bool`, generic instances included (L67): `HashMap<K, Int>` with `struct K { route: Int, ms: Int }`, so a pair no longer has to be packed into an `Int`. `Map` keys stay `Int` or `Str`. The hint for a refused `HashMap` key changed (Scripts: "HashMap keys are Int, Str, or a struct of Int, Str and Bool fields").
+
+None breaking.
 
 ## 0.1.39
 

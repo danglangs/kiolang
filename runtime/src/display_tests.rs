@@ -195,6 +195,7 @@ fn map_key(key: u32, k: &lang::Key) -> Key {
     let k = match k {
         lang::Key::Int(n) => Key::Int(*n),
         lang::Key::Str(s) => Key::Str(s.as_bytes().into()),
+        k => panic!("{k:?} is not an Int or Str key"),
     };
     assert_eq!(key, if matches!(k, Key::Int(_)) { desc::INT } else { desc::STR });
     k

@@ -3288,9 +3288,16 @@ impl<'m> FuncGen<'_, 'm> {
                 None => self.sink().local_set(cur),
             };
         } else {
-            // The value becomes the container's; a key is borrowed, then dropped.
+            // The value becomes the container's; a key is borrowed, then dropped. An unboxed
+            // struct key (L67) is boxed for the call, and the box dropped after it.
             self.sink().local_get(cur);
+            let mut boxes = Vec::new();
             for (i, &(x, t)) in args.iter().enumerate() {
+                if !stored(n + i) && self.boxes(&x.ty) {
+                    boxes.push(self.box_operand(x, t, borrowed[n + i]));
+                    self.sink().i64_extend_i32_u();
+                    continue;
+                }
                 self.get(x, t);
                 if !stored(n + i) {
                     self.slot_in(&x.ty);
@@ -3302,6 +3309,9 @@ impl<'m> FuncGen<'_, 'm> {
                 Mut::MapRemove => "rt_map_remove",
                 op => unreachable!("{op:?} is handled above"),
             });
+            for b in boxes {
+                self.dec(b);
+            }
             if let (Mut::MapInsert | Mut::MapRemove, (k, Val::One(t))) = (op, args[0]) {
                 if self.sh.is_ptr(&k.ty) && !borrowed[n] {
                     self.dec(t);

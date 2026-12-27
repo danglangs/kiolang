@@ -242,11 +242,201 @@ impl HashKey for Key {
     }
 }
 
+/// A struct key of a `HashMap` (L67): a counted reference to a struct object each of whose
+/// slots is an `Int`, a `Bool` or a `Str` (`key_slots`), with the struct's slot descriptors, so
+/// keys compare, hash and drop without a `Table`. A counted struct is never changed in place (as
+/// a `Str`, `StrKey`), nor are its `Str`s while it holds them, so the key's fields, and its place
+/// in its map, stay fixed while it lives. Ordered field by field in declaration order: an `Int`
+/// numerically, a `Bool` as 0 and 1, a `Str` by its bytes.
+pub struct RecKey {
+    s: NonNull<Header>,
+    /// `n` descriptors in the run's `Table::slots`, which outlives every map.
+    slots: NonNull<u32>,
+    n: u32,
+}
+
+impl RecKey {
+    /// The key for struct `s`, of slot descriptors `slots`, holding a new reference to it.
+    ///
+    /// # Safety
+    /// `s` is a live struct whose slots are `slots`, which `key_slots` accepted, and the table
+    /// holding `slots` outlives the key.
+    pub unsafe fn shared(s: *mut Header, slots: &[u32]) -> RecKey {
+        // SAFETY: the caller's guarantee.
+        unsafe {
+            inc(s);
+            RecKey::of(s, slots)
+        }
+    }
+
+    /// A key that borrows struct `s` for a lookup: it counts nothing.
+    ///
+    /// # Safety
+    /// As `shared`, and `s` outlives the probe, which is only compared with, never put in a
+    /// map: the `ManuallyDrop` keeps it from dropping a reference it does not hold.
+    pub unsafe fn probe(s: *mut Header, slots: &[u32]) -> ManuallyDrop<RecKey> {
+        // SAFETY: the caller's guarantee.
+        ManuallyDrop::new(unsafe { RecKey::of(s, slots) })
+    }
+
+    /// # Safety
+    /// As `shared`.
+    unsafe fn of(s: *mut Header, slots: &[u32]) -> RecKey {
+        // SAFETY: a live object and a slice are not null.
+        unsafe {
+            RecKey {
+                s: NonNull::new_unchecked(s),
+                slots: NonNull::new_unchecked(slots.as_ptr().cast_mut()),
+                n: slots.len() as u32,
+            }
+        }
+    }
+
+    /// The struct object, which the key keeps alive.
+    pub fn object(&self) -> *mut Header {
+        self.s.as_ptr()
+    }
+
+    fn slots(&self) -> &[u32] {
+        // SAFETY: `n` descriptors of a table that outlives the key (`shared`).
+        unsafe { core::slice::from_raw_parts(self.slots.as_ptr(), self.n as usize) }
+    }
+
+    /// Slot `i`'s value.
+    fn word(&self, i: usize) -> u64 {
+        assert!(i < self.n as usize);
+        // SAFETY: the struct is live while the key is, and has `n` slots.
+        unsafe { *field::<u64>(self.s.as_ptr(), HEADER + 8 * i) }
+    }
+
+    /// The bytes of `Str` slot value `w`.
+    fn str(w: u64) -> &'static [u8] {
+        // SAFETY: a `Str` slot of a live key's struct holds a live `Str`, unchanged while the
+        // key lives; the slice is used only while both keys being compared or hashed live.
+        unsafe { bytes(from_slot(w)) }
+    }
+}
+
+impl Clone for RecKey {
+    fn clone(&self) -> RecKey {
+        // SAFETY: the struct is live while the key is, and the clone holds a new reference.
+        unsafe { inc(self.s.as_ptr()) };
+        RecKey {
+            s: self.s,
+            slots: self.slots,
+            n: self.n,
+        }
+    }
+}
+
+impl Drop for RecKey {
+    fn drop(&mut self) {
+        // SAFETY: the key holds a reference to a live struct of these slots (a probe never
+        // drops).
+        unsafe { dec_key_struct(self.s.as_ptr(), self.slots()) }
+    }
+}
+
+impl core::fmt::Debug for RecKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "RecKey({:?})", self.s)
+    }
+}
+
+impl Ord for RecKey {
+    fn cmp(&self, other: &RecKey) -> core::cmp::Ordering {
+        debug_assert!(self.slots() == other.slots());
+        for (i, &d) in self.slots().iter().enumerate() {
+            let (a, b) = (self.word(i), other.word(i));
+            let o = match d {
+                desc::STR if a == b => core::cmp::Ordering::Equal,
+                desc::STR => crate::text::bytes_cmp(RecKey::str(a), RecKey::str(b)),
+                _ => (a as i64).cmp(&(b as i64)),
+            };
+            if o.is_ne() {
+                return o;
+            }
+        }
+        core::cmp::Ordering::Equal
+    }
+}
+
+impl PartialOrd for RecKey {
+    fn partial_cmp(&self, other: &RecKey) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for RecKey {
+    fn eq(&self, other: &RecKey) -> bool {
+        debug_assert!(self.slots() == other.slots());
+        self.slots().iter().enumerate().all(|(i, &d)| {
+            let (a, b) = (self.word(i), other.word(i));
+            a == b || (d == desc::STR && crate::text::bytes_eq(RecKey::str(a), RecKey::str(b)))
+        })
+    }
+}
+
+impl Eq for RecKey {}
+
+/// As the interpreter's: each field's hash (a `Bool` as the `Int` 0 or 1), mixed in order.
+impl HashKey for RecKey {
+    fn hash(&self) -> u64 {
+        let field = |(i, &d): (usize, &u32)| match d {
+            desc::STR => hmap::hash_bytes(RecKey::str(self.word(i))),
+            _ => hmap::hash_int(self.word(i) as i64),
+        };
+        hmap::hash_fields(self.slots().iter().enumerate().map(field))
+    }
+}
+
+/// The slot descriptors of key type `key` if it is a struct, which can be a `HashMap` key only
+/// if it has a slot and each is an `Int`, a `Bool` or a `Str` (the checker's rule, L67; another
+/// struct is a panic, which is a trap); `None` for any other type.
+pub fn key_slots<'t>(t: &Table<'t>, key: u32) -> Option<&'t [u32]> {
+    if key == desc::INT || key == desc::STR {
+        return None;
+    }
+    let Desc::Record { slots, .. } = t.desc(key) else {
+        return None;
+    };
+    let slots = t.slots(slots);
+    assert!(
+        !slots.is_empty() && slots.iter().all(|&d| matches!(d, desc::INT | desc::BOOL | desc::STR)),
+        "descriptor {key} is not a key type"
+    );
+    Some(slots)
+}
+
+/// `dec` of a struct key's object, whose slots are `slots` (`key_slots`), which needs no
+/// `Table`: its `Str`s are dropped as `dec_bytes` does.
+///
+/// # Safety
+/// `p` is a live struct of slots `slots` whose reference the caller holds.
+unsafe fn dec_key_struct(p: *mut Header, slots: &[u32]) {
+    // SAFETY: the caller's guarantee; a struct's slots start at HEADER, and its size is that of
+    // `alloc`.
+    unsafe {
+        if release(p) {
+            for (i, &d) in slots.iter().enumerate() {
+                if d == desc::STR {
+                    dec_bytes(from_slot(*field::<u64>(p, HEADER + 8 * i)));
+                }
+            }
+            free_memory(p, HEADER + 8 * slots.len());
+        }
+    }
+}
+
 pub type List = Vec<u64>;
 /// Values are `Cell`s so that a value `coll::map_get` found may be replaced later through a
 /// pointer taken from a shared search (`MapBody::last`).
 pub type Map = BTreeMap<Key, Cell<u64>>;
 pub type HashMap = hmap::HashMap<Key, u64>;
+/// A `HashMap` with struct keys (L67): the same object layout, with this table at HEADER.
+pub type RecHashMap = hmap::HashMap<RecKey, u64>;
+const _: () =
+    assert!(size_of::<HashMap>() == size_of::<RecHashMap>() && align_of::<HashMap>() == align_of::<RecHashMap>());
 
 /// How a `List` object holds its elements: the parts of a `Vec<u64>`, in a layout fixed here
 /// (`Vec`'s own is not), so generated code may read them. On wasm32 the elements' address is
@@ -647,6 +837,14 @@ pub fn new_hash_map(desc: u32, m: HashMap) -> *mut Header {
     p
 }
 
+/// A `HashMap` with struct keys, of descriptor `desc`, owning its values' references.
+pub fn new_rec_hash_map(desc: u32, m: RecHashMap) -> *mut Header {
+    let p = new(HEADER + size_of::<RecHashMap>(), desc);
+    // SAFETY: room for a `RecHashMap` at HEADER, aligned (asserted above).
+    unsafe { field::<RecHashMap>(p, HEADER).write(m) };
+    p
+}
+
 /// Adds a reference.
 ///
 /// # Safety
@@ -754,6 +952,10 @@ fn desc_plan(t: &Table, d: Desc) -> Plan {
         },
         Desc::Map { value, .. } if t.is_ptr(value) => Kind::MapOfPtrs,
         Desc::Map { .. } => Kind::Map,
+        Desc::HashMap { key, value } if key_slots(t, key).is_some() => match t.is_ptr(value) {
+            true => Kind::RecHashMapOfPtrs,
+            false => Kind::RecHashMap,
+        },
         Desc::HashMap { value, .. } if t.is_ptr(value) => Kind::HashMapOfPtrs,
         Desc::HashMap { .. } => Kind::HashMap,
         Desc::Unit | Desc::Int | Desc::Bool | Desc::Float => Kind::Scalar,
@@ -942,6 +1144,16 @@ unsafe fn free(t: &Table, mut p: *mut Header) {
                     ptr::drop_in_place(field::<HashMap>(p, HEADER));
                     HEADER + size_of::<HashMap>()
                 }
+                // Each key's struct is dropped with the table (`RecKey`), its `Str`s with it.
+                Kind::RecHashMap | Kind::RecHashMapOfPtrs => {
+                    if kind == Kind::RecHashMapOfPtrs {
+                        (*field::<RecHashMap>(p, HEADER))
+                            .values()
+                            .for_each(|&v| child(from_slot(v)));
+                    }
+                    ptr::drop_in_place(field::<RecHashMap>(p, HEADER));
+                    HEADER + size_of::<RecHashMap>()
+                }
                 Kind::Enum | Kind::Scalar => not_an_object(),
             };
             n += 1;
@@ -1019,6 +1231,10 @@ unsafe fn copy(t: &Table, p: *mut Header) -> *mut Header {
                 map: (*field::<Map>(p, HEADER)).clone(),
                 last: None,
             }),
+            // Each key gains a reference to its struct (`RecKey::clone`).
+            Desc::HashMap { key, .. } if key_slots(t, key).is_some() => {
+                field::<RecHashMap>(q, HEADER).write((*field::<RecHashMap>(p, HEADER)).clone())
+            }
             Desc::HashMap { .. } => field::<HashMap>(q, HEADER).write((*field::<HashMap>(p, HEADER)).clone()),
             _ => ptr::copy_nonoverlapping(field::<u8>(p, HEADER), field(q, HEADER), size - HEADER),
         }
@@ -1035,6 +1251,11 @@ unsafe fn ptrs(t: &Table, p: *mut Header, mut f: impl FnMut(*mut Header)) {
             Desc::List { elem } if t.is_ptr(elem) => elems(p).iter().for_each(|&v| f(from_slot(v))),
             Desc::Map { value, .. } if t.is_ptr(value) => {
                 (*field::<Map>(p, HEADER)).values().for_each(|v| f(from_slot(v.get())))
+            }
+            Desc::HashMap { key, value } if t.is_ptr(value) && key_slots(t, key).is_some() => {
+                (*field::<RecHashMap>(p, HEADER))
+                    .values()
+                    .for_each(|&v| f(from_slot(v)))
             }
             Desc::HashMap { value, .. } if t.is_ptr(value) => {
                 (*field::<HashMap>(p, HEADER)).values().for_each(|&v| f(from_slot(v)))

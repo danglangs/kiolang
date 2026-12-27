@@ -60,6 +60,11 @@ pub fn hash_bytes(b: &[u8]) -> u64 {
     fmix(h)
 }
 
+/// The hash of a struct key (L67) whose fields hash to `hs`, in declaration order.
+pub fn hash_fields(hs: impl IntoIterator<Item = u64>) -> u64 {
+    hs.into_iter().fold(0, mix)
+}
+
 /// FxHash's step.
 pub fn mix(h: u64, w: u64) -> u64 {
     (h.rotate_left(5) ^ w).wrapping_mul(0x517c_c1b7_2722_0a95)
