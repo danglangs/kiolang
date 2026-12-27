@@ -823,8 +823,8 @@ fn deep_quotes_and_items_with_lazy_lines() {
 
 #[test]
 fn deep_quotes_with_lazy_brackets() {
-  let body = "a\na\n]]\n".repeat(760);
-  assert_eq(html(">>>>>>>>a\n>>>>>>>>a\n]]\n".repeat(760)), quotes(8, "<p>" + body.slice(0, body.len() - 1) + "</p>\n"));
+  let body = "a\na\n]]\n".repeat(785);
+  assert_eq(html(">>>>>>>>a\n>>>>>>>>a\n]]\n".repeat(785)), quotes(8, "<p>" + body.slice(0, body.len() - 1) + "</p>\n"));
 }
 
 // Lazy lines in lists 8 deep (P25: 24,000 fuel a byte at 32 deep before, under 6,000 after).
