@@ -70,7 +70,7 @@ jobs:
       - run: cargo +nightly-2026-11-09 miri test -p runtime -- plan_tests heap_tests
   e3:
     # E3's references and detectors; the Python arm's sandbox is macOS sandbox-exec.
-    runs-on: macos-latest
+    runs-on: macos-15  # macos-latest (26) often gets no runner
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
