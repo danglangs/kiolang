@@ -20,6 +20,11 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
+None yet.
+
+## 0.1.40
+
+- Compiled code turns a `local.set` read back by the next instruction into a `local.tee`, or drops both when that is the local's only read (P35); values and errors unchanged. Fuel: 1-7% less on most programs (fib -6.8%, loop -4.9%, kio-web unzip -3%).
 - A `HashMap` key may be a struct whose fields are each `Int`, `Str` or `Bool`, generic instances included (L67): `HashMap<K, Int>` with `struct K { route: Int, ms: Int }`, so a pair no longer has to be packed into an `Int`. `Map` keys stay `Int` or `Str`. The hint for a refused `HashMap` key changed (Scripts: "HashMap keys are Int, Str, or a struct of Int, Str and Bool fields").
 
 None breaking.
