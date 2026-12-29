@@ -91,6 +91,8 @@ pub struct Line {
     pub invariant: Option<(u32, u32)>,
     /// A refuted line's run (H90): its arguments, and whether it checked clause calls.
     pub replay: Option<(Vec<Value>, bool)>,
+    /// A refuted `ensures`' `result` on that run, when the clause names it (RV8a's verdict line).
+    pub result: Option<String>,
 }
 
 /// What showed a function's assumptions satisfiable: its vacuity query's `sat`, or a run.
@@ -161,6 +163,7 @@ impl Line {
             vacuity: None,
             invariant: None,
             replay: None,
+            result: None,
         }
     }
 }
@@ -1037,6 +1040,9 @@ impl<'a> Prover<'a> {
         l.status = Status::Refuted;
         l.values = values;
         l.replay = Some((args.to_vec(), deep));
+        if matches!(o.kind, Kind::Ensures(_)) {
+            l.result = (e.msg.lines()).find_map(|x| x.strip_prefix("  result = ").map(String::from));
+        }
         // H102: where the invariant broke, as the run's violation says.
         let vs: Vec<String> = l.values.iter().map(|(p, v)| format!("{p} = {v}")).collect();
         let at = match vs.is_empty() {

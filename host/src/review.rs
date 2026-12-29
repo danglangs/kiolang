@@ -430,7 +430,7 @@ pub(crate) fn review(path: &str, flags: &[&str], json: bool, verbose: bool) -> i
     page.reasons
         .sort_by_key(|r| SECTIONS.iter().position(|s| *s == r.section));
     let code = exit_code(&page.reasons);
-    let mut text = String::new();
+    let mut text = format!("{}\n", verdict(&page.reasons, code));
     if let Some((rows, _)) = &requirements {
         section(&mut text, "Requirements", rows);
     }
@@ -523,6 +523,8 @@ struct Reason {
     function: Option<String>,
     /// The page's row.
     what: String,
+    /// The row in plain words for the verdict line, when it differs (RV8a); not in `--json`.
+    plain: Option<String>,
 }
 
 /// The sections a reason can name, in page order (dependencies are rows of Not checked).
@@ -558,7 +560,13 @@ impl Reason {
             kind,
             function,
             what,
+            plain: None,
         }
+    }
+
+    fn plain(mut self, words: String) -> Reason {
+        self.plain = Some(words);
+        self
     }
 
     fn code(&self) -> i32 {
@@ -570,6 +578,22 @@ impl Reason {
 
     fn json(&self) -> serde_json::Value {
         json!({"section": self.section, "kind": self.kind, "function": self.function, "what": self.what})
+    }
+}
+
+/// The page's first line (RV8a): `OK`, or the verdict and its first reason of the exit's code
+/// in page order, with how many more there are.
+fn verdict(reasons: &[Reason], code: i32) -> String {
+    let word = match code {
+        0 => return "OK".into(),
+        3 => "REVIEW REQUIRED",
+        _ => "FAILED",
+    };
+    let of: Vec<&Reason> = reasons.iter().filter(|r| r.code() == code).collect();
+    let first = of.first().map_or("", |r| r.plain.as_deref().unwrap_or(&r.what));
+    match of.len() {
+        0 | 1 => format!("{word}: {first}"),
+        n => format!("{word}: {first} and {} more", n - 1),
     }
 }
 
@@ -2287,8 +2311,16 @@ fn tests(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
             if let Some(rest) = lines[0].strip_prefix("FAIL ") {
                 lines[0] = format!("FAIL {prefix}{rest}");
             }
-            page.reasons
-                .push(Reason::new("tests", "failed", None, lines[0].clone()));
+            let mut reason = Reason::new("tests", "failed", None, lines[0].clone());
+            // The verdict line's words (RV8a): `test small fails (4 cases compiled; seed 1)`.
+            if let Some(rest) = lines[0].strip_prefix("FAIL ") {
+                let plain = match rest.split_once("  ") {
+                    Some((name, more)) => format!("test {name} fails {more}"),
+                    None => format!("test {rest} fails"),
+                };
+                reason = reason.plain(plain);
+            }
+            page.reasons.push(reason);
             page.tests.extend(
                 lines
                     .into_iter()

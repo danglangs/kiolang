@@ -58,6 +58,7 @@ An agent's change calls a rates service through a new `fx: Http`, the code's onl
 </div>
 <div class="pane">
 <pre class="out" data-dir="review/grant" data-exit="3"><span class="c">$ kio review new/sync.kio --base old/sync.kio --grants new/sync.grants</span>
+REVIEW REQUIRED: + fx: Http (send GET) and 1 more
 <b>Authority</b>
   enforced     <span class="add">+ fx: Http (send GET)</span>
   reaches        send GET in main
@@ -100,6 +101,7 @@ The change at the top: a 5.00 fee comes off every refund, and the test is update
 </div>
 <div class="pane">
 <pre class="out" data-dir="review/refund" data-exit="1"><span class="c">$ kio review new/refund.kio --base old/refund.kio</span>
+FAILED: refund can return -500, breaking ensures 1 `0 &lt;= result &amp;&amp; result &lt;= paid` (new/refund.kio:4), e.g. paid = 0, days = 1, used = 0
 <b>Authority</b>
   enforced     no change in authority
 <b>Contracts</b>
@@ -142,6 +144,7 @@ The change at the top: a 5.00 fee comes off every refund, and the test is update
 </div>
 <div class="pane">
 <pre class="out" data-dir="review/rewrite" data-exit="0"><span class="c">$ kio review new/shop.kio --base old/shop.kio</span>
+OK
 <b>Authority</b>
   enforced     no change in authority
 <b>Contracts</b>

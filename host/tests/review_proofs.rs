@@ -271,6 +271,13 @@ fn a_refuted_obligation_exits_1_with_its_values_and_test() {
     let s = Sides::new(OLD, &OLD.replace(GROW, "fn grow(n: Int) -> Int { n - 1 }"));
     let (code, lines, out) = s.contracts(&z3);
     assert_eq!(code, 1, "{out}");
+    // RV8a: the verdict says it plainly, with the result the values give.
+    let first = out.lines().next().unwrap_or_default();
+    assert!(first.starts_with("FAILED: grow can return "), "{out}");
+    assert!(
+        first.contains(", breaking ensures 1 `result >= n` (new/app.kio:2), e.g. n = "),
+        "{out}"
+    );
     let at = (lines.iter())
         .position(|l| {
             l.starts_with("  refuted      grow: ensures 1 `result >= n` refuted at new/app.kio:2:1: values n = ")

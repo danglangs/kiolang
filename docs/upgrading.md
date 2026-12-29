@@ -20,7 +20,7 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+Scripts: `kio review`'s text page (and `--json-and-page`'s page file) now starts with a verdict line before its first section: `OK`, `REVIEW REQUIRED: <first exit-3 reason>` or `FAILED: <first exit-1 reason>`, with ` and N more` (RV8a); `--json` is unchanged. A script that reads the page's first line as a section title skips one line. `grep -rn 'kio review' .github tools`
 
 ## 0.1.44
 

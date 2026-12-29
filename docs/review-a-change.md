@@ -4,7 +4,7 @@ An agent hands you a change to a kio program. This walkthrough gets the two vers
 
 All output below is from real runs: sections 7b to 7e re-run on kio 0.1.28 (fuel counts), 7a of kio 0.1.10, the rest of kio 0.1.5; the commit in each `Identity` is elided.
 
-Every review ends in one of three verdicts, given by its exit code (the GitHub Action's summary prints the word as its first line):
+Every review ends in one of three verdicts, given by its exit code. The page's first line says it with its first reason, as in `REVIEW REQUIRED: + fx: Http (send GET) and 1 more` (kio 0.1.45 and later; the pages below are from earlier versions and start at their first section), and the GitHub Action's summary prints the word as its first line:
 
 | Verdict | Exit | What it means | For example |
 | --- | --- | --- | --- |
@@ -110,7 +110,7 @@ Identity
 
 ## 5. Decide
 
-kio gives no verdict. You choose one of three:
+The verdict says whether there is something to decide, not what to decide. You choose one of three:
 
 | Decision | When |
 |---|---|

@@ -427,8 +427,8 @@ pub(super) fn compare(
             let vs: Vec<String> = l.values.iter().map(|(p, v)| format!("{p} = {v}")).collect();
             let at = proofs::loc(&new.src, l.span);
             let line = format!("{f}: {} refuted at {at}: values {}", l.what, vs.join(", "));
-            out.reasons
-                .push(Reason::new("contracts", "refuted", Some(f.clone()), line.clone()));
+            let reason = Reason::new("contracts", "refuted", Some(f.clone()), line.clone());
+            out.reasons.push(reason.plain(refuted_plain(&f, l, &at, &vs)));
             out.rows.push(("refuted", line));
             if let Some(h) = &l.hint {
                 out.rows.push(("", format!("    hint: {h}")));
@@ -482,6 +482,20 @@ pub(super) fn compare(
             .filter(|r| r.get("listed").is_none())
             .for_each(|r| r["listed"] = json!(false));
     }
+}
+
+/// A refuted line as the verdict says it (RV8a): `refund can return -500, breaking ensures 1
+/// `..` (refund.kio:4), e.g. paid = 0`; a line without a `result` reads `f: what fails (..)`.
+fn refuted_plain(f: &str, l: &Line, at: &str, vs: &[String]) -> String {
+    let line = at.rsplit_once(':').map_or(at, |(a, _)| a);
+    let mut s = match &l.result {
+        Some(r) => format!("{f} can return {r}, breaking {} ({line})", l.what),
+        None => format!("{f}: {} fails ({line})", l.what),
+    };
+    if !vs.is_empty() {
+        s.push_str(&format!(", e.g. {}", vs.join(", ")));
+    }
+    s
 }
 
 #[cfg(test)]

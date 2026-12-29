@@ -111,7 +111,13 @@ fn a_change_on_one_page() {
     let s = Sides::new(OLD, NEW);
     let (code, out, err) = s.review(&[]);
     assert_eq!(code, 3, "{out}{err}");
-    let titles: Vec<&str> = out.lines().filter(|l| !l.starts_with(' ')).collect();
+    // RV8a: the verdict first, its first reason in page order and how many more.
+    assert_eq!(
+        out.lines().next(),
+        Some("REVIEW REQUIRED: ~ d: Dir (+write) and 1 more"),
+        "{out}"
+    );
+    let titles: Vec<&str> = out.lines().skip(1).filter(|l| !l.starts_with(' ')).collect();
     assert_eq!(titles, ["Authority", "Tests", "Resources", "Not checked", "Identity"]);
     assert_eq!(
         Sides::section(&out, "Authority"),
@@ -176,6 +182,7 @@ fn no_change() {
     let s = Sides::new(NEW, NEW);
     let (code, out, err) = s.review(&[]);
     assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(out.lines().next(), Some("OK"), "{out}");
     assert_eq!(
         Sides::section(&out, "Authority"),
         ["  enforced     no change in authority"]
@@ -192,6 +199,21 @@ fn no_change() {
     assert_eq!(not_checked.last().unwrap(), SAME_AUTHOR);
 }
 
+/// RV8a: one exit-3 reason is the verdict's whole line; `--json` has no verdict line.
+#[test]
+fn review_required_with_one_reason() {
+    let s = Sides::new(
+        OLD,
+        &OLD.replace("#[test]\nfn gone() { assert_eq(count(0), 0); }\n", ""),
+    );
+    let (code, out, err) = s.review(&[]);
+    assert_eq!(code, 3, "{out}{err}");
+    assert_eq!(out.lines().next(), Some("REVIEW REQUIRED: removed: gone"), "{out}");
+    let (_, out, _) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["exit"]["reasons"].as_array().map(Vec::len), Some(1), "{out}");
+}
+
 #[test]
 fn a_failing_test_in_new() {
     let new = NEW.replace(
@@ -201,6 +223,12 @@ fn a_failing_test_in_new() {
     let s = Sides::new(OLD, &new);
     let (code, out, err) = s.review(&[]);
     assert_eq!(code, 1, "{out}{err}");
+    // RV8a: the failing test's row; the exit-3 reasons (authority, a removed test) are not counted.
+    assert_eq!(
+        out.lines().next(),
+        Some("FAILED: test small fails (4 cases compiled; seed 1)"),
+        "{out}"
+    );
     let tests = Sides::section(&out, "Tests");
     assert_eq!(tests[2], "  tested       new: 3 passed, 1 failed", "{out}");
     let at = tests
@@ -293,7 +321,7 @@ fn requirements_diff() {
     // The label once, on the line that says what the diff is.
     want.insert(0, "  not checked  what the change claims; kio does not check it".into());
     assert_eq!(Sides::section(&out, "Requirements"), want);
-    assert!(out.starts_with("Requirements\n"), "{out}");
+    assert!(out.lines().nth(1) == Some("Requirements"), "{out}");
     // Too large: refused with a hint, before anything runs.
     write(root, "new/README.md", &"x\n".repeat(600_000));
     let (code, out, err) = s.review(&["--requirements", "README.md"]);
@@ -4739,7 +4767,7 @@ fn contracts_section() {
     let s = Sides::new(CONTRACT_OLD, &new);
     let (code, out, err) = s.review(&["--mutants", "0"]);
     assert_eq!(code, 3, "{out}{err}");
-    let titles: Vec<&str> = out.lines().filter(|l| !l.starts_with(' ')).collect();
+    let titles: Vec<&str> = out.lines().skip(1).filter(|l| !l.starts_with(' ')).collect();
     assert_eq!(titles[..3], ["Authority", "Contracts", "Tests"], "{out}");
     let lines = Sides::section(&out, "Contracts");
     let fuel = |l: &str| l.contains("; fuel ") && l.contains(" per call");
