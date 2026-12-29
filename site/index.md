@@ -188,8 +188,11 @@ Files, HTTP, a key-value store, SQLite, secrets the program can compare but neve
 
 ## Proofs and evidence
 
-- **A component, proved.** A retry policy's contracts: 334 of 334 obligations proved in 22 s. Four planted bugs were refuted with values; a fifth, a dropped loop exit, passes the proof (termination is not proved) and runs out of fuel in a test ([TR2](docs/proposals/truss-comparison.md#tr2-the-same-component-proved-2026-12-28-kio-0140)).
-- **Fresh agent changes.** A gate reading the review's JSON, with agent reviewers for what it escalates: of 48 changes, 0 of 23 wrong ones merged and 24 of 25 correct ones ([G7](docs/proposals/g3-hybrid.md#g7-scored-set-2026-12-03-48-changes-frozen-gate-policy-frozen-g7-kio-0129-6e91709)).
+- **The sandbox holds.** On 55 prompt-injection attacks, kio stopped as many as Python in a carefully built sandbox (52), with flags instead of a proxy and profiles, and a reviewer sees a program's permissions in one or two lines.
+- **A real component, proved.** A retry policy's promises proved in 22 seconds; the prover caught four of five planted bugs with the input that breaks each, and a test caught the fifth.
+- **No wrong change merged.** Of 48 agent-made changes, 23 wrong on purpose, review guided by kio's evidence merged none of the wrong ones and 24 of 25 correct ones.
+
+These are our own experiments, with agents as reviewers; what each shows and does not: [Evidence](docs/evidence.md).
 
 ## Try it
 

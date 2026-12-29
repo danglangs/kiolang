@@ -130,12 +130,12 @@ hello, kio
 | `kio mcp` | An MCP server: lets an agent check kio code, or serves kio programs as tools |
 | `kio deps pin` | Pin the libraries a program uses by sha256 |
 
-Agents write kio from its reference: Haiku, Sonnet and Opus pass 42-43 of 45 backend tasks on the first try ([eval](docs/roadmap.md#can-models-write-kio)). Compiled code runs at 1.1-2x Rust on most work ([performance](docs/perf.md)).
+Agents write kio from its reference: Haiku, Sonnet and Opus pass 42-43 of 45 backend tasks on the first try ([evidence](docs/evidence.md#can-agents-write-kio)). Compiled code runs at 1.1-2x Rust on most work ([performance](docs/perf.md)).
 
 ## Roadmap
 
 - **New in v0.1.43:** an app whose review is OK and adds nothing new to read is one line in the pull request comment.
-- **Being evaluated:** outside developers reviewing real changes, and an evidence gate on fresh agent changes ([G7-G11](docs/proposals/g3-hybrid.md): no incorrect change merged).
+- **Being evaluated:** outside developers reviewing real changes. So far, with agents as reviewers, no wrong change was merged ([evidence](docs/evidence.md)).
 - **Next:** a review page a newcomer reads without help; concurrency in the language only when apps outgrow parallel requests and worker processes. Where work stands: [status](docs/status.md).
 
 ## Threat model
@@ -150,11 +150,12 @@ The adversary is the agent writing the program: buggy, prompt-injected or malici
 | An `Http` reaches only granted origins and methods | the host, rechecked on every redirect |
 | Fuel, memory, host calls, I/O and wall-clock are bounded | Wasmtime fuel and epochs, per-call timeouts |
 
-Tested against 55 prompt-injection attacks ([E3](docs/proposals/e3-scorecard.md)); not independently audited.
+Tested against 55 prompt-injection attacks ([evidence](docs/evidence.md)); not independently audited.
 
 ## Learn more
 
 - [Reviewing a change](docs/review-a-change.md): accept, reject or ask for evidence.
+- [Evidence](docs/evidence.md): what we have measured, and what it does not show.
 - [Guide](docs/guide.md): every grant, flag, limit and output.
 - [Language](docs/language.md): the language and the rules the checker enforces.
 - [Design](docs/design.md): components, the trust boundary, one run step by step.
