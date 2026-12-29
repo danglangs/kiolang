@@ -29,8 +29,8 @@ pub(super) fn section(
     suites: &[Suite],
     changes: &[Changes],
     new: &[NewRun],
-    mutants: &serde_json::Value,
     given: Option<&prove::Solver>,
+    verbose: bool,
 ) -> Section {
     let (mut rows, mut functions, mut changed) = (Vec::new(), Vec::new(), Vec::new());
     let (mut change_rows, mut reasons) = (Vec::new(), Vec::new());
@@ -57,6 +57,11 @@ pub(super) fn section(
         None => prove::find(None),
     };
     let mut compared = Compared::default();
+    // How a row names the solver: `z3`; with `--verbose` its version and rlimit, as `--json` has.
+    let note = |solver: &prove::Solver, l: &Line| match verbose {
+        true => crate::proofs::solver_note(solver, l),
+        false => "z3".to_string(),
+    };
     for (i, s) in suites.iter().enumerate() {
         let prefix = s.prefix();
         let old = &olds[i];
@@ -225,10 +230,10 @@ pub(super) fn section(
             let head = format!("{f}: {}", counts.join(", "));
             let line = match &why {
                 None => format!(
-                    "{head}; reached by {examples} {} and {} {} ({ran} cases)",
-                    if examples == 1 { "test" } else { "tests" },
-                    props.len(),
-                    if props.len() == 1 { "property" } else { "properties" }
+                    "{head}; reached by {} and {} ({})",
+                    count(examples, "test", "tests"),
+                    count(props.len(), "property", "properties"),
+                    count(ran, "case", "cases")
                 ),
                 Some(w) => format!("{head}; {w}"),
             };
@@ -251,37 +256,36 @@ pub(super) fn section(
                     .clone()
                     .or_else(|| (c.vacuous).then(|| vacuous.to_string()))
                     .or_else(|| (times == 0).then(|| "no test evaluated it".to_string()));
+                // The clause, then its proof's word, then what the tests found; the row's label is
+                // its status.
                 let mut line = match invariant {
                     // L58b: an invariant with where it is, its function holding several loops.
                     true => {
                         let file = c.span.file as usize;
                         let (l, col) = lang::line_col(&prog.files[file].1, c.span.start);
                         let at = ascii(&format!("{}:{l}:{col}", json_path(prog, file)));
-                        format!("  {label} `{}` at {at}: ", shown(&c.text))
+                        format!("  {label} `{}` at {at}", shown(&c.text))
                     }
-                    false => format!("  {label}: {}: ", shown(&c.text)),
+                    false => format!("  {label}: {}", shown(&c.text)),
                 };
-                let plural = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-                match &why {
-                    Some(w) => line += &format!("not checked ({w})"),
-                    None => {
-                        line += &format!(
-                            "tested: evaluated {} in {} (reach: {})",
-                            plural(times, "time", "times"),
-                            plural(in_tests as u64, "test", "tests"),
-                            plural(ran as u64, "case", "cases")
-                        )
-                    }
-                }
+                let mut tests = match &why {
+                    Some(w) => format!("; not checked ({w})"),
+                    None => format!(
+                        "; tested: evaluated {} in {} (reach: {})",
+                        count(times as usize, "time", "times"),
+                        count(in_tests, "test", "tests"),
+                        count(ran, "case", "cases")
+                    ),
+                };
                 let per_call = fuel.get(&format!("{k}{{{label}}}")).copied();
-                if let Some(n) = per_call {
-                    line += &format!("; fuel {n} per {}", if invariant { "evaluation" } else { "call" });
+                if let (Some(n), true) = (per_call, verbose) {
+                    tests += &format!("; fuel {n} per {}", if invariant { "evaluation" } else { "call" });
                 }
                 let mut of = None;
                 if c.kind == lang::ClauseKind::Requires && !props.is_empty() {
                     let n: usize = props.iter().filter_map(|p| p.discards.get(&(k.clone(), c.index))).sum();
                     let total: usize = props.iter().map(|p| p.compiled).sum();
-                    line += &format!("; discarded {n} of {total} property cases");
+                    tests += &format!("; discarded {n} of {total} property cases");
                     discarded.push(json!({"clause": label, "cases": n, "of": total}));
                     of = Some((n, total));
                 }
@@ -310,26 +314,31 @@ pub(super) fn section(
                 if let (Some(l), Some((solver, n))) = (proof, &sides) {
                     // A vacuous clause stays `not checked`: its proof says nothing of the call.
                     match l.status {
-                        _ if c.vacuous => line += "; its proof says nothing (vacuous)",
+                        _ if c.vacuous => tests += "; its proof says nothing (vacuous)",
                         Status::Proved => {
                             (status, tag) = ("proved", "proved");
-                            line += &format!("; proved ({})", crate::proofs::solver_note(solver, l));
+                            line += &format!(" ({})", note(solver, l));
+                            // Proved for every input: what the tests found is `--verbose`'s.
+                            if !verbose {
+                                tests.clear();
+                            }
                         }
                         Status::Refuted => {
-                            (status, tag) = ("refuted", "error");
-                            line += &format!("; refuted at {} (below)", crate::proofs::loc(&n.src, l.span));
+                            (status, tag) = ("refuted", "refuted");
+                            line += &format!(" (at {}, below)", crate::proofs::loc(&n.src, l.span));
                         }
                         Status::Contradictory => {
                             status = if why.is_none() { status } else { "contradictory" };
-                            line += "; proof contradictory: its assumptions contradict";
+                            tests += "; proof contradictory: its assumptions contradict";
                         }
-                        Status::Unknown if l.kind == "fragment" => line += "; proof unknown: not in fragment (below)",
+                        Status::Unknown if l.kind == "fragment" => tests += "; proof unknown: not in fragment (below)",
                         Status::Unknown => {
-                            line += &format!("; proof unknown: {}", l.reason.as_deref().unwrap_or(""));
+                            tests += &format!("; proof unknown: {}", l.reason.as_deref().unwrap_or(""));
                             extra = l.hint.as_ref().map(|h| ("", format!("      hint: {h}")));
                         }
                     }
                 }
+                line += &tests;
                 rows.push((tag, line));
                 rows.extend(extra);
                 if let Some(l) = proof.filter(|l| l.kind != "fragment") {
@@ -373,17 +382,18 @@ pub(super) fn section(
                     }
                 }
                 for (stop, ok) in stops {
-                    let s = if ok == 1 { "" } else { "s" };
-                    rows.push((
-                        "proved",
-                        format!("  {stop}: {ok} obligation{s} proved (z3 {})", solver.version),
-                    ));
+                    let z3 = match verbose {
+                        true => format!("z3 {}", solver.version),
+                        false => "z3".to_string(),
+                    };
+                    let ok = count(ok, "obligation", "obligations");
+                    rows.push(("proved", format!("  {stop}: {ok} proved ({z3})")));
                 }
                 for l in others.iter().filter(|l| !(overflow(l) && l.status == Status::Proved)) {
                     let at = crate::proofs::loc(&n.src, l.span);
                     let (tag, said) = match l.status {
-                        Status::Proved => ("proved", format!("proved ({})", crate::proofs::solver_note(solver, l))),
-                        Status::Refuted => ("error", "refuted (below)".to_string()),
+                        Status::Proved => ("proved", format!("proved ({})", note(solver, l))),
+                        Status::Refuted => ("refuted", "refuted (below)".to_string()),
                         st => (
                             "not checked",
                             format!("proof {}: {}", st.word(), l.reason.as_deref().unwrap_or("")),
@@ -423,36 +433,13 @@ pub(super) fn section(
         }
     };
     rows.extend(std::mem::take(&mut compared.rows));
-    // The mutants of `ensures` clauses and invariants: a survivor is a boundary no test
-    // evaluates.
-    let clause_mutants: Vec<&serde_json::Value> = (mutants["rows"].as_array().into_iter().flatten())
-        .filter(|m| !m["clause"].is_null())
-        .collect();
-    let count = |invariant: bool| {
-        let of: Vec<&&serde_json::Value> = (clause_mutants.iter())
-            .filter(|m| m["clause"].as_str().is_some_and(|c| c.starts_with("invariant ")) == invariant)
-            .collect();
-        (of.iter().filter(|m| !m["killed_by"].is_null()).count(), of.len())
-    };
-    let killed = clause_mutants.iter().filter(|m| !m["killed_by"].is_null()).count();
-    let (ensures, invariants) = (count(false), count(true));
-    let mut each = Vec::new();
-    if ensures.1 > 0 {
-        each.push(format!("{} of {} ensures mutants killed", ensures.0, ensures.1));
-    }
-    if invariants.1 > 0 {
-        each.push(format!("{} of {} invariant mutants killed", invariants.0, invariants.1));
-    }
-    if !each.is_empty() {
-        rows.push(("tested", format!("mutants: contracts: {}", each.join(", "))));
-    }
     let solver_json = found
         .as_ref()
         .map(|s| json!({"version": s.version, "path": s.path.display().to_string(), "sha256": s.binary_sha256}));
     let value = json!({
         "note": MODE, "functions": functions, "changes": changed,
-        "mutants": {"killed": killed, "total": clause_mutants.len(),
-            "invariants": {"killed": invariants.0, "total": invariants.1}},
+        // Set by `mutants` once they ran.
+        "mutants": null,
         "solver": solver_json, "not_run": not_run,
         "proof_changes": compared.changes, "kept": compared.kept,
     });
@@ -463,6 +450,97 @@ pub(super) fn section(
         reasons,
         solver: found,
     }
+}
+
+/// Each clause and invariant whose proof settles it, `proved` or `refuted`, by function (as the
+/// page names it) and label: its mutants that survive are not listed (a survivor is a boundary no
+/// test evaluates, and the proof covers every input).
+pub(super) fn settled(value: &serde_json::Value) -> BTreeMap<(String, String), &'static str> {
+    let mut out = BTreeMap::new();
+    for f in value["functions"].as_array().into_iter().flatten() {
+        for c in f["clauses"].as_array().into_iter().flatten() {
+            let status = match c["status"].as_str() {
+                Some("proved") => "proved",
+                Some("refuted") => "refuted",
+                _ => continue,
+            };
+            let label = match c["kind"].as_str().unwrap_or_default() {
+                "invariant" => format!("invariant {}.{}", c["loop"], c["index"]),
+                k => format!("{k} {}", c["index"]),
+            };
+            out.insert((f["function"].as_str().unwrap_or_default().to_string(), label), status);
+        }
+    }
+    out
+}
+
+/// The mutants of `ensures` clauses and invariants, once they ran, added to the section: the
+/// count of those not of a `settled` clause, and how many survivors of a settled one are not
+/// listed (`--json` counts them all).
+pub(super) fn mutants(
+    section: &mut Section,
+    mutants: &serde_json::Value,
+    settled: &BTreeMap<(String, String), &'static str>,
+) {
+    if section.value.is_null() {
+        return;
+    }
+    let clause_mutants: Vec<&serde_json::Value> = (mutants["rows"].as_array().into_iter().flatten())
+        .filter(|m| !m["clause"].is_null())
+        .collect();
+    let of_settled = |m: &serde_json::Value| {
+        let key = (
+            m["function"].as_str().unwrap_or_default().to_string(),
+            m["clause"].as_str().unwrap_or_default().to_string(),
+        );
+        settled.get(&key).copied()
+    };
+    let count = |invariant: bool, shown: bool| {
+        let of: Vec<&&serde_json::Value> = (clause_mutants.iter())
+            .filter(|m| m["clause"].as_str().is_some_and(|c| c.starts_with("invariant ")) == invariant)
+            .filter(|m| !shown || of_settled(m).is_none())
+            .collect();
+        (of.iter().filter(|m| !m["killed_by"].is_null()).count(), of.len())
+    };
+    let killed = clause_mutants.iter().filter(|m| !m["killed_by"].is_null()).count();
+    let (ensures, invariants) = (count(false, true), count(true, true));
+    let mut each = Vec::new();
+    if ensures.1 > 0 {
+        each.push(format!("{} of {} ensures mutants killed", ensures.0, ensures.1));
+    }
+    if invariants.1 > 0 {
+        each.push(format!("{} of {} invariant mutants killed", invariants.0, invariants.1));
+    }
+    if !each.is_empty() {
+        (section.rows).push(("tested", format!("mutants: contracts: {}", each.join(", "))));
+    }
+    // The survivors of a proved or refuted clause, per status: not listed in Tests.
+    for word in ["proved", "refuted"] {
+        let of: Vec<&&serde_json::Value> = (clause_mutants.iter())
+            .filter(|m| m["killed_by"].is_null() && m["stopped_by"].is_null() && of_settled(m) == Some(word))
+            .collect();
+        if of.is_empty() {
+            continue;
+        }
+        let clauses: BTreeSet<(&str, &str)> = (of.iter())
+            .map(|m| {
+                (
+                    m["function"].as_str().unwrap_or_default(),
+                    m["clause"].as_str().unwrap_or_default(),
+                )
+            })
+            .collect();
+        let the = if clauses.len() == 1 {
+            "the clause is"
+        } else {
+            "the clauses are"
+        };
+        let n = super::count(of.len(), "survivor", "survivors");
+        (section.rows).push((word, format!("clause mutants: {n} not listed, {the} {word}")));
+    }
+    let all = (count(false, false), count(true, false));
+    section.value["mutants"] = json!({"killed": killed, "total": clause_mutants.len(),
+        "invariants": {"killed": all.1 .0, "total": all.1 .1}});
 }
 
 /// A clause or invariant added, removed or changed: its function, kind, loop (an invariant's),

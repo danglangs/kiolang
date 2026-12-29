@@ -20,7 +20,11 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+- `kio review --verbose` (RV2) adds to the page each proof's rlimit, each clause's fuel, what the tests found of a proved clause, and the solver's path. `--solver NAME` without a `/` (review and `kio check --prove`) is looked up on `PATH`, then in the current directory as before.
+
+Scripts: `kio review`'s text page reads differently (RV2; `--json` and exit codes unchanged): an obligation the solver refutes is labelled `refuted` (was `error`); Authority's function, binding and gained-method lines are labelled `reaches` (was `derived`; `derived` stays on Not checked's SQL and API lines and the test-root line); a changed test reads `changed test: NAME (its body changed)` or `(reaches changed F)`, both joined by `; ` (was `changed: NAME`); a clause line puts the clause first and the solver as `(z3)`, e.g. `proved  ensures 1: 0 <= result && result <= price (z3)` (was `..: tested: ..; fuel 7 per call; proved (z3 4.15.3, rlimit 544)`; `..; tested: ..` when not proved), obligation counts `(z3)` (was `(z3 4.15.3)`); one `proved again: F (its obligation changed: ..)` row per function (was a `~ F: .. proved again: its obligation changed` row per claim); a survivor of a proved or refuted clause is not listed in Tests, counted as `clause mutants: N survivors not listed, the clause is proved` in Contracts and `; N survivors not listed: a proof settles their clause, see Contracts` on the Tests count line; counts are singular at 1 (`1 case`, `1 test`, `1 site`); Identity's solver line is `solver z3 4.15.3 sha256:..` (the path only with `--verbose`). `grep -rn 'derived \|  error \|changed: \|rlimit\|solver z3' .` finds scripts reading the old text.
+
+None breaking.
 
 ## 0.1.40
 

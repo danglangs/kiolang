@@ -87,13 +87,13 @@ fn cli() -> i32 {
     if let [cmd, path, flags @ ..] = &args[..] {
         if cmd == "test" || cmd == "review" {
             let json = flags.iter().any(|a| a == "--json");
-            let verbose = cmd == "test" && flags.iter().any(|a| a == "--verbose");
+            let verbose = flags.iter().any(|a| a == "--verbose");
             let flags: Vec<&str> = (flags.iter().map(String::as_str))
                 .filter(|a| *a != "--json" && !(verbose && *a == "--verbose"))
                 .collect();
             return match cmd.as_str() {
                 "test" => test(path, &flags, json, verbose),
-                _ => review::review(path, &flags, json),
+                _ => review::review(path, &flags, json, verbose),
             };
         }
     }
@@ -192,7 +192,7 @@ fn command(args: &[String]) -> i32 {
 }
 
 /// The commands, `{USAGE}` standing for `kio run`'s flags.
-const HELP: &str = "kio --version [--sha256]\n       kio deps pin [<prog.kio>]\n       kio deps repin <dir> [--check]\n       kio check <prog.kio> [--all | --base <old.kio> [--detail]] [--json]\n       kio check <prog.kio> --prove [--all] [--solver PATH]\n       kio check <prog.kio> --grants <file> [flags]\n       kio mcp [--tools tools.json [--audit log]]\n       kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--solver PATH] [--json]\n       kio run <prog.kio> {USAGE}\n       kio test <prog.kio> {TEST_USAGE}";
+const HELP: &str = "kio --version [--sha256]\n       kio deps pin [<prog.kio>]\n       kio deps repin <dir> [--check]\n       kio check <prog.kio> [--all | --base <old.kio> [--detail]] [--json]\n       kio check <prog.kio> --prove [--all] [--solver PATH]\n       kio check <prog.kio> --grants <file> [flags]\n       kio mcp [--tools tools.json [--audit log]]\n       kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--solver PATH] [--json] [--verbose]\n       kio run <prog.kio> {USAGE}\n       kio test <prog.kio> {TEST_USAGE}";
 
 /// A program as read: its `(name, source)` files, root first, named as `lang` takes them
 /// (`web.kio` for `mod web;`); the path each was read from and its identity, then `kio.deps`'s

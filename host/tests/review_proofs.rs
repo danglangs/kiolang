@@ -129,26 +129,50 @@ fn a_callee_rewritten_under_its_contract_keeps_the_callers_proofs() {
         "  proved       kept: twice (`grow`'s body changed, its contract did not)",
         &out,
     );
-    // `grow`'s own obligation changed with its body: proved again, not kept.
+    // `grow`'s own obligations changed with its body: proved again, not kept; one row (RV2).
     has(
         &lines,
-        "  proved       ~ grow: ensures 1 `result >= n` proved again: its obligation changed",
+        "  proved       proved again: grow (their obligations changed: ensures 1 `result >= n`, no overflow)",
         &out,
     );
-    assert!(
-        lines.iter().any(
-            |l| l.starts_with("  proved         ensures 1: result >= n: tested: evaluated ")
-                && l.contains("; proved (z3 4.15.3, rlimit ")
-        ),
+    assert!(!lines.iter().any(|l| l.contains(" ~ ")), "{out}");
+    // RV2: a proved clause's status first, the solver named; rlimit, fuel and what the tests
+    // found only with `--verbose`.
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| *l == "  proved         ensures 1: result >= n (z3)")
+            .count(),
+        2,
         "{out}"
     );
+    has(&lines, "  proved         no overflow: 2 obligations proved (z3)", &out);
     has(&lines, "                     assumes `grow`'s contract (proved)", &out);
+    // RV2: Identity names the solver by version and hash; its path only with `--verbose`.
     let identity = section(&out, "Identity");
+    let solver: Vec<&String> = identity.iter().filter(|l| l.starts_with("  solver ")).collect();
+    assert_eq!(solver.len(), 1, "{out}");
+    assert!(solver[0].starts_with("  solver z3 4.15.3 sha256:"), "{out}");
+    let (_, verbose, _) = s.review(&["--solver", &z3, "--verbose"]);
+    let v_lines = section(&verbose, "Contracts");
     assert!(
-        identity
-            .iter()
-            .any(|l| l.starts_with("  solver z3 4.15.3 ") && l.contains(" sha256:")),
-        "{out}"
+        v_lines.iter().any(
+            |l| l.starts_with("  proved         ensures 1: result >= n (z3 4.15.3, rlimit ")
+                && l.contains("); tested: evaluated 1 time in 1 test (reach: 1 case); fuel ")
+                && l.ends_with(" per call")
+        ),
+        "{verbose}"
+    );
+    has(
+        &v_lines,
+        "  proved         no overflow: 2 obligations proved (z3 4.15.3)",
+        &verbose,
+    );
+    let shown = Path::new(&z3).display().to_string();
+    has(
+        &section(&verbose, "Identity"),
+        &format!("  solver z3 4.15.3 {shown} sha256:{}", &solver[0][26..]),
+        &verbose,
     );
     let (code, v) = s.json(&z3);
     assert_eq!(code, 0);
@@ -249,7 +273,7 @@ fn a_refuted_obligation_exits_1_with_its_values_and_test() {
     assert_eq!(code, 1, "{out}");
     let at = (lines.iter())
         .position(|l| {
-            l.starts_with("  error        grow: ensures 1 `result >= n` refuted at new/app.kio:2:1: values n = ")
+            l.starts_with("  refuted      grow: ensures 1 `result >= n` refuted at new/app.kio:2:1: values n = ")
         })
         .unwrap_or_else(|| panic!("{out}"));
     assert_eq!(
@@ -259,13 +283,13 @@ fn a_refuted_obligation_exits_1_with_its_values_and_test() {
     assert_eq!(lines[at + 2].trim_start(), "test (paste it; `kio test` fails on it):");
     assert_eq!(lines[at + 3].trim_start(), "#[test]");
     assert_eq!(lines[at + 4].trim_start(), "fn grow_refuted_ensures_1() {");
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("  error          ensures 1: result >= n: ")
-                && l.ends_with("; refuted at new/app.kio:2:1 (below)")),
-        "{out}"
+    // RV2: labelled `refuted`, not `error`; the exit is still 1.
+    has(
+        &lines,
+        "  refuted        ensures 1: result >= n (at new/app.kio:2:1, below); not checked (a test that reaches it failed: t)",
+        &out,
     );
+    assert!(!lines.iter().any(|l| l.starts_with("  error ")), "{out}");
     let (code, v) = s.json(&z3);
     assert_eq!(code, 1);
     let grow = (v["contracts"]["functions"].as_array().unwrap().iter())
@@ -315,7 +339,25 @@ fn without_a_solver_the_section_says_so_and_the_exit_is_unchanged() {
     assert_eq!(code, 2);
     assert_eq!(
         err,
-        "kio: no solver: z3 4.15.3 not found at no-such-z3\n  hint: tools/install-z3.sh, or --solver PATH\n"
+        "kio: no solver: z3 4.15.3 not found as no-such-z3 on PATH or in the current directory\n  hint: tools/install-z3.sh, or --solver PATH\n"
+    );
+    // RV2: a name without `/` is looked up on `PATH`, as a shell does; a path is not.
+    let Some(z3) = z3() else { return };
+    let bin = s.dir.path().join("tmp/bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(&z3, bin.join("z3")).unwrap();
+    let (code, out, err) = s.review(&["--solver", "tmp/bin/z3"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, _, err) = s.review(&["--solver", "z3"]);
+    assert_eq!(code, 2, "{err}");
+    std::os::unix::fs::symlink(&z3, s.dir.path().join("tmp/z3")).unwrap();
+    let (code, out, err) = s.review(&["--solver", "z3"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        section(&out, "Identity")
+            .iter()
+            .any(|l| l.starts_with("  solver z3 4.15.3 sha256:")),
+        "{out}"
     );
 }
 
@@ -484,7 +526,7 @@ fn main() -> Int { f(1) }
     assert!(
         lines
             .iter()
-            .any(|l| l.starts_with("  error        util::h: ensures 1 `result > x` refuted at ")),
+            .any(|l| l.starts_with("  refuted      util::h: ensures 1 `result > x` refuted at ")),
         "{out}"
     );
     has(
@@ -651,19 +693,15 @@ fn contracts_in_the_modules_the_root_declares_are_proved_and_refuted() {
     let s = Sides::files(&files, &files);
     let (code, lines, out) = s.contracts(&z3);
     assert_eq!(code, 1, "{out}");
+    has(&lines, "  proved         ensures 1: result > n (z3)", &out);
     has(
         &lines,
-        "  proved         ensures 1: result > n: not checked (reached by no test); proved (z3 4.15.3, rlimit 61)",
-        &out,
-    );
-    has(
-        &lines,
-        "  error          ensures 1: result > n: not checked (reached by no test); refuted at new/bad.kio:2:1 (below)",
+        "  refuted        ensures 1: result > n (at new/bad.kio:2:1, below); not checked (reached by no test)",
         &out,
     );
     let at = (lines.iter())
         .position(|l| {
-            l.starts_with("  error        bad::shrink: ensures 1 `result > n` refuted at new/bad.kio:2:1: values n = ")
+            l.starts_with("  refuted      bad::shrink: ensures 1 `result > n` refuted at new/bad.kio:2:1: values n = ")
         })
         .unwrap_or_else(|| panic!("{out}"));
     assert_eq!(
@@ -702,7 +740,7 @@ fn an_edit_of_an_unfolded_callee_is_proved_again_never_kept() {
     assert_eq!(code, 0, "{out}");
     has(
         &lines,
-        "  proved       ~ g: ensures 1 `result == x + 1` proved again: its obligation changed",
+        "  proved       proved again: g (their obligations changed: ensures 1 `result == x + 1`, no overflow)",
         &out,
     );
     has(&lines, "                     assumes `inc`'s body (unfolded)", &out);
@@ -760,7 +798,7 @@ fn t() { assert(at([1, 2], 1) == 2, \"ok\"); }
     assert_eq!(code, 0, "{out}");
     has(
         &lines,
-        "  proved         index in bounds: 2 obligations proved (z3 4.15.3)",
+        "  proved         index in bounds: 2 obligations proved (z3)",
         &out,
     );
     assert!(!out.contains("no overflow:"), "{out}");
@@ -810,22 +848,16 @@ fn an_invariant_weakened_or_edited_shows_in_review() {
     let (_, lines, out) = s.contracts(&z3);
     has(
         &lines,
-        "  proved       ~ count: ensures 1 `result == n` proved again: its obligation changed",
+        "  proved       proved again: count (their obligations changed: ensures 1 `result == n`, invariant 1.1 `i == c` on entry, invariant 1.1 `i == c` preserved, no overflow)",
         &out,
     );
     assert!(!out.contains("kept: count"), "{out}");
-    // Review I1, I2: the invariant's own rows changed too, named by NEW's text.
-    for when in ["on entry", "preserved"] {
-        let row = format!("  proved       ~ count: invariant 1.1 `i == c` {when} proved again: its obligation changed");
-        has(&lines, &row, &out);
-    }
     // The invariant's row carries its proof, O5 and O6 proved.
     let s = Sides::new(COUNT, COUNT);
     let (code, lines, out) = s.contracts(&z3);
     assert_eq!(code, 0, "{out}");
     assert!(
-        (lines.iter())
-            .any(|l| l.contains("invariant 1.1 `c == i` at new/app.kio:5:5: ") && l.contains("; proved (z3 4.15.3")),
+        (lines.iter()).any(|l| l == "  proved         invariant 1.1 `c == i` at new/app.kio:5:5 (z3)"),
         "{out}"
     );
 }
@@ -934,8 +966,31 @@ fn h90_surviving_mutants_of_contracted_functions_are_proved() {
     let tests = section(&out, "Tests");
     has(
         &tests,
-        "  tested       mutants: 6 of 32 killed, 2 by proof (generated at seed 1: 32 drawn of 32 sites, 0 did not check)",
+        "  tested       mutants: 6 of 32 killed, 2 by proof (generated at seed 1: 32 drawn of 32 sites, 0 did not check; 8 survivors not listed: a proof settles their clause, see Contracts)",
         &out,
+    );
+    // RV2: a survivor of a proved clause is counted, not listed; the clauses not proved
+    // (`count`'s and `f`'s `ensures`) keep theirs.
+    let contracts = section(&out, "Contracts");
+    has(
+        &contracts,
+        "  tested       mutants: contracts: 0 of 4 ensures mutants killed",
+        &out,
+    );
+    has(
+        &contracts,
+        "  proved       clause mutants: 8 survivors not listed, the clauses are proved",
+        &out,
+    );
+    let listed: Vec<&String> = (tests.iter())
+        .filter(|l| l.starts_with("  not checked  survived: ") && l.contains(": ensures "))
+        .collect();
+    assert_eq!(listed.len(), 4, "{out}");
+    assert!(
+        listed
+            .iter()
+            .all(|l| l.contains(": count: ensures 1: ") || l.contains(": f: ensures 1: ")),
+        "{out}"
     );
     // Killed by a refutation whose values replay on the mutant and return on the original.
     has(
@@ -981,6 +1036,16 @@ fn h90_surviving_mutants_of_contracted_functions_are_proved() {
     let (code_without, out) = run(&["--json"]);
     let without: Value = serde_json::from_str(&out).unwrap();
     let m = &with["tests"]["mutants"];
+    // RV2: `--json` still counts every clause mutant, listed or not.
+    assert_eq!(m["rows"].as_array().unwrap().len(), 32);
+    let of_clauses = (m["rows"].as_array().unwrap().iter())
+        .filter(|r| !r["clause"].is_null())
+        .count();
+    assert_eq!(
+        (with["contracts"]["mutants"]["total"].as_u64(), of_clauses),
+        (Some(14), 14),
+        "{out}"
+    );
     let row = (m["rows"].as_array().unwrap().iter())
         .find(|r| r["function"] == "after_failure" && r["clause"].is_null())
         .unwrap();

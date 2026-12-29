@@ -149,7 +149,8 @@ pub(super) fn compare(
             out.changes
                 .push(change("not_compared", shown, Some(l.status), Some(why), Vec::new()));
         };
-        // Each claim OLD proved: kept, re-proved, or lost.
+        // Each claim OLD proved: kept, re-proved (one row for the function, below), or lost.
+        let mut again = Vec::new();
         let mut all_kept = !nc.is_empty() && oc.len() == nc.len();
         for (key, ls) in &oc {
             if status(ls) != Status::Proved {
@@ -188,12 +189,11 @@ pub(super) fn compare(
                     all_kept = false;
                     // NEW's words: an invariant's row names its text as edited (H102).
                     let shown = what(key, d);
-                    out.rows
-                        .push(("proved", format!("~ {f}: {shown} proved again: its obligation changed")));
+                    again.push(shown.clone());
                     out.changes
                         .push(change("changed", &shown, Some(Status::Proved), None, hashes(d)));
                 }
-                // Shown as an `error` below.
+                // Shown as `refuted` below.
                 Some(d) if status(d) == Status::Refuted => all_kept = false,
                 Some(d) => {
                     all_kept = false;
@@ -221,6 +221,11 @@ pub(super) fn compare(
                     }
                 }
             }
+        }
+        if !again.is_empty() {
+            let (s, it) = if again.len() == 1 { ("", "its") } else { ("s", "their") };
+            let line = format!("proved again: {f} ({it} obligation{s} changed: {})", again.join(", "));
+            out.rows.push(("proved", line));
         }
         // A call OLD did not make, not proved, in a function whose every call's `requires` OLD
         // proved: a call replaced by another (`g` by `h`) loses the evidence the old one had.
@@ -318,7 +323,7 @@ pub(super) fn compare(
             let line = format!("{f}: {} refuted at {at}: values {}", l.what, vs.join(", "));
             out.reasons
                 .push(Reason::new("contracts", "refuted", Some(f.clone()), line.clone()));
-            out.rows.push(("error", line));
+            out.rows.push(("refuted", line));
             if let Some(h) = &l.hint {
                 out.rows.push(("", format!("    hint: {h}")));
             }

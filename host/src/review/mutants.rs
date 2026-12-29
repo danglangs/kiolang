@@ -72,6 +72,7 @@ pub(super) fn run(
     suites: &[Suite],
     changes: &[Changes],
     runs: &[SuiteRun],
+    settled: &BTreeMap<(String, String), &'static str>,
     rows: &mut Vec<Row>,
     reasons: &mut Vec<Reason>,
 ) -> serde_json::Value {
@@ -568,7 +569,7 @@ pub(super) fn run(
     let drawn: BTreeSet<&str> = order.iter().map(|&i| sites[i].func.as_str()).collect();
     if !out.is_empty() || !sites.is_empty() {
         let generated = (!sites.is_empty()).then_some((order.len(), sites.len(), did_not_check));
-        lines(&out, inputs.seed, generated, file.as_ref(), rows, reasons);
+        lines(&out, inputs.seed, generated, file.as_ref(), settled, rows, reasons);
     }
     for (f, n) in groups.iter().filter(|(f, _)| !drawn.contains(f.as_str())) {
         let s = if *n == 1 { "site" } else { "sites" };
@@ -1093,6 +1094,7 @@ fn lines(
     seed: u64,
     generated: Option<(usize, usize, usize)>,
     file: Option<&(String, bool)>,
+    settled: &BTreeMap<(String, String), &'static str>,
     rows: &mut Vec<Row>,
     reasons: &mut Vec<Reason>,
 ) {
@@ -1117,6 +1119,14 @@ fn lines(
         );
         format!("{k} of {n}")
     };
+    // A survivor of a clause its proof settles (`proved` or `refuted`): counted, not listed; the
+    // Contracts section says how many.
+    let unlisted = |m: &serde_json::Value| {
+        let (f, c) = (m["function"].as_str().unwrap_or_default(), m["clause"].as_str());
+        m["killed_by"].is_null()
+            && m["stopped_by"].is_null()
+            && c.is_some_and(|c| settled.contains_key(&(f.to_string(), c.to_string())))
+    };
     let mut parts = Vec::new();
     if let Some((drawn, sites, bad)) = generated {
         let counts = if file.is_some() {
@@ -1125,12 +1135,20 @@ fn lines(
             String::new()
         };
         parts.push(format!(
-            "generated{counts} at seed {seed}: {drawn} drawn of {sites} sites, {bad} did not check"
+            "generated{counts} at seed {seed}: {drawn} drawn of {}, {bad} did not check",
+            count(sites, "site", "sites")
         ));
     }
     if let Some((path, inside)) = file {
         let inside = if *inside { " (inside NEW's tree)" } else { "" };
         parts.push(format!("{path}{inside} {}", of(false)));
+    }
+    match out.iter().filter(|m| unlisted(m)).count() {
+        0 => {}
+        n => parts.push(format!(
+            "{} not listed: a proof settles their clause, see Contracts",
+            count(n, "survivor", "survivors")
+        )),
     }
     rows.push((
         "tested",
@@ -1198,7 +1216,9 @@ fn lines(
         ));
     }
     // A written mutant stopped by T's limit is an `error` line of its own.
-    let shown = |m: &&serde_json::Value| m["killed_by"].is_null() && (is_generated(m) || m["stopped_by"].is_null());
+    let shown = |m: &&serde_json::Value| {
+        m["killed_by"].is_null() && (is_generated(m) || m["stopped_by"].is_null()) && !unlisted(m)
+    };
     for m in out.iter().filter(shown) {
         let ((source, f), d) = (source(m), text(m, "description"));
         // A written mutant: its edit, then what it breaks, quoted so it cannot pass for the edit.

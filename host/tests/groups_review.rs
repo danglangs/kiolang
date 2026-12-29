@@ -61,7 +61,7 @@ fn handles(env: Env) -> Result<(), IoErr> {
 }
 "#;
 
-/// A field added to the group: the grant line once, the `derived` line naming the function that
+/// A field added to the group: the grant line once, the `reaches` line naming the function that
 /// uses it; a mutant in a function reached only through a group runs.
 #[test]
 fn a_new_field_is_one_grant_line() {
@@ -87,7 +87,7 @@ fn a_new_field_is_one_grant_line() {
         authority[..2],
         [
             "  enforced     + admin: Secret (matches)",
-            "  derived        matches in handle"
+            "  reaches        matches in handle"
         ]
     );
     assert!(
@@ -106,11 +106,11 @@ fn a_new_field_is_one_grant_line() {
     assert!(tests.iter().any(|l| l.contains("killed by: handles")), "{out}");
 }
 
-/// Rows 1b and 1c: a rebinding exits 3 with its lines labelled `derived`; a reordering among
+/// Rows 1b and 1c: a rebinding exits 3 with its lines labelled `reaches`; a reordering among
 /// origins a leaf already has prints nothing but the Not checked line, marked by the changed
 /// caller.
 #[test]
-fn rebinding_lines_are_derived_and_blind_spots_per_leaf() {
+fn rebinding_lines_are_reaches_and_blind_spots_per_leaf() {
     let fg = |calls: &str| {
         format!(
             "fn f(d: Db) -> Result<Int, DbErr> {{ d.exec(\"f\", []) }}
@@ -127,9 +127,9 @@ fn t(x: Db) {{ assert_eq(f(x).unwrap_or(-1), -1); }}
     assert_eq!(
         Sides::section(&out, "Authority"),
         [
-            "  derived      grants unchanged; capability binding changed: f, g",
-            "  derived      ~ f: d from y (was x)",
-            "  derived      ~ g: d from x (was y)",
+            "  reaches      grants unchanged; capability binding changed: f, g",
+            "  reaches      ~ f: d from y (was x)",
+            "  reaches      ~ g: d from x (was y)",
         ]
     );
     let (_, out, _) = s.review(&["--json"]);
@@ -206,8 +206,8 @@ fn an_entry_prefixes_its_binding_lines() {
             "  enforced     no change in authority",
             "  enforced     remind.kio: ~ db: Db (-exec)",
             "  enforced     remind.kio: ~ archive: Db (+exec)",
-            "  derived      remind.kio:   exec in lib::init",
-            "  derived      remind.kio: ~ lib::init: db from archive (was db)",
+            "  reaches      remind.kio:   exec in lib::init",
+            "  reaches      remind.kio: ~ lib::init: db from archive (was db)",
         ]
     );
 }

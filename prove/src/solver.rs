@@ -151,18 +151,29 @@ pub fn pinned_sha256() -> Option<&'static str> {
     })
 }
 
-/// The solver at `path`, else `z3` on `PATH`; its bytes must hash to this platform's pin, and
+/// The solver at `path` (a name without `/` looked up on `PATH` as a shell does, then in the
+/// current directory as before), else `z3` on `PATH`; its bytes must hash to this platform's pin, and
 /// every run executes a private copy of those bytes. Nothing found is never run before it is
 /// verified. An `Err` is the message (`no solver: ..` when none is found, else why the one found
 /// is refused); `FIND_HINT` is its fix.
 pub fn find(path: Option<&Path>) -> Result<Solver, String> {
     let v = version();
+    let on_path = |name: &Path| {
+        std::env::var_os("PATH")
+            .and_then(|dirs| std::env::split_paths(&dirs).map(|d| d.join(name)).find(|p| p.is_file()))
+    };
     let path = match path {
+        Some(p) if !p.as_os_str().is_empty() && !p.as_os_str().as_encoded_bytes().contains(&b'/') => {
+            (on_path(p).or_else(|| p.is_file().then(|| p.to_path_buf()))).ok_or_else(|| {
+                format!(
+                    "no solver: z3 {v} not found as {} on PATH or in the current directory",
+                    p.display()
+                )
+            })?
+        }
         Some(p) if p.is_file() => p.to_path_buf(),
         Some(p) => return Err(format!("no solver: z3 {v} not found at {}", p.display())),
-        None => std::env::var_os("PATH")
-            .and_then(|dirs| std::env::split_paths(&dirs).map(|d| d.join("z3")).find(|p| p.is_file()))
-            .ok_or_else(|| format!("no solver: z3 {v} not found"))?,
+        None => on_path(Path::new("z3")).ok_or_else(|| format!("no solver: z3 {v} not found"))?,
     };
     let bytes = std::fs::read(&path).map_err(|e| format!("no solver: cannot read {}: {e}", path.display()))?;
     let found: String = lang::digest::sha256(&bytes)

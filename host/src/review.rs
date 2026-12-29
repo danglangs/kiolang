@@ -11,7 +11,7 @@ mod mutants;
 mod proved;
 
 const USAGE: &str =
-    "usage: kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--solver PATH] [--json]";
+    "usage: kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--solver PATH] [--json] [--verbose]";
 
 /// The largest requirements file diffed, and the most line pairs the diff compares.
 const REQUIREMENTS_MAX: u64 = 1 << 20;
@@ -109,6 +109,8 @@ struct Inputs {
     deps_files: [Vec<(String, String)>; 2],
     /// The solver `--solver` names (H83); without it, the pinned z3 on `PATH` if there is one.
     solver: Option<prove::Solver>,
+    /// `--verbose`: each proof's rlimit and each clause's fuel, and the solver's path.
+    verbose: bool,
 }
 
 /// `--requirements`' path as given, and on each side the file's path and text (`None`: absent).
@@ -246,8 +248,8 @@ fn beside_old(old: &str, new: &str, g: &str) -> Beside {
 /// dependency added or changed, a test removed, a mutant of the mutations file survived, a
 /// contract clause changed, a proof was lost or a proof rests on a new assumption; else 0. 2 for
 /// usage. The code is computed from the reasons (H88), each pushed beside the row it repeats.
-pub(crate) fn review(path: &str, flags: &[&str], json: bool) -> i32 {
-    let (inputs, out) = captured(json, || inputs(path, flags));
+pub(crate) fn review(path: &str, flags: &[&str], json: bool, verbose: bool) -> i32 {
+    let (inputs, out) = captured(json, || inputs(path, flags, verbose));
     let inputs = match inputs {
         Ok(i) => i,
         Err(code) => {
@@ -422,13 +424,18 @@ fn section(title: &str, rows: &[Row]) {
     }
 }
 
+/// `n` and the noun that counts it: `1 case`, `2 cases`.
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 /// Each of `lines` under `label`.
 fn labelled(label: &'static str, lines: &[String]) -> Vec<Row> {
     lines.iter().map(|l| (label, l.clone())).collect()
 }
 
 /// The flags parsed and every file they name read, or the exit code once the error is reported.
-fn inputs(path: &str, flags: &[&str]) -> Result<Inputs, i32> {
+fn inputs(path: &str, flags: &[&str], verbose: bool) -> Result<Inputs, i32> {
     let (mut base, mut grants, mut test_grants, mut requirements) = (None, None, None, None);
     let (mut seed, mut mutants, mut mutations, mut solver) = (None, None, None, None);
     let mut extra: Vec<String> = Vec::new();
@@ -599,6 +606,7 @@ fn inputs(path: &str, flags: &[&str]) -> Result<Inputs, i32> {
         mutations,
         deps_files: Default::default(),
         solver,
+        verbose,
     };
     for (i, new) in [false, true].into_iter().enumerate() {
         inputs.deps_files[i] = deps_files(&inputs, new)?;
@@ -1196,12 +1204,12 @@ fn entry_authority(
                 push("enforced", l);
                 let grant = (l.strip_prefix("+ ").or(l.strip_prefix("~ "))).and_then(|g| g.split_once(": "));
                 for (_, m, fs) in gained.iter().filter(|g| Some(g.0.as_str()) == grant.map(|g| g.0)) {
-                    push("derived", &format!("  {m} in {}", fs.join(", ")));
+                    push("reaches", &format!("  {m} in {}", fs.join(", ")));
                 }
             }
             // A `main` grant renamed moves every binding it reaches: one line, not one per leaf.
             if let Some(l) = diff.renamed() {
-                push("derived", &l);
+                push("reaches", &l);
             }
             // Exit 3 with no grant added: name the functions whose lines add.
             let names: Vec<&str> = (diff.funcs.iter())
@@ -1215,17 +1223,17 @@ fn entry_authority(
                     "no grant added"
                 };
                 let line = format!("{grants}; new functions reach: {}", names.join(", "));
-                push("derived", &line);
+                push("reaches", &line);
                 reach = Some(line);
             }
             if funcs {
-                diff.funcs.iter().for_each(|l| push("derived", l));
+                diff.funcs.iter().for_each(|l| push("reaches", l));
             }
             // Binding lines (L32): the grants each leaf is bound to, where that changed.
             if let Some(h) = diff.binding_header() {
-                push("derived", &h);
+                push("reaches", &h);
             }
-            diff.binding_lines(false).iter().for_each(|l| push("derived", l));
+            diff.binding_lines(false).iter().for_each(|l| push("reaches", l));
             if diff.added {
                 // The row that says why: the first grant line that adds, else the line naming the
                 // functions or the bindings that do.
@@ -1908,10 +1916,14 @@ fn tests(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
         let prefix = suites[n.suite].prefix();
         let reaches: Vec<String> = fs.iter().map(|f| format!("{prefix}{f}")).collect();
         changed_detail.push(json!({"name": n.name, "own": own, "reaches": reaches}));
-        let line = match fs.is_empty() {
-            true => format!("changed: {}", n.name),
-            false => format!("changed: {} (reaches changed {})", n.name, fs.join(", ")),
-        };
+        let mut why = Vec::new();
+        if own {
+            why.push("its body changed".to_string());
+        }
+        if !fs.is_empty() {
+            why.push(format!("reaches changed {}", fs.join(", ")));
+        }
+        let line = format!("changed test: {} ({})", n.name, why.join("; "));
         page.tests.push(("not checked", line));
     }
     // A changed function no test reaches ran in no test: per program, one line naming them.
@@ -1941,12 +1953,18 @@ fn tests(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
         }
         let line = match &nr.prop {
             Some(np) if np.compiled < op.compiled => {
-                format!("removed: {} ({} cases, {} in old)", o.name, np.compiled, op.compiled)
+                format!(
+                    "removed: {} ({}, {} in old)",
+                    o.name,
+                    count(np.compiled, "case", "cases"),
+                    op.compiled
+                )
             }
             Some(_) => continue,
             None => format!(
-                "removed: {} (now an example test; {} cases in old)",
-                o.name, op.compiled
+                "removed: {} (now an example test; {} in old)",
+                o.name,
+                count(op.compiled, "case", "cases")
             ),
         };
         page.reasons.push(Reason::new("tests", "removed", None, line.clone()));
@@ -2037,11 +2055,22 @@ fn tests(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
             })
         })
         .collect();
+    // The proofs first: a survivor of a proved or refuted clause is not listed.
+    let mut c = contracts::section(&suites, &changes, &new, inputs.solver.as_ref(), inputs.verbose);
+    let settled = contracts::settled(&c.value);
     let mutants = match runs.first() {
-        Some(r) if r.suite == 0 => mutants::run(inputs, &suites, &changes, &runs, &mut page.tests, &mut page.reasons),
+        Some(r) if r.suite == 0 => mutants::run(
+            inputs,
+            &suites,
+            &changes,
+            &runs,
+            &settled,
+            &mut page.tests,
+            &mut page.reasons,
+        ),
         _ => json!(null),
     };
-    let c = contracts::section(&suites, &changes, &new, &mutants, inputs.solver.as_ref());
+    contracts::mutants(&mut c, &mutants, &settled);
     (page.contracts, page.contracts_json, page.solver) = (c.rows, c.value, c.solver);
     page.reasons.extend(c.reasons);
     let down: Vec<String> = (old_down.iter()).map(|&i| suites[i].prefix()).collect();
@@ -2306,7 +2335,7 @@ fn resources(old: &[Shown], new: &[Shown], changed_tests: &[&str], old_down: &[S
         page.resources.push("no test changed by more than 2%".into());
     }
     page.resources.extend(added_lines);
-    let label = format!("total over {} tests on both sides", pairs.len());
+    let label = format!("total over {} on both sides", count(pairs.len(), "test", "tests"));
     page.resources.push(row(&label, "largest peak memory", &o, &n));
     page.resources_json = json!({"rows": rows, "added": added, "total": as_json("total", &o, &n), "tests": pairs.len(), "failed": failed, "failed_old": failed_old});
 }
@@ -2719,9 +2748,13 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     }
     page.identity.push(format!("test seed {}", inputs.seed));
     let solver = page.solver.as_ref().map(|s| {
-        let path = kio_host::escape_line(&s.path.display().to_string());
+        // Its hash names the binary; where it was found only with `--verbose`.
+        let path = match inputs.verbose {
+            true => format!(" {}", kio_host::escape_line(&s.path.display().to_string())),
+            false => String::new(),
+        };
         page.identity
-            .push(format!("solver z3 {} {path} sha256:{}", s.version, s.binary_sha256));
+            .push(format!("solver z3 {}{path} sha256:{}", s.version, s.binary_sha256));
         json!({"version": s.version, "path": s.path.display().to_string(), "sha256": s.binary_sha256})
     });
     page.changed = changed(&shown);

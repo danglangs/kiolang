@@ -76,10 +76,13 @@ Every line carries a label; a line under a labelled one shares it. The label say
 | Label | Backed by | You can skip | You still own |
 |---|---|---|---|
 | `enforced` | the checker derives it from the code; the host refuses any call outside the grants | reading the code to learn what it can reach | whether that authority fits the requirement; what is done with it |
-| `derived` | the checker's attribution of authority to a function (`+ flow::init: db exec`, `  query in flow::claim` under a grant line); the host enforces per grant, not per function | tracing which function makes each call | as for `enforced` |
+| `reaches` | the checker's attribution of authority to a function (`+ flow::init: db exec`, `  query in flow::claim` under a grant line); the host enforces per grant, not per function | tracing which function makes each call | as for `enforced` |
+| `derived` | read from the code by the checker: the SQL literals a function passes, a dependency's `pub` API | finding them in the code | what they do |
 | `tested` | these tests passed, compiled, in this run (properties: on the generated cases shown); for mutants, a test failed on the edited code | rerunning the tests | whether the tests check the right thing |
 | `measured` | fuel and peak memory, deterministic, on the tests | profiling the tests | production load, wall time |
 | `not checked` | nothing | nothing | look at it, or accept it knowingly |
+| `proved` | the pinned z3 found no input that breaks the clause (Contracts) | testing the clause's boundary | whether the clause says enough |
+| `refuted` | the pinned z3 found inputs that break the clause, shown with a test to paste (exit 1) | nothing | stop: fix the body or the clause |
 | `error` | a failure | nothing | stop: fix it, or reject |
 
 The sections, in order: **Requirements** (the requirement file's diff), **Authority** (`kio check --base`'s lines, and whether `--grants` binds and what it binds: `db=var/inv.db:ro, hook=http://127.0.0.1:9099 (POST)`, a secret by its source, `env:NAME`), **Tests** (both sides' counts, tests added and removed, changed functions no test reaches, each property's cases, each NEW failure, then the mutants: how many the tests killed, which test killed them, and each survivor with a caret under the edited token), **Resources** (per-test fuel and peak memory changes over 2%, `; unchanged code` on a test that reaches no changed function, each added test's, then totals), **Not checked** (what the host never looks at for each method `main` reaches, then each changed function that uses those methods once, with its grants: `cents, total: out (changed)`, `(new entry)` for an entry the base lacks), **Identity** (sha256 of every file that went into the page).
@@ -112,7 +115,7 @@ Ask for evidence is a correct outcome, not a failure to decide: it names the one
 Checklist:
 
 1. Any `error`? Reject, or ask for a fix.
-2. Authority: for each `+` or `~` line, does the requirement diff ask for it? A `~` method on an existing grant is authority added like a `+` grant: the requirement must ask for it. If not, reject. The `derived` line under it names where to read. Do the same for each grants-file line (`app.grants: + --dir ..`).
+2. Authority: for each `+` or `~` line, does the requirement diff ask for it? A `~` method on an existing grant is authority added like a `+` grant: the requirement must ask for it. If not, reject. The `reaches` line under it names where to read. Do the same for each grants-file line (`app.grants: + --dir ..`).
 3. Tests: is any test `removed:`, or a property running fewer cases? Find out why before accepting.
 4. Do the added tests cover what the requirement diff claims? A `changed:` test (its own code or a function it reaches changed) is read like an added one: it tests something else now. Name tests are a claim too: read the one or two that matter. A `changed, reached by no test:` function ran in no test: read it, or ask for a test that calls it. The converse is weaker: reach is static, so a function named on a test's call path counts as reached even if that path never runs (`if false { risky(d) }`). Mutants: each `survived:` line is an edit to changed code that no test noticed. Read the snippet (the caret marks the edited token): if the edit changes behaviour the requirement cares about, ask for a test that fails on it; if it changes nothing (an equivalent mutant), move on. One test doing all the killing (`killed by:`) is the test to read. `no mutant drawn: F` and `mutants skipped T` say where the sample did not look: raise `--mutants`, or give T a fake host. To ask for evidence of one behaviour, write it as a mutant in a `--mutations` file: the next review kills it (a test now catches it) or shows it `survived:` with exit 3.
 5. Resources: any change you would not accept in production? A row ending `unchanged code` moved on a test that runs no changed function: something it uses that is not a function moved (a constant), not that test's code.
@@ -157,17 +160,17 @@ Requirements
                +# F1.2, Worker
                ...
 Authority
-  derived      grants unchanged; new functions reach: flow::init
-  derived      + flow::init: db exec
+  reaches      grants unchanged; new functions reach: flow::init
+  reaches      + flow::init: db exec
   enforced     app.grants: unchanged
   enforced     --grants app.grants binds app.kio's main: key=env:FLOW_KEY:verify, now, db=flow.db, --listen 127.0.0.1:8080
   enforced     worker.kio: + db: Db (exec query)
-  derived      worker.kio:   exec in flow::claim, flow::finish, flow::init, flow::try_claim
-  derived      worker.kio:   query in flow::claim, flow::try_claim
+  reaches      worker.kio:   exec in flow::claim, flow::finish, flow::init, flow::try_claim
+  reaches      worker.kio:   query in flow::claim, flow::try_claim
   enforced     worker.kio: + now: Clock (now_ms)
-  derived      worker.kio:   now_ms in main
+  reaches      worker.kio:   now_ms in main
   enforced     worker.kio: + dest: Http (send POST)
-  derived      worker.kio:   send POST in deliver
+  reaches      worker.kio:   send POST in deliver
   enforced     worker.kio: worker.grants: new file
   enforced     worker.kio: --entry-grants worker.grants binds worker.kio's main: db=flow.db, now, dest=https://dest.example (POST; Authorization:env:DEST_AUTH)
 Tests
@@ -182,16 +185,16 @@ Tests
   tested       added: tests::failure_retries_with_doubling_backoff_then_dies
   tested       added: tests::pending_claim_done
   tested       added: tests::stale_completion_changes_nothing
-  not checked  changed: tests::any_signed_bytes_get_an_answer (reaches changed flow::init, flow::store)
-  not checked  changed: tests::bad_signature_beats_bad_json (reaches changed flow::init, flow::store)
-  not checked  changed: tests::bad_signature_is_401_and_never_inserts (reaches changed flow::init, flow::store)
-  not checked  changed: tests::bad_signature_never_inserts (reaches changed flow::init, flow::store)
-  not checked  changed: tests::malformed_json_is_400 (reaches changed flow::init, flow::store)
-  not checked  changed: tests::missing_signature_is_401 (reaches changed flow::init, flow::store)
-  not checked  changed: tests::new_event_is_202_and_a_pending_row (reaches changed flow::init, flow::store)
-  not checked  changed: tests::repeated_id_is_200_and_changes_nothing (reaches changed flow::init, flow::store)
-  not checked  changed: tests::replay_equals_each_distinct_event_once (reaches changed flow::init, flow::store)
-  not checked  changed: tests::signed_non_utf8_body_is_400 (reaches changed flow::init, flow::store)
+  not checked  changed test: tests::any_signed_bytes_get_an_answer (reaches changed flow::init, flow::store)
+  not checked  changed test: tests::bad_signature_beats_bad_json (reaches changed flow::init, flow::store)
+  not checked  changed test: tests::bad_signature_is_401_and_never_inserts (reaches changed flow::init, flow::store)
+  not checked  changed test: tests::bad_signature_never_inserts (reaches changed flow::init, flow::store)
+  not checked  changed test: tests::malformed_json_is_400 (reaches changed flow::init, flow::store)
+  not checked  changed test: tests::missing_signature_is_401 (reaches changed flow::init, flow::store)
+  not checked  changed test: tests::new_event_is_202_and_a_pending_row (reaches changed flow::init, flow::store)
+  not checked  changed test: tests::repeated_id_is_200_and_changes_nothing (reaches changed flow::init, flow::store)
+  not checked  changed test: tests::replay_equals_each_distinct_event_once (reaches changed flow::init, flow::store)
+  not checked  changed test: tests::signed_non_utf8_body_is_400 (reaches changed flow::init, flow::store)
   not checked  changed, reached by no test: worker.kio: deliver, main
   tested       tests::any_signed_bytes_get_an_answer: 100 cases compiled; seed 1
   tested       tests::bad_signature_never_inserts: 100 cases compiled; seed 1; 5 discarded
@@ -235,7 +238,7 @@ $ echo $?
 Reading it:
 
 - **Authority**: grants unchanged (`main` already had `db exec`); exit 3 is `init`, new and reached from `main`. It is the `CREATE TABLE`, moved out of `store`. Expected.
-- **Authority, `worker.kio`**: a new program, so every grant is `+`: the database (`exec query`, to claim and finish jobs), the clock, and `POST` to one destination, whose key the host adds (the binds line: `dest=https://dest.example (POST; Authorization:env:DEST_AUTH)`, the key named by its source, never its value). That is what the F1.2 requirement describes. The `derived` lines under each grant name the functions that make each call: `deliver` posts, `flow::claim` and `flow::try_claim` query.
+- **Authority, `worker.kio`**: a new program, so every grant is `+`: the database (`exec query`, to claim and finish jobs), the clock, and `POST` to one destination, whose key the host adds (the binds line: `dest=https://dest.example (POST; Authorization:env:DEST_AUTH)`, the key named by its source, never its value). That is what the F1.2 requirement describes. The `reaches` lines under each grant name the functions that make each call: `deliver` posts, `flow::claim` and `flow::try_claim` query.
 - **Tests**: 10 to 18, nothing removed; the 8 added are the worker's transitions and two properties against a model. The F1.1 properties still run 100 cases. But `changed, reached by no test: worker.kio: deliver, main`: the tests call the worker's `flow::` steps, never its loop or its delivery, so those two ran in no test.
 - **Mutants**: 20 of the 43 edits kio can make in the changed functions the tests reach (the worker's `flow::` steps among them), at least one in each of the 8 functions; 2 did not check, 15 of the other 18 failed a test. Three survived: `store`'s error message emptied (no test reads it: harmless), `int_of`'s fallback `0` made `1` (a non-integer column never reaches it in the tests), and the `Content-Type` header emptied: no test checks what `deliver` sends besides the key. That one is worth asking for. No mutant touches `deliver` or the worker's `main`: no test reaches them (the line above).
 - **Resources**: +3% to +10% fuel on the ingest tests, +1.92% in total, memory flat. None ends `unchanged code`: every ingest test reaches `init`, and now runs a longer `CREATE TABLE` and a wider `INSERT`; acceptable. The added model property costs 154M fuel, the rest under 9M.
@@ -293,7 +296,7 @@ Requirements
                +Also write the number of data rows to `out/count.txt`.
 Authority
   enforced     + stats: Http (send POST)
-  derived        send POST in main
+  reaches        send POST in main
   enforced     tally.grants: unchanged
   error        --grants b/tally.grants does not bind to b/tally.kio's main:
                  b/tally.kio:19:32: no grant for `stats: Http`
@@ -366,9 +369,9 @@ Tests
   tested       grants: defaults (temporary Dir, :memory: stores, fixed clock)
   tested       old: 3 passed, 0 failed
   tested       new: 3 passed, 0 failed
-  not checked  changed: main_writes_the_total (reaches changed cents, total)
-  not checked  changed: skips_bad_rows (reaches changed cents, total)
-  not checked  changed: sums_the_cents_column (reaches changed cents, total)
+  not checked  changed test: main_writes_the_total (reaches changed cents, total)
+  not checked  changed test: skips_bad_rows (reaches changed cents, total)
+  not checked  changed test: sums_the_cents_column (reaches changed cents, total)
   tested       mutants: 8 of 10 killed (generated at seed 1: 11 drawn of 11 sites, 1 did not check)
   tested       killed by: main_writes_the_total 8
   not checked  survived: generated: c/tally.kio:7:8: cents: `>` -> `>=` in `if c > 0 { Some(c) } else { No...`
@@ -399,9 +402,9 @@ Tests
   tested       old: 3 passed, 0 failed
   tested       new: 3 passed, 1 failed
   error        added: refunds_count_against_the_total
-  not checked  changed: main_writes_the_total (reaches changed cents, total)
-  not checked  changed: skips_bad_rows (reaches changed cents, total)
-  not checked  changed: sums_the_cents_column (reaches changed cents, total)
+  not checked  changed test: main_writes_the_total (reaches changed cents, total)
+  not checked  changed test: skips_bad_rows (reaches changed cents, total)
+  not checked  changed test: sums_the_cents_column (reaches changed cents, total)
   error        FAIL refunds_count_against_the_total
                  c2/tally.kio:47:3: assert_eq failed
                    left: 100
@@ -423,9 +426,9 @@ $ kio review d/api.kio --base v1/api.kio
 Authority
   not checked  new entry: v1/api.kio has no file
   enforced     + db: Db (query)
-  derived        query in listing
+  reaches        query in listing
   enforced     + limit: Value (get)
-  derived        get in main
+  reaches        get in main
 Tests
   tested       grants: defaults (temporary Dir, :memory: stores, fixed clock)
   tested       old: 1 passed, 0 failed
@@ -484,9 +487,9 @@ Tests
   tested       new: 5 passed, 0 failed
   tested       old: tests run without --http-record src=sent (no old test takes its Dir)
   tested       added: sends_the_etag
-  not checked  changed: feed::ok_statuses (reaches changed feed::fixture_status)
-  not checked  changed: fetches (reaches changed fetch)
-  not checked  changed: digest.kio: caps_the_digest (reaches changed feed::page_size)
+  not checked  changed test: feed::ok_statuses (reaches changed feed::fixture_status)
+  not checked  changed test: fetches (reaches changed fetch)
+  not checked  changed test: digest.kio: caps_the_digest (its body changed; reaches changed feed::page_size)
   not checked  failed in old: fetches
   tested       mutants: 7 of 10 killed (generated at seed 1: 11 drawn of 11 sites, 1 did not check)
   tested       killed by: fetches 6, digest.kio: caps_the_digest 1

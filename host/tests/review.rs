@@ -115,7 +115,7 @@ fn a_change_on_one_page() {
     assert_eq!(titles, ["Authority", "Tests", "Resources", "Not checked", "Identity"]);
     assert_eq!(
         Sides::section(&out, "Authority"),
-        ["  enforced     ~ d: Dir (+write)", "  derived        write in main"]
+        ["  enforced     ~ d: Dir (+write)", "  reaches        write in main"]
     );
     assert_eq!(
         Sides::section(&out, "Tests"),
@@ -125,7 +125,7 @@ fn a_change_on_one_page() {
             "  tested       new: 4 passed, 0 failed",
             "  tested       added: fresh",
             "  not checked  removed: gone",
-            "  not checked  changed: counts",
+            "  not checked  changed test: counts (its body changed)",
             "  not checked  changed, reached by no test: main",
             "  tested       small: 100 cases compiled; seed 1",
         ]
@@ -524,7 +524,7 @@ fn a_base_without_tests() {
     assert_eq!(resources[4], "  measured     no test ran on both sides");
 }
 
-/// R1a2: a function line is the checker's attribution (`derived`); exit 3 with no grant added
+/// R1a2: a function line is the checker's attribution (`reaches`); exit 3 with no grant added
 /// names the functions that add.
 #[test]
 fn a_new_function_with_no_new_grant() {
@@ -536,8 +536,8 @@ fn a_new_function_with_no_new_grant() {
     assert_eq!(
         Sides::section(&out, "Authority"),
         [
-            "  derived      grants unchanged; new functions reach: load",
-            "  derived      + load: d read",
+            "  reaches      grants unchanged; new functions reach: load",
+            "  reaches      + load: d read",
         ],
         "{out}"
     );
@@ -632,7 +632,7 @@ fn an_added_entry() {
         [
             "  enforced     no change in authority".to_string(),
             "  enforced     worker.kio: + d: Dir (read)".into(),
-            "  derived      worker.kio:   read in lib::touch".into(),
+            "  reaches      worker.kio:   read in lib::touch".into(),
             format!("  not checked  worker.kio: {w}: outside the program's directory; not compared with the base"),
             format!("  enforced     worker.kio: --entry-grants {w} binds {dir}/new/worker.kio's main: d=.:ro"),
         ]
@@ -689,7 +689,7 @@ fn an_entry_gaining_a_grant() {
         [
             "  enforced     no change in authority",
             "  enforced     ./worker.kio: + h: Http (get)",
-            "  derived      ./worker.kio:   get in main",
+            "  reaches      ./worker.kio:   get in main",
         ]
     );
     assert_eq!(
@@ -781,8 +781,12 @@ fn a_changed_test() {
     let (code, out, err) = s.review(&[]);
     assert_eq!(code, 0, "{out}{err}");
     let tests = Sides::section(&out, "Tests");
-    let changed: Vec<&String> = tests.iter().filter(|l| l.contains("changed:")).collect();
-    assert_eq!(changed, ["  not checked  changed: fresh"], "{out}");
+    let changed: Vec<&String> = tests.iter().filter(|l| l.contains("changed test:")).collect();
+    assert_eq!(
+        changed,
+        ["  not checked  changed test: fresh (its body changed)"],
+        "{out}"
+    );
     let (_, out, _) = s.review(&["--json"]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["tests"]["changed"], serde_json::json!(["fresh"]));
@@ -806,7 +810,7 @@ fn where_a_gained_method_is_used() {
     assert_eq!(code, 3, "{out}{err}");
     assert_eq!(
         Sides::section(&out, "Authority"),
-        ["  enforced     ~ d: Dir (+write)", "  derived        write in save"],
+        ["  enforced     ~ d: Dir (+write)", "  reaches        write in save"],
         "{out}"
     );
     assert_eq!(
@@ -1022,7 +1026,7 @@ fn a_test_reaching_a_changed_function() {
     let s = Sides::new(OLD, &new);
     let (code, out, err) = s.review(&[]);
     assert_eq!(code, 0, "{out}{err}");
-    assert!(!out.contains("changed:"), "{out}");
+    assert!(!out.contains("changed:") && !out.contains("changed test:"), "{out}");
     let new = OLD
         .replace("s += i; i += 1;", "s += i + 0; i += 1;")
         .replace("\"non-negative\"", "\"non- negative\"");
@@ -1030,15 +1034,15 @@ fn a_test_reaching_a_changed_function() {
     let (code, out, err) = s.review(&[]);
     assert_eq!(code, 0, "{out}{err}");
     let changed: Vec<String> = (Sides::section(&out, "Tests").into_iter())
-        .filter(|l| l.contains("changed:"))
+        .filter(|l| l.contains("changed test:"))
         .collect();
     assert_eq!(
         changed,
         [
-            "  not checked  changed: counts (reaches changed count)",
-            "  not checked  changed: gone (reaches changed count)",
-            "  not checked  changed: kept (reaches changed count)",
-            "  not checked  changed: small (reaches changed count)",
+            "  not checked  changed test: counts (reaches changed count)",
+            "  not checked  changed test: gone (reaches changed count)",
+            "  not checked  changed test: kept (reaches changed count)",
+            "  not checked  changed test: small (its body changed; reaches changed count)",
         ],
         "{out}"
     );
@@ -1090,7 +1094,7 @@ fn main(a: Dir, b: Dir) -> Result<(), IoErr> { wa(a)?; wb(b) }
     assert_eq!(code, 3, "{out}{err}");
     assert_eq!(
         Sides::section(&out, "Authority"),
-        ["  enforced     ~ a: Dir (+write -read)", "  derived        write in wa"],
+        ["  enforced     ~ a: Dir (+write -read)", "  reaches        write in wa"],
         "{out}"
     );
     assert_eq!(
@@ -2183,7 +2187,7 @@ fn a_property_that_discards_every_case_kills_nothing() {
     assert_eq!(
         mutant_lines(&out),
         [
-            "  tested       mutants: 0 of 1 killed (generated at seed 1: 1 drawn of 1 sites, 0 did not check)",
+            "  tested       mutants: 0 of 1 killed (generated at seed 1: 1 drawn of 1 site, 0 did not check)",
             &survived,
             &caret(&survived, "{ true }", "true"),
         ],
@@ -2864,9 +2868,9 @@ fn a_new_entry_is_compared_with_its_directorys_modules() {
         [
             "  not checked  new entry: old/api.kio has no file",
             "  enforced     + db: Db (query)",
-            "  derived        query in listing",
+            "  reaches        query in listing",
             "  enforced     + limit: Value (get)",
-            "  derived        get in main",
+            "  reaches        get in main",
         ]
     );
     assert_eq!(
@@ -3027,7 +3031,7 @@ fn a_record_only_new_tests_take_hides_no_old_test() {
             "  tested       old: tests run without --http-record src=sent (no old test takes its Dir)",
             "  tested       added: sends",
             "  not checked  removed: caps",
-            "  not checked  changed: small (reaches changed work)",
+            "  not checked  changed test: small (reaches changed work)",
         ],
         "{out}"
     );
@@ -3244,9 +3248,9 @@ fn a_change_across_entries() {
             "  tested       new: 5 passed, 0 failed",
             "  tested       old: tests run without --http-record src=sent (no old test takes its Dir)",
             "  tested       added: sends_the_etag",
-            "  not checked  changed: feed::ok_statuses (reaches changed feed::fixture_status)",
-            "  not checked  changed: fetches (reaches changed fetch)",
-            "  not checked  changed: digest.kio: caps_the_digest (reaches changed feed::page_size)",
+            "  not checked  changed test: feed::ok_statuses (reaches changed feed::fixture_status)",
+            "  not checked  changed test: fetches (reaches changed fetch)",
+            "  not checked  changed test: digest.kio: caps_the_digest (its body changed; reaches changed feed::page_size)",
             "  not checked  failed in old: fetches",
             "  tested       mutants: 7 of 10 killed (generated at seed 1: 11 drawn of 11 sites, 1 did not check)",
             "  tested       killed by: fetches 6, digest.kio: caps_the_digest 1",
@@ -3420,13 +3424,13 @@ fn why_a_test_is_changed() {
     let (code, out, err) = s.review(&["--mutants", "0"]);
     assert_eq!(code, 0, "{out}{err}");
     let tests = Sides::section(&out, "Tests");
-    let changed: Vec<&String> = tests.iter().filter(|l| l.contains("changed:")).collect();
+    let changed: Vec<&String> = tests.iter().filter(|l| l.contains("changed test:")).collect();
     assert_eq!(
         changed,
         [
-            "  not checked  changed: own (reaches changed double)",
-            "  not checked  changed: solo",
-            "  not checked  changed: via (reaches changed double)",
+            "  not checked  changed test: own (its body changed; reaches changed double)",
+            "  not checked  changed test: solo (its body changed)",
+            "  not checked  changed test: via (reaches changed double)",
         ],
         "{out}"
     );
@@ -3866,7 +3870,7 @@ fn main(d: Dir) -> Result<(), IoErr> {{ with(load, d) }}\n"
         Sides::section(&out, "Authority"),
         [
             "  enforced     ~ d: Dir (+read -exists)",
-            "  derived        read in load"
+            "  reaches        read in load"
         ],
         "{out}"
     );
@@ -3888,7 +3892,7 @@ fn a_function_reached_through_a_closure_is_attributed() {
         assert_eq!(code, 3, "{out}{err}");
         assert_eq!(
             Sides::section(&out, "Authority"),
-            ["  enforced     ~ d: Dir (+read)", "  derived        read in helper"],
+            ["  enforced     ~ d: Dir (+read)", "  reaches        read in helper"],
             "{arg}: {out}"
         );
     }
@@ -4311,28 +4315,29 @@ fn contracts_section() {
         lines[1].starts_with("  tested       after_failure: 4 clauses; reached by 1 test and 1 property ("),
         "{out}"
     );
+    // RV2: fuel only with `--verbose`.
     assert!(
-        lines[2].starts_with("  tested         requires 1: attempts >= 1: tested: evaluated ")
+        lines[2].starts_with("  tested         requires 1: attempts >= 1; tested: evaluated ")
             && lines[2].contains(" times in 2 tests (reach: ")
-            && fuel(&lines[2])
+            && !fuel(&lines[2])
             && lines[2].contains("; discarded ")
             && lines[2].ends_with(" of 100 property cases"),
         "{out}"
     );
     assert!(
-        lines[3].starts_with("  tested         requires 2: q.max_attempts >= 1: tested: evaluated "),
+        lines[3].starts_with("  tested         requires 2: q.max_attempts >= 1; tested: evaluated "),
         "{out}"
     );
     assert!(lines[3].ends_with("; discarded 0 of 100 property cases"), "{out}");
     assert!(
         lines[4].starts_with(
-            "  tested         ensures 1: (result == State::Dead) == (attempts >= q.max_attempts): tested: evaluated "
-        ) && fuel(&lines[4]),
+            "  tested         ensures 1: (result == State::Dead) == (attempts >= q.max_attempts); tested: evaluated "
+        ) && !fuel(&lines[4]),
         "{out}"
     );
     assert!(
         lines[5].starts_with(
-            "  not checked    ensures 2: true: not checked (vacuous: it names no parameter and not `result`)"
+            "  not checked    ensures 2: true; not checked (vacuous: it names no parameter and not `result`)"
         ),
         "{out}"
     );
@@ -4350,6 +4355,13 @@ fn contracts_section() {
     for word in ["enforced", "proved"] {
         assert!(!lines.iter().any(|l| l.contains(word)), "{word}: {out}");
     }
+    let (_, verbose, _) = s.review(&["--mutants", "0", "--verbose"]);
+    let v = Sides::section(&verbose, "Contracts");
+    assert!(fuel(&v[2]) && fuel(&v[4]), "{verbose}");
+    assert!(
+        v[2].ends_with(" of 100 property cases") && v[2].contains("; fuel "),
+        "{verbose}"
+    );
     // The property discards most of its inputs at `requires 1`: weak, not evidence.
     let tests = Sides::section(&out, "Tests");
     assert!(
@@ -4509,12 +4521,12 @@ fn clause_evaluations() {
     let has = |l: String| assert!(lines.iter().any(|x| x.starts_with(&l)), "{l}\n{out}");
     let e = 7 + 100 - discarded;
     has(format!(
-        "  tested         ensures 1: result > x: tested: evaluated {e} times in 2 tests (reach: {} cases)",
+        "  tested         ensures 1: result > x; tested: evaluated {e} times in 2 tests (reach: {} cases)",
         e - 6
     ));
-    has("  not checked    ensures 1: result >= 0: not checked (no test evaluated it)".to_string());
+    has("  not checked    ensures 1: result >= 0; not checked (no test evaluated it)".to_string());
     has(format!(
-        "  tested         ensures 1: result > x: tested: evaluated {n} times in 1 test (reach: 100 cases)"
+        "  tested         ensures 1: result > x; tested: evaluated {n} times in 1 test (reach: 100 cases)"
     ));
 }
 
@@ -4534,7 +4546,7 @@ fn unchanged_contracts_and_ensures_mutants() {
         "{out}"
     );
     assert!(
-        lines.contains(&"  not checked    ensures 1: result >= 0: not checked (reached by no test)".to_string()),
+        lines.contains(&"  not checked    ensures 1: result >= 0; not checked (reached by no test)".to_string()),
         "{out}"
     );
     assert!(
@@ -4794,19 +4806,29 @@ fn l58b_invariants_in_the_contracts_section() {
     let lines = Sides::section(&out, "Contracts");
     let at = |l: u32, c: u32| format!("{}:{l}:{c}", s.new);
     let has = |l: &str| assert!(lines.iter().any(|x| x.starts_with(l)), "{l}\n{out}");
-    has("  tested       fill: 1 invariant; reached by 1 test and 0 properties (1 cases)");
-    has(&format!(
-        "  tested         invariant 1.1 `i <= 10` at {}: tested: evaluated 11 times in 1 test (reach: 1 case); fuel ",
-        at(3, 5)
-    ));
+    // RV2: `1 case`; an invariant's fuel only with `--verbose`.
+    has("  tested       fill: 1 invariant; reached by 1 test and 0 properties (1 case)");
+    let resources = Sides::section(&out, "Resources");
     assert!(
-        lines
+        resources
             .iter()
-            .any(|l| l.contains("`i <= 10`") && l.ends_with(" per evaluation")),
+            .any(|l| l.contains(" total over 1 test on both sides: ")),
         "{out}"
     );
+    let row = format!(
+        "  tested         invariant 1.1 `i <= 10` at {}; tested: evaluated 11 times in 1 test (reach: 1 case)",
+        at(3, 5)
+    );
+    assert!(lines.contains(&row), "{out}");
+    let (_, verbose, _) = s.review(&["--mutants", "100", "--verbose"]);
+    assert!(
+        Sides::section(&verbose, "Contracts")
+            .iter()
+            .any(|l| l.starts_with(&format!("{row}; fuel ")) && l.ends_with(" per evaluation")),
+        "{verbose}"
+    );
     has(&format!(
-        "  not checked    invariant 1.1 `c >= 0` at {}: not checked (no test evaluated it)",
+        "  not checked    invariant 1.1 `c >= 0` at {}; not checked (no test evaluated it)",
         at(11, 9)
     ));
     // `<=` -> `<` breaks it at the final head; `10` -> `11` survives: no test reaches 11.

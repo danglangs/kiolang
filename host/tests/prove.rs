@@ -1864,7 +1864,7 @@ fn review_compares_witnessed_proofs_as_any_other() {
     ];
     let (code, out, err) = kio_unsure(t.path(), &args);
     assert_eq!(code, 0, "{out}{err}");
-    assert!(out.contains("  proved         ensures 1: result != 0: "), "{out}");
+    assert!(out.contains("  proved         ensures 1: result != 0 (z3)"), "{out}");
     assert!(!out.contains("no longer proved"), "{out}");
     let narrowed = WITNESSED.replace("x != 0 && x > -1000 && x < 1000", "x == 777");
     std::fs::write(t.path().join("new/app.kio"), narrowed).unwrap();
@@ -2024,7 +2024,7 @@ fn main() { let y = f(1); }
     ];
     let (_, out, err) = kio(t.path(), &args, None);
     assert!(
-        out.contains("~ f: ensures 1 `h(x) >= x` proved again: its obligation changed"),
+        out.contains("  proved       proved again: f (its obligation changed: ensures 1 `h(x) >= x`)"),
         "{out}{err}"
     );
     assert!(!out.contains("kept: f"), "{out}");

@@ -286,6 +286,7 @@ cli review --requirements
 cli review --seed
 cli review --solver
 cli review --test-grants
+cli review --verbose
 cli run --audit
 cli run --body-mb
 cli run --calls
