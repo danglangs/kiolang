@@ -268,7 +268,7 @@ Compiled to native code through Wasm, steady execution runs at 1.1-2x Rust on mo
 
 - **Available today:** everything under [What works](#what-works), in the [latest release](https://github.com/danglangs/kiolang/releases/latest).
 - **Being evaluated:** outside developers reviewing real changes (W1 in [product-todo](docs/product-todo.md)); a deterministic evidence gate on fresh agent changes ([G7-G10](docs/proposals/g3-hybrid.md): 0 of 23 incorrect merged and 24 of 25 correct with review; the gate alone accepts 11 of 25 correct, and reading contracts it accepted none of 114 planted contract bugs); contracts checked in tests, set beside Truss's proofs ([TR1](docs/proposals/truss-comparison.md)).
-- **New in v0.1.40:** struct keys for `HashMap` (L67); compiled code 1-7% less fuel (P35).
+- **New in v0.1.41:** `kio review` on pull requests as a GitHub Action (RV1, [examples/action](examples/action)); a review page that reads for a newcomer (RV2).
 - **Next:** a fresh gate set with contracts and an A/B review arm (G11: in progress, paused; [contracts](docs/proposals/contracts.md)); concurrency in the language only when `send_all` rounds and worker processes fall short; package structure and typed JSON decoding when apps justify them (counted in [next-2026-12](docs/proposals/next-2026-12.md): not yet).
 
 Where work stands: [docs/status.md](docs/status.md).
