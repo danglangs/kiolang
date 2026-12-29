@@ -20,6 +20,11 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
+None yet.
+
+## 0.1.42
+
+- The GitHub Action (RV5): inputs `artifact-name` (one per matrix job), `working-directory` (paths in grants files resolve as in a local run) and `grant-args`; the comment workflow posts every job's summary and names jobs that posted none; an unreadable review is a FAILED summary, never a crash. guide.md "Reviewing in CI".
 - `kio review --json` (RV3) adds `authority.gained[].param` and `.use` (where the grant is declared and first used), `changed[]` (each function whose body or contract changed), `span` on `contracts.proof_changes[]` rows and `values`, `values_ordered` and `replay` on refuted ones, `values_ordered` beside every counterexample's `values`, `kept[].listed`, and `summary` (the page's counts). `--json-and-page PATH` writes the text page in the same run; the Action (`action.yml`) runs `kio review` once and its Authority lines name `file:line`.
 
 None breaking.
