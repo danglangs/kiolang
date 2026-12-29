@@ -44,7 +44,7 @@ PAGES = {
     "site/playground.html": ("playground.html", "Playground", "Playground"),
 }
 ASSETS = {"docs/assets/kio-unicorn.svg": "assets/kio-unicorn.svg"}
-SITE_URL = "https://danglangs.github.io/kiolang/"
+SITE_URL = "https://kiolang.org/"
 
 # The playground's examples, in picker order: site/playground/<key>.kio, a title, and the
 # example whose source is the base when it opens as a `--base` diff.

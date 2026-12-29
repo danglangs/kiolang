@@ -4,7 +4,7 @@
 
 **Let agents write the code. Check what they promise.**
 
-Website: [danglangs.github.io/kiolang](https://danglangs.github.io/kiolang/) · [Try it in your browser](https://danglangs.github.io/kiolang/playground.html) · [Latest release](https://github.com/danglangs/kiolang/releases/latest)
+Website: [kiolang.org](https://kiolang.org/) · [Try it in your browser](https://kiolang.org/playground.html) · [Latest release](https://github.com/danglangs/kiolang/releases/latest)
 
 ## Overview
 
