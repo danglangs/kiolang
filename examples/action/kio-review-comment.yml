@@ -33,11 +33,35 @@ jobs:
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           python3 -I - <<'EOF'
-          import json, os, re, stat, subprocess, sys, tempfile, urllib.parse
+          import json, os, re, stat, subprocess, sys, tempfile, unicodedata, urllib.parse
           env = os.environ
           repo, sha = env["REPO"], env["HEAD_SHA"]
           MARKER = "<!-- kio-review -->"
-          UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
+          HIDDEN = {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0}
+
+          def safe(s):
+              """S with each control (but newline and tab), format (zero-width, bidi, tag), private,
+              unassigned or surrogate character, line or paragraph separator, variation selector or blank
+              filler as `?`, and at most 2 combining marks in a row (review.py's safe())."""
+              out, marks = [], 0
+              for ch in s:
+                  o, cat = ord(ch), unicodedata.category(ch)
+                  if ch in "\n\t":
+                      out.append(ch)
+                      marks = 0
+                  elif cat[0] == "C" or cat in ("Zl", "Zp") or o in HIDDEN or 0x180B <= o <= 0x180F or 0xFE00 <= o <= 0xFE0F or 0xE0100 <= o <= 0xE01EF:
+                      out.append("?")
+                      marks = 0
+                  elif cat in ("Mn", "Me"):
+                      marks += 1
+                      if marks <= 2:
+                          out.append(ch)
+                      elif marks == 3:
+                          out.append("?")
+                  else:
+                      out.append(ch)
+                      marks = 0
+              return "".join(out)
 
           def gh(*args, check=True):
               return subprocess.run(["gh", *args], capture_output=True, text=True, check=check)
@@ -105,7 +129,7 @@ jobs:
               # BODY characters are at most 4 * BODY bytes: read that much and more, so a longer
               # summary is longer than BODY characters and block() cuts it with CUT.
               with open(p, "rb") as f:
-                  return UNSAFE.sub("?", f.read(4 * BODY + 4).decode("utf-8", errors="replace"))
+                  return safe(f.read(4 * BODY + 4).decode("utf-8", errors="replace"))
 
           try:
               if not re.fullmatch(r"[0-9]+", env["RUN_ID"]):

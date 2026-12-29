@@ -23,6 +23,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import unicodedata
 
 # exit.reasons kinds, as section.kind (guide.md, Reviewing a change). An exit-1 kind cannot be
 # allowed: it is a failure, not a change to approve.
@@ -60,11 +61,12 @@ LINE_CAP = 400  # characters of one summary line
 # Characters per section, so no section can push another out (60,000 in all; a PR comment holds
 # 65,536). Not checked gets the most: what no check covers is the last thing to lose.
 BUDGET = {"Why": 10000, "Authority": 9000, "Contracts": 9000, "Tests": 8000, "Resources": 4000, "Not checked": 12000}
-# Stripped from text the review quotes: C0 and C1 controls, DEL, zero-width characters, bidi marks
-# and overrides, line and paragraph separators (newlines are escaped instead).
-UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
-# Grants-file flags that grant a capability (review.rs GRANT_FLAGS), and those that set a limit or
-# pin the version: a diff line of any other flag is listed first under Authority.
+# Shown as `?` in text the review quotes (see safe()): blank letters and fillers, beside every
+# control, format, private, unassigned or surrogate character and line or paragraph separator.
+HIDDEN = {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0}
+# Grants-file flags that grant a capability (review.rs GRANT_FLAGS), the widest first (a path, a
+# store, a host, a secret), and those that set a limit or pin the version.
+WIDE = ["--dir", "--db", "--kv", "--log", "--http", "--http-methods", "--http-header", "--secret", "--hmac"]
 GRANT_FLAGS = {"--dir", "--http", "--http-methods", "--http-header", "--kv", "--db", "--rng", "--clock", "--log", "--hmac", "--secret", "--value"}
 LIMIT_FLAGS = {"--fuel", "--timeout", "--memory", "--stack", "--calls", "--io", "--kv-mb", "--db-mb", "--body-mb", "--kio"}
 REV = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -218,8 +220,33 @@ def clean(s):
     """One field of the review (it quotes PR code) on one line: newlines escaped, controls,
     zero-width and bidi characters stripped, at most FIELD_CAP characters (`..` at a cut)."""
     s = str(s).replace("\r", "\\r").replace("\n", "\\n").replace("\t", " ")
-    s = UNSAFE.sub("?", s)
+    s = safe(s)
     return s if len(s) <= FIELD_CAP else s[: FIELD_CAP - 2] + ".."
+
+
+def safe(s, keep=""):
+    """S with each control, format (zero-width, bidi, tag), private, unassigned or surrogate
+    character, line or paragraph separator, variation selector or blank filler not in KEEP as `?`,
+    and at most 2 combining marks in a row (a longer run: one `?`)."""
+    out, marks = [], 0
+    for ch in s:
+        o, cat = ord(ch), unicodedata.category(ch)
+        if ch in keep:
+            out.append(ch)
+            marks = 0
+        elif cat[0] == "C" or cat in ("Zl", "Zp") or o in HIDDEN or 0x180B <= o <= 0x180F or 0xFE00 <= o <= 0xFE0F or 0xE0100 <= o <= 0xE01EF:
+            out.append("?")
+            marks = 0
+        elif cat in ("Mn", "Me"):
+            marks += 1
+            if marks <= 2:
+                out.append(ch)
+            elif marks == 3:
+                out.append("?")
+        else:
+            out.append(ch)
+            marks = 0
+    return "".join(out)
 
 
 def lines_of(s):
@@ -270,15 +297,24 @@ def error_line(e):
 
 
 def authority(d):
+    return [x for x, _ in authority_rows(d)]
+
+
+def authority_rows(d):
+    """Authority's lines, each with the number of grants-file lines it shows added. In order: errors,
+    the code's grants (with their calls), each file's status and binds line, then the grants
+    files' lines: added grants, other added lines, removed lines. Only the code's and status lines
+    are under LIST_CAP; a grants file's lines are cut only by the section's budget, and a cut
+    added line is counted in Why (summary)."""
     a = d.get("authority") or {}
-    out = []
+    errors = []
     for e in (a.get("errors") or []) + (a.get("grant_errors") or []):
         for x in error_line(e):
-            if x not in out:
-                out.append(x)
-    errors, out = out, []
+            if x not in errors:
+                errors.append(x)
+    code, status, plus, other, minus = [], [], [], [], []
     if a.get("new_entry"):
-        out.append("new entry: the base has no file at this path")
+        code.append("new entry: the base has no file at this path")
 
     def grant_lines(src, prefix=""):
         lines = []
@@ -298,49 +334,53 @@ def authority(d):
             lines += [prefix + clean(f) for f in src.get("funcs") or []]
         return lines
 
-    lines = grant_lines(a)
-    out += lines or ([] if errors else ["no change in authority"])
-    # Every grants-file line that adds or removes a grant (any flag but a limit or `--kio`), of the
-    # root and each entry, comes first and is never cut by LIST_CAP: padding cannot push one out.
-    first = []
-    out += grants_file(a, first)
+    def grants_file(src, p=""):
+        """The grants file's change from OLD's and what it binds, of the root or an entry (prefix P)."""
+        gf = src.get("grants_file")
+        if gf:
+            path = f"{p}{clean(gf.get('path'))}"
+            diff = gf.get("diff")
+            if gf.get("not_compared"):
+                status.append(f"{path}: not compared: {clean(gf['not_compared'])}")
+            elif isinstance(diff, list):
+                groups = {}
+                for x in diff:
+                    key = (str(x)[:1], flag_of(x)) if flag_of(x) else (None, len(groups))
+                    groups.setdefault(key, []).append(x)
+                for (sign, flag), xs in groups.items():
+                    if sign is None:
+                        status.extend(f"{path}: {clean(x)}" for x in xs)
+                        continue
+                    to = plus if sign == "+" and flag in GRANT_FLAGS else other if sign == "+" else minus
+                    n = 1 if sign == "+" else 0
+                    if flag in GRANT_FLAGS or len(xs) <= 2:
+                        to.extend((f"{path}: {clean(x)}", n) for x in xs)
+                    else:  # a repeated limit or server line: one line with a count
+                        to.append((f"{path}: {sign} {clean(flag)} x {len(xs)} lines (first: {clean(xs[0])})", n * len(xs)))
+            else:  # `new file`
+                status.append(f"{path}: {clean(diff or 'not compared')}")
+        elif src.get("bound") is not None:  # kio gives `null` for a file outside the program's directory
+            status.append(f"{p}grants file: not compared with the base (outside the program's directory)")
+        if src.get("bound"):
+            status.append(f"{p}grants bind main: " + clean(", ".join(src["bound"])))
+
+    code += grant_lines(a) or ([] if errors else ["no change in authority"])
+    grants_file(a)
     for e in a.get("entries") or []:
         p = f"{clean(e.get('entry'))}: "
         if e.get("new_entry"):
-            out.append(p + "new entry")
+            code.append(p + "new entry")
         if e.get("test_root"):
-            out.append(p + "test root, no main")
-        out += grant_lines(e, p)
-        out += grants_file(e, first, p)
-    return first + capped(errors + out)
+            code.append(p + "test root, no main")
+        code += grant_lines(e, p)
+        grants_file(e, p)
+    return [(x, 0) for x in capped(errors + code) + capped(status)] + plus + other + minus
 
 
 def flag_of(line):
     """The flag of a grants diff line (`+ --dir x=y` -> `--dir`), or None."""
     m = re.match(r"[+-] (\S+)", str(line))
     return m.group(1) if m else None
-
-
-def grants_file(a, first, p=""):
-    """The grants file's change from OLD's and what it binds, of the root or an entry (prefix P);
-    diff lines of a grant go to FIRST."""
-    out = []
-    gf = a.get("grants_file")
-    if gf:
-        path = f"{p}{clean(gf.get('path'))}"
-        diff = gf.get("diff")
-        if gf.get("not_compared"):
-            out.append(f"{path}: not compared: {clean(gf['not_compared'])}")
-        elif isinstance(diff, list):
-            for x in diff:
-                (out if flag_of(x) in LIMIT_FLAGS or flag_of(x) is None else first).append(f"{path}: {clean(x)}")
-        else:  # `new file`
-            out.append(f"{path}: {clean(diff or 'not compared')}")
-    elif a.get("bound") is not None:  # kio gives `null` for a file outside the program's directory
-        out.append(f"{p}grants file: not compared with the base (outside the program's directory)")
-    if a.get("bound"):
-        out.append(f"{p}grants bind main: " + clean(", ".join(a["bound"])))
-    return out
 
 
 def contracts(d):
@@ -662,7 +702,8 @@ def fence(text):
 
 
 def section(title, lines):
-    """TITLE and its lines, each at most LINE_CAP characters, within the section's budget."""
+    """TITLE and its lines, each at most LINE_CAP characters, within the section's budget; and how
+    many of LINES it shows."""
     out, used = [title], len(title)
     for n, x in enumerate(lines):
         x = f"  {x}"
@@ -670,10 +711,10 @@ def section(title, lines):
             x = x[: LINE_CAP - 2] + ".."
         if used + len(x) + 1 > BUDGET[title]:
             out.append(f"  .. {len(lines) - n} more lines (the page has them all)")
-            break
+            return out, n
         out.append(x)
         used += len(x) + 1
-    return out
+    return out, len(lines)
 
 
 def footer(d, artifact):
@@ -687,22 +728,28 @@ def footer(d, artifact):
 
 
 def summary(verdict, why, d, limits, artifact="kio-review"):
-    body = section("Why", [clean(w) for w in why]) if why else []
     try:
         mark = verdict == "OK" and not why and d is not None and part("collapsible", collapsible, d)
     except Shape:  # a shape it does not know: in full
         mark = False
+    body = []
     if d is not None:
+        rows = part("Authority", authority_rows, d)
+        auth, shown = section("Authority", [x for x, _ in rows])
+        cut = sum(n for _, n in rows[shown:])
+        if cut:
+            why = why + [f"Authority cut: {cut} added grants-file line{'s' if cut > 1 else ''} not shown (the page has them all)"]
         res, _ = part("Resources", resources, d, limits)
+        body = auth
         for title, lines in (
-            ("Authority", part("Authority", authority, d)),
             ("Contracts", part("Contracts", contracts, d)),
             ("Tests", part("Tests", tests, d)),
             ("Resources", res),
             ("Not checked", part("Not checked", not_checked, d)),
         ):
-            body += section(title, lines)
+            body += section(title, lines)[0]
         body.append(part("identity", footer, d, artifact))
+    body = (section("Why", [clean(w) for w in why])[0] if why else []) + body
     text = "\n".join(body)
     f = fence(text)
     head = f"### Kio review: {verdict}\n" + (COLLAPSIBLE + "\n" if mark else "")
@@ -710,9 +757,10 @@ def summary(verdict, why, d, limits, artifact="kio-review"):
 
 
 def grant_line(d, kind, what):
-    """For a `grants_widened` reason naming a limit or `--kio` line, a line under it naming the
-    first `+` grant line of that file's diff (kio names the first added line, maybe not the
-    widest); on a line of its own, so a long reason cannot cut it."""
+    """For a `grants_widened` reason, a line under it naming the widest grant line the file adds
+    (WIDE's order, then the file's) and how many it adds, unless the reason's line is the only one:
+    kio names the file's first added line, which may be a limit or a narrow grant. On a line of its
+    own, so a long reason cannot cut it."""
     if kind != "authority.grants_widened" or not isinstance(what, str):
         return []
     a = d.get("authority") or {}
@@ -722,11 +770,11 @@ def grant_line(d, kind, what):
         diff = gf.get("diff")
         if not gf or not isinstance(diff, list) or not what.startswith(head):
             continue
-        if flag_of(what[len(head):]) not in LIMIT_FLAGS:
+        added = [x for x in diff if str(x).startswith("+ ") and flag_of(x) in GRANT_FLAGS]
+        if not added or added == [what[len(head):]]:
             return []
-        for x in diff:
-            if str(x).startswith("+ ") and flag_of(x) in GRANT_FLAGS:
-                return [f"  first grant line: {clean(x)}"]
+        best = min(added, key=lambda x: WIDE.index(flag_of(x)) if flag_of(x) in WIDE else len(WIDE))
+        return [f"  grant line: {clean(best)} ({len(added)} added grant line{'s' if len(added) > 1 else ''})"]
     return []
 
 

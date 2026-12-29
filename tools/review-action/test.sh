@@ -357,18 +357,20 @@ run entry-grants entry-grants 1 'REVIEW REQUIRED' RV_ARGS="$entry"
 has entry-grants '  fails: authority.grants_widened: worker.kio: worker.grants: + --dir log=out'
 marked entry-grants no
 has entry-grants '  worker.kio: worker.grants: + --dir log=out'
-# RT1d: kio names the first added line (`--kio`); the summary adds the file's first grant line,
-# and Authority lists grant lines before limit lines.
+# RT1d: kio names the first added line (`--kio`); Why adds the grant line, and Authority lists the
+# code's grants, then the binds line, then added grant lines, other added lines, removed lines.
 run kio-first kio-first 1 'REVIEW REQUIRED'
 shape kio-first
 has kio-first '  fails: authority.grants_widened: app.grants: + --kio '
-has kio-first '    first grant line: + --dir orders=/etc:ro'
+has kio-first '    grant line: + --dir orders=/etc:ro (1 added grant line)'
 python3 -I - "$work/kio-first.md" <<'EOF' || { echo "FAIL kio-first: Authority order"; fail=1; }
 import sys
 lines = open(sys.argv[1]).read().split("\n")
 i = lines.index("Authority")
-assert lines[i + 1 : i + 3] == ["  app.grants: + --dir orders=/etc:ro", "  app.grants: - --dir orders=orders:ro"], lines[i:i + 4]
-assert lines.index("  app.grants: + --dir orders=/etc:ro") < next(n for n, l in enumerate(lines) if l.startswith("  app.grants: + --kio")), lines[i:]
+got = lines[i + 1 : lines.index("Contracts")]
+want = ["  no change in authority", "  grants bind main: orders=/etc:ro, out=out", "  app.grants: + --dir orders=/etc:ro",
+        "  app.grants: + --kio ", "  app.grants: + --fuel 100000000", "  app.grants: - --dir orders=orders:ro"]
+assert len(got) == len(want) and all(g.startswith(w) for g, w in zip(got, want)), got
 EOF
 # RT1d: the tests did not run: Contracts, Tests, Resources and the footer say so, never "no
 # contracts" or "0 passed".
@@ -484,28 +486,64 @@ has rows '  dependency gone removed: its code is not shown'
 has rows "  hook: Http: tests ran against hook.http, not a server; the real endpoint's answers are untested"
 has rows '  fake hook.http changed (+3 -0 lines)'
 has rows ', no contracts; the full page and json are in the kio-review artifact'
-# RT1d: zero-width characters in quoted text are replaced; grant lines are never cut by the list
-# cap, however many limit lines come before them.
+# RT1d: invisible characters in quoted text are replaced and combining marks capped at 2 in a
+# row; repeated limit or server lines collapse to one; a flood of them cannot push the code's
+# grants, the binds line or a grant line out; grant lines the budget cuts are counted in Why;
+# Why names the widest added grant.
 python3 -I - "$work" <<'EOF'
 import json, sys
 w = sys.argv[1]
 d = json.load(open(f"{w}/rows.json"))
-d["not_checked"]["author"] = "same\u200bauthor\u200c\u200d\u2060x\ufeff"
+d["not_checked"]["author"] = ("same\u200bauthor\u200c\u200d\u2060x\ufeff soft\u00adhy tag\U000e0041 fill\u3164 vs\ufe0f"
+                              " cgj\u034f pua\ue000 e" + "\u0301" * 6 + "!")
 json.dump(d, open(f"{w}/zw.json", "w"))
-d = json.load(open(f"{w}/out-kio-first/review.json"))
-gf = d["authority"]["grants_file"]
-gf["diff"] = [f"+ --fuel {n}" for n in range(30)] + ["+ --dir orders=/usr/share:ro"]
-json.dump(d, open(f"{w}/padded.json", "w"))
+def variant(name, diff, what):
+    d = json.load(open(f"{w}/out-grant/review.json"))
+    d["authority"]["grants_file"]["diff"] = diff
+    for r in d["exit"]["reasons"]:
+        if r["kind"] == "grants_widened":
+            r["what"] = what
+    json.dump(d, open(f"{w}/{name}.json", "w"))
+hosts = [f"+ --host h{n:03}.example.com" for n in range(250)]
+variant("padded", [f"+ --fuel {n}" for n in range(30)] + ["+ --dir orders=/usr/share:ro"], "app.grants: + --fuel 0")
+variant("flood", hosts + ["+ --http net=evil.example"], "app.grants: + --host h000.example.com")
+variant("flood-grants", [f"+ --dir p{n:03}=/tmp/p{n:03}" for n in range(300)], "app.grants: + --dir p000=/tmp/p000")
+variant("narrow-first", ["+ --kio 0.1.43", "+ --value note=hi", "+ --dir data=/"], "app.grants: + --kio 0.1.43")
 EOF
 run zw rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/zw.json"
-has zw '  same?author???x?'
-python3 -I -c 'import sys; t = open(sys.argv[1], encoding="utf-8").read(); assert not any(c in t for c in "\u200b\u200c\u200d\u2060\ufeff")' "$work/zw.md" ||
-    { echo "FAIL zw: a zero-width character"; fail=1; }
-run padded rewrite 1 'REVIEW REQUIRED' RV_KIO="$work/json-kio" FAKE_JSON="$work/padded.json" FAKE_CODE=3
-has padded '  app.grants: + --dir orders=/usr/share:ro'
-has padded '  .. and '
-has padded '    first grant line: + --dir orders=/usr/share:ro'
+python3 -I - "$work/zw.md" <<'EOF' || { echo "FAIL zw: invisible characters"; fail=1; }
+import sys
+t = open(sys.argv[1], encoding="utf-8").read()
+assert "  same?author???x? soft?hy tag? fill? vs? cgj? pua? e\u0301\u0301?!" in t, [l for l in t.split("\n") if "same" in l]
+EOF
+run padded grant 1 'REVIEW REQUIRED' RV_KIO="$work/json-kio" FAKE_JSON="$work/padded.json" FAKE_CODE=3
 shape padded
+has padded '  app.grants: + --dir orders=/usr/share:ro'
+has padded '  app.grants: + --fuel x 30 lines (first: + --fuel 0)'
+has padded '    grant line: + --dir orders=/usr/share:ro (1 added grant line)'
+run flood grant 1 'REVIEW REQUIRED' RV_KIO="$work/json-kio" FAKE_JSON="$work/flood.json" FAKE_CODE=3
+shape flood
+has flood '  + audit: Dir (write) at shop/app.kio:11'
+has flood '      write in main at shop/app.kio:20: audit.write("refunds.log", '
+has flood '  grants bind main: orders=orders:ro, out=out, audit=audit'
+has flood '  app.grants: + --http net=evil.example'
+has flood '  app.grants: + --host x 250 lines (first: + --host h000.example.com)'
+has flood '    grant line: + --http net=evil.example (1 added grant line)'
+hasnt flood 'Authority cut'
+run flood-grants grant 1 'REVIEW REQUIRED' RV_KIO="$work/json-kio" FAKE_JSON="$work/flood-grants.json" FAKE_CODE=3
+shape flood-grants
+has flood-grants '  + audit: Dir (write) at shop/app.kio:11'
+has flood-grants '  grants bind main: orders=orders:ro, out=out, audit=audit'
+has flood-grants '  Authority cut: '
+has flood-grants ' added grants-file lines not shown (the page has them all)'
+python3 -I - "$work/flood-grants.md" <<'EOF' || { echo "FAIL flood-grants: the cut count"; fail=1; }
+import re, sys
+t = open(sys.argv[1]).read()
+n = int(re.search(r"Authority cut: (\d+) added", t).group(1))
+assert n == 300 - t.count("  app.grants: + --dir p"), n
+EOF
+run narrow-first grant 1 'REVIEW REQUIRED' RV_KIO="$work/json-kio" FAKE_JSON="$work/narrow-first.json" FAKE_CODE=3
+has narrow-first '    grant line: + --dir data=/ (2 added grant lines)'
 # shape-NAME JSON, the FAILED line
 for c in 'row:Not checked: a methods row with neither grant nor leaf (keys entry, what)' \
     "key:Authority: no key 'grant'" \
@@ -800,13 +838,16 @@ posted single-widen '  app.grants: + --dir data=/home'
 python3 -I - "$work" <<'EOF'
 import sys
 for name, n in (("wide", 200), ("wider", 700)):
-    body = ["Why", "  fails: x", "Resources", "  zero\u200bwidth"] + ["  " + "\U00020000" * 98] * n
+    body = ["Why", "  fails: x", "Resources", "  zero\u200bwidth\U000e0041 e" + "\u0301" * 4] + ["  " + "\U00020000" * 98] * n
     body += ["Not checked", "  files kio did not read: postinstall.sh", "kio 0.1.43 (x), no contracts"]
     open(f"{sys.argv[1]}/{name}.md", "w", encoding="utf-8").write("### Kio review: REVIEW REQUIRED\n\n```text\n" + "\n".join(body) + "\n```\n")
 EOF
 cp "$work/wide.md" "$stub/art/kio-review/summary.md"
 comment wide 0
-posted wide '  zero?width'
+python3 -I - "$stub/posted.json" <<'PY' || { echo "FAIL comment wide: invisible characters"; fail=1; }
+import json, sys
+assert "  zero?width? e\u0301\u0301?\n" in json.load(open(sys.argv[1]))["body"]
+PY
 posted wide '  files kio did not read: postinstall.sh'
 posted wide 'kio 0.1.43 (x), no contracts'
 notposted wide '.. cut here'
