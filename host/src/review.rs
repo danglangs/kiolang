@@ -240,6 +240,67 @@ fn no_link(flag: &str, new: &str, g: &str) -> Result<(), i32> {
     Ok(())
 }
 
+/// Refuses a path grant of the grants file `g` (or of the flags after it, `extra`) that is, or is
+/// reached through, a symlink inside the checkout (RT1a): the review compares a grant by its text,
+/// and a link the change commits would point the run somewhere else. The paths:
+/// a `--dir`, `--kv`, `--db` or `--log` path, `--audit`, and a `file:` key source.
+fn no_linked_grant(flag: &str, new: &str, g: &str, bytes: &[u8], extra: &[String]) -> Result<(), i32> {
+    let text = std::str::from_utf8(bytes).unwrap_or_default();
+    // A file that does not parse is binding's error.
+    let Ok(mut flags) = captured(true, || grants_flags(text, g, extra)).0 else {
+        return Ok(());
+    };
+    flags.extend(extra.iter().cloned());
+    let Ok(nd) = dir_of(new).canonicalize() else {
+        return Ok(());
+    };
+    // A link is the change's when it is inside the checkout (the outermost directory above NEW's
+    // holding `.git`, so a nested one cannot lower it); with none, every link is. One NEW's own
+    // path passes through is not.
+    let top = nd.ancestors().filter(|d| d.join(".git").exists()).last();
+    let reached = std::path::absolute(dir_of(new)).unwrap_or_default();
+    for pair in flags.chunks(2) {
+        let (f, spec) = (pair[0].as_str(), pair[1].as_str());
+        let (name, target) = spec.split_once('=').unwrap_or((spec, ""));
+        let path = match f {
+            "--audit" => spec,
+            "--dir" | "--kv" | "--db" => kio_host::kv::split_spec(target).0,
+            "--log" => kio_host::log_split(target).0,
+            "--hmac" | "--secret" | "--http-header" => match key_file(f, target) {
+                Some(p) => p,
+                None => continue,
+            },
+            _ => continue,
+        };
+        let Ok(abs) = std::path::absolute(path) else { continue };
+        let mut at = std::path::PathBuf::new();
+        for c in abs.components() {
+            at.push(c);
+            let link = std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink());
+            let inside = || match top {
+                Some(t) => (at.parent().and_then(|d| d.canonicalize().ok())).is_some_and(|d| d.starts_with(t)),
+                None => true,
+            };
+            if link && !reached.starts_with(&at) && inside() {
+                let grant = if f == "--audit" {
+                    f.to_string()
+                } else {
+                    format!("{f} {}", ascii(name))
+                };
+                // Relative to the working directory, as grants paths are.
+                let cwd = std::env::current_dir().unwrap_or_default();
+                let shown = at.strip_prefix(&cwd).unwrap_or(&at).display().to_string();
+                return Err(fail(format!(
+                    "{flag} {}: `{grant}` names {}, a symlink inside the checkout; the review compares the grant's text, and the run would reach where the link points\n  hint: grant the directory or file itself, not a link to it",
+                    kio_host::escape_line(g),
+                    kio_host::escape_line(&shown)
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The file at `g`'s path relative to `new`'s directory, beside the program `old`. OLD's file is
 /// read up to `GRANTS_MAX`, as NEW's is: a longer one is not compared.
 fn beside_old(old: &str, new: &str, g: &str) -> Beside {
@@ -468,10 +529,11 @@ struct Reason {
 const SECTIONS: [&str; 5] = ["authority", "contracts", "tests", "dependencies", "identity"];
 
 /// The causes of exit 3; every other cause exits 1, so a kind not listed fails closed.
-const EXIT_3: [(&str, &str); 18] = [
+const EXIT_3: [(&str, &str); 19] = [
     ("authority", "added"),
     ("authority", "grants_widened"),
     ("authority", "grants_not_compared"),
+    ("authority", "unreviewed_authority"),
     ("dependencies", "added"),
     ("dependencies", "changed"),
     ("tests", "removed"),
@@ -685,8 +747,9 @@ fn inputs(path: &str, flags: &[&str], verbose: bool) -> Result<Inputs, i32> {
     let mutations = mutations.map(|m| mutants::read(m, path)).transpose()?;
     let read = |flag: &str, g: Option<&str>| g.map(|g| read_grants(flag, g)).transpose();
     let grants = read("--grants", grants)?;
-    if let Some((g, _)) = &grants {
+    if let Some((g, bytes)) = &grants {
         no_link("--grants", path, g)?;
+        no_linked_grant("--grants", path, g, bytes, &extra)?;
     }
     let old_grants = match &grants {
         Some((g, _)) => beside_old(base, path, g),
@@ -708,8 +771,9 @@ fn inputs(path: &str, flags: &[&str], verbose: bool) -> Result<Inputs, i32> {
     for g in &entries {
         let mut e = entry(base, path, g.path, read("--entry-grants", g.grants)?)?;
         e.extra = g.extra.clone();
-        if let Some((g, _)) = &e.grants {
+        if let Some((g, bytes)) = &e.grants {
             no_link("--entry-grants", &e.new.0, g)?;
+            no_linked_grant("--entry-grants", &e.new.0, g, bytes, &e.extra)?;
             e.old_grants = beside_old(&e.old_path, &e.new.0, g);
         }
         if e.new.0 == new.0 || read_entries.iter().any(|x| x.new.0 == e.new.0) {
@@ -3053,6 +3117,11 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     if !unseen_complete {
         page.identity
             .push(format!("new unseen: over {UNSEEN_MAX} files; the rest not listed"));
+        // The files not listed are not classified below, so fail closed (RT1a).
+        let what = format!("new unseen: the listing stopped at {UNSEEN_MAX} files, so a grants file or program the review did not read cannot be ruled out; keep fewer files under the program's directory, or review a smaller directory");
+        page.authority.push(("not checked", what.clone()));
+        page.reasons
+            .push(Reason::new("authority", "unreviewed_authority", None, what));
     }
     // The unseen files OLD's directory does not also leave unseen with the same bytes (RV6):
     // added, changed, or read by OLD. A file not compared (a symlink, too large) is new.
@@ -3070,6 +3139,20 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
             old_bytes.is_none() || old_bytes != bytes(p.as_ref())
         })
         .collect();
+    // One of them that grants or runs, and is not OLD's file at its place byte for byte (OLD's
+    // review may not list it: a new entry), is authority the review did not see (RT1a).
+    let same_as_old = |p: &Path| {
+        let o = p.strip_prefix(dir).map(|rel| old_dir.join(rel));
+        o.is_ok_and(|o| bytes(&o).is_some_and(|b| Some(b) == bytes(p)))
+    };
+    for p in unseen_new.iter().filter(|p| !same_as_old(Path::new(p))) {
+        if let Some(why) = unreviewed(Path::new(p)) {
+            let what = format!("{}: {why}", kio_host::escape_line(p));
+            page.authority.push(("not checked", what.clone()));
+            page.reasons
+                .push(Reason::new("authority", "unreviewed_authority", None, what));
+        }
+    }
     page.identity.push(format!("test seed {}", inputs.seed));
     let solver = page.solver.as_ref().map(|s| {
         // Its hash names the binary; where it was found only with `--verbose`.
@@ -3088,6 +3171,47 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
         "grants": grants, "test_grants": test_grants, "test_fakes": test_fakes, "entry_test_grants": entry_test_grants, "test_grants_same": test_grants_same, "old_test_fakes": old_test_fakes, "entry_grants": entry_grants, "old_grants": old_grants, "old_entry_grants": old_entry_grants, "requirements": requirements, "mutations": mutations, "seed": inputs.seed, "solver": solver,
         "changed": page.changed,
     })
+}
+
+/// Why the new or changed file `p` the review did not read is authority (RT1a): a symlink
+/// that is not to a regular file (the walk does not follow it: a directory behind it, or one at
+/// the run's place), a `kio.deps`, a grants file (`*.grants`), a kio file (`*.kio`: a program, or a module an
+/// unreviewed program uses), or a `kio mcp --tools` manifest (JSON naming a `program` and
+/// `grants`; a `*.json` that is not a regular file counts).
+fn unreviewed(p: &Path) -> Option<&'static str> {
+    let name = p.file_name()?.to_string_lossy();
+    let link = std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    if link && !std::fs::metadata(p).is_ok_and(|m| m.is_file()) {
+        return Some("a symlink, new or changed, to a directory or to nothing here, that the review does not follow; commit the files themselves");
+    }
+    if name == "kio.deps" {
+        return Some("a kio.deps, new or changed, that the review did not read (it pins a program's modules); review its program as an `--entry`");
+    }
+    if name.ends_with(".grants") {
+        return Some(
+            "a grants file, new or changed, that the review did not read; give it as `--grants` or `--entry-grants`",
+        );
+    }
+    if name.ends_with(".kio") {
+        return Some("a kio file the review did not read changed; review its program as an `--entry`");
+    }
+    let manifest = match read_regular(p, CHANGED_READ_MAX, true) {
+        Ok(b) => serde_json::from_slice(&b).is_ok_and(|v| names_program(&v)),
+        Err(_) => name.ends_with(".json"),
+    };
+    manifest.then_some("a manifest naming programs and grants, new or changed, that the review did not read; review each program as an `--entry` with the grants it names")
+}
+
+/// Whether a JSON value holds an object with both `program` and `grants`, as a `kio mcp --tools`
+/// entry does.
+fn names_program(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Object(o) => {
+            (o.contains_key("program") && o.contains_key("grants")) || o.values().any(names_program)
+        }
+        serde_json::Value::Array(a) => a.iter().any(names_program),
+        _ => false,
+    }
 }
 
 /// The most files `unseen` lists.

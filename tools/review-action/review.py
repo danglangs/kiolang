@@ -31,6 +31,7 @@ EXIT3 = {
     "authority.added",
     "authority.grants_widened",
     "authority.grants_not_compared",
+    "authority.unreviewed_authority",
     "dependencies.added",
     "dependencies.changed",
     "tests.removed",

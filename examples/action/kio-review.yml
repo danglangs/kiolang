@@ -32,4 +32,7 @@ jobs:
           kio-sha256: cb1f2f0a38e257471f9a424bc087a0f9ae80329dcad1b5ad6803f9fec5c33d5b # v0.1.41, kio-x86_64-unknown-linux-musl.tar.gz
           program: app.kio
           grants: app.grants
+          # Every other program with a main is an entry with its grants file; one the review
+          # does not read is exit 3 when it changes.
+          # args: --entry worker.kio --entry-grants worker.grants
           policy: .github/kio-review.policy # read at the base, so a pull request cannot loosen it

@@ -4250,6 +4250,22 @@ fn write_profile(mut f: std::fs::File, table: &str) -> std::io::Result<()> {
     f.write_all(table.as_bytes())
 }
 
+/// The `file:` path of a key grant's value (after `name=`), as the host reads it: `--hmac`
+/// drops `:verify`, then `hex:` or `base64:`; `--secret` drops `:verify`; `--http-header` is
+/// `Header:SOURCE`.
+fn key_file<'a>(flag: &str, value: &'a str) -> Option<&'a str> {
+    let source = match flag {
+        "--hmac" => {
+            let s = value.strip_suffix(":verify").unwrap_or(value);
+            ["hex:", "base64:"].iter().find_map(|e| s.strip_prefix(e)).unwrap_or(s)
+        }
+        "--secret" => value.strip_suffix(":verify").unwrap_or(value),
+        "--http-header" => value.split_once(':')?.1,
+        _ => return None,
+    };
+    source.strip_prefix("file:")
+}
+
 /// Why `kio test --fuel-profile path` is refused, if it is: `kio run`'s rules against the grants
 /// file `given` (as written): not the program's or the grants file, a key or fake file, a
 /// store's or a log's file, inside a granted `--dir`, or with other hard links.
@@ -4280,21 +4296,8 @@ fn test_profile_refusal(path: &str, tests: &Tests, given: &[String]) -> Option<S
             }
             "--audit" if spec != "-" => logs.push((label, spec)),
             "--log" if kio_host::log_split(value).0 != "-" => logs.push((label, kio_host::log_split(value).0)),
-            "--hmac" | "--secret" => {
-                let source = value.strip_suffix(":verify").unwrap_or(value);
-                let source = match f.as_str() {
-                    "--hmac" => ["hex:", "base64:"]
-                        .iter()
-                        .find_map(|e| source.strip_prefix(e))
-                        .unwrap_or(source),
-                    _ => source,
-                };
-                if let Some(p) = source.strip_prefix("file:") {
-                    ours.push((label, p.to_string()));
-                }
-            }
-            "--http-header" => {
-                if let Some(p) = value.split_once(':').and_then(|(_, s)| s.strip_prefix("file:")) {
+            "--hmac" | "--secret" | "--http-header" => {
+                if let Some(p) = key_file(f, value) {
                     ours.push((label, p.to_string()));
                 }
             }

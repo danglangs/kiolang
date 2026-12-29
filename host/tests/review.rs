@@ -1032,6 +1032,239 @@ fn rv7_a_symlinked_grants_file_is_refused() {
     assert!(err.contains("--entry-grants "), "{err}");
 }
 
+/// RT1a: an unseen file that is new or changed and grants or runs (a grants file, any kio file, a
+/// `kio mcp --tools` manifest, a symlink to a directory) is exit 3 `unreviewed_authority`, naming
+/// it; the same files unchanged, or read by the review, are not.
+#[test]
+fn rt1a_an_unreviewed_program_grants_file_or_manifest_is_exit_3() {
+    let s = Sides::new(OLD, OLD);
+    let root = s.dir.path();
+    let tools = r#"[{"name": "w", "program": "worker.kio", "grants": "worker.grants"}]"#;
+    let files = [
+        ("worker.kio", WORKER),
+        ("lib.kio", LIB),
+        ("worker.grants", "--dir d=.:ro\n"),
+        ("tools.json", tools),
+        ("data.json", r#"{"program": "x"}"#),
+    ];
+    for (f, text) in files {
+        write(root, &format!("old/{f}"), text);
+        write(root, &format!("new/{f}"), text);
+    }
+    let v = exit_of(&s, &[]);
+    assert_eq!(v["exit"], serde_json::json!({"code": 0, "reasons": []}));
+    let unreviewed = |f: &str, why: &str| {
+        let what = format!("{}: {why}", root.join("new").join(f).display());
+        serde_json::json!({"code": 3, "reasons": [reason("authority", "unreviewed_authority", None, &what)]})
+    };
+    let program = "a kio file the review did not read changed; review its program as an `--entry`";
+    let grants =
+        "a grants file, new or changed, that the review did not read; give it as `--grants` or `--entry-grants`";
+    let manifest = "a manifest naming programs and grants, new or changed, that the review did not read; review each program as an `--entry` with the grants it names";
+    let changes = [
+        (
+            "worker.kio",
+            WORKER.replace("touch(d)", "touch(d)?; lib::touch(d)"),
+            program,
+        ),
+        ("worker.grants", "--dir d=/\n".into(), grants),
+        ("tools.json", tools.replace("worker.grants", "all.grants"), manifest),
+    ];
+    for (f, text, why) in changes {
+        write(root, &format!("new/{f}"), &text);
+        assert_eq!(exit_of(&s, &[])["exit"], unreviewed(f, why), "{f}");
+        let old = std::fs::read_to_string(root.join("old").join(f)).unwrap();
+        write(root, &format!("new/{f}"), &old);
+    }
+    // New files: `main` split by a comment, and a grants file under any directory.
+    write(
+        root,
+        "new/setup.kio",
+        "fn //\nmain(d: Dir) -> Result<(), IoErr> { d.write(\"a\", []) }\n",
+    );
+    assert_eq!(exit_of(&s, &[])["exit"], unreviewed("setup.kio", program));
+    std::fs::remove_file(root.join("new/setup.kio")).unwrap();
+    // A module only an unreviewed program uses: no `main` of its own, still that program's code.
+    write(root, "new/lib.kio", &LIB.replace("d.read(\"a\")", "d.read(\"b\")"));
+    assert_eq!(exit_of(&s, &[])["exit"], unreviewed("lib.kio", program));
+    write(root, "new/lib.kio", LIB);
+    // A subdirectory's kio.deps repinned (to a dependency of any name): its program's modules.
+    std::fs::create_dir(root.join("new/sub")).unwrap();
+    std::fs::create_dir(root.join("old/sub")).unwrap();
+    for side in ["old", "new"] {
+        write(root, &format!("{side}/sub/worker.kio"), WORKER);
+        write(root, &format!("{side}/sub/kio.deps"), "lib ../lib.txt sha256:00\n");
+        write(root, &format!("{side}/lib.txt"), LIB);
+    }
+    write(root, "new/lib.txt", &LIB.replace("d.read(\"a\")", "d.read(\"b\")"));
+    write(root, "new/sub/kio.deps", "lib ../lib.txt sha256:11\n");
+    let deps = "a kio.deps, new or changed, that the review did not read (it pins a program's modules); review its program as an `--entry`";
+    assert_eq!(exit_of(&s, &[])["exit"], unreviewed("sub/kio.deps", deps));
+    std::fs::remove_dir_all(root.join("new/sub")).unwrap();
+    std::fs::remove_dir_all(root.join("old/sub")).unwrap();
+    write(root, "new/lib.txt", LIB);
+    // A symlink to a directory is one unseen entry the walk does not follow: what is behind it
+    // could be anything.
+    std::fs::create_dir_all(root.join("elsewhere/jobs")).unwrap();
+    write(root, "elsewhere/jobs/worker.grants", "--dir d=/\n");
+    std::os::unix::fs::symlink(root.join("elsewhere/jobs"), root.join("new/jobs")).unwrap();
+    let link = "a symlink, new or changed, to a directory or to nothing here, that the review does not follow; commit the files themselves";
+    assert_eq!(exit_of(&s, &[])["exit"], unreviewed("jobs", link));
+    std::fs::remove_file(root.join("new/jobs")).unwrap();
+    std::fs::create_dir(root.join("new/conf")).unwrap();
+    write(root, "new/conf/prod.grants", "--dir d=/\n");
+    assert_eq!(exit_of(&s, &[])["exit"], unreviewed("conf/prod.grants", grants));
+    std::fs::remove_file(root.join("new/conf/prod.grants")).unwrap();
+    // Not authority: JSON naming no program and grants, any other file.
+    write(
+        root,
+        "new/data.json",
+        r#"{"program": "y", "nested": [{"grants": "g"}]}"#,
+    );
+    write(root, "new/README.md", "new\n");
+    assert_eq!(exit_of(&s, &[])["exit"]["code"], 0);
+    // Read by the review: the same changes as an entry with its grants are compared there.
+    write(root, "new/worker.grants", "--dir d=other:ro\n");
+    let w = root.join("new/worker.grants");
+    let v = exit_of(&s, &["--entry", "worker.kio", "--entry-grants", w.to_str().unwrap()]);
+    let kinds: Vec<_> = (v["exit"]["reasons"].as_array().unwrap().iter())
+        .map(|r| r["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["grants_widened"], "{v}");
+}
+
+/// RT1a: past the unseen listing's cap the rest is not classified, so the review fails closed:
+/// exit 3 `unreviewed_authority`, the same files on both sides included.
+#[test]
+fn rt1a_an_unseen_listing_cut_at_the_cap_is_exit_3() {
+    let s = Sides::new(OLD, OLD);
+    let root = s.dir.path();
+    for side in ["old", "new"] {
+        std::fs::create_dir(root.join(side).join("data")).unwrap();
+        for i in 0..1001 {
+            write(root, &format!("{side}/data/{i}.txt"), "x\n");
+        }
+    }
+    let v = exit_of(&s, &[]);
+    assert_eq!(v["identity"]["unseen_complete"], false);
+    let what = "new unseen: the listing stopped at 1000 files, so a grants file or program the review did not read cannot be ruled out; keep fewer files under the program's directory, or review a smaller directory";
+    let want = serde_json::json!({"code": 3, "reasons": [reason("authority", "unreviewed_authority", None, what)]});
+    assert_eq!(v["exit"], want);
+}
+
+/// RT1a: a path grant (a `--dir`, `--log`, `file:` key, `--audit`) that is, or is reached
+/// through, a symlink inside the checkout (the directory above holding `.git`, else NEW's) is
+/// refused, exit 2, as a symlinked grants file is; a link NEW's own path passes through is not.
+#[test]
+fn rt1a_a_grant_path_through_a_symlink_is_refused() {
+    let s = Sides::new(SAVES, SAVES);
+    let root = s.dir.path();
+    std::fs::create_dir_all(root.join("elsewhere/sub")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), root.join("new/out")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), root.join("link")).unwrap();
+    let at = |p: &str| root.join(p).display().to_string();
+    let g = write(root, "new/app.grants", "");
+    let cases = [
+        (
+            format!("--dir d={}\n--dir r={}:ro\n", at("new/out"), at("new")),
+            "--dir d",
+            "new/out",
+        ),
+        (
+            format!("--dir d={}:ro\n--dir r={}\n", at("new"), at("new/out/sub")),
+            "--dir r",
+            "new/out",
+        ),
+        (
+            format!(
+                "--dir d={}\n--dir r={}\n--audit {}\n",
+                at("new"),
+                at("new"),
+                at("new/out/a.log")
+            ),
+            "--audit",
+            "new/out",
+        ),
+    ];
+    for (text, grant, link) in cases {
+        write(root, "new/app.grants", &text);
+        let (code, out, err) = s.review(&["--grants", &g]);
+        assert_eq!(code, 2, "{text}: {out}{err}");
+        let want = format!(
+            "--grants {g}: `{grant}` names {}, a symlink inside the checkout; the review compares the grant's text, and the run would reach where the link points\n  hint: grant the directory or file itself, not a link to it",
+            at(link)
+        );
+        assert!(err.contains(&want), "{err}");
+    }
+    // A flag after the file, and an entry's grants file.
+    write(root, "new/app.grants", &format!("--dir r={}\n", at("new")));
+    let d = format!("d={}", at("new/out"));
+    let (code, _, err) = s.review(&["--grants", &g, "--dir", &d]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("`--dir d` names"), "{err}");
+    write(root, "new/worker.kio", WORKER);
+    write(root, "new/lib.kio", LIB);
+    let w = write(root, "new/worker.grants", &format!("--dir d={}/x\n", at("new/out")));
+    let (code, _, err) = s.review(&["--entry", "worker.kio", "--entry-grants", &w]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains(&format!("--entry-grants {w}: `--dir d` names")), "{err}");
+    // A key file and a log file through the link; a header named like a source is parsed as the
+    // host parses it (`Header:SOURCE`).
+    for line in [
+        "--secret k=file:{}/key",
+        "--log l={}/run.log:json",
+        "--http-header h=X-Profile:file:{}/tok",
+    ] {
+        let line = line.replace("{}", &at("new/out"));
+        write(
+            root,
+            "new/app.grants",
+            &format!("--dir d={}\n--dir r={}\n{line}\n", at("new"), at("new")),
+        );
+        let (code, _, err) = s.review(&["--grants", &g]);
+        assert_eq!(code, 2, "{line}: {err}");
+        assert!(err.contains("a symlink inside the checkout"), "{err}");
+    }
+    // A sibling link of NEW's directory: with no `.git` above, no checkout bounds the change, so
+    // it is refused; outside a checkout (`new/.git`) it is the operator's; and a nested `.git`
+    // does not lower the checkout (`.git` at the root too).
+    write(
+        root,
+        "new/app.grants",
+        &format!("--dir d={}\n--dir r={}:ro\n", at("link/sub"), at("link")),
+    );
+    let refused = |s: &Sides| {
+        let (code, _, err) = s.review(&["--grants", &g]);
+        assert_eq!(code, 2, "{err}");
+        let want = format!("`--dir d` names {}, a symlink", at("link"));
+        assert!(err.contains(&want), "{err}");
+    };
+    refused(&s);
+    std::fs::create_dir(root.join("new/.git")).unwrap();
+    let (code, out, err) = s.review(&["--grants", &g]);
+    assert_ne!(code, 2, "{out}{err}");
+    std::fs::create_dir(root.join(".git")).unwrap();
+    refused(&s);
+    // A link NEW's own path passes through is not refused.
+    std::os::unix::fs::symlink(root.join("new"), root.join("alias")).unwrap();
+    write(
+        root,
+        "new/app.grants",
+        &format!("--dir d={}\n--dir r={}:ro\n", at("alias"), at("alias")),
+    );
+    let alias = root.join("alias/app.kio");
+    let args = [
+        "review",
+        alias.to_str().unwrap(),
+        "--base",
+        s.old.as_str(),
+        "--grants",
+        g.as_str(),
+    ];
+    let (code, out, err) = kio(&root.join("tmp"), &args);
+    assert_ne!(code, 2, "{out}{err}");
+}
+
 /// RV7: a run grants file outside the program's directory is not compared, so it is an exit-3
 /// reason (a policy may allow `authority.grants_not_compared`).
 #[test]
