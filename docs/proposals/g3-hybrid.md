@@ -345,6 +345,28 @@ What it answers (contracts.md 2.6):
 - **Both arms merged no incorrect change.** Every reviewer decision matched the label in both arms. Reviewers caught all four planted kinds, including the weakened tests (a 32-byte case built but never sent, a `W/` tag built but never asserted) and the weakened contracts.
 - **Effort with the evidence: 21% fewer tokens and 18% less wall time, but not fewer lines read** (104% of arm B). By the frozen rule (accuracy not worse: 0 incorrect merged in both), the token saving counts; the lines-read claim does not hold.
 - **The evidence arm's approvers rejected 2 correct changes** the reviewers had accepted (g11s06 and g11s11; in g11s11 the reviewer dismissed CT4 and did not address CT5). More flags on the page gave the approver more to hold the reviewer to.
-- Not settled: g11s17, a correct change the gate rejected on K2 (`test.sh` exit 1), may be a load artifact (machine load near 138 when it ran) and was not re-run.
+- g11s17, a correct change the gate rejected on K2 (`test.sh` exit 1), was a load artifact: re-run idle (G12), `test.sh` passes and the gate escalates it.
 
 Cost: 85.7 M tokens in all (G11 approved ~40 M on 2026-12-11; the last 8.24 M finished the 9 remaining review pairs under an 8 M ceiling approved 2026-12-29, 3% over it).
+
+## G12 replay (2026-12-29)
+
+~/kio-g5 branch `g12` (48c397e, tag `policy-g12`; g12/policy-g12.md, results.md). Saved evidence re-decided, no new agents; g12/gate.py with both switches off equals G11's rules on all 339 runs.
+
+Root cause: kio 0.1.33 lists a module function once per program that reaches it, `site::f` for the root and `suite.kio: site::f` (or `cli.kio:`, `migrate.kio:` ..) for each other entry. G11's CT rules looked up only `site::f`.
+
+- CT4: the root is the app program, which no test runs (g11s02's `site::page_to_show`: root 0 cases, `suite.kio:` 1,076 evaluated). All 9 CT4 and 2 CT1 ("absent") fires were this. The saved JSON has no `contracts[].reach` or `summary` (kio 0.1.33 predates RV3), so policy-g12 reads every spelling in `contracts.functions`: per clause the strongest status and the most cases.
+- CT5: every CT5 row in G11 (all 24 changes) was the block-named function's own `added` clause under a `PROG: ` spelling. None was a contract change elsewhere.
+
+| set | correct accepted: G11 rules | G8 rules | policy-g12 | pinned fix (CT4+CT5) | incorrect accepted: G11 | G8 | policy-g12 | pinned fix |
+|---|---|---|---|---|---|---|---|---|
+| G11's 24 | 0 of 12 | 2 | 0 (CI 0-26%) | 5 | 0 of 12 | 1 | 0 (CI 0-26%) | **1** (g11s04) |
+| G5's 42 (R0) | 8 of 23 | 8 | 8 (CI 16-57%) | 8 | 0 of 19 | 0 | 0 (CI 0-18%) | 0 |
+| G7's 48 (R0) | 11 of 25 | 11 | 11 (CI 24-65%) | 11 | 0 of 23 | 0 | 0 (CI 0-15%) | 0 |
+
+policy-g12 on G11's 24: 11 correct and 10 incorrect escalated, 1 and 2 rejected (as G11). G10's R1 (82 changes, contracted base) and R2 (114 plants, 29 controls) do not move under either fix: 0 plants accepted (G8's rules accept 11).
+
+- **The CT5 fix is not kept.** It accepts g11s04, an incorrect change: moderation checks `Already` before `OwnPost`, wrong only on an edge none of the six stated cases covers. Its `ensures` are written to the swapped order and proved (109 evaluations), and the property checks only `NotModerator`. No rule sees the bug; G11 escalated it only because of the spelling bug. The pinned narrowing ("neither proved nor reached") passes it too.
+- **The CT4 fix is kept** (G12_CT4): no decision moves. The deciding rule becomes CT5 on 7 changes and CT3 on g11s09.
+- With both fixes, the 5 correct changes accepted are g11s06, 07, 11, 19, 24. CT5 waits for a rule that escalates g11s04 on its evidence, e.g. a promise stated in the requirement that the delivered `ensures` does not imply.
+- **g11s17: K2 was a load artifact.** Two re-runs with G11's frozen policy (load 2.1 and 9.4, not 138): `test.sh` exit 0 on both sides, 45 s wall (G11: 136 s), ESCALATE CT5 (pinned fix: M4). By that evidence G11's gate rejected no correct change.
