@@ -157,7 +157,7 @@ pub(super) fn run(
         // after: this run's when its `main` reaches it, else the first whose does (H91).
         let mut funcs: BTreeMap<String, usize> = BTreeMap::new();
         for (i, ci) in changes.iter().enumerate() {
-            for f in ci.reached(&["main"]) {
+            for f in ci.reached(&["main", "init"]) {
                 if i == run.suite {
                     funcs.insert(f, i);
                 } else if same_as_root(c, ci, &f) {
@@ -172,7 +172,7 @@ pub(super) fn run(
         let mut used: BTreeMap<String, usize> = BTreeMap::new();
         let changed: Vec<&String> = c.changed.iter().filter(|k| p.is_const(k)).collect();
         if !changed.is_empty() && inputs.mutants > 0 {
-            let read = lang::items_used(p, &lang::reachable(p, ["main"]));
+            let read = lang::items_used(p, &lang::reachable(p, ["main", "init"]));
             used.extend(
                 changed
                     .into_iter()
@@ -663,7 +663,7 @@ pub(super) fn run(
 /// test or a dependency's function.
 fn no_main(suites: &[Suite], changes: &[Changes]) -> Vec<String> {
     let mains: BTreeSet<String> = (changes.iter().filter_map(|c| c.new.as_ref()))
-        .flat_map(|p| lang::reachable(p, ["main"]))
+        .flat_map(|p| lang::reachable(p, ["main", "init"]))
         .collect();
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();

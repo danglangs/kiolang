@@ -619,6 +619,9 @@ def not_checked(d):
         out.append("tests grants files: changed since the base (what the tests may reach)")
     if unseen:
         out.append("files kio did not read: " + ", ".join(clean(u) for u in unseen[:LIST_CAP]) + (f" .. and {len(unseen) - LIST_CAP} more" if len(unseen) > LIST_CAP else ""))
+    removed = (d.get("identity") or {}).get("unseen_removed") or []
+    if removed:
+        out.append("files kio did not read, removed: " + ", ".join(clean(u) for u in removed[:LIST_CAP]) + (f" .. and {len(removed) - LIST_CAP} more" if len(removed) > LIST_CAP else ""))
     for m in nc.get("methods") or []:
         if "grant" in m:
             p = f"{clean(m['entry'])}: " if m.get("entry") else ""
@@ -680,8 +683,8 @@ def grew(old, new):
 
 def collapsible(d):
     """True when nothing in D (an OK review's json) is new to read: Authority and every grants
-    file unchanged, no contract, clause or test text change, no test failed, grew more than
-    GROWTH% or left changed code unreached or unkilled, and every Not checked line standing (OLD's
+    file unchanged, no contract, clause or test text change, no test added, removed or failed, none grew more than
+    GROWTH% or left changed code unreached or unkilled, no unseen file removed, and every Not checked line standing (OLD's
     review gives it too, per kio's `new` and `unseen_new`). Anything this does not know keeps the
     summary in full."""
     a = d["authority"]
@@ -707,6 +710,14 @@ def collapsible(d):
     t = d.get("tests")
     if t is None or t.get("setup_error") or t.get("failures") or t.get("removed") or t.get("unreached_changed"):
         return False
+    # An added test, and what it costs, are lines OLD's review does not give.
+    if t.get("added") or (d.get("resources") or {}).get("added"):
+        return False
+    # Every changed function is one a test reaches or one kio lists unreached; any other (one
+    # only a root kio does not walk from runs) keeps the summary in full.
+    accounted = {r.get("function") for r in (t.get("reached_changed") or []) + (t.get("unreached_changed") or [])}
+    if d.get("changed") and (t.get("reached_changed") is None or any(f.get("function") not in accounted for f in d["changed"])):
+        return False
     # A test whose text changed is read like an added one.
     if t.get("changed_detail") or any(side.get("errors") for side in (t.get("old") or {}, t.get("new") or {})):
         return False
@@ -721,7 +732,7 @@ def collapsible(d):
         if grew(*row["fuel"]) or grew(*row["peak_memory"]):
             return False
     i = d.get("identity") or {}
-    if i.get("unseen_complete") is not True or i.get("unseen_new") != [] or i.get("test_grants_same") is not True:
+    if i.get("unseen_complete") is not True or i.get("unseen_new") != [] or i.get("unseen_removed") != [] or i.get("test_grants_same") is not True:
         return False
     nc = d.get("not_checked") or {}
     if any(r.get("new") is not False or r.get("changed") for r in nc.get("methods") or []):

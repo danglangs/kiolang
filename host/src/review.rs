@@ -2172,8 +2172,8 @@ fn tests(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     let mut changed_detail = Vec::new();
     for (n, o) in new_r.iter().filter_map(|n| Some((n, &old_r[find(&old_r, &n.name)?]))) {
         let mut fs = match (o.suite == n.suite, suites[o.suite].old) {
-            (false, Some(op)) => Changes::of(&op.1, &suites[n.suite].new.1).reached(&[&n.bare]),
-            _ => changes[n.suite].reached(&[&n.bare]),
+            (false, Some(op)) => Changes::of(&op.1, &suites[n.suite].new.1).reached_with_items(&[&n.bare]),
+            _ => changes[n.suite].reached_with_items(&[&n.bare]),
         };
         if fs.is_empty() {
             continue;
@@ -2195,19 +2195,22 @@ fn tests(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
         page.tests.push(("not checked", line));
     }
     // A changed function no test reaches ran in no test: per program, one line naming them.
-    let unreached = unreached_changed(&suites, &changes);
+    let (unreached, reached) = unreached_changed(&suites, &changes);
     for (entry, fs) in &unreached {
         let prefix = entry.map_or(String::new(), |e| format!("{e}: "));
         let line = format!("changed, reached by no test: {prefix}{}", fs.join(", "));
         page.tests.push(("not checked", line));
     }
-    let unreached: Vec<_> = (unreached.iter())
-        .flat_map(|(e, fs)| {
-            let prefix = e.map_or(String::new(), |e| format!("{e}: "));
-            fs.iter()
-                .map(move |f| json!({"entry": e, "function": format!("{prefix}{f}")}))
-        })
-        .collect();
+    let rows = |per: &PerProgram| -> Vec<serde_json::Value> {
+        (per.iter())
+            .flat_map(|(e, fs)| {
+                let prefix = e.map_or(String::new(), |e| format!("{e}: "));
+                fs.iter()
+                    .map(move |f| json!({"entry": e, "function": format!("{prefix}{f}")}))
+            })
+            .collect()
+    };
+    let (unreached, reached) = (rows(&unreached), rows(&reached));
     // A property that ran fewer cases than in OLD, or became an example test, tests less. One
     // that failed stopped at the failing case: its count says nothing.
     let mut fewer = Vec::new();
@@ -2363,7 +2366,7 @@ fn tests(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     json!({
         "grants": inputs.test.file.as_ref().map(|(t, _)| t), "fakes": fakes_json(&inputs.test),
         "old": sides["old"], "new": sides["new"], "added": added, "removed": removed, "changed": changed,
-        "changed_detail": changed_detail, "unreached_changed": unreached, "fewer_cases": fewer, "properties": properties, "failures": failures, "old_failed": old_failed,
+        "changed_detail": changed_detail, "unreached_changed": unreached, "reached_changed": reached, "fewer_cases": fewer, "properties": properties, "failures": failures, "old_failed": old_failed,
         "detail": detail, "detail_asserts": "call_sites", "setup_error": null, "mutants": mutants,
     })
 }
@@ -2501,26 +2504,52 @@ impl Changes {
         let reach = lang::reachable(p, roots.iter().copied());
         reach.intersection(&self.changed).cloned().collect()
     }
+
+    /// `reached`, with the changed constants, structs and enums those functions use (R4): what a
+    /// test runs on.
+    fn reached_with_items(&self, roots: &[&str]) -> Vec<String> {
+        let Some(p) = &self.new else { return vec![] };
+        let mut reach = lang::reachable(p, roots.iter().copied());
+        reach.extend(lang::items_used(p, &reach));
+        reach.intersection(&self.changed).cloned().collect()
+    }
 }
 
+/// Changed functions per suite's program, with the entry it is named after.
+type PerProgram<'a> = Vec<(Option<&'a str>, Vec<String>)>;
+
 /// Per suite's program (`changes`, the root's then each `--entry`'s), its changed functions
-/// `main` reaches that no test reaches (`lang::reachable` from every test, as the report's
-/// `reached only from tests:`), in key order; a program with none is left out. A function
-/// counts as reached by another program's tests when they reach one of its key and it runs as
-/// there (`same_as_root`, #290, #312), so a module two entries share is tested by either's.
-fn unreached_changed<'a>(suites: &[Suite<'a>], changes: &[Changes]) -> Vec<(Option<&'a str>, Vec<String>)> {
+/// `main` or `init` reaches that no test reaches (`lang::reachable` from every test, as the
+/// report's `reached only from tests:`), in key order; a program with none is left out. A
+/// function counts as reached by another program's tests when they reach one of its key and it
+/// runs as there (`same_as_root`, #290, #312), so a module two entries share is tested by
+/// either's. Then, the same way, each program's changed functions, tests aside, that a test
+/// reaches (`tests.reached_changed`, R5).
+fn unreached_changed<'a>(suites: &[Suite<'a>], changes: &[Changes]) -> (PerProgram<'a>, PerProgram<'a>) {
     let reach: Vec<BTreeSet<String>> = changes.iter().map(tests_reach).collect();
-    let mut out = Vec::new();
+    let (mut out, mut reached) = (Vec::new(), Vec::new());
     for (i, c) in changes.iter().enumerate() {
         let tested = |k: &String| {
             (0..changes.len()).any(|j| reach[j].contains(k) && (j == i || same_as_root(&changes[j], c, k)))
         };
-        let fs: Vec<String> = c.reached(&["main"]).into_iter().filter(|k| !tested(k)).collect();
+        let fs: Vec<String> = (c.reached(&["main", "init"]).into_iter())
+            .filter(|k| !tested(k))
+            .collect();
         if !fs.is_empty() {
             out.push((suites[i].entry, fs));
         }
+        let Some(p) = &c.new else { continue };
+        let tests: BTreeSet<String> = p.tests().into_iter().map(|t| t.name).collect();
+        let fns: BTreeSet<String> = p.fn_spans().into_iter().map(|(k, _)| k).collect();
+        let fs: Vec<String> = (c.changed.iter())
+            .filter(|k| fns.contains(*k) && !tests.contains(*k) && tested(k))
+            .cloned()
+            .collect();
+        if !fs.is_empty() {
+            reached.push((suites[i].entry, fs));
+        }
     }
-    out
+    (out, reached)
 }
 
 /// What the tests of `c`'s NEW program may run, themselves included.
@@ -3114,6 +3143,14 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
             .iter()
             .map(|p| format!("new unseen {}", kio_host::escape_line(p))),
     );
+    // OLD's unseen files with nothing at their place in NEW (R6): a deleted file the program
+    // may read at run time, which NEW's walk cannot list. Named at NEW's place.
+    let unseen_removed: Vec<String> = (old_unseen.iter())
+        .filter_map(|o| Some(dir.join(Path::new(o).strip_prefix(old_dir).ok()?)))
+        .filter(|n| std::fs::symlink_metadata(n).is_err())
+        .map(|n| n.display().to_string())
+        .collect();
+    (page.identity).extend((unseen_removed.iter()).map(|p| format!("removed unseen {}", kio_host::escape_line(p))));
     if !unseen_complete {
         page.identity
             .push(format!("new unseen: over {UNSEEN_MAX} files; the rest not listed"));
@@ -3168,6 +3205,7 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     json!({
         "kio": version, "commit": commit, "fuel_model": fuel_model, "wasmtime": wasmtime, "engine": engine, "old": sides["old"], "new": sides["new"], "deps": deps,
         "kio_deps": kio_deps, "unseen": unseen, "unseen_complete": unseen_complete, "unseen_new": unseen_new,
+        "unseen_removed": unseen_removed,
         "grants": grants, "test_grants": test_grants, "test_fakes": test_fakes, "entry_test_grants": entry_test_grants, "test_grants_same": test_grants_same, "old_test_fakes": old_test_fakes, "entry_grants": entry_grants, "old_grants": old_grants, "old_entry_grants": old_entry_grants, "requirements": requirements, "mutations": mutations, "seed": inputs.seed, "solver": solver,
         "changed": page.changed,
     })

@@ -237,6 +237,13 @@ git commit -qam kio-first
 git checkout -qb unrun comment
 printf -- '--secret ci=env:KIO_TEST_UNSET_RT1D\n' >shop/tests.grants
 git commit -qam unrun
+# RT1c: a file kio did not read removed, and an added test, on the comment-only change.
+git checkout -qb rm-unseen comment
+git rm -q shop/README.md
+git commit -qm rm-unseen
+git checkout -qb added-test comment
+printf '\n#[test]\nfn keeps_all_of_little() {\n    assert_eq(kept(5, 0), 5);\n}\n' >>shop/app.kio
+git commit -qam added-test
 git checkout -q main
 
 # CASE BRANCH WANT_EXIT WANT_VERDICT [VAR=VALUE ..]: review.py at BRANCH, as action.yml runs it.
@@ -358,6 +365,12 @@ marked notes no
 has notes '  files kio did not read: shop/README.md, shop/notes.txt'
 run readme readme 0 OK
 marked readme no
+run rm-unseen rm-unseen 0 OK
+marked rm-unseen no
+has rm-unseen '  files kio did not read, removed: shop/README.md'
+run added-test added-test 0 OK
+marked added-test no
+has added-test '  added: keeps_all_of_little'
 run widen-ro widen-ro 1 'REVIEW REQUIRED'
 has widen-ro '  fails: authority.grants_widened: app.grants: + --dir orders=orders'
 marked widen-ro no
@@ -618,6 +631,15 @@ variant("leaf", lambda d: d["not_checked"]["methods"].append({"entry": None, "fu
 variant("unseen-new", lambda d: d["identity"].update(unseen_new=["shop/README.md"]))
 variant("no-unseen-key", lambda d: d["identity"].pop("unseen_new"))
 variant("unseen-cut", lambda d: d["identity"].update(unseen_complete=False))
+variant("unseen-removed", lambda d: d["identity"].update(unseen_removed=["shop/README.md"]))
+variant("no-removed-key", lambda d: d["identity"].pop("unseen_removed"))
+variant("test-added", lambda d: d["tests"].update(added=["fresh"]))
+variant("resource-added", lambda d: d["resources"].update(added=[{"name": "fresh", "fuel": 100, "peak_memory": 65536}]))
+# RT1c: a changed function a test reaches collapses; one neither reached nor listed unreached
+# (kio walked from no root that runs it), or with no `reached_changed` key, does not.
+variant("changed-reached", lambda d: (d.update(changed=[{"function": "kept"}]), d["tests"].update(reached_changed=[{"entry": None, "function": "kept"}])))
+variant("changed-unaccounted", lambda d: (d.update(changed=[{"function": "kept"}]), d["tests"].update(reached_changed=[])))
+variant("no-reached-key", lambda d: (d.update(changed=[{"function": "kept"}]), d["tests"].pop("reached_changed")))
 variant("dep", lambda d: d["not_checked"].update(deps=[{"entry": None, "name": "gone", "old": "0" * 64, "new": None, "api": None}]))
 variant("unreached", lambda d: d["tests"].update(unreached_changed=[{"function": "kept"}]))
 variant("survivor", lambda d: d["tests"]["mutants"].update(rows=[{"function": "kept", "file": "shop/app.kio", "line": 8, "col": 5, "description": "- to +", "killed_by": None}]))
@@ -646,12 +668,15 @@ run c-same rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-same.json"
 marked c-same yes
 run c-clause-unreached-same rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-clause-unreached-same.json"
 marked c-clause-unreached-same yes
+run c-changed-reached rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-changed-reached.json"
+marked c-changed-reached yes
 run c-grants-new rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-grants-new.json"
 has c-grants-new '  app.grants: new file'
 grep -qx '  app.grants: n' "$work/c-grants-new.md" && { echo "FAIL c-grants-new: a character a line"; fail=1; }
 run c-entry-diff rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-entry-diff.json"
 has c-entry-diff '  worker.kio: worker.grants: + --dir log=/tmp'
-for v in new-method no-new-key changed leaf unseen-new no-unseen-key unseen-cut dep unreached survivor real-survivor contract-mutant \
+for v in new-method no-new-key changed leaf unseen-new no-unseen-key unseen-cut unseen-removed no-removed-key test-added resource-added \
+    changed-unaccounted no-reached-key dep unreached survivor real-survivor contract-mutant \
     test-changed grew grew-memory test-grants no-test-grants-key clause-unreached grants-null grants-unparsed grants-new entry-diff entry-null; do
     run "c-$v" rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-$v.json"
     marked "c-$v" no

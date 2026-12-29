@@ -2573,8 +2573,8 @@ fn main(out: Dir, hook: Http) -> Result<(), Str> { save(out, hook)?; note(out) }
 /// table main's new `h: Http` brought no longer moves a test's fuel).
 const UNCHANGED_CODE: &str = "const N: Int = 10;\n\nfn f() -> Int { 1 }\n\nfn main() -> Int { f() }\n\n#[test]\nfn same() { let mut i = 0; while i < N { i += 1; } assert_eq(i, N); }\n\n#[test]\nfn calls() { assert_eq(f(), 1); }\n";
 
-/// R1c: a Resources row of a test that reaches no changed function says so: what moved it is
-/// not the code it runs (here a constant).
+/// R1c: a Resources row of a test that reaches no changed function says so. RT1c: a changed
+/// constant it reads is changed code, so `same` is not marked.
 #[test]
 fn resources_on_unchanged_code() {
     let new = UNCHANGED_CODE
@@ -2589,7 +2589,7 @@ fn resources_on_unchanged_code() {
     assert!(resources[0].starts_with("  measured     calls: fuel "), "{out}");
     assert!(resources[0].ends_with(" KB (+0.00%)"), "{out}");
     assert!(resources[1].starts_with("  measured     same: fuel "), "{out}");
-    assert!(resources[1].ends_with(" KB (+0.00%); unchanged code"), "{out}");
+    assert!(resources[1].ends_with(" KB (+0.00%)"), "{out}");
 }
 
 /// A mutant under which a property discards every case is not killed: it survives, discarded.
@@ -3866,7 +3866,7 @@ fn why_a_test_is_changed() {
 }
 
 /// R1f: `resources.rows[].unchanged_code` marks a row whose test reaches no changed function,
-/// as the page's `; unchanged code`.
+/// constant or type (RT1c), as the page's `; unchanged code`.
 #[test]
 fn resource_rows_mark_unchanged_code() {
     let new = UNCHANGED_CODE
@@ -3884,7 +3884,7 @@ fn resource_rows_mark_unchanged_code() {
         rows,
         [
             (serde_json::json!("calls"), serde_json::json!(false)),
-            (serde_json::json!("same"), serde_json::json!(true)),
+            (serde_json::json!("same"), serde_json::json!(false)),
         ]
     );
     assert!(v["resources"]["total"].get("unchanged_code").is_none());
@@ -5581,4 +5581,92 @@ fn what_the_collapse_reads_from_grants_files() {
     let v = json(&["--grants", &outside, "--json"]);
     assert_eq!(v["authority"]["grants_file"], serde_json::Value::Null, "{v}");
     assert!(v["authority"]["bound"].is_array(), "{v}");
+}
+
+/// RT1c: a test that reads a changed constant, or draws or names a changed struct or enum, runs
+/// on changed code: a `changed test:` row, never `unchanged code`.
+#[test]
+fn a_changed_constant_or_type_a_test_uses_changes_the_test() {
+    let base = "const LIMIT: Int = 3;\n\nstruct Gen { a: Int, b: Str }\n\nfn main() -> Int { 1 }\n\n#[test]\nfn reads() { assert(LIMIT > 0, \"pos\"); }\n\n#[test]\nfn draws(g: Gen) { assert(g.a == g.a, \"same\"); }\n\n#[test]\nfn plain() { assert_eq(main(), 1); }\n";
+    for (edit, test, item) in [
+        (("LIMIT: Int = 3", "LIMIT: Int = 4"), "reads", "LIMIT"),
+        (("{ a: Int, b: Str }", "{ b: Str, a: Int }"), "draws", "Gen"),
+    ] {
+        let s = Sides::new(base, &base.replace(edit.0, edit.1));
+        let (code, out, err) = s.review(&[]);
+        assert_eq!(code, 0, "{out}{err}");
+        let line = format!("  not checked  changed test: {test} (reaches changed {item})");
+        assert!(Sides::section(&out, "Tests").contains(&line), "{line}\n{out}");
+        let (_, out, _) = s.review(&["--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v["tests"]["changed_detail"],
+            serde_json::json!([{"name": test, "own": false, "reaches": [item]}]),
+            "{out}"
+        );
+    }
+}
+
+/// RT1c: `init` is a root as `main` is: a changed function only `init` reaches and no test does
+/// is `changed, reached by no test` and gets no mutant for want of a test; `reached_changed`
+/// names the changed functions a test reaches.
+#[test]
+fn init_is_a_root() {
+    let old = "fn limit() -> Int { 10 }\n\nfn step(n: Int) -> Int { n + 1 }\n\nfn init() -> Result<Int, Str> { Ok(limit()) }\n\nfn main(n: Int) -> Int { n }\n\n#[test]\nfn t() { assert_eq(step(main(1)), 2); }\n";
+    let new = old.replace("{ 10 }", "{ 100000 }").replace("n + 1", "1 + n");
+    let s = Sides::new(old, &new);
+    let (code, out, err) = s.review(&[]);
+    assert_eq!(code, 0, "{out}{err}");
+    let line = "  not checked  changed, reached by no test: limit".to_string();
+    assert!(Sides::section(&out, "Tests").contains(&line), "{out}");
+    let (_, out, _) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let t = &v["tests"];
+    assert_eq!(
+        t["unreached_changed"],
+        serde_json::json!([{"entry": null, "function": "limit"}]),
+        "{out}"
+    );
+    assert_eq!(
+        t["reached_changed"],
+        serde_json::json!([{"entry": null, "function": "step"}]),
+        "{out}"
+    );
+    let unmutated = &t["mutants"]["unmutated_changed"];
+    assert!(
+        unmutated
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["function"] == "limit" && r["reason"] == "no_test"),
+        "{out}"
+    );
+}
+
+/// RT1c: an unseen file OLD's review lists that NEW deleted is `identity.unseen_removed`, at
+/// NEW's place, and a `removed unseen` Identity line; one still there is not.
+#[test]
+fn a_removed_unseen_file_is_named() {
+    let s = Sides::new(BARE, BARE);
+    let root = s.dir.path();
+    write(root, "old/data.txt", "kept\n");
+    write(root, "new/data.txt", "kept\n");
+    write(root, "old/guide.md", "read at run time\n");
+    let (code, out, err) = s.review(&[]);
+    assert_eq!(code, 0, "{out}{err}");
+    let gone = root.join("new/guide.md").display().to_string();
+    let identity = Sides::section(&out, "Identity");
+    assert!(identity.contains(&format!("  removed unseen {gone}")), "{out}");
+    assert_eq!(
+        identity.iter().filter(|l| l.contains("removed unseen")).count(),
+        1,
+        "{out}"
+    );
+    let (_, out, _) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["identity"]["unseen_removed"], serde_json::json!([gone]), "{out}");
+    write(root, "new/guide.md", "read at run time\n");
+    let (_, out, _) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["identity"]["unseen_removed"], serde_json::json!([]), "{out}");
 }

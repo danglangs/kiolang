@@ -29,6 +29,10 @@ Breaking [exit] for a CI step or Action policy reading `kio review`'s exit 0: a 
 Breaking [json] for a script reading `exit.reasons[].kind`: `clause_added` is now `requires_added` or `ensures_added` (RT1b). The review Action's policy accepts `contracts.clause_added` until the next release, meaning both; write `contracts.ensures_added`, and `contracts.requires_added` only where a narrowed `requires` is approved without a person. `grep -rn 'clause_added' --include='*.policy' --include='*.py' --include='*.yml' .`
 Breaking [exit] for a CI step or Action policy reading `kio review`'s exit 0: a file under the program's directory the review did not read that is new or changed and is a grants file (`*.grants`), any `*.kio`, a `kio.deps`, a `kio mcp --tools` manifest, or a symlink to a directory is now exit 3, reason `authority.unreviewed_authority`, and so is a directory with over 1,000 files the review does not read; a path a run grant names (`--dir`, `--kv`, `--db`, `--log`, `--audit`, a `file:` key) that is or passes through a symlink inside the checkout (other than one the program's own path passes through) is exit 2 (RT1a). Review every program with a `main` as an `--entry` with its grants file, and for `kio mcp`, each tool's program with the grants tools.json names.
 
+Scripts: `kio review` lists more `changed test:` rows (RT1c; exit codes unchanged): a test that reads a changed constant or uses a changed struct or enum is changed (`reaches changed LIMIT`), so `tests.changed_detail[].reaches` may name a constant or type, and its Resources row loses `; unchanged code`; a changed function only `init` reaches and no test does is `changed, reached by no test`.
+
+- `kio review --json` (RT1c): `tests.reached_changed` (each changed function a test reaches) and `identity.unseen_removed` (each unseen file of OLD's that NEW deleted; page `removed unseen PATH`). The Action's summary no longer collapses when a test is added, an unseen file is removed, or a changed function is in neither `reached_changed` nor `unreached_changed`.
+
 ## 0.1.43
 
 None breaking.

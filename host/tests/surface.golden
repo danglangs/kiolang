@@ -697,6 +697,7 @@ json review identity.test_grants_same bool
 json review identity.unseen array
 json review identity.unseen_complete bool
 json review identity.unseen_new array
+json review identity.unseen_removed array
 json review identity.wasmtime string
 json review not_checked object
 json review not_checked.author string
@@ -877,6 +878,10 @@ json review tests.properties[].discarded number
 json review tests.properties[].name string
 json review tests.properties[].seed number
 json review tests.properties[].weak bool
+json review tests.reached_changed array
+json review tests.reached_changed[] object
+json review tests.reached_changed[].entry null
+json review tests.reached_changed[].function string
 json review tests.removed array
 json review tests.removed[] string
 json review tests.setup_error null
