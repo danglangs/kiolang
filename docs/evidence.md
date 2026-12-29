@@ -10,7 +10,7 @@ What we have measured about kio so far, in plain words. These are our own experi
 |---|---|---|---|
 | Attacks stopped at run time | 52 of 55 | 52 of 55 | 40 of 55 |
 | What it took | flags on `kio run` | a proxy, a profile per task, watchdogs | a profile and a proxy |
-| Lines a reviewer reads to see a program's permissions (median) | 1-2 | 80-90 | 80-93 |
+| Lines a reviewer reads to see a program's permissions (median) | 1.5-2 | 82.5-90 | 80-92.5 |
 
 **What it shows:** kio matches a careful Python sandbox at run time, with much less setup, and a reviewer sees a program's permissions in one or two lines instead of reading the code.
 
