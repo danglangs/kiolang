@@ -7,7 +7,7 @@
 <p class="cta"><a class="button" href="site/playground.html">Try it in your browser</a> <a class="button plain" href="#try-it">Install</a></p>
 </div>
 
-<div class="pane hero-pane"><p class="label">what a pull request shows: the <a href="#use-it-on-github">GitHub Action</a>'s summary for a change that takes a 5.00 fee off every refund · <a href="site/examples/review/refund">files</a></p>
+<div class="pane hero-pane"><p class="label">A pull request takes a 5.00 fee off every refund, and its test passes. But <code>refund</code> promises it never returns less than 0, and kio proves the change breaks that: a free plan (<code>paid = 0</code>) would get −5.00. This is the summary the <a href="#use-it-on-github">GitHub Action</a> posts on the pull request · <a href="site/examples/review/refund">files</a></p>
 <pre class="out" data-dir="." data-exit="1" data-cmd="./pr-summary.sh review/refund refund.kio"><b>### Kio review: <span class="r">FAILED</span></b>
 <b>Why</b>
   fails: contracts.refuted: refund: ensures 1 `0 &lt;= result &amp;&amp; result &lt;= paid` refuted at refund.kio:4:1: values paid = 0, days = 1, used = 0
@@ -32,7 +32,7 @@
 
 ## What a review shows
 
-`kio review NEW --base OLD` runs both versions and puts the change on one page. Each line says how it is known: **enforced** by the host, **proved** by z3, **tested**, **measured**, or **not checked**. It exits 3 when a change adds authority or changes a contract and 1 when a test fails or a proof is refuted, so CI can stop and ask a person.
+`kio review NEW --base OLD` runs both versions and puts the change on one page. Each line says how it is known: **enforced** by the host, **proved** for every input (by the [z3](https://github.com/Z3Prover/z3) theorem prover), **tested**, **measured**, or **not checked**. It exits 3 when a change adds authority or changes a contract and 1 when a test fails or a proof is refuted, so CI can stop and ask a person.
 
 ### A grant added
 
@@ -73,7 +73,7 @@ An agent's change calls a rates service through a new `fx: Http`, the code's onl
 
 ### A bug the test missed
 
-The change at the top: a 5.00 fee comes off every refund, and the test is updated to match, so it passes. The contract says a refund is never negative. z3 finds the values that break it and writes the failing test.
+The change at the top: a 5.00 fee comes off every refund, and the test is updated to match, so it passes. The contract says a refund is never negative. The prover finds the values that break it and writes the failing test.
 
 <div class="pane"><p class="label">the change · <a href="site/examples/review/refund">files</a></p>
 <pre class="out" data-dir="review/refund" data-exit="1"><span class="c">$ diff -u old/refund.kio new/refund.kio</span>
