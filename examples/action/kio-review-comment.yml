@@ -37,7 +37,7 @@ jobs:
           env = os.environ
           repo, sha = env["REPO"], env["HEAD_SHA"]
           MARKER = "<!-- kio-review -->"
-          HIDDEN = {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0}
+          HIDDEN = {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, 0xFFFC}
 
           def safe(s):
               """S with each control (but newline and tab), format (zero-width, bidi, tag), private,

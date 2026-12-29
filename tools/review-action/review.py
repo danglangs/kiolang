@@ -63,12 +63,16 @@ LINE_CAP = 400  # characters of one summary line
 BUDGET = {"Why": 10000, "Authority": 9000, "Contracts": 9000, "Tests": 8000, "Resources": 4000, "Not checked": 12000}
 # Shown as `?` in text the review quotes (see safe()): blank letters and fillers, beside every
 # control, format, private, unassigned or surrogate character and line or paragraph separator.
-HIDDEN = {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0}
+HIDDEN = {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, 0xFFFC}
 # Grants-file flags that grant a capability (review.rs GRANT_FLAGS), the widest first (a path, a
 # store, a host, a secret), and those that set a limit or pin the version.
 WIDE = ["--dir", "--db", "--kv", "--log", "--http", "--http-methods", "--http-header", "--secret", "--hmac"]
 GRANT_FLAGS = {"--dir", "--http", "--http-methods", "--http-header", "--kv", "--db", "--rng", "--clock", "--log", "--hmac", "--secret", "--value"}
 LIMIT_FLAGS = {"--fuel", "--timeout", "--memory", "--stack", "--calls", "--io", "--kv-mb", "--db-mb", "--body-mb", "--kio"}
+# Server flags that may repeat and say who may connect: listed one a line, after the grants.
+SERVER_FLAGS = {"--host", "--ws-origin"}
+# A removed line of these widens (review.rs loosens_when_removed).
+LOOSENS = LIMIT_FLAGS | {"--audit", "--host"}
 REV = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
@@ -351,12 +355,13 @@ def authority_rows(d):
                     if sign is None:
                         status.extend(f"{path}: {clean(x)}" for x in xs)
                         continue
-                    to = plus if sign == "+" and flag in GRANT_FLAGS else other if sign == "+" else minus
-                    n = 1 if sign == "+" else 0
-                    if flag in GRANT_FLAGS or len(xs) <= 2:
-                        to.extend((f"{path}: {clean(x)}", n) for x in xs)
-                    else:  # a repeated limit or server line: one line with a count
-                        to.append((f"{path}: {sign} {clean(flag)} x {len(xs)} lines (first: {clean(xs[0])})", n * len(xs)))
+                    one = flag in GRANT_FLAGS or flag in SERVER_FLAGS
+                    to = plus if sign == "+" and one else other if sign == "+" else minus
+                    n = 1 if sign == "+" or flag in LOOSENS else 0  # a line that widens
+                    if one or len(xs) <= 2:
+                        to.extend((f"{path}: {clean(x)}", n, wideness(x)) for x in xs)
+                    else:  # a repeated single-value line: one line with a count
+                        to.append((f"{path}: {sign} {clean(flag)} x {len(xs)} lines (first: {clean(xs[0])})", n * len(xs), None))
             else:  # `new file`
                 status.append(f"{path}: {clean(diff or 'not compared')}")
         elif src.get("bound") is not None:  # kio gives `null` for a file outside the program's directory
@@ -374,7 +379,28 @@ def authority_rows(d):
             code.append(p + "test root, no main")
         code += grant_lines(e, p)
         grants_file(e, p)
-    return [(x, 0) for x in capped(errors + code) + capped(status)] + plus + other + minus
+    # Other added and removed lines are few (single-value flags collapse; removals are the base's),
+    # so they go before the grant lines, which a pull request can add without bound; those widest
+    # first.
+    plus.sort(key=lambda r: r[2])
+    return [(x, 0) for x in capped(errors + code) + capped(status)] + [r[:2] for r in other + minus + plus]
+
+
+def wideness(line):
+    """A sort key of a `+` grants diff line, the widest first: by flag (WIDE, then other grants,
+    then server flags); within a path grant, writable before `:ro`, then fewer path components
+    (`/` widest); within `--http`, more hosts first. Ties keep file order (a stable sort)."""
+    flag = flag_of(line)
+    rank = WIDE.index(flag) if flag in WIDE else len(WIDE) + (flag in SERVER_FLAGS)
+    value = str(line).split(" ", 2)[2] if str(line).count(" ") >= 2 else ""
+    target = value.split("=", 1)[1] if "=" in value else value
+    if flag in ("--dir", "--db", "--kv", "--log"):
+        ro = target.endswith(":ro")
+        path = target[:-3] if ro else target
+        return (rank, ro, len([c for c in path.split("/") if c not in ("", ".")]))
+    if flag == "--http":
+        return (rank, False, -len(target.split(",")))
+    return (rank, False, 0)
 
 
 def flag_of(line):
@@ -738,7 +764,7 @@ def summary(verdict, why, d, limits, artifact="kio-review"):
         auth, shown = section("Authority", [x for x, _ in rows])
         cut = sum(n for _, n in rows[shown:])
         if cut:
-            why = why + [f"Authority cut: {cut} added grants-file line{'s' if cut > 1 else ''} not shown (the page has them all)"]
+            why = why + [f"Authority cut: {cut} widening grants-file line{'s' if cut > 1 else ''} not shown (the page has them all)"]
         res, _ = part("Resources", resources, d, limits)
         body = auth
         for title, lines in (
@@ -773,7 +799,7 @@ def grant_line(d, kind, what):
         added = [x for x in diff if str(x).startswith("+ ") and flag_of(x) in GRANT_FLAGS]
         if not added or added == [what[len(head):]]:
             return []
-        best = min(added, key=lambda x: WIDE.index(flag_of(x)) if flag_of(x) in WIDE else len(WIDE))
+        best = min(added, key=wideness)
         return [f"  grant line: {clean(best)} ({len(added)} added grant line{'s' if len(added) > 1 else ''})"]
     return []
 

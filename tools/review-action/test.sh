@@ -358,7 +358,7 @@ has entry-grants '  fails: authority.grants_widened: worker.kio: worker.grants: 
 marked entry-grants no
 has entry-grants '  worker.kio: worker.grants: + --dir log=out'
 # RT1d: kio names the first added line (`--kio`); Why adds the grant line, and Authority lists the
-# code's grants, then the binds line, then added grant lines, other added lines, removed lines.
+# code's grants, then the binds line, then other added lines, removed lines, added grant lines.
 run kio-first kio-first 1 'REVIEW REQUIRED'
 shape kio-first
 has kio-first '  fails: authority.grants_widened: app.grants: + --kio '
@@ -368,8 +368,8 @@ import sys
 lines = open(sys.argv[1]).read().split("\n")
 i = lines.index("Authority")
 got = lines[i + 1 : lines.index("Contracts")]
-want = ["  no change in authority", "  grants bind main: orders=/etc:ro, out=out", "  app.grants: + --dir orders=/etc:ro",
-        "  app.grants: + --kio ", "  app.grants: + --fuel 100000000", "  app.grants: - --dir orders=orders:ro"]
+want = ["  no change in authority", "  grants bind main: orders=/etc:ro, out=out", "  app.grants: + --kio ",
+        "  app.grants: + --fuel 100000000", "  app.grants: - --dir orders=orders:ro", "  app.grants: + --dir orders=/etc:ro"]
 assert len(got) == len(want) and all(g.startswith(w) for g, w in zip(got, want)), got
 EOF
 # RT1d: the tests did not run: Contracts, Tests, Resources and the footer say so, never "no
@@ -487,9 +487,10 @@ has rows "  hook: Http: tests ran against hook.http, not a server; the real endp
 has rows '  fake hook.http changed (+3 -0 lines)'
 has rows ', no contracts; the full page and json are in the kio-review artifact'
 # RT1d: invisible characters in quoted text are replaced and combining marks capped at 2 in a
-# row; repeated limit or server lines collapse to one; a flood of them cannot push the code's
-# grants, the binds line or a grant line out; grant lines the budget cuts are counted in Why;
-# Why names the widest added grant.
+# row; repeated limit lines collapse to one, `--host` and `--ws-origin` lines never; a flood of
+# grant or server lines cannot push the code's grants, the binds line, other added or removed
+# lines, or the widest grant out; widening lines the budget cuts are counted in Why; Why names the
+# widest added grant.
 python3 -I - "$work" <<'EOF'
 import json, sys
 w = sys.argv[1]
@@ -509,6 +510,11 @@ variant("padded", [f"+ --fuel {n}" for n in range(30)] + ["+ --dir orders=/usr/s
 variant("flood", hosts + ["+ --http net=evil.example"], "app.grants: + --host h000.example.com")
 variant("flood-grants", [f"+ --dir p{n:03}=/tmp/p{n:03}" for n in range(300)], "app.grants: + --dir p000=/tmp/p000")
 variant("narrow-first", ["+ --kio 0.1.43", "+ --value note=hi", "+ --dir data=/"], "app.grants: + --kio 0.1.43")
+variant("hdrs", [f"+ --http-header api=X-H{n:03}:env:V" for n in range(300)] + ["+ --listen 0.0.0.0:80", "- --audit audit.log"],
+        "app.grants: + --http-header api=X-H000:env:V")
+variant("dirs", [f"+ --dir d{n:03}=cache/d{n:03}:ro" for n in range(299)] + ["+ --dir root=/"], "app.grants: + --dir d000=cache/d000:ro")
+variant("ws", ["+ --ws-origin https://app.example", "+ --ws-origin https://app2.example", "+ --ws-origin https://evil.example"],
+        "app.grants: + --ws-origin https://app.example")
 EOF
 run zw rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/zw.json"
 python3 -I - "$work/zw.md" <<'EOF' || { echo "FAIL zw: invisible characters"; fail=1; }
@@ -527,23 +533,44 @@ has flood '  + audit: Dir (write) at shop/app.kio:11'
 has flood '      write in main at shop/app.kio:20: audit.write("refunds.log", '
 has flood '  grants bind main: orders=orders:ro, out=out, audit=audit'
 has flood '  app.grants: + --http net=evil.example'
-has flood '  app.grants: + --host x 250 lines (first: + --host h000.example.com)'
+has flood '  app.grants: + --host h000.example.com'
 has flood '    grant line: + --http net=evil.example (1 added grant line)'
-hasnt flood 'Authority cut'
+has flood '  Authority cut: '
+hasnt flood ' x 250 lines'
 run flood-grants grant 1 'REVIEW REQUIRED' RV_KIO="$work/json-kio" FAKE_JSON="$work/flood-grants.json" FAKE_CODE=3
 shape flood-grants
 has flood-grants '  + audit: Dir (write) at shop/app.kio:11'
 has flood-grants '  grants bind main: orders=orders:ro, out=out, audit=audit'
 has flood-grants '  Authority cut: '
-has flood-grants ' added grants-file lines not shown (the page has them all)'
+has flood-grants ' widening grants-file lines not shown (the page has them all)'
 python3 -I - "$work/flood-grants.md" <<'EOF' || { echo "FAIL flood-grants: the cut count"; fail=1; }
 import re, sys
 t = open(sys.argv[1]).read()
-n = int(re.search(r"Authority cut: (\d+) added", t).group(1))
+n = int(re.search(r"Authority cut: (\d+) widening", t).group(1))
 assert n == 300 - t.count("  app.grants: + --dir p"), n
 EOF
 run narrow-first grant 1 'REVIEW REQUIRED' RV_KIO="$work/json-kio" FAKE_JSON="$work/narrow-first.json" FAKE_CODE=3
 has narrow-first '    grant line: + --dir data=/ (2 added grant lines)'
+run hdrs grant 1 'REVIEW REQUIRED' RV_KIO="$work/json-kio" FAKE_JSON="$work/hdrs.json" FAKE_CODE=3
+shape hdrs
+has hdrs '  app.grants: + --listen 0.0.0.0:80'
+has hdrs '  app.grants: - --audit audit.log'
+python3 -I - "$work/hdrs.md" <<'EOF' || { echo "FAIL hdrs: the cut count"; fail=1; }
+import re, sys
+t = open(sys.argv[1]).read()
+n = int(re.search(r"Authority cut: (\d+) widening", t).group(1))
+assert n == 300 - t.count("  app.grants: + --http-header"), n
+EOF
+run dirs grant 1 'REVIEW REQUIRED' RV_KIO="$work/json-kio" FAKE_JSON="$work/dirs.json" FAKE_CODE=3
+has dirs '    grant line: + --dir root=/ (300 added grant lines)'
+python3 -I - "$work/dirs.md" <<'EOF' || { echo "FAIL dirs: root=/ not the first grant line"; fail=1; }
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+assert [l for l in lines if l.startswith("  app.grants: + --dir")][0] == "  app.grants: + --dir root=/", lines[:20]
+EOF
+run ws grant 1 'REVIEW REQUIRED' RV_KIO="$work/json-kio" FAKE_JSON="$work/ws.json" FAKE_CODE=3
+has ws '  app.grants: + --ws-origin https://evil.example'
+hasnt ws ' x 3 lines'
 # shape-NAME JSON, the FAILED line
 for c in 'row:Not checked: a methods row with neither grant nor leaf (keys entry, what)' \
     "key:Authority: no key 'grant'" \
