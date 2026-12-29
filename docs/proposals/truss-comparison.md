@@ -68,3 +68,29 @@ What kio should take, by contracts.md stage:
 | 5 (bound to the library) | the lock's separate digests for contract and provider (`contract Retry tr1/retry 1.0.0 <manifest> <source>`, `provider ..`) | the shape stage 5's evidence needs; not exercised further here |
 
 Not measured: token counts (only tool calls and wall time), a second author, a larger component, Truss's `proof update`/`package.proof` replay for a published provider, Linux.
+
+## TR2: the same component, proved (2026-12-28, kio 0.1.40)
+
+TR1's R1 kio version, copied to [kio-prove/](truss-comparison/kio-prove/retry.kio) and changed only to be proved: two `#[invariant]`s on `doubled`'s loop, and the clauses that called `doubled` or `backoff` now call `delay`, a loop-free spec helper stating the requirement's closed form, `min(base_ms * 2^(attempts - 1), max_backoff_ms)`. Body and tests unchanged; a 2-line `main.kio` (`mod retry;`) for `kio check`. Same author and bias as TR1; Truss numbers are TR1's, not re-run.
+
+| | kio TR2 (proved) | Truss R1 (TR1) |
+|---|---|---|
+| Types | 3 | 2 |
+| Specification | 83 (TR1's 15, plus `delay`: 68, one branch per power of two) | 22 |
+| Implementation | 15 | 25 |
+| Proof | 2 (invariants) | 24 |
+| Tests | 21 (unchanged) | 9 |
+| Effort, from TR1's R1 to proved | 17 tool calls, ~10 min (3 calls were tool plumbing; ~4 min was prover runs); 2 failed spec forms | ~38 calls, ~5 min (first version), then R1 2 calls |
+| What is checked | `kio check --prove`: every clause and invariant for every input meeting `requires`, no overflow, no index out of bounds, every call's `requires` (334 obligations, all proved); `kio test` as TR1 | every clause for every admitted input; no overflow or trap; termination; callers' `requires` |
+| Check time | `kio check --prove` 22 s (max rlimit 1,611,342, `doubled`'s ensures 3; invariant 1.2 preserved 402,811); `kio test` 0.19 s | `truss check` 1.6 s |
+| B1 limit `>=` -> `>` | prove: refuted, ensures 1 of `after_failure`, `max_attempts = 2, attempts = 2`; test: both fail | caught |
+| B2 one over the cap | prove: refuted, invariant 1.1 not preserved at `base_ms = 2, max_backoff_ms = 3, attempts = 2` (132 lines resting on it unknown); test: both fail, the invariant | caught |
+| B3 hard cap of 5 attempts | prove: refuted, ensures 1, `max_attempts = 23, attempts = 22`; test: the property only | caught |
+| B4 attempt capped at 10 for the delay | prove: refuted, ensures 2 (`delay`), `attempts = 16`; test: the property only | caught |
+| B5 drop the `d == 0` exit | prove: all 334 proved, exit 0 (partial correctness); test: the example out of fuel | accepted (`terminates` proved) |
+
+Obligations per function: `doubled` 197, `backoff` 66, `after_failure` 71. 318 of the 334 are overflow lines for operators inside clauses and invariants, 295 of them `delay`'s (its 62 multiplications, at each of the 4 clauses that unfold it). Each refuted line came with the values and a test to paste.
+
+What is still unproved, and why:
+- Termination: `doubled`'s loop is "not proved to end (fuel bounds it)", by design; B5 shows the same gap as Truss's from the other side (kio's proof passes, fuel stops the run).
+- The spec costs 68 lines where Truss's ranked `delay` is 6: the fragment has no recursion or `pow`, so 2^k is one branch per k. Two shorter forms (a 63-entry table of powers, with `/` and without) left the loop's step, `delay(i + 1)` from `delay(i)`, unknown: z3 spent its rlimit (5,000,000) on `base_ms * p` with `p` indexed, which is nonlinear; the chain is linear and proves in 0.4-1.6 M.

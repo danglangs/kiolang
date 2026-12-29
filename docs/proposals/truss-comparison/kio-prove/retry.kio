@@ -1,0 +1,119 @@
+// TR2: TR1's R1 version, proved: invariants on `doubled`'s loop, clauses through `delay`.
+pub struct Settings { max_attempts: Int, base_ms: Int, max_backoff_ms: Int, min_delay_ms: Int }
+
+pub enum State { Retry, Dead }
+
+pub struct Outcome { state: State, next_ms: Int }
+
+const LIMIT: Int = 4611686018427387904; // 2^62
+
+pub fn valid(s: Settings) -> Bool {
+    s.max_attempts >= 1 && s.base_ms >= 0 && s.base_ms <= s.max_backoff_ms && s.max_backoff_ms < LIMIT
+        && s.min_delay_ms >= 0 && s.min_delay_ms <= s.max_backoff_ms
+}
+
+// The requirement's math, loop-free: min(base_ms * 2^k, max_backoff_ms) for k = attempts - 1, one
+// branch per k. base_ms >= 2^(62 - k) puts the product at or over 2^62, above any cap, so the
+// multiplication never overflows; past k = 62 every base but 0 is at the cap.
+fn delay(s: Settings, attempts: Int) -> Int {
+    let c = s.max_backoff_ms;
+    let k = attempts - 1;
+    if k == 0 { return s.base_ms; }
+    if k == 1 { return if s.base_ms >= 2305843009213693952 { c } else { (s.base_ms * 2).min(c) }; }
+    if k == 2 { return if s.base_ms >= 1152921504606846976 { c } else { (s.base_ms * 4).min(c) }; }
+    if k == 3 { return if s.base_ms >= 576460752303423488 { c } else { (s.base_ms * 8).min(c) }; }
+    if k == 4 { return if s.base_ms >= 288230376151711744 { c } else { (s.base_ms * 16).min(c) }; }
+    if k == 5 { return if s.base_ms >= 144115188075855872 { c } else { (s.base_ms * 32).min(c) }; }
+    if k == 6 { return if s.base_ms >= 72057594037927936 { c } else { (s.base_ms * 64).min(c) }; }
+    if k == 7 { return if s.base_ms >= 36028797018963968 { c } else { (s.base_ms * 128).min(c) }; }
+    if k == 8 { return if s.base_ms >= 18014398509481984 { c } else { (s.base_ms * 256).min(c) }; }
+    if k == 9 { return if s.base_ms >= 9007199254740992 { c } else { (s.base_ms * 512).min(c) }; }
+    if k == 10 { return if s.base_ms >= 4503599627370496 { c } else { (s.base_ms * 1024).min(c) }; }
+    if k == 11 { return if s.base_ms >= 2251799813685248 { c } else { (s.base_ms * 2048).min(c) }; }
+    if k == 12 { return if s.base_ms >= 1125899906842624 { c } else { (s.base_ms * 4096).min(c) }; }
+    if k == 13 { return if s.base_ms >= 562949953421312 { c } else { (s.base_ms * 8192).min(c) }; }
+    if k == 14 { return if s.base_ms >= 281474976710656 { c } else { (s.base_ms * 16384).min(c) }; }
+    if k == 15 { return if s.base_ms >= 140737488355328 { c } else { (s.base_ms * 32768).min(c) }; }
+    if k == 16 { return if s.base_ms >= 70368744177664 { c } else { (s.base_ms * 65536).min(c) }; }
+    if k == 17 { return if s.base_ms >= 35184372088832 { c } else { (s.base_ms * 131072).min(c) }; }
+    if k == 18 { return if s.base_ms >= 17592186044416 { c } else { (s.base_ms * 262144).min(c) }; }
+    if k == 19 { return if s.base_ms >= 8796093022208 { c } else { (s.base_ms * 524288).min(c) }; }
+    if k == 20 { return if s.base_ms >= 4398046511104 { c } else { (s.base_ms * 1048576).min(c) }; }
+    if k == 21 { return if s.base_ms >= 2199023255552 { c } else { (s.base_ms * 2097152).min(c) }; }
+    if k == 22 { return if s.base_ms >= 1099511627776 { c } else { (s.base_ms * 4194304).min(c) }; }
+    if k == 23 { return if s.base_ms >= 549755813888 { c } else { (s.base_ms * 8388608).min(c) }; }
+    if k == 24 { return if s.base_ms >= 274877906944 { c } else { (s.base_ms * 16777216).min(c) }; }
+    if k == 25 { return if s.base_ms >= 137438953472 { c } else { (s.base_ms * 33554432).min(c) }; }
+    if k == 26 { return if s.base_ms >= 68719476736 { c } else { (s.base_ms * 67108864).min(c) }; }
+    if k == 27 { return if s.base_ms >= 34359738368 { c } else { (s.base_ms * 134217728).min(c) }; }
+    if k == 28 { return if s.base_ms >= 17179869184 { c } else { (s.base_ms * 268435456).min(c) }; }
+    if k == 29 { return if s.base_ms >= 8589934592 { c } else { (s.base_ms * 536870912).min(c) }; }
+    if k == 30 { return if s.base_ms >= 4294967296 { c } else { (s.base_ms * 1073741824).min(c) }; }
+    if k == 31 { return if s.base_ms >= 2147483648 { c } else { (s.base_ms * 2147483648).min(c) }; }
+    if k == 32 { return if s.base_ms >= 1073741824 { c } else { (s.base_ms * 4294967296).min(c) }; }
+    if k == 33 { return if s.base_ms >= 536870912 { c } else { (s.base_ms * 8589934592).min(c) }; }
+    if k == 34 { return if s.base_ms >= 268435456 { c } else { (s.base_ms * 17179869184).min(c) }; }
+    if k == 35 { return if s.base_ms >= 134217728 { c } else { (s.base_ms * 34359738368).min(c) }; }
+    if k == 36 { return if s.base_ms >= 67108864 { c } else { (s.base_ms * 68719476736).min(c) }; }
+    if k == 37 { return if s.base_ms >= 33554432 { c } else { (s.base_ms * 137438953472).min(c) }; }
+    if k == 38 { return if s.base_ms >= 16777216 { c } else { (s.base_ms * 274877906944).min(c) }; }
+    if k == 39 { return if s.base_ms >= 8388608 { c } else { (s.base_ms * 549755813888).min(c) }; }
+    if k == 40 { return if s.base_ms >= 4194304 { c } else { (s.base_ms * 1099511627776).min(c) }; }
+    if k == 41 { return if s.base_ms >= 2097152 { c } else { (s.base_ms * 2199023255552).min(c) }; }
+    if k == 42 { return if s.base_ms >= 1048576 { c } else { (s.base_ms * 4398046511104).min(c) }; }
+    if k == 43 { return if s.base_ms >= 524288 { c } else { (s.base_ms * 8796093022208).min(c) }; }
+    if k == 44 { return if s.base_ms >= 262144 { c } else { (s.base_ms * 17592186044416).min(c) }; }
+    if k == 45 { return if s.base_ms >= 131072 { c } else { (s.base_ms * 35184372088832).min(c) }; }
+    if k == 46 { return if s.base_ms >= 65536 { c } else { (s.base_ms * 70368744177664).min(c) }; }
+    if k == 47 { return if s.base_ms >= 32768 { c } else { (s.base_ms * 140737488355328).min(c) }; }
+    if k == 48 { return if s.base_ms >= 16384 { c } else { (s.base_ms * 281474976710656).min(c) }; }
+    if k == 49 { return if s.base_ms >= 8192 { c } else { (s.base_ms * 562949953421312).min(c) }; }
+    if k == 50 { return if s.base_ms >= 4096 { c } else { (s.base_ms * 1125899906842624).min(c) }; }
+    if k == 51 { return if s.base_ms >= 2048 { c } else { (s.base_ms * 2251799813685248).min(c) }; }
+    if k == 52 { return if s.base_ms >= 1024 { c } else { (s.base_ms * 4503599627370496).min(c) }; }
+    if k == 53 { return if s.base_ms >= 512 { c } else { (s.base_ms * 9007199254740992).min(c) }; }
+    if k == 54 { return if s.base_ms >= 256 { c } else { (s.base_ms * 18014398509481984).min(c) }; }
+    if k == 55 { return if s.base_ms >= 128 { c } else { (s.base_ms * 36028797018963968).min(c) }; }
+    if k == 56 { return if s.base_ms >= 64 { c } else { (s.base_ms * 72057594037927936).min(c) }; }
+    if k == 57 { return if s.base_ms >= 32 { c } else { (s.base_ms * 144115188075855872).min(c) }; }
+    if k == 58 { return if s.base_ms >= 16 { c } else { (s.base_ms * 288230376151711744).min(c) }; }
+    if k == 59 { return if s.base_ms >= 8 { c } else { (s.base_ms * 576460752303423488).min(c) }; }
+    if k == 60 { return if s.base_ms >= 4 { c } else { (s.base_ms * 1152921504606846976).min(c) }; }
+    if k == 61 { return if s.base_ms >= 2 { c } else { (s.base_ms * 2305843009213693952).min(c) }; }
+    if k == 62 { return if s.base_ms >= 1 { c } else { (s.base_ms * 4611686018427387904).min(c) }; }
+    if s.base_ms == 0 { 0 } else { c }
+}
+
+// base_ms * 2^(attempts - 1), capped at max_backoff_ms; stops at the cap or at 0, so it never
+// overflows and takes at most 63 steps.
+#[requires(valid(s) && attempts >= 1)]
+#[ensures(result >= s.base_ms && result <= s.max_backoff_ms)]
+#[ensures(attempts > 1 || result == s.base_ms)]
+#[ensures(result == delay(s, attempts))]
+fn doubled(s: Settings, attempts: Int) -> Int {
+    let mut d = s.base_ms;
+    #[invariant(d >= s.base_ms && d <= s.max_backoff_ms)]
+    #[invariant(d == delay(s, _i))]
+    for _i in 1..attempts {
+        if d >= s.max_backoff_ms || d == 0 { return d; }
+        d = (2 * d).min(s.max_backoff_ms);
+    }
+    d
+}
+
+// `doubled`, raised to min_delay_ms.
+#[requires(valid(s) && attempts >= 1)]
+#[ensures(result >= s.min_delay_ms && result <= s.max_backoff_ms)]
+#[ensures(result == delay(s, attempts).max(s.min_delay_ms))]
+pub fn backoff(s: Settings, attempts: Int) -> Int {
+    doubled(s, attempts).max(s.min_delay_ms)
+}
+
+#[requires(valid(s) && attempts >= 1 && now >= 0 && now < LIMIT)]
+#[ensures((result.state == State::Dead) == (attempts >= s.max_attempts))]
+#[ensures(result.next_ms == now + delay(s, attempts).max(s.min_delay_ms))]
+#[ensures(result.next_ms >= now + s.min_delay_ms && result.next_ms <= now + s.max_backoff_ms)]
+pub fn after_failure(s: Settings, attempts: Int, now: Int) -> Outcome {
+    let state = if attempts >= s.max_attempts { State::Dead } else { State::Retry };
+    Outcome { state: state, next_ms: now + backoff(s, attempts) }
+}

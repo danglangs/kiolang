@@ -1,0 +1,25 @@
+mod retry;
+
+fn settings(limit: Int, base: Int, cap: Int, min: Int) -> retry::Settings {
+    let b = base.within(0, 100000);
+    let c = b + cap.within(0, 1000000000000);
+    retry::Settings { max_attempts: limit.within(1, 10), base_ms: b, max_backoff_ms: c, min_delay_ms: min.within(0, c + 1) }
+}
+
+#[test]
+fn examples() {
+    let s = retry::Settings { max_attempts: 3, base_ms: 1000, max_backoff_ms: 5000, min_delay_ms: 0 };
+    assert_eq([1, 2, 3, 4, 5].map(|n| retry::backoff(s, n)), [1000, 2000, 4000, 5000, 5000]);
+    assert_eq(retry::backoff(s, 9223372036854775807), 5000);
+    assert_eq(retry::backoff(retry::Settings { base_ms: 0, ..s }, 9223372036854775807), 0);
+    assert_eq(retry::after_failure(s, 2, 100), retry::Outcome { state: retry::State::Retry, next_ms: 2100 });
+    assert_eq(retry::after_failure(s, 3, 100), retry::Outcome { state: retry::State::Dead, next_ms: 4100 });
+    let m = retry::Settings { min_delay_ms: 3000, ..s };
+    assert_eq([1, 2, 3, 4].map(|n| retry::backoff(m, n)), [3000, 3000, 4000, 5000]);
+}
+
+// The contracts are the oracle: no assertion here.
+#[test]
+fn after_failure_holds(limit: Int, base: Int, cap: Int, min: Int, attempts: Int, now: Int) {
+    retry::after_failure(settings(limit, base, cap, min), attempts.within(1, 80), now.within(0, 1000000000000));
+}
