@@ -28,6 +28,7 @@ import sys
 # allowed: it is a failure, not a change to approve.
 EXIT3 = {
     "authority.added",
+    "authority.grants_widened",
     "dependencies.added",
     "dependencies.changed",
     "tests.removed",

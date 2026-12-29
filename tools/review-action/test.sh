@@ -84,9 +84,10 @@ mkdir grants
 cp shop/app.grants grants/app.grants
 # Policies are read at the base: these are on main.
 mkdir policies
-printf 'allow = authority.added  # audit logs are approved\n' >policies/allow.policy
+printf 'allow = authority.added, authority.grants_widened  # audit logs are approved\n' >policies/allow.policy
+printf 'allow = authority.added\n' >policies/added.policy
 printf 'allow = contracts.refuted\n' >policies/bad.policy
-printf 'allow = authority.added\nfuel_growth = 10\n' >policies/fuel.policy
+printf 'allow = authority.added, authority.grants_widened\nfuel_growth = 10\n' >policies/fuel.policy
 printf 'allow = authority.added, tests.removed\nfuel_growth = 10\n' >policies/void.policy
 printf 'fuel_growth = nan\n' >policies/nan.policy
 printf 'allow = contracts.clause_added\n' >policies/clause.policy
@@ -297,6 +298,10 @@ has forge '  files kio did not read: shop/README.md, shop/deploy.sh'
 
 run allowed grant 0 OK RV_POLICY=policies/allow.policy
 has allowed '  allowed by policy: authority.added: + audit: Dir (write)'
+has allowed '  allowed by policy: authority.grants_widened: app.grants: + --dir audit=audit'
+# RV7: allowing the grant alone leaves the grants file's widening to review.
+run added grant 1 'REVIEW REQUIRED' RV_POLICY=policies/added.policy
+has added '  fails: authority.grants_widened: app.grants: + --dir audit=audit'
 
 # RV6: an OK whose every Not checked line OLD's review also gives is marked collapsible; a new
 # unseen file, a changed one, a grants-file change, a REVIEW REQUIRED, an allowed grant, or a
@@ -319,7 +324,8 @@ marked notes no
 has notes '  files kio did not read: shop/README.md, shop/notes.txt'
 run readme readme 0 OK
 marked readme no
-run widen-ro widen-ro 0 OK
+run widen-ro widen-ro 1 'REVIEW REQUIRED'
+has widen-ro '  fails: authority.grants_widened: app.grants: + --dir orders=orders'
 marked widen-ro no
 has widen-ro '  app.grants: - --dir orders=orders:ro'
 for c in grant allowed hide rewrite; do marked $c no; done
@@ -327,7 +333,8 @@ entry='--entry worker.kio --entry-grants shop/worker.grants'
 run entry-same comment 0 OK RV_ARGS="$entry"
 marked entry-same yes
 has entry-same '  worker.kio: grants bind main: log=log'
-run entry-grants entry-grants 0 OK RV_ARGS="$entry"
+run entry-grants entry-grants 1 'REVIEW REQUIRED' RV_ARGS="$entry"
+has entry-grants '  fails: authority.grants_widened: worker.kio: worker.grants: + --dir log=out'
 marked entry-grants no
 has entry-grants '  worker.kio: worker.grants: + --dir log=out'
 run weak weak 0 OK

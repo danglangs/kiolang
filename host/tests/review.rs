@@ -869,7 +869,7 @@ fn the_grants_file_is_part_of_the_change() {
     let old_g = write(root, "old/app.grants", "--dir d=.\n# reports\n--dir r=.:ro\n");
     let g = write(root, "new/app.grants", "--dir d=.\n--dir r=rejects\n");
     let (code, out, err) = s.review(&["--grants", &g]);
-    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(code, 3, "{out}{err}");
     let authority = Sides::section(&out, "Authority");
     assert_eq!(
         authority[1..],
@@ -909,6 +909,80 @@ fn the_grants_file_is_part_of_the_change() {
         "{out}"
     );
 }
+
+/// RV7: a grants file that adds a flag line widens what the program runs with: exit 3, reason
+/// `authority` `grants_widened`, the first added line as the page prints it. Only removing lines,
+/// or changing comments, stays exit 0.
+#[test]
+fn rv7_a_widened_grants_file_is_exit_3() {
+    let s = Sides::new(SAVES, SAVES);
+    let root = s.dir.path();
+    let review = |old: Option<&str>, new: &str| {
+        match old {
+            Some(old) => _ = write(root, "old/app.grants", old),
+            None => _ = std::fs::remove_file(root.join("old/app.grants")),
+        }
+        let g = write(root, "new/app.grants", new);
+        let (code, out, err) = s.review(&["--grants", &g, "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}{err}"));
+        (code, v["exit"]["reasons"].clone())
+    };
+    let widened = |what: &str| {
+        (
+            3,
+            serde_json::json!([reason("authority", "grants_widened", None, what)]),
+        )
+    };
+    let none = (0, serde_json::json!([]));
+    std::fs::create_dir(root.join("new/sub")).unwrap();
+    // A `--dir` path widened, and `:ro` dropped.
+    let (sub, dot) = ("--dir d=.\n--dir r=sub\n", "--dir d=.\n--dir r=.\n");
+    assert_eq!(review(Some(sub), dot), widened("app.grants: + --dir r=."));
+    assert_eq!(
+        review(Some("--dir d=.\n--dir r=.:ro\n"), dot),
+        widened("app.grants: + --dir r=.")
+    );
+    // Comments and blank lines only: exit 0.
+    assert_eq!(review(Some(dot), "# reports\n\n--dir d=.\n\n--dir r=.\n"), none);
+    // A line removed narrows: exit 0.
+    assert_eq!(review(Some("--dir d=.\n--dir r=.\n--calls 200000\n"), dot), none);
+    // A file OLD had none of.
+    assert_eq!(review(None, dot), widened("app.grants: new file"));
+    // A method added to an `Http` grant; the page's Why names it.
+    let s = Sides::new(HTTP_GET, HTTP_GET);
+    let root = s.dir.path();
+    let host = "--http h=http://127.0.0.1:9\n";
+    write(root, "old/app.grants", &format!("{host}--http-methods h=GET\n"));
+    let g = write(root, "new/app.grants", &format!("{host}--http-methods h=GET,POST\n"));
+    let what = "app.grants: + --http-methods h=GET,POST";
+    let want = serde_json::json!({"code": 3, "reasons": [reason("authority", "grants_widened", None, what)]});
+    assert_eq!(exit_of(&s, &["--grants", &g])["exit"], want);
+    let (_, out, _) = s.review(&["--grants", &g]);
+    assert!(out.contains(&format!("  enforced     {what}\n")), "{out}");
+}
+
+/// RV7: an entry's grants file is compared the same way, its line after the entry's name.
+#[test]
+fn rv7_an_entry_grants_file_widened() {
+    let s = Sides::new(NEW, NEW);
+    let root = s.dir.path();
+    for side in ["old", "new"] {
+        write(root, &format!("{side}/lib.kio"), LIB);
+        write(root, &format!("{side}/worker.kio"), WORKER);
+        write(root, &format!("{side}/worker.grants"), "--dir d=.:ro\n");
+    }
+    let w = root.join("new/worker.grants");
+    let w = w.to_str().unwrap();
+    let v = exit_of(&s, &["--entry", "worker.kio", "--entry-grants", w]);
+    assert_eq!(v["exit"], serde_json::json!({"code": 0, "reasons": []}));
+    write(root, "new/worker.grants", "--dir d=.:ro\n--calls 200000\n");
+    let v = exit_of(&s, &["--entry", "worker.kio", "--entry-grants", w]);
+    let what = "worker.kio: worker.grants: + --calls 200000";
+    let want = serde_json::json!({"code": 3, "reasons": [reason("authority", "grants_widened", None, what)]});
+    assert_eq!(v["exit"], want);
+}
+
+const HTTP_GET: &str = "fn main(h: Http) -> Result<(), IoErr> { let _ = h.get(\"/\"); Ok(()) }\n";
 
 /// R1a4: every test that failed in NEW is counted, an added one and a property included.
 #[test]
@@ -1261,7 +1335,8 @@ fn the_binds_line_lists_what_it_bound() {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{text}{err}");
+    // A grants file OLD has none of widens: exit 3 (RV7).
+    assert_eq!(out.status.code(), Some(3), "{text}{err}");
     let binds = format!(
         "  enforced     --grants {g} binds {}'s main: db=var/inv.db:ro, hook=http://127.0.0.1:9099 \
          (POST; Authorization:env:HOOK_AUTH), key=file:keys/k:verify, tok=env:R1A5_TOKEN, \"d=we ird,x\", \
@@ -3236,7 +3311,8 @@ fn shared_mutants_do_not_depend_on_which_entry_is_the_root() {
 fn a_change_across_entries() {
     let t = across();
     let (code, out, err) = review_in(t.path(), &ACROSS, false);
-    assert_eq!(code, 0, "{out}{err}");
+    // Exit 3: both grants files add lines (RV7).
+    assert_eq!(code, 3, "{out}{err}");
     // A grant per run on the binds line; a new grants file's limit; a changed one's.
     assert_eq!(
         Sides::section(&out, "Authority"),
@@ -4985,7 +5061,8 @@ fn a_grant_after_the_file_replaces_the_files() {
     assert_eq!(code, 1, "{out}");
     let args = [&args[..], &["--db", "db=:memory:", "--value", "day=2026-11-20"]].concat();
     let (code, out, err) = review_in(t.path(), &args, false);
-    assert_eq!(code, 0, "{out}{err}");
+    // A grants file OLD has none of: exit 3 (RV7).
+    assert_eq!(code, 3, "{out}{err}");
     assert!(
         out.contains("binds new/app.kio's main: db=:memory: (command line), day=2026-11-20 (command line)\n"),
         "{out}"

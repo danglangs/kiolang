@@ -428,8 +428,9 @@ struct Reason {
 const SECTIONS: [&str; 5] = ["authority", "contracts", "tests", "dependencies", "identity"];
 
 /// The causes of exit 3; every other cause exits 1, so a kind not listed fails closed.
-const EXIT_3: [(&str, &str); 14] = [
+const EXIT_3: [(&str, &str); 15] = [
     ("authority", "added"),
+    ("authority", "grants_widened"),
     ("dependencies", "added"),
     ("dependencies", "changed"),
     ("tests", "removed"),
@@ -1380,6 +1381,17 @@ fn entry_authority(
                 lines
                     .iter()
                     .for_each(|l| page.authority.push(("enforced", format!("{prefix}{rel}: {l}"))));
+                // A line added, or a file OLD had none of, widens what the program runs with (RV7).
+                let widened = match &v {
+                    serde_json::Value::String(_) => lines.first(),
+                    serde_json::Value::Array(_) => lines.iter().find(|l| l.starts_with("+ ")),
+                    _ => None,
+                };
+                if let Some(l) = widened {
+                    let what = format!("{prefix}{rel}: {l}");
+                    page.reasons
+                        .push(Reason::new("authority", "grants_widened", None, what));
+                }
                 // A side that does not parse gives no diff: `not_compared` names it (RV6).
                 let not = v.is_null().then(|| lines[0].clone());
                 value["grants_file"] =

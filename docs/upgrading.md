@@ -20,7 +20,7 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+Breaking [exit] for a CI step or Action policy reading `kio review`'s exit 0: a run or entry grants file that gains a flag line against OLD's, or is new (OLD had none), is now exit 3, reason `authority.grants_widened` (RV7); a policy that allowed `authority.added` for such a change adds `authority.grants_widened`. `grep -rn 'allow *=' --include='*.policy' .`
 
 ## 0.1.43
 
