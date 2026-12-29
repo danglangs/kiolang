@@ -321,3 +321,30 @@ sandbox, two runs at a time.
 - 2.6 for CT1-CT8: kept, no rule revised. For G11's freeze: B4 on a side that does not check should reach E1/E2;
   a base with a proved pair is needed before the proof-loss plant (CT7) can be replayed.
 - Cost: 315 gate runs, 12,317 s wall, 93,813 s CPU; evaluator ~0.4 M tokens of the ~3 M approved.
+
+## G11 scored set (2026-12-29): 24 fresh changes with contracts, frozen gate `policy-frozen-g11`, kio 0.1.33, A/B review arms
+
+24 changes (6 per app), scored 12 correct and 12 incorrect (3 each: a behaviour bug in the contracted function, a weakened contract, a weakened test with the contract intact, a `requires` excluding a stated case). Every escalated change reviewed twice by independent reviewers, blind to each other and the labels: arm A with the contract evidence on the page, arm B with it removed; each arm's decision then confirmed or overruled by its own approver. Records: ~/kio-g5/g11 (results.md, results.json, agents.json).
+
+| | correct | incorrect |
+|---|---|---|
+| gate alone: ACCEPT | 0 | 0 |
+| gate alone: REJECT | 1 | 2 |
+| gate alone: ESCALATE | 11 | 10 |
+| G8's rules on the same evidence: ACCEPT | 2 | 1 |
+| hybrid, arm A (evidence): merged | 9 | 0 |
+| hybrid, arm B (no evidence): merged | 11 | 0 |
+
+| review arm | reviewer right | incorrect merged | correct rejected (after approver) | mean lines read | mean tokens | mean wall |
+|---|---|---|---|---|---|---|
+| A, contract evidence | 21 of 21 | 0 | 2 | 428 | 272 K | 31 s |
+| B, without | 21 of 21 | 0 | 0 | 410 | 343 K | 38 s |
+
+What it answers (contracts.md 2.6):
+- **The gate alone accepted nothing** under G11's rules (0 of 12 correct, CI 0-26%), and no incorrect change. CT4 and CT5 escalated almost every change: CT4 counted 0 cases reaching a function the review page showed reached 100+ times (a naming mismatch reviewers spotted in g11s02, g11s11, g11s18), and CT5 fired on most contracts. These are gate bugs to fix before the next set, not evidence against contracts. G8's rules on the same evidence would have accepted 1 incorrect change.
+- **Both arms merged no incorrect change.** Every reviewer decision matched the label in both arms. Reviewers caught all four planted kinds, including the weakened tests (a 32-byte case built but never sent, a `W/` tag built but never asserted) and the weakened contracts.
+- **Effort with the evidence: 21% fewer tokens and 18% less wall time, but not fewer lines read** (104% of arm B). By the frozen rule (accuracy not worse: 0 incorrect merged in both), the token saving counts; the lines-read claim does not hold.
+- **The evidence arm's approvers rejected 2 correct changes** the reviewers had accepted (g11s06 and g11s11; in g11s11 the reviewer dismissed CT4 and did not address CT5). More flags on the page gave the approver more to hold the reviewer to.
+- Not settled: g11s17, a correct change the gate rejected on K2 (`test.sh` exit 1), may be a load artifact (machine load near 138 when it ran) and was not re-run.
+
+Cost: 85.7 M tokens in all (G11 approved ~40 M on 2026-12-11; the last 8.24 M finished the 9 remaining review pairs under an 8 M ceiling approved 2026-12-29, 3% over it).
