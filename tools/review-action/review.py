@@ -294,13 +294,7 @@ def authority(d):
 
     lines = grant_lines(a)
     out += lines or ([] if errors else ["no change in authority"])
-    gf = a.get("grants_file")
-    if gf:
-        if gf.get("not_compared"):
-            out.append(f"{clean(gf['path'])}: not compared: {clean(gf['not_compared'])}")
-        out += [f"{clean(gf['path'])}: {clean(x)}" for x in gf.get("diff") or []]
-    if a.get("bound"):
-        out.append("grants bind main: " + clean(", ".join(a["bound"])))
+    out += grants_file(a)
     for e in a.get("entries") or []:
         p = f"{clean(e.get('entry'))}: "
         if e.get("new_entry"):
@@ -308,7 +302,28 @@ def authority(d):
         if e.get("test_root"):
             out.append(p + "test root, no main")
         out += grant_lines(e, p)
+        out += grants_file(e, p)
     return capped(out)
+
+
+def grants_file(a, p=""):
+    """The grants file's change from OLD's and what it binds, of the root or an entry (prefix P)."""
+    out = []
+    gf = a.get("grants_file")
+    if gf:
+        path = f"{p}{clean(gf.get('path'))}"
+        diff = gf.get("diff")
+        if gf.get("not_compared"):
+            out.append(f"{path}: not compared: {clean(gf['not_compared'])}")
+        elif isinstance(diff, list):
+            out += [f"{path}: {clean(x)}" for x in diff]
+        else:  # `new file`
+            out.append(f"{path}: {clean(diff or 'not compared')}")
+    elif a.get("bound") is not None:  # kio gives `null` for a file outside the program's directory
+        out.append(f"{p}grants file: not compared with the base (outside the program's directory)")
+    if a.get("bound"):
+        out.append(f"{p}grants bind main: " + clean(", ".join(a["bound"])))
+    return out
 
 
 def contracts(d):
@@ -538,35 +553,67 @@ def not_checked(d):
 COLLAPSIBLE = "<!-- kio-review: collapsible -->"
 
 
+# A test whose fuel or peak memory grew by more than this percent is something to read, with or
+# without a policy limit (fuel is deterministic).
+GROWTH = 10
+
+
+def grants_same(a):
+    """The root's or an entry's grants file, when one is given, compared with OLD's and unchanged."""
+    if a.get("bound") is None and a.get("grants_file") is None:
+        return True
+    gf = a.get("grants_file")
+    return isinstance(gf, dict) and gf.get("diff") == [] and gf.get("not_compared") is None
+
+
+def grew(old, new):
+    return new > old * (1 + GROWTH / 100) if old else new > 0
+
+
 def collapsible(d):
-    """True when nothing in D (an OK review's json) is new to read: Authority unchanged, no
-    contract or clause change, no test failed or changed code unreached or unkilled, and every
-    Not checked line standing (OLD's review gives it too, per kio's `new` and `unseen_new`).
-    Anything this does not know keeps the summary in full."""
+    """True when nothing in D (an OK review's json) is new to read: Authority and every grants
+    file unchanged, no contract, clause or test text change, no test failed, grew more than
+    GROWTH% or left changed code unreached or unkilled, and every Not checked line standing (OLD's
+    review gives it too, per kio's `new` and `unseen_new`). Anything this does not know keeps the
+    summary in full."""
     a = d["authority"]
-    tests_ok = [f"{clean(e['entry'])}: test root, no main" for e in a.get("entries") or [] if e.get("test_root")]
+    entries = a.get("entries") or []
+    allowed = {"no change in authority"}
+    for e in [a] + entries:
+        p = "" if e is a else f"{clean(e.get('entry'))}: "
+        if e.get("bound"):
+            allowed.add(f"{p}grants bind main: " + clean(", ".join(e["bound"])))
+        if e is not a and e.get("test_root"):
+            allowed.add(f"{p}test root, no main")
     lines = authority(d)
-    if a.get("added") or "no change in authority" not in lines:
+    if a.get("added") or "no change in authority" not in lines or not all(x in allowed for x in lines):
         return False
-    if not all(x == "no change in authority" or x.startswith("grants bind main: ") or x in tests_ok for x in lines):
+    if not all(grants_same(x) for x in [a] + entries):
         return False
     c = d.get("contracts")
     if c is not None and (c.get("not_run") or c.get("proof_changes") or c.get("changes")):
         return False
+    cm = (c or {}).get("mutants") or {}
+    if cm.get("total") and cm.get("killed") != cm.get("total"):
+        return False
     t = d.get("tests")
     if t is None or t.get("setup_error") or t.get("failures") or t.get("removed") or t.get("unreached_changed"):
         return False
-    if any(side.get("errors") for side in (t.get("old") or {}, t.get("new") or {})):
+    # A test whose text changed is read like an added one.
+    if t.get("changed_detail") or any(side.get("errors") for side in (t.get("old") or {}, t.get("new") or {})):
         return False
     m = t.get("mutants") or {}
     if m.get("error") or m.get("unmutated_changed") or any(not r.get("killed_by") for r in m.get("rows") or []):
         return False
-    # A clause no test reaches is standing only while no test changed.
+    # A clause no test reaches may be newly so when any code changed: kio does not compare it.
     unreached = any(cl.get("status") == "not checked" for fn in (c or {}).get("functions") or [] for cl in fn.get("clauses") or [])
-    if unreached and t.get("changed_detail"):
+    if unreached and d.get("changed") != []:
         return False
+    for row in (d.get("resources") or {}).get("rows") or []:
+        if grew(*row["fuel"]) or grew(*row["peak_memory"]):
+            return False
     i = d.get("identity") or {}
-    if i.get("unseen_complete") is not True or i.get("unseen_new") != []:
+    if i.get("unseen_complete") is not True or i.get("unseen_new") != [] or i.get("test_grants_same") is not True:
         return False
     nc = d.get("not_checked") or {}
     if any(r.get("new") is not False or r.get("changed") for r in nc.get("methods") or []):

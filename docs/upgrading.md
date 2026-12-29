@@ -22,7 +22,7 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 None breaking.
 
-- `kio review --json`: `identity.unseen_new` and `not_checked.methods[].new` say which unseen files and blind spots OLD's review does not give (RV6); the Action marks an OK summary with none, and the example comment workflow shows it on one line.
+- `kio review --json`: `identity.unseen_new` and `not_checked.methods[].new` say which unseen files and blind spots OLD's review does not give, `identity.test_grants_same` whether the tests' grants files are OLD's; a grants file a side cannot parse now has `grants_file.not_compared` (was `null`) (RV6); the Action marks an OK summary with none, and the example comment workflow shows it on one line.
 
 ## 0.1.42
 

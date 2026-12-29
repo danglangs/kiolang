@@ -77,6 +77,11 @@ printf -- '--dir orders=orders:ro\n--dir out=out\n' >shop/app.grants
 printf 'fmt ../lib/fmt.kio\n' >shop/kio.deps
 "$kio" deps pin shop/app.kio >/dev/null
 printf 'shop: settles refunds\n' >shop/README.md
+printf 'fn main(log: Dir) -> Result<(), Str> {\n    log.write("ran.txt", "ran\\n".to_bytes()).map_err(|_| "cannot write")\n}\n' >shop/worker.kio
+printf -- '--dir log=log\n' >shop/worker.grants
+printf '# the tests use the defaults\n' >shop/tests.grants
+mkdir grants
+cp shop/app.grants grants/app.grants
 # Policies are read at the base: these are on main.
 mkdir policies
 printf 'allow = authority.added  # audit logs are approved\n' >policies/allow.policy
@@ -189,6 +194,27 @@ branch widen-ro 'shop/app.grants
 orders=orders:ro
 --
 orders=orders'
+# RV6 review: an entry's grants file widened, a weakened test, a tests' grants file changed, the
+# outside grants file changed, and a base whose grants file does not parse.
+git checkout -qb entry-grants comment
+printf -- '--dir log=out\n' >shop/worker.grants
+git commit -qam entry-grants
+git checkout -qb weak comment
+python3 -I -c 's = open("shop/money.kio").read(); open("shop/money.kio", "w").write(s.replace("    assert_eq(refund(100, 250), 100);\n", ""))'
+git commit -qam weak
+git checkout -qb test-grants comment
+printf '# the tests use the defaults, still\n' >shop/tests.grants
+git commit -qam test-grants
+git checkout -qb outside comment
+printf -- '--dir orders=/etc\n--dir out=out\n' >grants/app.grants
+git commit -qam outside
+git checkout -qb bad-base main
+printf -- '--nope x\n' >shop/app.grants
+git commit -qam bad-base
+git checkout -qb bad-fixed bad-base
+git checkout main -- shop/app.grants
+git commit -qm bad-fixed
+git checkout -q main
 
 # CASE BRANCH WANT_EXIT WANT_VERDICT [VAR=VALUE ..]: review.py at BRANCH, as action.yml runs it.
 run() {
@@ -296,7 +322,27 @@ marked readme no
 run widen-ro widen-ro 0 OK
 marked widen-ro no
 has widen-ro '  app.grants: - --dir orders=orders:ro'
-for c in grant allowed hide; do marked $c no; done
+for c in grant allowed hide rewrite; do marked $c no; done
+entry='--entry worker.kio --entry-grants shop/worker.grants'
+run entry-same comment 0 OK RV_ARGS="$entry"
+marked entry-same yes
+has entry-same '  worker.kio: grants bind main: log=log'
+run entry-grants entry-grants 0 OK RV_ARGS="$entry"
+marked entry-grants no
+has entry-grants '  worker.kio: worker.grants: + --dir log=out'
+run weak weak 0 OK
+marked weak no
+has weak '(own text changed)'
+run tests-same comment 0 OK RV_TESTS=shop/tests.grants
+marked tests-same yes
+run test-grants test-grants 0 OK RV_TESTS=shop/tests.grants
+marked test-grants no
+run outside outside 0 OK RV_GRANTS=grants/app.grants
+marked outside no
+has outside '  grants file: not compared with the base (outside the program'"'"'s directory)'
+run bad-grants bad-fixed 0 OK RV_BASE=bad-base
+marked bad-grants no
+has bad-grants '  app.grants: not compared: a side'"'"'s file does not parse'
 run marker marker 0 OK RV_POLICY=policies/clause.policy
 marked marker no
 has marker '"\n<!-- kio-review: collapsible -->\n### Kio review: OK\n<!-- kio-review: collapsible -->\n"'
@@ -411,11 +457,40 @@ variant("unseen-new", lambda d: d["identity"].update(unseen_new=["shop/README.md
 variant("no-unseen-key", lambda d: d["identity"].pop("unseen_new"))
 variant("unseen-cut", lambda d: d["identity"].update(unseen_complete=False))
 variant("dep", lambda d: d["not_checked"].update(deps=[{"entry": None, "name": "gone", "old": "0" * 64, "new": None, "api": None}]))
-variant("survivor", lambda d: d["tests"].update(unreached_changed=[{"function": "kept"}]))
+variant("unreached", lambda d: d["tests"].update(unreached_changed=[{"function": "kept"}]))
+variant("survivor", lambda d: d["tests"]["mutants"].update(rows=[{"function": "kept", "file": "shop/app.kio", "line": 8, "col": 5, "description": "- to +", "killed_by": None}]))
+# A real survivor: the rewrite case's rows not killed (a proved clause's mutants), on this json.
+real = [r for r in json.load(open(f"{sys.argv[2]}/out-rewrite/review.json"))["tests"]["mutants"]["rows"] if not r.get("killed_by")]
+assert real, "the rewrite case has no surviving mutant"
+variant("real-survivor", lambda d: d["tests"]["mutants"].update(rows=real))
+variant("contract-mutant", lambda d: d["contracts"].update(mutants={"killed": 2, "total": 3}))
+variant("test-changed", lambda d: d["tests"].update(changed_detail=[{"name": "keeps_the_rest", "own": False, "reaches": ["kept"]}]))
+variant("grew", lambda d: d["resources"].update(rows=[{"name": "t", "fuel": [100, 111], "peak_memory": [65536, 65536]}]))
+variant("grew-memory", lambda d: d["resources"].update(rows=[{"name": "t", "fuel": [100, 100], "peak_memory": [65536, 131072]}]))
+variant("test-grants", lambda d: d["identity"].update(test_grants_same=False))
+variant("no-test-grants-key", lambda d: d["identity"].pop("test_grants_same"))
+def unchecked(d, changed):
+    d["contracts"]["functions"][0]["clauses"][0]["status"] = "not checked"
+    d["changed"] = changed
+variant("clause-unreached", lambda d: unchecked(d, [{"function": "kept"}]))
+variant("clause-unreached-same", lambda d: unchecked(d, []))
+variant("grants-null", lambda d: d["authority"].update(grants_file=None))
+variant("grants-unparsed", lambda d: d["authority"]["grants_file"].update(diff=None))
+variant("grants-new", lambda d: d["authority"]["grants_file"].update(diff="new file"))
+variant("entry-diff", lambda d: d["authority"]["entries"].append({"entry": "worker.kio", "grants": [], "funcs": [], "gained": [], "bound": ["log=/tmp"], "grants_file": {"path": "worker.grants", "diff": ["+ --dir log=/tmp", "- --dir log=log"], "not_compared": None}}))
+variant("entry-null", lambda d: d["authority"]["entries"].append({"entry": "worker.kio", "grants": [], "funcs": [], "gained": [], "bound": ["log=/tmp"], "grants_file": None}))
 EOF
 run c-same rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-same.json"
 marked c-same yes
-for v in new-method no-new-key changed leaf unseen-new no-unseen-key unseen-cut dep survivor; do
+run c-clause-unreached-same rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-clause-unreached-same.json"
+marked c-clause-unreached-same yes
+run c-grants-new rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-grants-new.json"
+has c-grants-new '  app.grants: new file'
+grep -qx '  app.grants: n' "$work/c-grants-new.md" && { echo "FAIL c-grants-new: a character a line"; fail=1; }
+run c-entry-diff rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-entry-diff.json"
+has c-entry-diff '  worker.kio: worker.grants: + --dir log=/tmp'
+for v in new-method no-new-key changed leaf unseen-new no-unseen-key unseen-cut dep unreached survivor real-survivor contract-mutant \
+    test-changed grew grew-memory test-grants no-test-grants-key clause-unreached grants-null grants-unparsed grants-new entry-diff entry-null; do
     run "c-$v" rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-$v.json"
     marked "c-$v" no
 done
@@ -586,7 +661,7 @@ printf '### Kio review: OK\n<!-- kio-review: collapsible -->\n\n```text\nAuthori
 # RV6: an unmarked OK (an older review.py), and a REVIEW REQUIRED with the marker on line 2.
 sed 2d "$work/plain.md" >"$work/unmarked.md"
 printf '### Kio review: REVIEW REQUIRED\n<!-- kio-review: collapsible -->\n\n```text\nWhy\n  fails: authority.added: + audit: Dir (write)\n```\n' >"$work/forged-rr.md"
-printf '### Kio review: OK\n\n```text\nAuthority\n  no change in authority\n  app.grants: + --dir data=/home\n  app.grants: - --dir data=d:ro\n  grants bind main: data=/home\nNot checked\n%s\nkio 0.1.41 (x), no contracts\n```\n' "$same_author" >"$work/widen.md"
+printf '### Kio review: OK\n<!-- kio-review: collapsible -->\n\n```text\nAuthority\n  app.grants: + --dir data=/home\n  app.grants: - --dir data=d:ro\n  grants bind main: data=/home\nNot checked\n%s\nkio 0.1.41 (x), no contracts\n```\n' "$same_author" >"$work/widen.md"
 rm -rf "$stub/art"
 for a in a:plain b:grant c:bug d:rewrite e:widen f:comment g:unmarked h:forged-rr i:marker j:readme other:forge; do
     mkdir -p "$stub/art/kio-review-${a%%:*}"

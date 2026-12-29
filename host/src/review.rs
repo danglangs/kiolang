@@ -152,6 +152,8 @@ struct TestGrants {
     old_fakes: Vec<(String, Beside)>,
     /// Each `--kv name=contended:N` of the file (H103), as `(name, N)`: a fake store.
     contended: Vec<(String, u32)>,
+    /// What is at the file's place beside OLD's program (RV6).
+    old_file: Option<Beside>,
 }
 
 impl TestGrants {
@@ -772,6 +774,7 @@ fn read_test_grants(
     let old_fakes = (fakes_ok.iter())
         .map(|f| (f.clone(), beside_old(old, new, f)))
         .collect();
+    let old_file = Some(beside_old(old, new, &t));
     Ok(TestGrants {
         file: Some((t, bytes)),
         fakes,
@@ -779,6 +782,7 @@ fn read_test_grants(
         fakes_ok,
         old_fakes,
         contended,
+        old_file,
     })
 }
 
@@ -1376,12 +1380,15 @@ fn entry_authority(
                 lines
                     .iter()
                     .for_each(|l| page.authority.push(("enforced", format!("{prefix}{rel}: {l}"))));
+                // A side that does not parse gives no diff: `not_compared` names it (RV6).
+                let not = v.is_null().then(|| lines[0].clone());
                 value["grants_file"] =
-                    json!({"path": rel, "old": old_g.as_ref().map(|o| &o.0), "diff": v, "not_compared": null});
+                    json!({"path": rel, "old": old_g.as_ref().map(|o| &o.0), "diff": v, "not_compared": not});
             }
         } else {
             let line = format!("{prefix}{shown_g}: outside the program's directory; not compared with the base");
             page.authority.push(("not checked", line));
+            // `null` (not an object with `not_compared`): a retype is a break (RV6 kept it).
             value["grants_file"] = json!(null);
         }
         if out.errors.is_empty() {
@@ -2529,14 +2536,17 @@ fn percent(old: u64, new: u64) -> String {
 fn not_checked(inputs: &Inputs, page: &mut Page) {
     let mut rows = Vec::new();
     let none = no_program();
+    let old_of = |b: &Beside| b.as_ref().ok().and_then(|(_, o)| o.file());
     let entries = (inputs.entries.iter()).map(|e| {
         let old = e.old.as_ref().map_or(&none, |o| &o.1);
         let ro = read_only_dbs(e.grants.as_ref(), &e.extra);
-        (Some(e.name.as_str()), old, &e.new.1, e.old_absent, ro)
+        let old_ro = read_only_dbs(old_of(&e.old_grants).as_ref(), &e.extra);
+        (Some(e.name.as_str()), old, &e.new.1, e.old_absent, ro, old_ro)
     });
     let ro = read_only_dbs(inputs.grants.as_ref(), &inputs.extra);
-    let root = (None, &inputs.old.1, &inputs.new.1, inputs.old_absent, ro);
-    for (entry, old, prog, added, ro) in [root].into_iter().chain(entries) {
+    let old_ro = read_only_dbs(old_of(&inputs.old_grants).as_ref(), &inputs.extra);
+    let root = (None, &inputs.old.1, &inputs.new.1, inputs.old_absent, ro, old_ro);
+    for (entry, old, prog, added, ro, old_ro) in [root].into_iter().chain(entries) {
         let Ok(p) = kio_host::check_program(&prog.files) else {
             continue;
         };
@@ -2545,11 +2555,11 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
         let changes = Changes::of(old, prog);
         let prefix = entry.map_or(String::new(), |e| format!("{e}: "));
         let a = lang::authority(&p);
-        // OLD's rows, so each of NEW's says whether it is `new` (RV6); an OLD that does not
-        // check has none. NEW's `:ro` grants on both sides: a grants file's change is on Authority.
+        // OLD's rows, under OLD's grants file, so each of NEW's says whether it is `new` (RV6);
+        // an OLD that does not check has none.
         let old_p = kio_host::check_program(&old.files).ok();
         let old_a = old_p.as_ref().map(lang::authority);
-        let old_spots = old_a.as_ref().map_or(Vec::new(), |oa| blind_spots(oa, &ro));
+        let old_spots = old_a.as_ref().map_or(Vec::new(), |oa| blind_spots(oa, &old_ro));
         let old_leaves = (old_p.as_ref().zip(old_a.as_ref())).map_or(Vec::new(), |(op, oa)| shared_leaves(op, oa));
         let spots = blind_spots(&a, &ro);
         for (param, ty, reached, what) in &spots {
@@ -2892,6 +2902,12 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
             ));
         }
     }
+    // Whether every tests' grants file is the file at its place beside OLD, byte for byte (RV6).
+    let test_grants_same = test_grants(inputs).all(|(_, t)| match (&t.file, &t.old_file) {
+        (None, _) => true,
+        (Some((_, b)), Some(Ok((_, OldGrants::File(_, o))))) => b == o,
+        _ => false,
+    });
     // The root's first, then each entry's own.
     let entry_test_grants: Vec<_> = tests_json.split_off(1).into_iter().flatten().collect();
     let test_grants = tests_json.pop().flatten();
@@ -2983,7 +2999,7 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     json!({
         "kio": version, "commit": commit, "fuel_model": fuel_model, "wasmtime": wasmtime, "engine": engine, "old": sides["old"], "new": sides["new"], "deps": deps,
         "kio_deps": kio_deps, "unseen": unseen, "unseen_complete": unseen_complete, "unseen_new": unseen_new,
-        "grants": grants, "test_grants": test_grants, "test_fakes": test_fakes, "entry_test_grants": entry_test_grants, "old_test_fakes": old_test_fakes, "entry_grants": entry_grants, "old_grants": old_grants, "old_entry_grants": old_entry_grants, "requirements": requirements, "mutations": mutations, "seed": inputs.seed, "solver": solver,
+        "grants": grants, "test_grants": test_grants, "test_fakes": test_fakes, "entry_test_grants": entry_test_grants, "test_grants_same": test_grants_same, "old_test_fakes": old_test_fakes, "entry_grants": entry_grants, "old_grants": old_grants, "old_entry_grants": old_entry_grants, "requirements": requirements, "mutations": mutations, "seed": inputs.seed, "solver": solver,
         "changed": page.changed,
     })
 }

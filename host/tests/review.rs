@@ -5134,3 +5134,41 @@ fn json_and_page_writes_both_in_one_run() {
     let (code, out, _) = s.review(&["--json-and-page"]);
     assert_eq!(code, 2, "{out}");
 }
+
+/// RV6: a blind spot is `new` when OLD's grants file bound its `Db` otherwise; one a side cannot
+/// parse is `not_compared`, one outside the directory `null` beside `bound`; `test_grants_same`
+/// says whether the tests' grants file is OLD's, byte for byte.
+#[test]
+fn what_the_collapse_reads_from_grants_files() {
+    let app = "fn main(db: Db) -> Result<(), Str> {\n  let _ = db.query(\"SELECT 1\", []);\n  Ok(())\n}\n";
+    let s = Sides::new(app, app);
+    let root = s.dir.path();
+    let json = |args: &[&str]| -> serde_json::Value {
+        let (_, out, err) = s.review(args);
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"))
+    };
+    let g = write(root, "new/app.grants", "--db db=app.db:ro\n");
+    let t = write(root, "new/t.grants", "# defaults\n");
+    for (old, new, same) in [("--db db=app.db:ro\n", false, true), ("--db db=app.db\n", true, false)] {
+        write(root, "old/app.grants", old);
+        write(root, "old/t.grants", if same { "# defaults\n" } else { "# other\n" });
+        let v = json(&["--grants", &g, "--test-grants", &t, "--json"]);
+        assert_eq!(v["not_checked"]["methods"][0]["new"], new, "{v}");
+        assert_eq!(v["identity"]["test_grants_same"], same, "{v}");
+    }
+    write(root, "old/app.grants", "--nope x\n");
+    let v = json(&["--grants", &g, "--json"]);
+    let gf = &v["authority"]["grants_file"];
+    assert_eq!(
+        (gf["diff"].clone(), gf["not_compared"].as_str()),
+        (
+            serde_json::Value::Null,
+            Some("a side's file does not parse; not compared")
+        ),
+        "{v}"
+    );
+    let outside = write(root, "app.grants", "--db db=app.db:ro\n");
+    let v = json(&["--grants", &outside, "--json"]);
+    assert_eq!(v["authority"]["grants_file"], serde_json::Value::Null, "{v}");
+    assert!(v["authority"]["bound"].is_array(), "{v}");
+}

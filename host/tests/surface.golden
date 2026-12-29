@@ -693,6 +693,7 @@ json review identity.solver.sha256 string
 json review identity.solver.version string
 json review identity.test_fakes array
 json review identity.test_grants null
+json review identity.test_grants_same bool
 json review identity.unseen array
 json review identity.unseen_complete bool
 json review identity.unseen_new array
