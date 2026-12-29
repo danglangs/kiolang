@@ -81,7 +81,15 @@ Tests
   old: 1 passed, 0 failed; new: 1 passed, 0 failed
 ```
 
-The change is rejected with a test anyone can paste and rerun. Had it added a grant instead, the page would say so first and exit 3, so CI can stop and ask a person. More cases: [reviewing a change](docs/review-a-change.md).
+The change is rejected with a test anyone can paste and rerun. Every review ends in one of three verdicts:
+
+| Verdict | Exit | What it means | For example |
+| --- | --- | --- | --- |
+| **OK** | 0 | Nothing for a person to decide | a refactor; authority unchanged, tests pass |
+| **REVIEW REQUIRED** | 3 | Nothing is wrong, but the change does something a person must approve | a new grant the feature needs, a changed contract, a removed test |
+| **FAILED** | 1 | Something is broken | a test fails, or a promise is proved false (the refund fee above) |
+
+A change that adds a grant because a feature needs it is REVIEW REQUIRED, not FAILED: the page names the new grant, and approving it is your call. More cases: [reviewing a change](docs/review-a-change.md).
 
 ## Use it on GitHub
 

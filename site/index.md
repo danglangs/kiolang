@@ -32,7 +32,16 @@
 
 ## What a review shows
 
-`kio review NEW --base OLD` runs both versions and puts the change on one page. Each line says how it is known: **enforced** by the host, **proved** for every input (by the [z3](https://github.com/Z3Prover/z3) theorem prover), **tested**, **measured**, or **not checked**. It exits 3 when a change adds authority or changes a contract and 1 when a test fails or a proof is refuted, so CI can stop and ask a person.
+`kio review NEW --base OLD` runs both versions and puts the change on one page. Each line says how it is known: **enforced** by the host, **proved** for every input (by the [z3](https://github.com/Z3Prover/z3) theorem prover), **tested**, **measured**, or **not checked**.
+
+Every review ends in one of three verdicts:
+
+| Verdict | Exit | What it means | For example |
+| --- | --- | --- | --- |
+| **OK** | 0 | Nothing for a person to decide | a refactor; authority unchanged, tests pass |
+| **REVIEW REQUIRED** | 3 | Nothing is wrong, but the change does something a person must approve | a new grant the feature needs, a changed contract, a removed test |
+| **FAILED** | 1 | Something is broken | a test fails, or a promise is proved false (the refund fee at the top) |
+
 
 ### A grant added
 

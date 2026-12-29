@@ -4,6 +4,14 @@ An agent hands you a change to a kio program. This walkthrough gets the two vers
 
 All output below is from real runs: sections 7b to 7e re-run on kio 0.1.28 (fuel counts), 7a of kio 0.1.10, the rest of kio 0.1.5; the commit in each `Identity` is elided.
 
+Every review ends in one of three verdicts, given by its exit code (the GitHub Action's summary prints the word as its first line):
+
+| Verdict | Exit | What it means | For example |
+| --- | --- | --- | --- |
+| **OK** | 0 | Nothing for a person to decide | a refactor; authority unchanged, tests pass |
+| **REVIEW REQUIRED** | 3 | Nothing is wrong, but the change does something a person must approve | a new grant the feature needs, a changed contract, a removed test |
+| **FAILED** | 1 | Something is broken | a test fails, or a promise is proved false |
+
 ## 1. What you need
 
 - kio 0.1.10 or later (`kio --version`); 0.1.5-0.1.9 print the same sections without the survivor carets and with `(changed: ..)` on each grant line. No Rust: download a release as in [first-job.md](first-job.md#1-download), e.g. `https://github.com/danglangs/kiolang/releases/latest/download/kio-aarch64-apple-darwin.tar.gz`.
