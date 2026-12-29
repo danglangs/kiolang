@@ -107,14 +107,25 @@ def version(kio):
     return out, tuple(int(x) for x in m.groups())
 
 
+def published(tag):
+    """Whether `tag` is a published release with this machine's archive (a draft's assets are 404)."""
+    url = f"{REPO}/releases/download/{tag}/kio-{target()}.tar.gz.sha256"
+    return subprocess.run(["curl", "-fsSLI", "--retry", "3", "-o", os.devnull, url], capture_output=True).returncode == 0
+
+
 def previous(below):
-    """The highest release tag vX.Y.Z of this repo below version `below`."""
+    """The highest published release tag vX.Y.Z of this repo below version `below` (a draft is skipped)."""
     tags = subprocess.run(["git", "-C", ROOT, "tag", "-l", "v*"], capture_output=True, text=True).stdout.split()
     vs = sorted(tuple(int(x) for x in m.groups()) for t in tags if (m := re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", t)))
     older = [v for v in vs if v < below]
     if not older:
         die(f"no release tag below {'.'.join(map(str, below))} in {ROOT}\n  hint: fetch the tags (`git fetch --tags`), or pass --old vX.Y.Z")
-    return "v" + ".".join(map(str, older[-1]))
+    for v in reversed(older):
+        tag = "v" + ".".join(map(str, v))
+        if published(tag):
+            return tag
+        print(f"{tag} is not a published release (a draft?): compared with the one before it", flush=True)
+    die(f"no published release below {'.'.join(map(str, below))}\n  hint: pass --old vX.Y.Z or a path")
 
 
 def web_rev(web, old):
