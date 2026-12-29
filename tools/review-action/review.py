@@ -3,12 +3,15 @@
 the json and the text page (`--json-and-page`, RV3), writes the job summary from the json, and
 applies the policy.
 
-Environment (action.yml sets it from the inputs): RV_KIO, RV_PROGRAM, RV_BASE (a git revision),
-RV_GRANTS, RV_TESTS, RV_ARGS, RV_POLICY, RV_SOLVER (a z3 path, or empty), RV_OUT (a fresh
-directory for summary.md, review.json, review.txt). GITHUB_STEP_SUMMARY and GITHUB_OUTPUT as
-GitHub sets them; each is optional.
+Environment (action.yml sets it from the inputs): RV_KIO, RV_WORKDIR (where kio runs, relative
+to the repository root; empty for the root), RV_PROGRAM, RV_GRANTS, RV_TESTS (each relative to
+RV_WORKDIR), RV_GRANT_ARGS (placed right after --grants), RV_BASE (a git revision), RV_ARGS,
+RV_POLICY (relative to the repository root), RV_SOLVER (a z3 path, or empty), RV_ARTIFACT (the
+artifact's name, for the footer), RV_OUT (a fresh directory for summary.md, review.json,
+review.txt). GITHUB_STEP_SUMMARY and GITHUB_OUTPUT as GitHub sets them; each is optional.
 
 Exit 0 when the verdict is OK, 1 otherwise (REVIEW REQUIRED, FAILED, or kio could not review).
+Any json shape it does not know is FAILED, never a traceback (RV5).
 """
 
 import json
@@ -63,6 +66,22 @@ REV = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 class Stop(Exception):
     """kio could not review, or the setup is wrong: the step fails with this message."""
+
+
+class Shape(Exception):
+    """The json has a shape this script does not know."""
+
+
+def part(where, fn, *args):
+    """FN(*ARGS); a json shape FN cannot read becomes Shape naming WHERE and the key."""
+    try:
+        return fn(*args)
+    except Shape as e:
+        raise Shape(f"{where}: {e}") from None
+    except KeyError as e:
+        raise Shape(f"{where}: no key {e.args[0]!r}") from None
+    except (TypeError, AttributeError, IndexError, ValueError) as e:
+        raise Shape(f"{where}: {type(e).__name__}: {e}") from None
 
 
 def git(*args, binary=False):
@@ -478,10 +497,18 @@ def not_checked(d):
     if unseen:
         out.append("files kio did not read: " + ", ".join(clean(u) for u in unseen[:LIST_CAP]) + (f" .. and {len(unseen) - LIST_CAP} more" if len(unseen) > LIST_CAP else ""))
     for m in nc.get("methods") or []:
-        p = f"{clean(m['entry'])}: " if m.get("entry") else ""
-        line = f"{p}{clean(m['grant'])}: {clean(m['type'])} {clean(', '.join(m['methods']))}: {clean(m['what'])}"
-        if m.get("changed"):
-            line += f" (changed code using it: {clean(', '.join(m['changed']))})"
+        if "grant" in m:
+            p = f"{clean(m['entry'])}: " if m.get("entry") else ""
+            line = f"{p}{clean(m['grant'])}: {clean(m['type'])} {clean(', '.join(m['methods']))}: {clean(m['what'])}"
+            if m.get("changed"):
+                line += f" (changed code using it: {clean(', '.join(m['changed']))})"
+        elif "leaf" in m:
+            # A leaf bound to two or more grants of one type; `function` carries the entry.
+            line = f"{clean(m['function'])}: {clean(m['leaf'])} from {clean(', '.join(m['from']))}: {clean(m['what'])}"
+            if m.get("changed"):
+                line += f" (changed: {clean(', '.join(m['changed']))})"
+        else:
+            raise Shape(f"a methods row with neither grant nor leaf (keys {clean(', '.join(sorted(m)))})")
         out.append(line)
     for dep in nc.get("deps") or []:
         p = f"{clean(dep['entry'])}: " if dep.get("entry") else ""
@@ -490,9 +517,13 @@ def not_checked(d):
             what = clean(f"changed (sha256:{old[:12]}.. -> sha256:{new[:12]}..)")
         else:
             what = "added" if new else "removed"
-        out.append(f"{p}dependency {clean(dep['name'])} {what}: its code is not shown")
+        via = f" (via {clean(dep['via'])})" if dep.get("via") else ""
+        out.append(f"{p}dependency {clean(dep['name'])}{via} {what}: its code is not shown")
+    for f in nc.get("fakes") or []:
+        if "path" in f:  # a `{grant, contended}` row is a test store, on the grants line
+            out.append(f"{clean(f['grant'])}: Http: tests ran against {clean(f['path'])}, not a server; the real endpoint's answers are untested")
     for f in nc.get("fakes_changed") or []:
-        out.append(f"test fake changed: {clean(f if isinstance(f, str) else json.dumps(f))}")
+        out.append(f"fake {clean(f['path'])} changed (+{clean(f.get('added'))} -{clean(f.get('removed'))} lines)")
     req = d.get("requirements")
     if req and req.get("diff"):
         out.append(f"requirements {clean(req.get('new') or req.get('old'))}: what the change claims")
@@ -523,21 +554,29 @@ def section(title, lines):
     return out
 
 
-def summary(verdict, why, d, limits):
+def footer(d, artifact):
+    i = d.get("identity") or {}
+    solver = (i.get("solver") or {}).get("version")
+    if d.get("contracts") is None and not (d.get("authority") or {}).get("errors"):
+        solver = ", no contracts"
+    else:
+        solver = f", z3 {clean(solver)}" if solver else ", no solver"
+    return f"kio {clean(i.get('kio'))} ({clean(i.get('commit'))}){solver}; the full page and json are in the {clean(artifact)} artifact"
+
+
+def summary(verdict, why, d, limits, artifact="kio-review"):
     body = section("Why", [clean(w) for w in why]) if why else []
     if d is not None:
-        res, _ = resources(d, limits)
+        res, _ = part("Resources", resources, d, limits)
         for title, lines in (
-            ("Authority", authority(d)),
-            ("Contracts", contracts(d)),
-            ("Tests", tests(d)),
+            ("Authority", part("Authority", authority, d)),
+            ("Contracts", part("Contracts", contracts, d)),
+            ("Tests", part("Tests", tests, d)),
             ("Resources", res),
-            ("Not checked", not_checked(d)),
+            ("Not checked", part("Not checked", not_checked, d)),
         ):
             body += section(title, lines)
-        i = d.get("identity") or {}
-        solver = (i.get("solver") or {}).get("version")
-        body.append(f"kio {clean(i.get('kio'))} ({clean(i.get('commit'))})" + (f", z3 {clean(solver)}" if solver else ", no solver") + "; the full page and json are in the kio-review artifact")
+        body.append(part("identity", footer, d, artifact))
     text = "\n".join(body)
     f = fence(text)
     return f"### Kio review: {verdict}\n\n{f}text\n{text}\n{f}\n"
@@ -564,29 +603,57 @@ def verdict(d, code, allow, limits):
     return "OK", why, True
 
 
+def workdir(wd):
+    """The working-directory input as a repository path ('' for the root): relative, no `..`,
+    a directory inside the checkout (symlinks resolved)."""
+    if wd in ("", "."):
+        return ""
+    if wd.startswith("/") or ".." in wd.split("/") or safe_rel(wd) is None:
+        raise Stop(f"working-directory `{clean(wd)}`: want a path relative to the repository root, without `..`")
+    root = os.path.realpath(".")
+    real = os.path.realpath(wd)
+    if not os.path.isdir(wd) or not real.startswith(root + os.sep):
+        raise Stop(f"working-directory `{clean(wd)}`: not a directory inside the checkout")
+    return posixpath.normpath(wd)
+
+
 def main():
     env = os.environ
-    kio, program, out_dir = env["RV_KIO"], env["RV_PROGRAM"], env["RV_OUT"]
+    # A path to kio or z3 made absolute before the chdir below, so a file in the pull request's
+    # working-directory cannot stand in for them; a bare name is looked up on PATH.
+    kio, program = env["RV_KIO"], env["RV_PROGRAM"]
+    kio = os.path.abspath(kio) if "/" in kio else kio
+    solver = env.get("RV_SOLVER", "")
+    solver = os.path.abspath(solver) if "/" in solver else solver
+    out_dir = os.path.abspath(env["RV_OUT"])
     shutil.rmtree(out_dir, ignore_errors=True)
     os.makedirs(out_dir)
     if git("rev-parse", "--show-prefix").strip():
-        raise Stop("run from the repository's root: `program` and OLD's paths are relative to it")
-    if not program or safe_rel(program) != program or not os.path.isfile(program):
-        raise Stop(f"program `{program}`: not a file under the checkout (a path relative to the repository root)")
+        raise Stop("run from the repository's root: `working-directory`, `policy` and OLD's paths are relative to it")
+    wd = workdir(env.get("RV_WORKDIR", ""))
+    if not program or safe_rel(program) != program or not os.path.isfile(os.path.join(wd, program)):
+        where = f"working-directory {wd}" if wd else "the repository root"
+        raise Stop(f"program `{clean(program)}`: not a file under the checkout (a path relative to {where})")
+    repo_program = posixpath.join(wd, program)
+    if env.get("RV_GRANT_ARGS") and not env.get("RV_GRANTS"):
+        raise Stop("grant-args: set grants too (they follow --grants)")
     if not env.get("RV_BASE"):
         raise Stop("base-ref is empty: outside a pull request, set it to the revision to compare against")
     base = resolve_base(env["RV_BASE"])
     allow, limits, note = read_policy(env.get("RV_POLICY", ""), base)
     old_root = os.path.join(out_dir, "base")
-    write_old(base, program, old_root)
+    write_old(base, repo_program, old_root)
 
-    argv = [kio, "review", program, "--base", os.path.join(old_root, program)]
+    # kio runs from the working directory, so grants files' paths resolve as in a local run.
+    if wd:
+        os.chdir(wd)
+    argv = [kio, "review", program, "--base", os.path.join(old_root, repo_program)]
     if env.get("RV_GRANTS"):
-        argv += ["--grants", env["RV_GRANTS"]]
+        argv += ["--grants", env["RV_GRANTS"]] + shlex.split(env.get("RV_GRANT_ARGS", ""))
     if env.get("RV_TESTS"):
         argv += ["--test-grants", env["RV_TESTS"]]
-    if env.get("RV_SOLVER"):
-        argv += ["--solver", env["RV_SOLVER"]]
+    if solver:
+        argv += ["--solver", solver]
     argv += shlex.split(env.get("RV_ARGS", ""))
 
     # One run: the json on stdout, the page to review.txt (RV3).
@@ -604,14 +671,15 @@ def main():
     if not isinstance(d, dict):
         raise Stop(f"kio review exited {r.returncode} without parsable json")
     if r.returncode == 2 or "exit" not in d:
-        lines = [x for e in d.get("errors") or [] for x in error_line(e)]
+        lines = part("errors", lambda: [x for e in d.get("errors") or [] for x in error_line(e)])
         raise Stop(f"kio review exited {r.returncode}: it could not review the change", lines)
-    if d["exit"].get("code") != r.returncode:
-        raise Stop(f"kio review exited {r.returncode} but its json says {d['exit'].get('code')}")
-    v, why, ok = verdict(d, r.returncode, allow, limits)
+    code = part("exit", lambda: d["exit"].get("code"))
+    if code != r.returncode:
+        raise Stop(f"kio review exited {r.returncode} but its json says {clean(code)}")
+    v, why, ok = part("exit.reasons", verdict, d, r.returncode, allow, limits)
     if note:
         why.append(note)
-    finish(out_dir, summary(v, why, d, limits), v, r.returncode)
+    finish(out_dir, summary(v, why, d, limits, env.get("RV_ARTIFACT") or "kio-review"), v, r.returncode)
     return 0 if ok else 1
 
 
@@ -628,12 +696,18 @@ def finish(out_dir, text, v, code):
 
 
 if __name__ == "__main__":
+    out_dir = os.path.abspath(os.environ.get("RV_OUT") or ".")  # before main's chdir
     try:
         sys.exit(main())
-    except Stop as e:
-        detail = e.args[1] if len(e.args) > 1 else []
-        print(f"::error::kio review: {e.args[0]}", file=sys.stderr)
-        out_dir = os.environ.get("RV_OUT")
-        if out_dir and os.path.isdir(out_dir):
-            finish(out_dir, summary("FAILED", [e.args[0]] + detail, None, {}), "FAILED", 2)
+    except Exception as e:  # fail closed, with a summary, never a traceback
+        if isinstance(e, Stop):
+            msg, detail = e.args[0], (e.args[1] if len(e.args) > 1 else [])
+        elif isinstance(e, Shape):
+            msg, detail = f"kio review's json has a shape this action does not read: {e}", []
+        else:
+            msg, detail = f"review.py stopped: {type(e).__name__}: {e}", []
+        msg = clean(msg)
+        print(f"::error::kio review: {msg}", file=sys.stderr)
+        if os.environ.get("RV_OUT") and os.path.isdir(out_dir):
+            finish(out_dir, summary("FAILED", [msg] + detail, None, {}), "FAILED", 2)
         sys.exit(1)

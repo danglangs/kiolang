@@ -15,6 +15,8 @@ jobs:
       # upgrading.md's sections: each Breaking line tagged by surface (REL3); release.yml's notes and gate (REL9).
       - run: python3 tools/upgrading-check.py && python3 tools/upgrading-check.py --self-test
       - run: python3 tools/release-notes.py --self-test && python3 tools/release-wait.py --self-test && python3 bench/apps/load.py --self-test
+      # examples/action's workflows: valid YAML and ASCII only (RV5; GitHub rejects some non-ASCII line breaks).
+      - run: ruby -ryaml -e 'ARGV.each { |f| YAML.safe_load(File.read(f)) }' examples/action/*.yml && ! LC_ALL=C grep -n '[^ -~]' examples/action/*.yml
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.0 # as rust-toolchain.toml

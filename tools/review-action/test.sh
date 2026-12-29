@@ -1,7 +1,8 @@
 #!/bin/bash
 # usage: KIO=path/to/kio KIO_Z3=$(tools/install-z3.sh) tools/review-action/test.sh [DIR]
 #
-# RV1's Done cases (RV3: one kio run, Authority lines with file:line): action.yml's two steps (install-kio.sh skipped for kio-path; review.py with
+# RV1's Done cases (RV3: one kio run, Authority lines with file:line; RV5: json row kinds and
+# shapes, artifact-name, the examples' YAML, working-directory, grant-args, several artifacts): action.yml's two steps (install-kio.sh skipped for kio-path; review.py with
 # the env action.yml gives it) in a scratch git repository, one branch per case against `main`.
 # DIR (default a temporary directory) keeps each case's summary.md.
 set -euo pipefail
@@ -266,6 +267,130 @@ has exit-2 'program `shop/nope.kio`: not a file under the checkout'
 run usage rewrite 1 FAILED RV_ARGS=--no-such-flag
 has usage 'kio review exited 2: it could not review the change'
 
+# RV5 (1): every not_checked row kind of guide.md's json description, from a kio that prints a
+# given json (the rewrite case's, with rows added); a shape review.py does not know is FAILED,
+# never a traceback.
+cat >"$work/json-kio" <<'EOF'
+#!/bin/sh
+[ -n "${FAKE_ARGS:-}" ] && printf '%s\n' "$@" >"$FAKE_ARGS"
+cat "$FAKE_JSON"
+exit "${FAKE_CODE:-0}"
+EOF
+chmod +x "$work/json-kio"
+python3 -I - "$work/out-rewrite/review.json" "$work" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+nc = d["not_checked"]
+nc["methods"] = [
+    {"entry": None, "grant": "db", "type": "Db", "methods": ["query"], "what": "the SQL text and what it reads",
+     "changed": ["store"], "statements": [{"function": "store", "literals": ["SELECT 1"], "dynamic": 0}]},
+    {"entry": "worker.kio", "grant": "out", "type": "Dir", "methods": ["write"], "what": "what is written", "changed": []},
+    {"entry": None, "function": "copy", "leaf": "d", "from": ["backup", "primary"], "what": "which call uses which is behaviour", "changed": ["run"]},
+    {"entry": "worker.kio", "function": "worker.kio: sync", "leaf": "d", "from": ["a", "b"], "what": "which call uses which is behaviour", "changed": []},
+]
+h = "e4aad9a99560" + "0" * 52
+nc["deps"] = [
+    {"entry": None, "name": "web", "old": h, "new": "91c0a1b2c3d4" + "0" * 52, "api": None},
+    {"entry": "worker.kio", "name": "util", "old": None, "new": h, "api": None, "via": "web"},
+    {"entry": None, "name": "gone", "old": h, "new": None, "api": None},
+]
+nc["fakes"] = [{"grant": "hook", "path": "hook.http"}, {"grant": "kv", "contended": 3}]
+nc["fakes_changed"] = [{"path": "hook.http", "added": 3, "removed": 0}]
+d["contracts"] = None
+json.dump(d, open(sys.argv[2] + "/rows.json", "w"))
+bad = json.loads(json.dumps(d))
+bad["not_checked"]["methods"].append({"entry": None, "what": "x"})
+json.dump(bad, open(sys.argv[2] + "/shape-row.json", "w"))
+bad = json.loads(json.dumps(d))
+bad["authority"]["grants"] = ["+ audit: Dir (write)"]
+bad["authority"]["gained"] = [{"method": "write", "functions": ["main"]}]
+json.dump(bad, open(sys.argv[2] + "/shape-key.json", "w"))
+bad = json.loads(json.dumps(d))
+bad["exit"] = {"code": 3, "reasons": ["authority.added"]}
+json.dump(bad, open(sys.argv[2] + "/shape-reason.json", "w"))
+EOF
+run rows rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/rows.json"
+shape rows
+has rows '  db: Db query: the SQL text and what it reads (changed code using it: store)'
+has rows '  worker.kio: out: Dir write: what is written'
+has rows '  copy: d from backup, primary: which call uses which is behaviour (changed: run)'
+has rows '  worker.kio: sync: d from a, b: which call uses which is behaviour'
+has rows '  dependency web changed (sha256:e4aad9a99560.. -> sha256:91c0a1b2c3d4..): its code is not shown'
+has rows '  worker.kio: dependency util (via web) added: its code is not shown'
+has rows '  dependency gone removed: its code is not shown'
+has rows "  hook: Http: tests ran against hook.http, not a server; the real endpoint's answers are untested"
+has rows '  fake hook.http changed (+3 -0 lines)'
+has rows ', no contracts; the full page and json are in the kio-review artifact'
+# shape-NAME JSON, the FAILED line
+for c in 'row:Not checked: a methods row with neither grant nor leaf (keys entry, what)' \
+    "key:Authority: no key 'grant'" \
+    'reason:exit.reasons: AttributeError'; do
+    n=${c%%:*}
+    run "shape-$n" rewrite 1 FAILED RV_KIO="$work/json-kio" FAKE_JSON="$work/shape-$n.json" FAKE_CODE=$([ "$n" = reason ] && echo 3 || echo 0)
+    has "shape-$n" "kio review's json has a shape this action does not read: ${c#*:}"
+    grep -q Traceback "$work/shape-$n.err" && { echo "FAIL shape-$n: a traceback"; fail=1; }
+done
+
+# RV5 (2): artifact-name names the artifact in the footer; action.yml's check of the name.
+run artifact rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/rows.json" RV_ARTIFACT=kio-review-shop
+has artifact 'the full page and json are in the kio-review-shop artifact'
+check=$(grep -F 'if ! [[ $ARTIFACT =~' "$here/../../action.yml")
+for a in kio-review kio-review-shop kio-review-a_b.1 kio-review--x 'kio-review x' kio-reviewer/x other '-kio-review' kio-review- kio-review.x "kio-review-$(printf 'x%.0s' $(seq 80))"; do
+    got=$(ARTIFACT=$a bash -c "$check echo refused; else echo taken; fi")
+    case $a in kio-review | kio-review-shop | kio-review-a_b.1 | kio-review--x) want=taken ;; *) want=refused ;; esac
+    [ "$got" = "$want" ] || { echo "FAIL artifact-name \`$a\`: $got (want $want)"; fail=1; }
+done
+echo "ok   artifact-name check"
+# action.yml's tools step makes a relative kio or z3 absolute.
+abs=$(grep -E '^        case \$(kio|z3) in /\*' "$here/../../action.yml")
+got=$(cd "$work" && kio=bin/kio z3=z3dir/z3 bash -c "$abs"'
+echo "$kio $z3"')
+[ "$got" = "$(cd "$work" && pwd)/bin/kio $(cd "$work" && pwd)/z3dir/z3" ] || { echo "FAIL action absolute paths: $got"; fail=1; }
+got=$(kio=/x/kio z3= bash -c "$abs"'
+echo "$kio|$z3"')
+[ "$got" = "/x/kio|" ] || { echo "FAIL action absolute paths: $got"; fail=1; }
+echo "ok   action.yml: kio and z3 absolute"
+
+# RV5 (3): the examples parse as YAML (when ruby is here) and are ASCII only.
+for f in "$here"/../../examples/action/*.yml; do
+    if LC_ALL=C grep -n '[^ -~]' "$f"; then echo "FAIL $(basename "$f"): not ASCII"; fail=1; fi
+    if command -v ruby >/dev/null && ! ruby -ryaml -e 'YAML.safe_load(File.read(ARGV[0]))' "$f"; then
+        echo "FAIL $(basename "$f"): not YAML"; fail=1
+    fi
+done
+echo "ok   examples: YAML, ASCII"
+
+# RV5 (4): working-directory: kio runs there; program and grants relative to it.
+run workdir grant 1 'REVIEW REQUIRED' RV_WORKDIR=shop RV_PROGRAM=app.kio RV_GRANTS=app.grants
+has workdir '  fails: authority.added: + audit: Dir (write)'
+has workdir '  + audit: Dir (write) at app.kio:11'
+has workdir '  app.grants: + --dir audit=audit'
+ln -sfn "$work" "$repo/outside"
+n=0
+for w in ../repo /tmp shop/../shop nope outside .git; do
+    n=$((n + 1))
+    run "workdir-bad$n" rewrite 1 FAILED RV_WORKDIR="$w" RV_PROGRAM=app.kio RV_GRANTS=
+    has "workdir-bad$n" "working-directory \`$w\`: "
+done
+rm -f "$repo/outside"
+# A relative kio or z3 is the checkout's, not a file of that name in working-directory.
+mkdir -p "$repo/bin" "$repo/shop/bin"
+ln -sf "$kio" "$repo/bin/kio"
+ln -sf "$z3" "$repo/bin/z3"
+for f in kio z3; do printf '#!/bin/sh\ntouch "%s/evil-ran"\nexit 9\n' "$work" >"$repo/shop/bin/$f"; chmod +x "$repo/shop/bin/$f"; done
+rm -f "$work/evil-ran"
+run workdir-bin grant 1 'REVIEW REQUIRED' RV_WORKDIR=shop RV_PROGRAM=app.kio RV_GRANTS=app.grants RV_KIO=bin/kio RV_SOLVER=bin/z3
+[ -e "$work/evil-ran" ] && { echo "FAIL workdir-bin: shop/bin ran"; fail=1; }
+has workdir-bin ', z3 4.15.3;'
+rm -rf "$repo/bin" "$repo/shop/bin"
+
+# RV5 (5): grant-args right after --grants; refused without grants.
+run grant-args rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/rows.json" FAKE_ARGS="$work/args.txt" RV_GRANT_ARGS="--value 'args={}' --dir x=y"
+tr '\n' ' ' <"$work/args.txt" | grep -qF -- '--grants shop/app.grants --value args={} --dir x=y --solver' ||
+    { echo "FAIL grant-args: $(tr '\n' ' ' <"$work/args.txt")"; fail=1; }
+run grant-args-alone rewrite 1 FAILED RV_GRANTS= RV_GRANT_ARGS='--value args={}'
+has grant-args-alone 'grant-args: set grants too (they follow --grants)'
+
 # A shallow clone lacks the base: review.py fetches it from origin.
 git checkout -q main
 base=$(git rev-parse main)
@@ -291,12 +416,21 @@ cat >"$stub/bin/gh" <<'EOF'
 #!/bin/sh
 echo "gh $*" >>"$STUB/log"
 case "$*" in
-"run download "*) [ -d "$STUB/art" ] || exit 1; for a; do d=$a; done; cp "$STUB/art/"* "$d"/ ;;
+"run download "*)
+    prev= name=
+    for a; do [ "$prev" = --name ] && name=$a; prev=$a; d=$a; done
+    [ -d "$STUB/art/$name" ] || exit 1
+    cp "$STUB/art/$name/"* "$d"/ ;;
+"api --paginate repos/o/r/actions/runs/1/artifacts?per_page=100 "*) cat "$STUB/arts.tsv" ;;
+"api --paginate repos/o/r/actions/runs/1/jobs?per_page=100 "*) cat "$STUB/jobs.tsv" ;;
 "api repos/o/r/pulls?state=open&head="*) cat "$STUB/prs.json" ;;
 "api repos/o/r/pulls/7") echo '{"changed_files": 2}' ;;
 "api --paginate repos/o/r/pulls/7/files "*) cat "$STUB/files.txt" ;;
 "api --paginate repos/o/r/issues/7/comments "*) cat "$STUB/ids.txt" ;;
-"api --method "*) echo "$3 $4" >"$STUB/method"; cp body.json "$STUB/posted.json" ;;
+"api --method "*)
+    # GitHub refuses a comment over 65,536 characters; failonce fails the next post.
+    if [ -e "$STUB/failonce" ] || [ "$(wc -c <body.json)" -gt 65536 ]; then rm -f "$STUB/failonce"; exit 1; fi
+    echo "$3 $4" >"$STUB/method"; cp body.json "$STUB/posted.json" ;;
 *) echo "stub gh: $*" >&2; exit 1 ;;
 esac
 EOF
@@ -321,8 +455,10 @@ posted() {
 printf '[{"number": 7, "head": {"sha": "%s", "ref": "topic", "repo": {"full_name": "fork/r"}}}]\n' $sha >"$stub/prs.json"
 printf 'shop/app.kio\n' >"$stub/files.txt"
 : >"$stub/ids.txt"
-mkdir -p "$stub/art"
-cp "$work/hide.md" "$stub/art/summary.md"
+mkdir -p "$stub/art/kio-review"
+cp "$work/hide.md" "$stub/art/kio-review/summary.md"
+printf 'kio-review\t2000\n' >"$stub/arts.tsv"
+printf 'review\tsuccess\n' >"$stub/jobs.tsv"
 comment post 0
 posted post "**kio review** of $sha"
 posted post "### Kio review: OK"
@@ -341,6 +477,97 @@ printf '555\n' >"$stub/ids.txt"
 comment no-artifact 1
 posted no-artifact "No review summary for $sha."
 grep -qx 'PATCH repos/o/r/issues/comments/555' "$stub/method" || { echo "FAIL comment no-artifact: not a PATCH"; fail=1; }
+
+printf '' >"$stub/ids.txt"
+: >"$stub/arts.tsv"
+comment no-listed 1
+posted no-listed "No review summary for $sha."
+
+# RV5 (2): every kio-review* artifact of a matrix run, each labelled: an OK with nothing to read
+# on one line, the others in full (not OK first); other names, too many artifacts, or too many
+# bytes are not read; a job with no artifact is named.
+notposted() {
+    python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["body"])' "$stub/posted.json" |
+        grep -qF -- "$2" && { echo "FAIL comment $1: posted: $2"; fail=1; }
+    return 0
+}
+same_author='  tests and properties were written by the same author as the code unless stated'
+# An OK with nothing to read, and an OK whose grants file widens a path (kio exits 0 for it).
+printf '### Kio review: OK\n\n```text\nAuthority\n  no change in authority\n  grants bind main: orders=orders:ro\nContracts\n  no contract or invariant on either side\nNot checked\n%s\nkio 0.1.41 (x), no contracts\n```\n' "$same_author" >"$work/plain.md"
+printf '### Kio review: OK\n\n```text\nAuthority\n  no change in authority\n  app.grants: + --dir data=/home\n  app.grants: - --dir data=d:ro\n  grants bind main: data=/home\nNot checked\n%s\nkio 0.1.41 (x), no contracts\n```\n' "$same_author" >"$work/widen.md"
+rm -rf "$stub/art"
+for a in a:plain b:grant c:bug d:rewrite e:widen other:forge; do
+    mkdir -p "$stub/art/kio-review-${a%%:*}"
+    cp "$work/${a#*:}.md" "$stub/art/kio-review-${a%%:*}/summary.md"
+done
+mv "$stub/art/kio-review-other" "$stub/art/other"
+printf 'kio-review-c\t900\nkio-review-a\t900\nkio-review-b\t900\nkio-review-d\t900\nkio-review-e\t900\nother\t9\nkio-review/x\t9\nkio-review-e vil\t9\nkio-review.x\t9\nkio-review-\t9\n' >"$stub/arts.tsv"
+printf 'review (a)\tsuccess\nreview (b)\tfailure\nreview (c)\tfailure\nreview (d)\tsuccess\nreview (e)\tsuccess\n' >"$stub/jobs.tsv"
+comment matrix 0
+posted matrix 'OK: `a`'
+posted matrix '**`b`**, the review job'"'"'s summary, as text:'
+posted matrix '### Kio review: REVIEW REQUIRED'
+posted matrix '**`c`**, the review job'"'"'s summary, as text:'
+posted matrix '### Kio review: FAILED'
+posted matrix '**`d`**, the review job'"'"'s summary, as text:'
+posted matrix '  out: Dir write: what is written or removed'
+posted matrix '**`e`**, the review job'"'"'s summary, as text:'
+posted matrix '  app.grants: + --dir data=/home'
+notposted matrix 'forged'
+notposted matrix 'no summary'
+grep -q -- '--name other\|--name kio-review/x\|--name kio-review-e vil\|--name kio-review\.x\|--name kio-review- ' "$stub/log" && { echo "FAIL comment matrix: downloaded a bad name"; fail=1; }
+python3 -I - "$stub/posted.json" <<'PY' || { echo "FAIL comment matrix: order"; fail=1; }
+import json, sys
+b = json.load(open(sys.argv[1]))["body"]
+assert b.index("OK: `a`") < b.index("**`b`**") < b.index("**`c`**") < b.index("**`d`**") < b.index("**`e`**"), b[:300]
+PY
+# A job that uploaded nothing is named; a lone OK among two jobs is labelled, not the whole run.
+printf 'review (a)\tsuccess\nreview (b)\tfailure\nreview (c)\tfailure\nreview (d)\tsuccess\nreview (e)\tsuccess\nreview (etl)\tcancelled\n' >"$stub/jobs.tsv"
+comment missing-job 1
+posted missing-job 'no summary (job `review (etl)`: cancelled)'
+printf 'kio-review-a\t900\n' >"$stub/arts.tsv"
+printf 'review (a)\tsuccess\nreview (b)\tcancelled\n' >"$stub/jobs.tsv"
+comment lone-ok 1
+posted lone-ok 'OK: `a`'
+posted lone-ok 'no summary (job `review (b)`: cancelled)'
+# The widening OK alone in a one-job run: in full, as in the matrix.
+printf 'kio-review\t900\n' >"$stub/arts.tsv"
+printf 'review\tsuccess\n' >"$stub/jobs.tsv"
+mkdir -p "$stub/art/kio-review"
+cp "$work/widen.md" "$stub/art/kio-review/summary.md"
+comment single-widen 0
+posted single-widen '  app.grants: + --dir data=/home'
+# Caps.
+seq 1 31 | awk '{ printf "kio-review-%d\t9\n", $1 }' >"$stub/arts.tsv"
+comment too-many 1
+posted too-many "No review summary for $sha."
+printf 'kio-review-a\t30000000\nkio-review-b\t30000000\n' >"$stub/arts.tsv"
+comment too-big 1
+posted too-big "No review summary for $sha."
+
+# RV5 (4): 30 large FAILED summaries with long fences stay under the comment limit (the stub, as
+# GitHub, refuses a body over 65,536); a post that fails leaves a fixed notice, not the old comment.
+: >"$stub/arts.tsv"
+: >"$stub/jobs.tsv"
+python3 -I - "$stub" <<'PY'
+import os, sys
+stub = sys.argv[1]
+for i in range(1, 31):
+    d = f"{stub}/art/kio-review-big{i}"
+    os.makedirs(d, exist_ok=True)
+    ticks = "`" * 299
+    body = "\n".join([f"  FAIL t{i}: {ticks}"] + ["  " + "x" * 390] * 140)
+    open(f"{d}/summary.md", "w").write(f"### Kio review: FAILED\n\n{'`' * 300}text\n{body}\n{'`' * 300}\n")
+    open(f"{stub}/arts.tsv", "a").write(f"kio-review-big{i}\t60000\n")
+    open(f"{stub}/jobs.tsv", "a").write(f"review (big{i})\tfailure\n")
+PY
+comment too-long 0
+posted too-long '**`big30`**, the review job'
+python3 -I -c 'import json,sys; b = json.load(open(sys.argv[1]))["body"]; assert len(b) <= 60000, len(b)' "$stub/posted.json" ||
+    { echo "FAIL comment too-long: over 60,000"; fail=1; }
+touch "$stub/failonce"
+comment post-fails 1
+posted post-fails "summary could not be posted for $sha"
 
 [ $fail = 0 ] && echo "all passed; summaries in $work"
 exit $fail

@@ -16,8 +16,12 @@ inputs:
     description: A kio binary already on the runner, used instead of kio-version (for testing, or a self-hosted runner).
     required: false
     default: ''
+  working-directory:
+    description: Where kio runs, relative to the repository root (no `..`), so paths in grants files resolve as in a local run. `program`, `grants` and `tests` are relative to it.
+    required: false
+    default: ''
   program:
-    description: NEW's root, relative to the repository root, such as app.kio.
+    description: NEW's root, relative to working-directory, such as app.kio.
     required: true
   base-ref:
     description: The revision OLD is read from. Default the pull request's base commit.
@@ -25,6 +29,10 @@ inputs:
     default: ${{ github.event.pull_request.base.sha }}
   grants:
     description: A grants file for main (`kio review --grants`).
+    required: false
+    default: ''
+  grant-args:
+    description: Grant flags placed right after `--grants FILE`, such as `--value args={}`, split as a shell would (no expansion).
     required: false
     default: ''
   tests:
@@ -36,13 +44,17 @@ inputs:
     required: false
     default: ''
   policy:
-    description: A policy file of `key = value` lines (guide.md, Reviewing in CI). Default every exit 1 and exit 3 reason fails the step.
+    description: A policy file of `key = value` lines, relative to the repository root and read at base-ref (guide.md, Reviewing in CI). Default every exit 1 and exit 3 reason fails the step.
     required: false
     default: ''
   solver:
     description: '`pinned` installs the z3 kio pins (tools/install-z3.sh), `none` reviews without proofs, or a path to that z3.'
     required: false
     default: pinned
+  artifact-name:
+    description: The artifact the summary, json and page are uploaded as; `kio-review`, or `kio-review-` and 1 to 79 letters, digits, `-`, `_`, `.` (one per job in a matrix, such as kio-review-APP).
+    required: false
+    default: kio-review
 outputs:
   verdict:
     description: OK, REVIEW REQUIRED or FAILED.
@@ -60,37 +72,47 @@ runs:
         KIO_SHA256: ${{ inputs.kio-sha256 }}
         KIO_PATH: ${{ inputs.kio-path }}
         SOLVER: ${{ inputs.solver }}
+        ARTIFACT: ${{ inputs.artifact-name }}
         ACTION: ${{ github.action_path }}
       run: |
         set -euo pipefail
+        if ! [[ $ARTIFACT =~ ^kio-review(-[A-Za-z0-9_.-]{1,79})?$ ]]; then
+          echo "::error::kio review: artifact-name: want kio-review, or kio-review- and 1 to 79 letters, digits, -, _ or ."; exit 1
+        fi
         if [ -n "$KIO_PATH" ]; then kio=$KIO_PATH
         elif [ -z "$KIO_VERSION" ]; then echo "::error::kio review: set kio-version (a release tag) or kio-path"; exit 1
         else kio=$("$ACTION/tools/review-action/install-kio.sh" "$KIO_VERSION" "$KIO_SHA256"); fi
-        "$kio" --version
         case $SOLVER in
           pinned) z3=$("$ACTION/tools/install-z3.sh" "$RUNNER_TEMP/kio-z3") ;;
           none) z3= ;;
           *) z3=$SOLVER ;;
         esac
+        # Absolute, so a binary in the pull request's working-directory cannot stand in for them.
+        case $kio in /* | "") ;; */*) kio=$PWD/$kio ;; esac
+        case $z3 in /* | "") ;; */*) z3=$PWD/$z3 ;; esac
+        "$kio" --version
         { echo "kio=$kio"; echo "z3=$z3"; } >>"$GITHUB_OUTPUT"
     - id: review
       shell: bash
       env:
         RV_KIO: ${{ steps.tools.outputs.kio }}
         RV_SOLVER: ${{ steps.tools.outputs.z3 }}
+        RV_WORKDIR: ${{ inputs.working-directory }}
         RV_PROGRAM: ${{ inputs.program }}
         RV_BASE: ${{ inputs.base-ref }}
         RV_GRANTS: ${{ inputs.grants }}
+        RV_GRANT_ARGS: ${{ inputs.grant-args }}
         RV_TESTS: ${{ inputs.tests }}
         RV_ARGS: ${{ inputs.args }}
         RV_POLICY: ${{ inputs.policy }}
+        RV_ARTIFACT: ${{ inputs.artifact-name }}
         RV_OUT: ${{ runner.temp }}/kio-review
         ACTION: ${{ github.action_path }}
       run: python3 -I "$ACTION/tools/review-action/review.py"
     - if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: kio-review
+        name: ${{ inputs.artifact-name }}
         path: |
           ${{ runner.temp }}/kio-review/summary.md
           ${{ runner.temp }}/kio-review/review.json

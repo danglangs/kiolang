@@ -23,3 +23,6 @@
 /examples/first-job/audit.jsonl
 /examples/first-job/api.log
 _site/
+
+# Python
+__pycache__/

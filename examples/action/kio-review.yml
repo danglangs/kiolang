@@ -8,6 +8,15 @@ permissions:
 jobs:
   review:
     runs-on: ubuntu-24.04 # the pinned z3 needs glibc 2.39
+    # Several apps: a matrix, one artifact per job (kio-review-comment.yml posts each, and names
+    # a job that left none). fail-fast off, so one app's failure does not cancel the others.
+    #   strategy:
+    #     fail-fast: false
+    #     matrix:
+    #       app: [shop, billing]
+    # and under `with:` below:
+    #       working-directory: apps/${{ matrix.app }} # kio runs there; grants files resolve as locally
+    #       artifact-name: kio-review-${{ matrix.app }} # the comment matches it to job `review (shop)`
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -1,8 +1,9 @@
 # .github/workflows/kio-review-comment.yml (optional): posts kio-review.yml's summary on the pull
-# request. It runs from the default branch after the review finishes and never checks out or runs
-# the pull request's code. A pull request can change the review workflow, so it can write
-# anything into the artifact: the artifact is untrusted text, the pull request is found from the
-# event, and a pull request that changes .github/ gets no summary.
+# request, from each kio-review* artifact of the run (one per job in a matrix). It runs from the
+# default branch after the review finishes and never checks out or runs the pull request's code.
+# A pull request can change the review workflow, so it can write anything into the artifacts:
+# they are untrusted text, the pull request is found from the event, and a pull request that
+# changes .github/ gets no summary.
 name: kio review comment
 on:
   workflow_run:
@@ -36,7 +37,7 @@ jobs:
           env = os.environ
           repo, sha = env["REPO"], env["HEAD_SHA"]
           MARKER = "<!-- kio-review -->"
-          UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏  ‪-‮⁦-⁩]")
+          UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 
           def gh(*args, check=True):
               return subprocess.run(["gh", *args], capture_output=True, text=True, check=check)
@@ -57,15 +58,27 @@ jobs:
               sys.exit(0)
           pr = prs[0]["number"]
 
-          def post(text):
+          def put(body):
               with open("body.json", "w") as f:
-                  json.dump({"body": f"{MARKER}\n**kio review** of {sha} ([run]({env['RUN_URL']}), {env['CONCLUSION']})\n\n{text}"}, f)
+                  json.dump({"body": body}, f)
               ids = gh("api", "--paginate", f"repos/{repo}/issues/{pr}/comments", "--jq",
                        f'.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("{MARKER}"))) | .id').stdout.split()
               if ids:
                   gh("api", "--method", "PATCH", f"repos/{repo}/issues/comments/{ids[0]}", "--input", "body.json")
               else:
                   gh("api", "--method", "POST", f"repos/{repo}/issues/{pr}/comments", "--input", "body.json")
+
+          def post(text):
+              head = f"{MARKER}\n**kio review** of {sha} ([run]({env['RUN_URL']}), {env['CONCLUSION']})\n\n"
+              body = head + text
+              if len(body) > 60000:  # a comment holds 65,536
+                  body = head + "The summary is too long for a comment; the run has it."
+              try:
+                  put(body)
+              except subprocess.CalledProcessError:
+                  # Never leave an older comment standing as if it were this commit's.
+                  put(f"{MARKER}\nsummary could not be posted for {sha}")
+                  sys.exit(f"summary could not be posted for {sha}")
 
           # A pull request that changes .github/ can change what the review ran: show no summary.
           changed = json.loads(gh("api", f"repos/{repo}/pulls/{pr}").stdout)["changed_files"]
@@ -75,18 +88,103 @@ jobs:
               post("This pull request changes .github/ (or more files than the API lists); no review summary shown.")
               sys.exit(0)
 
-          try:
+          # Every artifact of the run named kio-review or kio-review-*: one per job in a matrix
+          # (the action's artifact-name input). Each is untrusted: names checked, count and size
+          # capped, only summary.md read, and only up to a cap.
+          ART = re.compile(r"kio-review(-[A-Za-z0-9_.-]{1,79})?")
+          MAX_ARTIFACTS, MAX_BYTES, BODY = 30, 50 * 1024 * 1024, 55000
+          SAME_AUTHOR = "tests and properties were written by the same author as the code unless stated"
+          CUT = "\n.. cut here (the artifact has it all)"
+
+          def summary_of(name):
               d = tempfile.mkdtemp(dir=env.get("RUNNER_TEMP"))
-              gh("run", "download", env["RUN_ID"], "--repo", repo, "--name", "kio-review", "--dir", d)
+              gh("run", "download", env["RUN_ID"], "--repo", repo, "--name", name, "--dir", d)
               p = os.path.join(d, "summary.md")
               if not stat.S_ISREG(os.lstat(p).st_mode):
-                  raise OSError("summary.md is not a regular file")
+                  raise OSError(f"{name}: summary.md is not a regular file")
               with open(p, "rb") as f:
-                  text = f.read(60000).decode("utf-8", errors="replace")
+                  return UNSAFE.sub("?", f.read(BODY).decode("utf-8", errors="replace"))
+
+          try:
+              if not re.fullmatch(r"[0-9]+", env["RUN_ID"]):
+                  raise OSError("run id is not a number")
+              sizes = {}
+              for row in gh("api", "--paginate", f"repos/{repo}/actions/runs/{env['RUN_ID']}/artifacts?per_page=100", "--jq",
+                            ".artifacts[] | select(.expired | not) | [.name, .size_in_bytes] | @tsv").stdout.splitlines():
+                  name, _, size = row.partition("\t")
+                  if ART.fullmatch(name) and size.isdigit():
+                      sizes[name] = max(sizes.get(name, 0), int(size))
+              if not sizes:
+                  raise OSError("no kio-review artifact")
+              if len(sizes) > MAX_ARTIFACTS or sum(sizes.values()) > MAX_BYTES:
+                  raise OSError(f"{len(sizes)} kio-review artifacts, {sum(sizes.values())} bytes: over {MAX_ARTIFACTS} or {MAX_BYTES}")
+              texts = {n: summary_of(n) for n in sorted(sizes)}
+              # The run's jobs, so a job that uploaded nothing (cancelled, killed) is named.
+              jobs = [r.partition("\t") for r in gh("api", "--paginate", f"repos/{repo}/actions/runs/{env['RUN_ID']}/jobs?per_page=100", "--jq",
+                                                    '.jobs[] | [.name, (.conclusion // .status // "unknown")] | @tsv').stdout.splitlines()]
           except (OSError, subprocess.CalledProcessError) as e:
               post(f"No review summary for {sha}.")
               sys.exit(f"no review summary: {e}")
-          text = UNSAFE.sub("?", text)
-          fence = "`" * max(3, max((len(m) for m in re.findall(r"`+", text)), default=0) + 1)
-          post(f"The review job's summary, as text:\n\n{fence}text\n{text}\n{fence}")
+
+          def label(n):
+              return n[len("kio-review-"):] if n != "kio-review" else n
+
+          def plain(text):
+              """An OK summary with nothing to read: no Why, Authority exactly `no change in
+              authority` (and the grants bind line), Not checked only the same-author line."""
+              if not text.startswith("### Kio review: OK\n"):
+                  return False
+              secs, cur = {}, None
+              for line in text.split("\n"):
+                  if cur and line.startswith("  "):
+                      secs[cur].append(line.strip())
+                  elif line in ("Why", "Authority", "Contracts", "Tests", "Resources", "Not checked"):
+                      if line in secs:
+                          return False
+                      cur = line
+                      secs[cur] = []
+                  else:
+                      cur = None
+              a = secs.get("Authority") or []
+              return ("Why" not in secs and a[:1] == ["no change in authority"] and len(a) <= 2
+                      and all(x.startswith("grants bind main: ") for x in a[1:]) and secs.get("Not checked") == [SAME_AUTHOR])
+
+          missing = []
+          for name, _, conclusion in jobs:
+              m = re.fullmatch(r".*\((.*)\)", name)
+              tokens = [t.strip() for t in m.group(1).split(",")] if m else []
+              if len(jobs) == 1 and len(texts) == 1:
+                  continue
+              if not any(label(n) == name or label(n) in tokens for n in texts):
+                  shown = re.sub(r"[^A-Za-z0-9 _.,()/-]", "?", name)[:100]
+                  missing.append(f"no summary (job `{shown}`: {re.sub(r'[^a-z_]', '?', conclusion)[:30]})")
+
+          def fence(text):
+              return "`" * max(3, max((len(m) for m in re.findall(r"`+", text)), default=0) + 1)
+
+          def block(head, text, cap):
+              f = fence(text)  # of the whole text: a cut cannot need a longer one
+              if len(text) > cap:
+                  text = text[: max(cap, 0)] + CUT
+              return f"{head}\n\n{f}text\n{text}\n{f}"
+
+          if len(texts) == 1 and len(jobs) <= 1:
+              post(block("The review job's summary, as text:", next(iter(texts.values())), BODY - 200))
+              sys.exit(0)
+          # Several jobs, each labelled: OK ones with nothing to read on one line, the others in
+          # full, those not OK first in the budget.
+          ok = [n for n, t in texts.items() if plain(t)]
+          bad = [n for n, t in texts.items() if n not in ok and not t.startswith("### Kio review: OK\n")]
+          okfull = [n for n in texts if n not in ok and n not in bad]
+          lines = ([f"OK: {', '.join(f'`{label(n)}`' for n in ok)}"] if ok else []) + missing
+          heads = {n: f"**`{label(n)}`**, the review job's summary, as text:" for n in bad + okfull}
+          left = BODY - sum(len(x) + 2 for x in lines) - sum(len(h) + 2 * len(fence(texts[n])) + len(CUT) + 16 for n, h in heads.items())
+          caps = {}
+          for group in (bad, okfull):
+              for i, n in enumerate(group):
+                  caps[n] = min(len(texts[n]), max(left, 0) // (len(group) - i))
+                  left -= caps[n]
+          post("\n\n".join(lines + [block(heads[n], texts[n], caps[n]) for n in bad + okfull]))
+          if missing:
+              sys.exit("jobs without a summary: " + ", ".join(missing))
           EOF
