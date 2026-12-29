@@ -304,21 +304,25 @@ fn replacements_under_the_same_contract_keep_retry_at() {
     let old = t.path().join("old");
     tree(&old, None);
     let (retry_at, after_failure) = hashes(&old, &z3);
+    // `backoff`'s contract is not proved (unknown), so a change to its body is not kept (RT1b):
+    // exit 3, naming each proof that rests on it.
     let cases = [
         (
             BACKOFF_BODY,
             BACKOFF_REWRITTEN,
             true,
-            "  proved       kept: jobqueue::after_failure (`jobqueue::backoff`'s body changed, its contract did not)",
+            3,
+            "  not checked  ~ retry_at assumes `jobqueue::after_failure`'s contract, which rests on `jobqueue::backoff`'s contract (unknown; its body changed)",
         ),
         (
             AFTER_FAILURE_BODY,
             AFTER_FAILURE_MATCH,
             false,
+            0,
             "  proved       kept: retry_at (`jobqueue::after_failure`'s body changed, its contract did not)",
         ),
     ];
-    for (from, to, same, kept) in cases {
+    for (from, to, same, want, kept) in cases {
         let new = t.path().join("new");
         let _ = std::fs::remove_dir_all(&new);
         tree(&new, Some(("jobqueue.kio", from, to)));
@@ -338,7 +342,7 @@ fn replacements_under_the_same_contract_keep_retry_at() {
                 &z3,
             ],
         );
-        assert_eq!(code, 0, "{out}");
+        assert_eq!(code, want, "{out}");
         assert!(out.lines().any(|l| l == kept), "{kept}\n{out}");
         // `after_failure`'s proofs rest on `backoff`'s contract: not proved, tested.
         let rests = "                     assumes `schema::queue`'s contract (proved), `jobqueue::after_failure`'s contract (proved; rests on `jobqueue::backoff`'s contract: unknown, tested), `jobqueue::limits_ok`'s body (unfolded)";
