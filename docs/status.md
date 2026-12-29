@@ -355,6 +355,8 @@ Compiled-only kio covers the whole language and every capability (1.1-2x Rust on
 
 ## Next
 
+Adoption (2026-12-29, the maintainer's plan): people need not learn kio, agents write it; so target the code agents write fresh (tools, webhooks, jobs) rather than migration, and make kio easy to reach from existing stacks. In order: RT1 (red-team kio review, then a public challenge), PORT1 (three popular MCP servers ported, with what kio found), EMB1 (call kio from Python). Later, not pinned: an agent plugin that writes sandboxed tools in kio by default; a hosted review for teams.
+
 Order ([roadmap.md](roadmap.md) "Order of work toward general purpose", reset 2026-12-03 from an outside review):
 
 1. Done: one substantial application survives maintenance (A1: kio-web's board through changing requirements, library upgrades, a schema migration, concurrent requests, failures and recovery; measured, [a1-maintenance.md](proposals/a1-maintenance.md)).
