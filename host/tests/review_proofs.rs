@@ -627,6 +627,118 @@ fn a_proof_resting_on_a_changed_unproved_contract_is_not_kept() {
     );
 }
 
+/// RT1b: `delay` (unproved) through a helper `pick`, with no contract or a weak proved one.
+fn delay_with(pick: &str) -> String {
+    DELAY.replace("return d; }", "return pick(base, d); }").replace(
+        "\n#[requires(base >= 1 && cap >= base && cap <= 1000000000000 && attempts >= 1 && now",
+        &format!("\n{pick}\n\n#[requires(base >= 1 && cap >= base && cap <= 1000000000000 && attempts >= 1 && now"),
+    )
+}
+
+/// The review's `(kind, function, what)` contracts reasons and whether `f`'s `ensures 1` is kept.
+fn changed_case(old: &str, new: &str, z3: &str, f: &str) -> (i64, Vec<(String, String, String)>, bool) {
+    let v = exit(&Sides::new(old, new), z3);
+    let kept = (v["contracts"]["kept"].as_array().unwrap().iter())
+        .any(|k| k["function"] == f && k["what"].as_str().unwrap().starts_with("ensures 1 "));
+    (v["exit"]["code"].as_i64().unwrap(), reasons(&v), kept)
+}
+
+#[test]
+fn a_change_under_an_unproved_contract_is_not_kept() {
+    let Some(z3) = z3() else { return };
+    let own = |k: &str, f: &str, w: &str| (k.to_string(), f.to_string(), w.to_string());
+    let changed = |f: &str, row: &str| own("assumes_changed", f, row);
+    // An uncontracted helper `delay` runs.
+    let pick = "fn pick(base: Int, d: Int) -> Int { d }";
+    let old = delay_with(pick);
+    let new = old.replace(pick, "fn pick(base: Int, d: Int) -> Int { base - 1 }");
+    let row = "~ next_try rests on `delay`'s contract (unknown; `pick`, which it uses, changed)";
+    assert_eq!(
+        changed_case(&old, &new, &z3, "next_try"),
+        (3, vec![changed("next_try", row)], false)
+    );
+    // Control: a change nothing under `delay` reaches keeps the proof.
+    let new = old.replace(
+        "next_try(1, 10, 3, 0) }\n\n#[test]",
+        "next_try(1, 10, 4, 0) }\n\n#[test]",
+    );
+    assert_eq!(changed_case(&old, &new, &z3, "next_try"), (0, vec![], true));
+    // A helper whose own weak contract stays proved: `delay`'s is what is not.
+    let weak = "#[requires(base >= 1 && base <= 1000000000000 && d >= 1 && d <= 1000000000000)]\n#[ensures(result <= d)]\nfn pick(base: Int, d: Int) -> Int { d }";
+    let old = delay_with(weak);
+    let new = old.replace("{ d }", "{ d - base }");
+    let (code, rs, kept) = changed_case(&old, &new, &z3, "next_try");
+    assert_eq!((code, kept), (3, false), "{rs:?}");
+    assert!(rs.contains(&changed("next_try", row)), "{rs:?}");
+    // A constant `delay` reads.
+    let old = format!(
+        "const OFFSET: Int = 0;\n{}",
+        delay_with(pick).replace("d.min(cap)\n", "d.min(cap) - OFFSET\n")
+    );
+    let new = old.replace("OFFSET: Int = 0", "OFFSET: Int = 1");
+    let row = "~ next_try rests on `delay`'s contract (unknown; `OFFSET`, which it uses, changed)";
+    assert_eq!(
+        changed_case(&old, &new, &z3, "next_try"),
+        (3, vec![changed("next_try", row)], false)
+    );
+    // A generic callee, assumed as its instance.
+    let old = "#[requires(x >= 1)]
+#[ensures(result >= 1)]
+fn lift<T>(x: Int, t: T) -> Int {
+    let mut d = x;
+    for i in 1..3 { d = d + 0; }
+    d
+}
+
+#[requires(now >= 0 && now <= 1000 && x >= 1 && x <= 1000)]
+#[ensures(result > now)]
+fn later(now: Int, x: Int) -> Int { now + lift(x, true) }
+
+fn main() -> Int { later(0, 1) }
+
+#[test]
+fn t() { assert(later(0, 1) > 0, \"x\"); }
+";
+    let new = old.replace("    d\n}", "    if x > 500 { return 0; }\n    d\n}");
+    let row = "~ later rests on `lift<Bool>`'s contract (unknown; its body changed)";
+    assert_eq!(
+        changed_case(old, &new, &z3, "later"),
+        (3, vec![changed("later", row)], false)
+    );
+    // Control: the generic callee unchanged.
+    let new = old.replace("later(0, 1) }\n\n#[test]", "later(0, 2) }\n\n#[test]");
+    assert_eq!(changed_case(old, &new, &z3, "later"), (0, vec![], true));
+    // A caller added with the callee it rests on changed: both reasons, so a policy allowing
+    // `assumes` does not pass it.
+    let old = delay_with(pick)
+        .replace(
+            "fn main() -> Int { next_try(1, 10, 3, 0) }",
+            "fn main() -> Int { delay(1, 10, 3) }",
+        )
+        .replace(
+            "assert(next_try(1, 10, 3, 0) > 0, \"later\")",
+            "assert(delay(1, 10, 3) > 0, \"x\")",
+        );
+    let old = old.replace(
+        "#[requires(base >= 1 && cap >= base && cap <= 1000000000000 && attempts >= 1 && now >= 0 && now <= 1000000000000000)]\n#[ensures(result > now)]\nfn next_try(base: Int, cap: Int, attempts: Int, now: Int) -> Int { now + delay(base, cap, attempts) }\n",
+        "",
+    );
+    let new = delay_with(pick).replace("return pick(base, d); }", "return base - 1; }");
+    let (code, rs, kept) = changed_case(&old, &new, &z3, "next_try");
+    assert_eq!((code, kept), (3, false), "{rs:?}");
+    let rs: Vec<_> = rs.into_iter().filter(|r| r.0.starts_with("assumes")).collect();
+    assert_eq!(
+        rs,
+        [
+            own("assumes", "next_try", "+ next_try assumes `delay`'s contract"),
+            changed(
+                "next_try",
+                "~ next_try rests on `delay`'s contract (unknown; its body changed)"
+            )
+        ]
+    );
+}
+
 #[test]
 fn an_assumption_only_an_unproved_old_obligation_made_is_new() {
     // OLD's `f` assumed `g`'s contract in an obligation it could not prove; NEW's proof rests on
@@ -698,11 +810,11 @@ fn reasons(v: &Value) -> Vec<(String, String, String)> {
 fn h88_proof_reasons() {
     let Some(z3) = z3() else { return };
     let own = |k: &str, f: &str, w: &str| (k.to_string(), f.to_string(), w.to_string());
-    // Two lost claims and the caller resting on them: three causes.
+    // Two lost claims and the caller resting on them, changed and no longer proved: four causes.
     let looped = "fn grow(n: Int) -> Int { let r = n.pow(1); r + 1 }";
     let v = exit(&Sides::new(OLD, &OLD.replace(GROW, looped)), &z3);
     assert_eq!(v["exit"]["code"], 3);
-    assert_eq!(v["exit"]["reasons"].as_array().unwrap().len(), 3);
+    assert_eq!(v["exit"]["reasons"].as_array().unwrap().len(), 4);
     let lost = "~ grow: ensures 1 `result >= n` no longer proved: unknown: `.pow()`: not encoded yet (powers, shifts, bitwise and checked operations)";
     let weaker = "~ twice assumes `grow`'s contract, now unknown (was proved)";
     assert_eq!(
@@ -714,7 +826,12 @@ fn h88_proof_reasons() {
                 "grow",
                 &lost.replace("ensures 1 `result >= n`", "no overflow")
             ),
-            own("assumes_weaker", "twice", weaker)
+            own("assumes_weaker", "twice", weaker),
+            own(
+                "assumes_changed",
+                "twice",
+                "~ twice rests on `grow`'s contract (unknown; its body changed)"
+            )
         ]
     );
     let changes: Vec<&Value> = v["contracts"]["proof_changes"].as_array().unwrap().iter().collect();

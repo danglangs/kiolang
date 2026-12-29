@@ -116,7 +116,22 @@ pub(super) fn section(
             Ok(solver) if contracted(&old_clauses) || contracted(&new_clauses) => {
                 let o = (old.as_ref().zip(s.old)).map(|(q, (_, prog))| proved::prove(q, prog, solver));
                 let n = proved::prove(p, prog, solver);
-                proved::compare(&prefix, s.entry, o.as_ref(), &n, &changes[i].changed, &mut compared);
+                // RT1b: what changed under a function, from what it may run and what those use.
+                let changed = &changes[i].changed;
+                let under = std::cell::RefCell::new(BTreeMap::new());
+                let touched = |g: &str| -> Option<String> {
+                    let g = g.split('<').next().unwrap_or(g);
+                    (under.borrow_mut().entry(g.to_string()))
+                        .or_insert_with(|| {
+                            let fs = lang::reachable(p, [g]);
+                            let used = lang::items_used(p, &fs);
+                            let first = |k: &&String| changed.contains(*k);
+                            (changed.contains(g).then(|| g.to_string()))
+                                .or_else(|| fs.iter().chain(&used).find(first).cloned())
+                        })
+                        .clone()
+                };
+                proved::compare(&prefix, s.entry, o.as_ref(), &n, changed, &touched, &mut compared);
                 Some((solver, n))
             }
             _ => None,
