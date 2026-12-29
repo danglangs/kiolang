@@ -22,9 +22,10 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/surface.golden"
 const UPGRADING: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/upgrading.md");
 
 /// Objects whose keys are data (a counterexample's variable names), recorded as `PATH{}`.
-const MAPS: [&str; 5] = [
+const MAPS: [&str; 6] = [
     "tests[].input",
     "contracts.functions[].clauses[].proof.values",
+    "contracts.proof_changes[].values",
     "contracts.functions[].obligations[].values",
     "proofs.functions[].obligations[].values",
     "tests.mutants.rows[].values",

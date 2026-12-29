@@ -1228,6 +1228,42 @@ pub fn users(p: &Program, grant: &str, methods: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// Where `main`'s parameter `grant` is declared (`init`'s when `main` takes none of that name):
+/// the span of `name: Type` (RV3).
+pub fn grant_span(p: &Program, grant: &str) -> Option<Span> {
+    let declared = |f: &str| p.funcs.get(f)?.params.iter().find(|x| x.name == grant).map(|x| x.span);
+    declared("main").or_else(|| declared("init").filter(|_| p.has_init()))
+}
+
+/// The first call of capability method `method` (a verb after its name ignored) on a leaf
+/// `main`'s parameter `grant` reaches (`passed`), in the first of `funcs` whose own body makes
+/// one; `None` when none does (a use only through a `fn` parameter, L53) (RV3).
+pub fn first_use(p: &Program, grant: &str, method: &str, funcs: &[String]) -> Option<Span> {
+    let name = match method.split(' ').next().unwrap_or(method) {
+        // L35: `header` is these two.
+        "header_names" | "header_values" => "header",
+        n => n,
+    };
+    let to = passed(p, grant);
+    for f in funcs {
+        let Some(func) = p.funcs.get(f) else { continue };
+        let mut first: Option<Span> = None;
+        walk_block(&func.body, &mut |n| {
+            let Node::Expr(x) = n else { return };
+            if let ExprKind::Method(recv, m, _) = &x.kind {
+                let ours = m == name && leaf_of(p, recv).is_some_and(|d| to.contains(&(f.clone(), d)));
+                if ours && first.is_none_or(|s| x.span.start < s.start) {
+                    first = Some(x.span);
+                }
+            }
+        });
+        if first.is_some() {
+            return first;
+        }
+    }
+    None
+}
+
 /// Each `(function, leaf)` `main`'s parameter `grant` reaches, `("main", grant)` included: the
 /// closure of the edge maps from it, as `uses` charges methods.
 fn passed(p: &Program, grant: &str) -> BTreeSet<(String, String)> {

@@ -20,7 +20,9 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+- `kio review --json` (RV3) adds `authority.gained[].param` and `.use` (where the grant is declared and first used), `changed[]` (each function whose body or contract changed), `span` on `contracts.proof_changes[]` rows and `values`, `values_ordered` and `replay` on refuted ones, `values_ordered` beside every counterexample's `values`, `kept[].listed`, and `summary` (the page's counts). `--json-and-page PATH` writes the text page in the same run; the Action (`action.yml`) runs `kio review` once and its Authority lines name `file:line`.
+
+None breaking.
 
 ## 0.1.41
 

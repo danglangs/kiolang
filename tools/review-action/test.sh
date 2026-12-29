@@ -1,7 +1,7 @@
 #!/bin/bash
 # usage: KIO=path/to/kio KIO_Z3=$(tools/install-z3.sh) tools/review-action/test.sh [DIR]
 #
-# RV1's Done cases: action.yml's two steps (install-kio.sh skipped for kio-path; review.py with
+# RV1's Done cases (RV3: one kio run, Authority lines with file:line): action.yml's two steps (install-kio.sh skipped for kio-path; review.py with
 # the env action.yml gives it) in a scratch git repository, one branch per case against `main`.
 # DIR (default a temporary directory) keeps each case's summary.md.
 set -euo pipefail
@@ -207,15 +207,15 @@ has() {
 
 run grant grant 1 'REVIEW REQUIRED'
 has grant '  fails: authority.added: + audit: Dir (write)'
-has grant '  + audit: Dir (write)'
-has grant '      write in main'
+has grant '  + audit: Dir (write) at shop/app.kio:11'
+has grant '      write in main at shop/app.kio:20: audit.write("refunds.log", '
 has grant '  app.grants: + --dir audit=audit'
 grep -qx 'verdict=REVIEW REQUIRED' "$work/grant.output" || { echo "FAIL grant: GITHUB_OUTPUT"; fail=1; }
 cmp -s "$work/grant.md" "$work/grant.step.md" || { echo "FAIL grant: step summary differs"; fail=1; }
 
 run bug bug 1 FAILED
 has bug '  fails: contracts.refuted: money::refund: ensures 1 `result >= 0 && result <= paid` refuted'
-has bug '  refuted: money::refund: ensures 1 `result >= 0 && result <= paid` at shop/money.kio:3:1: '
+has bug '  refuted: money::refund: ensures 1 `result >= 0 && result <= paid` at shop/money.kio:3:1: paid = 0, asked = 1'
 has bug '    replay (paste it; `kio test` fails on it):'
 has bug '      fn money_refund_refuted_ensures_1() {'
 has bug '  weaker assumption: kept assumes `money::refund`'"'"'s contract, now refuted'

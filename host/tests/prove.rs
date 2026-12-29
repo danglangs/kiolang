@@ -385,6 +385,7 @@ fn the_json_carries_each_obligation() {
             "test",
             "vacuity",
             "values",
+            "values_ordered",
             "what"
         ]
     );

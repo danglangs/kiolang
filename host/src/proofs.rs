@@ -1799,6 +1799,15 @@ fn snippet(src: &[(String, String)], span: Span) -> Vec<String> {
     ]
 }
 
+/// A counterexample's values as a list `[{name, value}]` in the order the line shows them, the
+/// parameters' (RV3): `values`' object keeps no order.
+pub fn values_ordered(l: &Line) -> serde_json::Value {
+    let vs: Vec<_> = (l.values.iter())
+        .map(|(p, v)| serde_json::json!({"name": p, "value": v}))
+        .collect();
+    serde_json::json!(vs)
+}
+
 /// `lines` in `kio check --json`'s `proofs.functions[].obligations[]` (contracts.md 3.5's
 /// `proof` object, with what it shows and where).
 pub fn json(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<serde_json::Value> {
@@ -1833,6 +1842,7 @@ pub fn json(src: &[(String, String)], solver: &Solver, lines: &[Line]) -> Vec<se
                 "strategy": l.strategy,
                 "simplify_rlimit": l.simplify_rlimit,
                 "values": if l.status == Status::Refuted { json!(values) } else { serde_json::Value::Null },
+                "values_ordered": if l.status == Status::Refuted { values_ordered(l) } else { serde_json::Value::Null },
                 "test": l.test,
                 "no_test": l.no_test,
                 "vacuity": match &l.vacuity {

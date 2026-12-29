@@ -101,6 +101,13 @@ fn what(key: &str, ls: &[&Line]) -> String {
     }
 }
 
+/// `{file, line, col}` of `span` in `src`, as an obligation's `span` (RV3).
+fn span_json(src: &[(String, String)], span: lang::Span) -> serde_json::Value {
+    let (name, text) = &src[(span.file as usize).min(src.len() - 1)];
+    let (line, col) = lang::line_col(text, span.start);
+    json!({"file": name, "line": line, "col": col})
+}
+
 /// An assumption as the page names it.
 fn assumption(kind: &str, name: &str) -> String {
     match kind {
@@ -117,6 +124,10 @@ pub(super) struct Compared {
     pub changes: Vec<serde_json::Value>,
     pub kept: Vec<serde_json::Value>,
     pub reasons: Vec<Reason>,
+    /// How many functions have a `kept:` row (RV3's `summary.kept`).
+    pub kept_listed: usize,
+    /// NEW's obligations by status word, each once (RV3's `summary`).
+    pub statuses: BTreeMap<&'static str, usize>,
 }
 
 /// OLD's proofs (`None`: no OLD program) against NEW's, for one program of the review: `prefix`
@@ -134,20 +145,34 @@ pub(super) fn compare(
     let keys: BTreeSet<&String> = old_lines.keys().chain(new.lines.keys()).collect();
     for k in keys {
         let f = format!("{prefix}{k}");
+        let kept_from = out.kept.len();
         let (o, n) = (old_lines.get(k), new.lines.get(k));
         let oc = o.map_or_else(BTreeMap::new, |o| claims(o));
         let nc = n.map_or_else(BTreeMap::new, |n| claims(n));
-        let change = |change: &str, what: &str, status: Option<Status>, reason: Option<&str>, obl: Vec<String>| {
+        // RV3: `span`, NEW's line the row is about (`null` for a claim gone from NEW).
+        let change = |change: &str,
+                      what: &str,
+                      status: Option<Status>,
+                      reason: Option<&str>,
+                      obl: Vec<String>,
+                      at: Option<&Line>| {
             json!({"function": f, "program": entry, "change": change, "what": what,
-                "status": status.map(Status::word), "reason": reason, "obligations": obl})
+                "status": status.map(Status::word), "reason": reason, "obligations": obl,
+                "span": at.map(|l| span_json(&new.src, l.span))})
         };
         // A claim the wall cap stopped in NEW is not compared.
         let not_compared = |shown: &str, l: &Line, out: &mut Compared| {
             let why = l.reason.as_deref().unwrap_or("");
             out.rows
                 .push(("not checked", format!("~ {f}: {shown} not compared: {why}")));
-            out.changes
-                .push(change("not_compared", shown, Some(l.status), Some(why), Vec::new()));
+            out.changes.push(change(
+                "not_compared",
+                shown,
+                Some(l.status),
+                Some(why),
+                Vec::new(),
+                Some(l),
+            ));
         };
         // Each claim OLD proved: kept, re-proved (one row for the function, below), or lost.
         let mut again = Vec::new();
@@ -172,7 +197,9 @@ pub(super) fn compare(
                     out.rows.push(("", format!("    hint: {h}")));
                 }
                 let st = nc.get(key).map(|d| status(d));
-                out.changes.push(change("lost", &shown, st, Some(&reason), hashes(ls)));
+                let at = nc.get(key).and_then(|d| first_unproved(d).or(d.first().copied()));
+                out.changes
+                    .push(change("lost", &shown, st, Some(&reason), hashes(ls), at));
             };
             match nc.get(key) {
                 Some(d) if status(d) == Status::Proved && hashes(d) == hashes(ls) => {
@@ -190,8 +217,14 @@ pub(super) fn compare(
                     // NEW's words: an invariant's row names its text as edited (H102).
                     let shown = what(key, d);
                     again.push(shown.clone());
-                    out.changes
-                        .push(change("changed", &shown, Some(Status::Proved), None, hashes(d)));
+                    out.changes.push(change(
+                        "changed",
+                        &shown,
+                        Some(Status::Proved),
+                        None,
+                        hashes(d),
+                        d.first().copied(),
+                    ));
                 }
                 // Shown as `refuted` below.
                 Some(d) if status(d) == Status::Refuted => all_kept = false,
@@ -258,8 +291,14 @@ pub(super) fn compare(
                 if let Some(h) = &l.hint {
                     out.rows.push(("", format!("    hint: {h}")));
                 }
-                out.changes
-                    .push(change("lost", &shown, Some(l.status), Some(&reason), hashes(ls)));
+                out.changes.push(change(
+                    "lost",
+                    &shown,
+                    Some(l.status),
+                    Some(&reason),
+                    hashes(ls),
+                    Some(l),
+                ));
             }
         }
         // Each claim NEW proves that OLD did not.
@@ -268,13 +307,22 @@ pub(super) fn compare(
             if status(ls) == Status::Proved && before != Some(Status::Proved) && !ls.is_empty() {
                 let shown = what(key, ls);
                 out.rows.push(("proved", format!("+ {f}: {shown} proved")));
-                out.changes
-                    .push(change("gained", &shown, Some(Status::Proved), None, hashes(ls)));
+                out.changes.push(change(
+                    "gained",
+                    &shown,
+                    Some(Status::Proved),
+                    None,
+                    hashes(ls),
+                    ls.first().copied(),
+                ));
             }
         }
         // What NEW's proofs assume that OLD's did not, or a callee no longer proved.
         let n_all = n.map_or(&[][..], |n| n.as_slice());
         let o_all = o.map_or(&[][..], |o| o.as_slice());
+        for l in n_all {
+            *out.statuses.entry(l.status.word()).or_default() += 1;
+        }
         let mut seen = BTreeSet::new();
         // An unfolded body is read, not trusted: its edits show as changed obligations instead. An
         // invariant is never a new assumption: a loop not proved makes what rests on it `unknown`,
@@ -308,9 +356,13 @@ pub(super) fn compare(
             out.reasons
                 .push(Reason::new("contracts", c, Some(f.clone()), line.clone()));
             out.rows.push(("not checked", line));
+            // Where: the first proved line that makes the assumption.
+            let at = (n_all.iter())
+                .find(|l| l.status == Status::Proved && l.assumes.iter().any(|a| a.kind == x.kind && a.name == x.name))
+                .map(|l| span_json(&new.src, l.span));
             out.changes
                 .push(json!({"function": f, "program": entry, "change": c, "kind": x.kind,
-                "name": x.name, "status": now.map(Status::word)}));
+                "name": x.name, "status": now.map(Status::word), "span": at}));
         }
         // A proof resting on a contract refuted here is not shown `kept`.
         if (n_all.iter().flat_map(|l| &l.assumes)).any(|x| x.standing() == Some(Status::Refuted)) {
@@ -335,9 +387,13 @@ pub(super) fn compare(
             if let Some(w) = &l.no_test {
                 out.rows.push(("", format!("    no test: {w}")));
             }
+            let values: serde_json::Map<String, serde_json::Value> =
+                (l.values.iter()).map(|(p, v)| (p.clone(), json!(v))).collect();
             out.changes.push(
                 json!({"function": f, "program": entry, "change": "refuted", "what": l.what,
-                "status": "refuted", "obligations": l.hash.iter().collect::<Vec<_>>()}),
+                "status": "refuted", "obligations": l.hash.iter().collect::<Vec<_>>(),
+                "span": span_json(&new.src, l.span), "values": values,
+                "values_ordered": proofs::values_ordered(l), "replay": l.test}),
             );
             all_kept = false;
         }
@@ -362,8 +418,15 @@ pub(super) fn compare(
             };
             if let Some(w) = why {
                 out.rows.push(("proved", format!("kept: {f} ({w})")));
+                out.kept_listed += 1;
+                // RV3: the function's kept claims are what its `kept:` row says.
+                out.kept[kept_from..].iter_mut().for_each(|r| r["listed"] = json!(true));
             }
         }
+        out.kept[kept_from..]
+            .iter_mut()
+            .filter(|r| r.get("listed").is_none())
+            .for_each(|r| r["listed"] = json!(false));
     }
 }
 

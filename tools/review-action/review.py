@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""RV1: the review step of action.yml. Writes OLD's files from git, runs `kio review --json` and
-the text page, writes the job summary from the json, and applies the policy.
+"""RV1: the review step of action.yml. Writes OLD's files from git, runs `kio review` once for
+the json and the text page (`--json-and-page`, RV3), writes the job summary from the json, and
+applies the policy.
 
 Environment (action.yml sets it from the inputs): RV_KIO, RV_PROGRAM, RV_BASE (a git revision),
 RV_GRANTS, RV_TESTS, RV_ARGS, RV_POLICY, RV_SOLVER (a z3 path, or empty), RV_OUT (a fresh
@@ -207,6 +208,13 @@ def at(span):
     return None
 
 
+def line_at(span):
+    """`file:line` of a span, or None."""
+    if span and span.get("file"):
+        return clean(f"{span['file']}:{span.get('line')}")
+    return None
+
+
 def capped(lines, indent="  "):
     if len(lines) <= LIST_CAP:
         return lines
@@ -253,10 +261,14 @@ def authority(d):
         for g in src.get("gained") or []:
             gained.setdefault(g["grant"], []).append(g)
         for g in src.get("grants") or []:
-            lines.append(prefix + clean(g))
             name = g[2:].split(":", 1)[0]
-            for x in gained.get(name, []):
-                lines.append(f"{prefix}    {clean(x['method'])} in {clean(', '.join(x['functions']))}")
+            rows = gained.get(name, [])
+            param = line_at(rows[0].get("param")) if rows else None
+            lines.append(prefix + clean(g) + (f" at {param}" if param else ""))
+            for x in rows:
+                use = x.get("use")
+                where = f" at {line_at(use)}: {clean(use.get('text'))}" if line_at(use) else ""
+                lines.append(f"{prefix}    {clean(x['method'])} in {clean(', '.join(x['functions']))}{where}")
         if not src.get("grants"):
             lines += [prefix + clean(f) for f in src.get("funcs") or []]
         return lines
@@ -287,54 +299,45 @@ def contracts(d):
             return ["not run (see Authority)"]
         return ["no contract or invariant on either side"]
     out = []
-    proofs = {}  # (function, program, what) -> NEW's proof
-    unchecked = []
+    shown = set()  # (function, program, what): an obligation a clause and the list both hold
+    unclear, unchecked = [], []
     for fn in c.get("functions") or []:
         name = fn["function"]
         for cl in fn.get("clauses") or []:
-            if cl.get("proof"):
-                proofs[(name, fn.get("program"), cl["proof"]["what"])] = cl["proof"]
             if cl.get("status") == "not checked":
                 why = f": {clean(cl['why'])}" if cl.get("why") else ""
                 unchecked.append(f"not checked: {clean(name)}: {clean(cl['kind'])} {clean(cl['index'])} `{clean(cl['text'])}`{why}")
-        for ob in fn.get("obligations") or []:
-            proofs[(name, fn.get("program"), ob["what"])] = ob
+        for p in [cl.get("proof") for cl in fn.get("clauses") or []] + (fn.get("obligations") or []):
+            key = (name, fn.get("program"), (p or {}).get("what"))
+            if p and p.get("status") in ("unknown", "contradictory") and key not in shown:
+                shown.add(key)
+                unclear.append(f"{clean(p['status'])}: {clean(name)}: {clean(p['what'])} at {at(p.get('span'))}: {clean(p.get('reason') or '')}")
 
-    def refuted_under(p):
-        return any(
-            x.get("status") == "refuted" or any(r.get("status") == "refuted" for r in x.get("rests_on") or [])
-            for x in (p or {}).get("assumes") or []
-        )
-
-    # `kept` lists every obligation proved the same on both sides; like the page, keep the ones
-    # whose callee changed and that rest on nothing refuted, one line per function.
+    # The functions the page shows `kept:`, with the claims whose callee changed.
     kept = {}
     for k in c.get("kept") or []:
-        if k.get("callees_changed") and not refuted_under(proofs.get((k["function"], k.get("program"), k["what"]))):
+        if k.get("listed") and k.get("callees_changed"):
             row = kept.setdefault((k["function"], k.get("program")), [[], set()])
             row[0].append(k["what"].split(" `")[0])
             row[1].update(k["callees_changed"])
     changes = c.get("proof_changes") or []
-    n = {s: sum(p.get("status") == s for p in proofs.values()) for s in ("proved", "unknown", "refuted", "contradictory")}
-    lost = sum(ch["change"] == "lost" for ch in changes)
-    counts = f"proved {n['proved']}, kept {len(kept)}, lost {lost}, unknown {n['unknown']}, refuted {n['refuted']}"
-    if n["contradictory"]:
-        counts += f", contradictory {n['contradictory']}"
+    n = d.get("summary") or {}
+    counts = clean(f"proved {n.get('proved')}, kept {n.get('kept')}, lost {n.get('lost')}, unknown {n.get('unknown')}, refuted {n.get('refuted')}")
+    if n.get("contradictory"):
+        counts += clean(f", contradictory {n['contradictory']}")
     if c.get("not_run"):
         out.append(f"proofs not run: {clean(c['not_run'].get('why'))}")
     else:
         out.append(counts)
 
-    for (name, _, what), p in proofs.items():
-        where = at(p.get("span"))
-        if p.get("status") == "refuted":
-            values = ", ".join(f"{clean(k)} = {clean(v)}" for k, v in (p.get("values") or {}).items())
-            out.append(f"refuted: {clean(name)}: {clean(what)} at {where}" + (f": {values}" if values else ""))
-            if p.get("test"):
+    for ch in changes:
+        if ch["change"] == "refuted":
+            values = ", ".join(f"{clean(v['name'])} = {clean(v['value'])}" for v in ch.get("values_ordered") or [])
+            out.append(f"refuted: {clean(ch['function'])}: {clean(ch['what'])} at {at(ch.get('span'))}" + (f": {values}" if values else ""))
+            if ch.get("replay"):
                 out.append("  replay (paste it; `kio test` fails on it):")
-                out += [f"    {t}" for t in lines_of(p["test"])]
-        elif p.get("status") in ("unknown", "contradictory"):
-            out.append(f"{clean(p['status'])}: {clean(name)}: {clean(what)} at {where}: {clean(p.get('reason') or '')}")
+                out += [f"    {t}" for t in lines_of(ch["replay"])]
+    out += unclear
 
     for ch in c.get("changes") or []:
         place = clean(f"{ch['loop']}.{ch['index']}" if ch.get("loop") is not None else ch.get("index"))
@@ -386,9 +389,10 @@ def tests(d):
     out = []
     if t.get("setup_error"):
         out += error_line(t["setup_error"])
-    old, new = t.get("old") or {}, t.get("new") or {}
+    n = (d.get("summary") or {}).get("tests") or {}
+    old, new = n.get("old") or {}, n.get("new") or {}
     out.append(clean(f"old: {old.get('passed', 0)} passed, {old.get('failed', 0)} failed; new: {new.get('passed', 0)} passed, {new.get('failed', 0)} failed"))
-    for side in (old, new):
+    for side in (t.get("old") or {}, t.get("new") or {}):
         for e in side.get("errors") or []:
             out += error_line(e)
     for f in t.get("failures") or []:
@@ -413,8 +417,8 @@ def tests(d):
         if m.get("error"):
             out += error_line(m["error"])
         rows = m.get("rows") or []
-        killed = [r for r in rows if r.get("killed_by")]
-        out.append(clean(f"mutants: {len(killed)} of {len(rows)} killed (seed {m.get('seed')}; {m.get('drawn')} drawn of {m.get('sites')} sites" + (f", {m['did_not_check']} did not check" if m.get("did_not_check") else "") + ")"))
+        n = (d.get("summary") or {}).get("mutants") or {}
+        out.append(clean(f"mutants: {n.get('killed')} of {n.get('total')} killed (seed {m.get('seed')}; {m.get('drawn')} drawn of {m.get('sites')} sites" + (f", {m['did_not_check']} did not check" if m.get("did_not_check") else "") + ")"))
         survivors = [r for r in rows if not r.get("killed_by")]
         # A mutant of a clause the solver proved or refuted weakens a claim already settled:
         # one line per clause, not a survivor row each.
@@ -585,14 +589,13 @@ def main():
         argv += ["--solver", env["RV_SOLVER"]]
     argv += shlex.split(env.get("RV_ARGS", ""))
 
-    print("+ " + " ".join(shlex.quote(a) for a in argv + ["--json"]), file=sys.stderr)
-    r = subprocess.run(argv + ["--json"], capture_output=True)
+    # One run: the json on stdout, the page to review.txt (RV3).
+    argv += ["--json-and-page", os.path.join(out_dir, "review.txt")]
+    print("+ " + " ".join(shlex.quote(a) for a in argv), file=sys.stderr)
+    r = subprocess.run(argv, capture_output=True)
     with open(os.path.join(out_dir, "review.json"), "wb") as f:
         f.write(r.stdout)
     sys.stderr.write(r.stderr.decode(errors="replace"))
-    page = subprocess.run(argv, capture_output=True)
-    with open(os.path.join(out_dir, "review.txt"), "wb") as f:
-        f.write(page.stdout + page.stderr)
 
     try:
         d = json.loads(r.stdout)

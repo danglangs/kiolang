@@ -280,6 +280,7 @@ cli review --entry-grants
 cli review --entry-test-grants
 cli review --grants
 cli review --json
+cli review --json-and-page
 cli review --mutants
 cli review --mutations
 cli review --requirements
@@ -431,6 +432,10 @@ json check-prove proofs.functions[].obligations[].vacuity.by string
 json check-prove proofs.functions[].obligations[].vacuity.draw null
 json check-prove proofs.functions[].obligations[].vacuity.values null
 json check-prove proofs.functions[].obligations[].values null|object
+json check-prove proofs.functions[].obligations[].values_ordered array|null
+json check-prove proofs.functions[].obligations[].values_ordered[] object
+json check-prove proofs.functions[].obligations[].values_ordered[].name string
+json check-prove proofs.functions[].obligations[].values_ordered[].value string
 json check-prove proofs.functions[].obligations[].values{} string
 json check-prove proofs.functions[].obligations[].what string
 json check-prove proofs.functions[].status string
@@ -471,11 +476,30 @@ json review authority.gained[].functions array
 json review authority.gained[].functions[] string
 json review authority.gained[].grant string
 json review authority.gained[].method string
+json review authority.gained[].param object
+json review authority.gained[].param.col number
+json review authority.gained[].param.file string
+json review authority.gained[].param.line number
+json review authority.gained[].param.text string
+json review authority.gained[].use object
+json review authority.gained[].use.col number
+json review authority.gained[].use.file string
+json review authority.gained[].use.line number
+json review authority.gained[].use.text string
 json review authority.grant_errors array
 json review authority.grants array
 json review authority.grants[] string
 json review authority.grants_file null
 json review authority.new_entry bool
+json review changed array
+json review changed[] object
+json review changed[].body_changed bool
+json review changed[].col number
+json review changed[].contract_changed bool
+json review changed[].file string
+json review changed[].function string
+json review changed[].line number
+json review changed[].program null
 json review contracts object
 json review contracts.changes array
 json review contracts.changes[] object
@@ -525,6 +549,10 @@ json review contracts.functions[].clauses[].proof.vacuity.by string
 json review contracts.functions[].clauses[].proof.vacuity.draw null
 json review contracts.functions[].clauses[].proof.vacuity.values null
 json review contracts.functions[].clauses[].proof.values null|object
+json review contracts.functions[].clauses[].proof.values_ordered array|null
+json review contracts.functions[].clauses[].proof.values_ordered[] object
+json review contracts.functions[].clauses[].proof.values_ordered[].name string
+json review contracts.functions[].clauses[].proof.values_ordered[].value string
 json review contracts.functions[].clauses[].proof.values{} string
 json review contracts.functions[].clauses[].proof.what string
 json review contracts.functions[].clauses[].seed number
@@ -568,6 +596,7 @@ json review contracts.functions[].obligations[].vacuity.by string
 json review contracts.functions[].obligations[].vacuity.draw null
 json review contracts.functions[].obligations[].vacuity.values null
 json review contracts.functions[].obligations[].values null
+json review contracts.functions[].obligations[].values_ordered null
 json review contracts.functions[].obligations[].what string
 json review contracts.functions[].program null
 json review contracts.functions[].status string
@@ -591,7 +620,18 @@ json review contracts.proof_changes[].obligations array
 json review contracts.proof_changes[].obligations[] string
 json review contracts.proof_changes[].program null
 json review contracts.proof_changes[].reason null
+json review contracts.proof_changes[].replay string
+json review contracts.proof_changes[].span object
+json review contracts.proof_changes[].span.col number
+json review contracts.proof_changes[].span.file string
+json review contracts.proof_changes[].span.line number
 json review contracts.proof_changes[].status string
+json review contracts.proof_changes[].values object
+json review contracts.proof_changes[].values_ordered array
+json review contracts.proof_changes[].values_ordered[] object
+json review contracts.proof_changes[].values_ordered[].name string
+json review contracts.proof_changes[].values_ordered[].value string
+json review contracts.proof_changes[].values{} string
 json review contracts.proof_changes[].what string
 json review contracts.solver null|object
 json review contracts.solver.path string
@@ -701,6 +741,24 @@ json review resources.total.fuel[] number
 json review resources.total.name string
 json review resources.total.peak_memory array
 json review resources.total.peak_memory[] number
+json review summary object
+json review summary.contradictory number
+json review summary.kept number
+json review summary.lost number
+json review summary.mutants object
+json review summary.mutants.clause_not_listed number
+json review summary.mutants.killed number
+json review summary.mutants.total number
+json review summary.proved number
+json review summary.refuted number
+json review summary.tests object
+json review summary.tests.new object
+json review summary.tests.new.failed number
+json review summary.tests.new.passed number
+json review summary.tests.old object
+json review summary.tests.old.failed number
+json review summary.tests.old.passed number
+json review summary.unknown number
 json review tests object
 json review tests.added array
 json review tests.added[] string

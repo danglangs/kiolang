@@ -11,7 +11,7 @@ mod mutants;
 mod proved;
 
 const USAGE: &str =
-    "usage: kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--solver PATH] [--json] [--verbose]";
+    "usage: kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--solver PATH] [--json] [--json-and-page PATH] [--verbose]";
 
 /// The largest requirements file diffed, and the most line pairs the diff compares.
 const REQUIREMENTS_MAX: u64 = 1 << 20;
@@ -249,12 +249,48 @@ fn beside_old(old: &str, new: &str, g: &str) -> Beside {
 /// contract clause changed, a proof was lost or a proof rests on a new assumption; else 0. 2 for
 /// usage. The code is computed from the reasons (H88), each pushed beside the row it repeats.
 pub(crate) fn review(path: &str, flags: &[&str], json: bool, verbose: bool) -> i32 {
-    let (inputs, out) = captured(json, || inputs(path, flags, verbose));
+    // `--json-and-page PATH` (RV3): `--json`'s object on stdout, the page written to PATH.
+    let mut flags = flags.to_vec();
+    let at = flags.iter().position(|f| *f == "--json-and-page");
+    let page_to = at.and_then(|i| flags.get(i + 1).copied());
+    if let Some(i) = at {
+        flags.drain(i..(i + 2).min(flags.len()));
+    }
+    let json = json || at.is_some();
+    let (inputs, out) = captured(json, || {
+        let again = flags.contains(&"--json-and-page");
+        match (at, page_to) {
+            (Some(_), None) => return Err(fail(USAGE.into())),
+            _ if again => return Err(fail("`--json-and-page` is given twice\n  hint: give it once".into())),
+            (_, Some(p)) => {
+                if let Err(e) = std::fs::write(p, "") {
+                    let p = kio_host::escape_line(p);
+                    let msg = format!(
+                        "--json-and-page {p}: cannot write it: {e}\n  hint: name a file in a directory that exists"
+                    );
+                    return Err(fail(msg));
+                }
+            }
+            _ => {}
+        }
+        inputs(path, &flags, verbose)
+    });
     let inputs = match inputs {
         Ok(i) => i,
         Err(code) => {
             if json {
                 println!("{}", json!({"ok": false, "errors": out.errors}));
+            }
+            // The page of a review that could not start: its errors, as the text output gives them.
+            if let Some(p) = page_to {
+                let mut text = String::new();
+                for e in &out.errors {
+                    for (i, l) in error_lines(e).iter().enumerate() {
+                        let pad = if i == 0 { "kio: " } else { "  " };
+                        text.push_str(&format!("{pad}{l}\n"));
+                    }
+                }
+                let _ = std::fs::write(p, text);
             }
             return code;
         }
@@ -262,6 +298,10 @@ pub(crate) fn review(path: &str, flags: &[&str], json: bool, verbose: bool) -> i
     let mut page = Page::default();
     let requirements = inputs.requirements.as_ref().map(requirements);
     let checks = authority(&inputs, &mut page);
+    page.changed_json = match checks {
+        true => changed_functions(&suites(&inputs)),
+        false => json!(null),
+    };
     let tests = match checks {
         true => tests(&inputs, &mut page),
         false => {
@@ -287,39 +327,88 @@ pub(crate) fn review(path: &str, flags: &[&str], json: bool, verbose: bool) -> i
     page.reasons
         .sort_by_key(|r| SECTIONS.iter().position(|s| *s == r.section));
     let code = exit_code(&page.reasons);
-    if json {
-        let reasons: Vec<_> = page.reasons.iter().map(Reason::json).collect();
-        let line = json!({
-            "requirements": requirements.as_ref().map(|r| r.1.clone()),
-            "authority": page.authority_json,
-            "contracts": page.contracts_json,
-            "tests": tests,
-            "resources": page.resources_json,
-            "not_checked": page.not_checked_json,
-            "identity": identity,
-            "exit": {"code": code, "reasons": reasons},
-        });
-        println!("{line}");
+    let mut text = String::new();
+    if let Some((rows, _)) = &requirements {
+        section(&mut text, "Requirements", rows);
+    }
+    section(&mut text, "Authority", &page.authority);
+    if !page.contracts.is_empty() {
+        section(&mut text, "Contracts", &page.contracts);
+    }
+    section(&mut text, "Tests", &page.tests);
+    if checks {
+        section(&mut text, "Resources", &labelled("measured", &page.resources));
+    }
+    section(&mut text, "Not checked", &page.not_checked);
+    text.push_str("Identity\n");
+    page.identity.iter().for_each(|l| text.push_str(&format!("  {l}\n")));
+    for r in page.reasons.iter().filter(|r| r.section == "identity") {
+        text.push_str(&format!("  {:<12} {}\n", "error", r.what));
+    }
+    if !json {
+        print!("{text}");
         return code;
     }
-    if let Some((rows, _)) = &requirements {
-        section("Requirements", rows);
+    if let Some(p) = page_to {
+        if let Err(e) = std::fs::write(p, &text) {
+            // PATH was writable when the review started; the json still goes out.
+            eprintln!(
+                "kio: --json-and-page {}: cannot write the page: {e}",
+                kio_host::escape_line(p)
+            );
+        }
     }
-    section("Authority", &page.authority);
-    if !page.contracts.is_empty() {
-        section("Contracts", &page.contracts);
-    }
-    section("Tests", &page.tests);
-    if checks {
-        section("Resources", &labelled("measured", &page.resources));
-    }
-    section("Not checked", &page.not_checked);
-    println!("Identity");
-    page.identity.iter().for_each(|l| println!("  {l}"));
-    for r in page.reasons.iter().filter(|r| r.section == "identity") {
-        println!("  {:<12} {}", "error", r.what);
-    }
+    let reasons: Vec<_> = page.reasons.iter().map(Reason::json).collect();
+    let summary = summary(&page, &tests);
+    let line = json!({
+        "requirements": requirements.as_ref().map(|r| r.1.clone()),
+        "authority": page.authority_json,
+        "contracts": page.contracts_json,
+        "tests": tests,
+        "resources": page.resources_json,
+        "not_checked": page.not_checked_json,
+        "identity": identity,
+        "changed": page.changed_json,
+        "summary": summary,
+        "exit": {"code": code, "reasons": reasons},
+    });
+    println!("{line}");
     code
+}
+
+/// `summary` (RV3): the page's headline counts. The proofs' (`null` when no program has a
+/// contract or the tests did not run), the Tests section's `mutants:` line (`null` when none
+/// ran: killed, run, and the survivors not listed because a proof settles their clause) and its
+/// `old:` and `new:` lines.
+fn summary(page: &Page, tests: &serde_json::Value) -> serde_json::Value {
+    let mut s = match page.contracts_json.is_null() {
+        true => {
+            json!({"proved": null, "kept": null, "lost": null, "unknown": null, "refuted": null, "contradictory": null})
+        }
+        false => page.proof_counts.clone(),
+    };
+    let rows = tests["mutants"]["rows"].as_array();
+    let settled = contracts::settled(&page.contracts_json);
+    s["mutants"] = match rows {
+        None => json!(null),
+        Some(rows) => {
+            let killed = rows.iter().filter(|m| !m["killed_by"].is_null()).count();
+            let unlisted = (rows.iter())
+                .filter(|m| m["killed_by"].is_null() && m["stopped_by"].is_null())
+                .filter(|m| {
+                    let (f, c) = (m["function"].as_str().unwrap_or_default(), m["clause"].as_str());
+                    c.is_some_and(|c| settled.contains_key(&(f.to_string(), c.to_string())))
+                })
+                .count();
+            json!({"killed": killed, "total": rows.len(), "clause_not_listed": unlisted})
+        }
+    };
+    let side = |k: &str| match tests[k].is_object() {
+        true => json!({"passed": tests[k]["passed"], "failed": tests[k]["failed"]}),
+        false => json!(null),
+    };
+    s["tests"] = json!({"old": side("old"), "new": side("new")});
+    s
 }
 
 /// Why `kio review` exits 1 or 3 (H88): one cause, with the section and row that show it.
@@ -397,6 +486,11 @@ struct Page {
     /// The Contracts section (H73), empty when neither side has a contract.
     contracts: Vec<Row>,
     contracts_json: serde_json::Value,
+    /// The proofs' counts for `summary` (RV3); `null` when the tests did not run.
+    proof_counts: serde_json::Value,
+    /// `changed[]` (RV3): each NEW function whose body or contract changed; `null` when a side
+    /// does not check.
+    changed_json: serde_json::Value,
     /// The solver that proved the contracts (H83), named in Identity.
     solver: Option<prove::Solver>,
     resources: Vec<String>,
@@ -417,10 +511,10 @@ impl Page {
 }
 
 /// `title`, then each line after its label.
-fn section(title: &str, rows: &[Row]) {
-    println!("{title}");
+fn section(out: &mut String, title: &str, rows: &[Row]) {
+    out.push_str(&format!("{title}\n"));
     for (label, l) in rows {
-        println!("  {label:<12} {l}");
+        out.push_str(&format!("  {label:<12} {l}\n"));
     }
 }
 
@@ -1203,7 +1297,7 @@ fn entry_authority(
             for l in &diff.grants {
                 push("enforced", l);
                 let grant = (l.strip_prefix("+ ").or(l.strip_prefix("~ "))).and_then(|g| g.split_once(": "));
-                for (_, m, fs) in gained.iter().filter(|g| Some(g.0.as_str()) == grant.map(|g| g.0)) {
+                for (_, m, fs, _, _) in gained.iter().filter(|g| Some(g.0.as_str()) == grant.map(|g| g.0)) {
                     push("reaches", &format!("  {m} in {}", fs.join(", ")));
                 }
             }
@@ -1246,7 +1340,7 @@ fn entry_authority(
                 page.reasons.push(Reason::new("authority", "added", None, what));
             }
             let gained: Vec<_> = (gained.iter())
-                .map(|(g, m, fs)| json!({"grant": g, "method": m, "functions": fs}))
+                .map(|(g, m, fs, param, used)| json!({"grant": g, "method": m, "functions": fs, "param": param, "use": used}))
                 .collect();
             let bindings = kio_host::bindings_json(&diff);
             let v = json!({"grants": diff.grants, "funcs": diff.funcs, "bindings": bindings, "added": diff.added, "gained": gained});
@@ -1323,7 +1417,7 @@ fn adds(l: &str) -> bool {
 /// Per capability method a grant of NEW's `main` gained (on a `+` or `~` line), the functions
 /// `main` reaches in NEW that use it (their report line has it) and did not in OLD; `main` only
 /// when no other function does. Empty when a side does not check.
-fn gained(old: &Program, new: &Program) -> Vec<(String, String, Vec<String>)> {
+fn gained(old: &Program, new: &Program) -> Vec<Gained> {
     let (Ok(o), Ok(n)) = (kio_host::check_program(&old.files), kio_host::check_program(&new.files)) else {
         return vec![];
     };
@@ -1350,10 +1444,27 @@ fn gained(old: &Program, new: &Program) -> Vec<(String, String, Vec<String>)> {
             if fs.len() > 1 {
                 fs.retain(|f| f != "main");
             }
-            out.push((d.clone(), m.clone(), fs));
+            let (param, used) = (lang::grant_span(&n, d), lang::first_use(&n, d, m, &fs));
+            out.push((d.clone(), m.clone(), fs, at_text(new, param), at_text(new, used)));
         }
     }
     out
+}
+
+/// A method a grant gained: the grant, the method, the functions that use it, and `--json`'s
+/// `{text, file, line, col}` of the parameter and of the first use (RV3), `null` when not found.
+type Gained = (String, String, Vec<String>, serde_json::Value, serde_json::Value);
+
+/// `{text, file, line, col}` of `span` in `prog`, the text its first line; `null` for `None`.
+fn at_text(prog: &Program, span: Option<lang::Span>) -> serde_json::Value {
+    let Some(s) = span else { return json!(null) };
+    let file = s.file as usize;
+    let Some((_, src)) = prog.files.get(file) else {
+        return json!(null);
+    };
+    let text = src.get(s.start..s.end).unwrap_or_default();
+    let (line, col) = lang::line_col(src, s.start);
+    json!({"text": text.lines().next().unwrap_or_default().trim_end(), "file": json_path(prog, file), "line": line, "col": col})
 }
 
 /// The flags of a grants file that grant a capability; the others set limits or serve.
@@ -2072,6 +2183,7 @@ fn tests(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     };
     contracts::mutants(&mut c, &mutants, &settled);
     (page.contracts, page.contracts_json, page.solver) = (c.rows, c.value, c.solver);
+    page.proof_counts = c.counts;
     page.reasons.extend(c.reasons);
     let down: Vec<String> = (old_down.iter()).map(|&i| suites[i].prefix()).collect();
     resources(&old_r, &new_r, &changed, &down, page);
@@ -2140,6 +2252,65 @@ struct Changes {
     texts: BTreeMap<String, String>,
     /// OLD's functions', constants' and types' source text by key.
     old: BTreeMap<String, String>,
+}
+
+/// `changed[]` (RV3): per program of the review (the root's, then each `--entry`'s), each NEW
+/// function, tests aside, whose tokens are not OLD's, with where it starts and whether its body
+/// (its text without its `requires` and `ensures`) or its contract (those and its loop
+/// invariants) changed: an edited invariant changes both. A new function's body changed, and its
+/// contract when it has one.
+fn changed_functions(suites: &[Suite]) -> serde_json::Value {
+    let none = no_program();
+    let mut out = Vec::new();
+    for s in suites {
+        let old = s.old.map_or(&none, |o| &o.1);
+        let c = Changes::of(old, &s.new.1);
+        let Some(n) = &c.new else { continue };
+        let o = kio_host::check_for_tests(&old.files).ok();
+        let (nb, nc) = (bodies(n, &s.new.1), contracts_by_fn(n));
+        let (ob, oc) = o
+            .as_ref()
+            .map_or_else(Default::default, |o| (bodies(o, old), contracts_by_fn(o)));
+        let spans: BTreeMap<String, lang::Span> = n.fn_spans().into_iter().collect();
+        let tests: BTreeSet<String> = n.tests().into_iter().map(|t| t.name).collect();
+        for k in c.changed.iter().filter(|k| !tests.contains(*k)) {
+            let Some(span) = spans.get(k) else { continue };
+            let file = span.file as usize;
+            let (line, col) = lang::line_col(&s.new.1.files[file].1, span.start);
+            out.push(json!({"function": format!("{}{k}", s.prefix()), "program": s.entry,
+                "file": json_path(&s.new.1, file), "line": line, "col": col,
+                "body_changed": nb.get(k) != ob.get(k), "contract_changed": nc.get(k) != oc.get(k)}));
+        }
+    }
+    json!(out)
+}
+
+/// Each function's tokens past its `requires` and `ensures` attributes, by key.
+fn bodies(p: &lang::Program, prog: &Program) -> BTreeMap<String, String> {
+    let clauses = lang::contract_clauses(p);
+    let mut out = BTreeMap::new();
+    for (k, span) in p.fn_spans() {
+        let start = (clauses.iter())
+            .filter(|c| c.function == k && c.kind != lang::ClauseKind::Invariant)
+            .map(|c| c.span.end)
+            .fold(span.start, usize::max);
+        let text = prog
+            .files
+            .get(span.file as usize)
+            .and_then(|x| x.1.get(start..span.end));
+        out.insert(k, token_text(text.unwrap_or_default()));
+    }
+    out
+}
+
+/// Each contracted function's clauses and invariants, each as its kind, place and tokens.
+fn contracts_by_fn(p: &lang::Program) -> BTreeMap<String, Vec<(&'static str, usize, usize, String)>> {
+    let mut out: BTreeMap<String, Vec<_>> = BTreeMap::new();
+    for c in lang::contract_clauses(p) {
+        let row = (c.kind(), c.loop_index, c.index, token_text(&c.text));
+        out.entry(c.function).or_default().push(row);
+    }
+    out
 }
 
 /// Whether function `k` of the program `c` holds runs as the root's (`root`) of its key: every

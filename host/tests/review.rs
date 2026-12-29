@@ -330,12 +330,14 @@ fn json_fields() {
         keys,
         [
             "authority",
+            "changed",
             "contracts",
             "exit",
             "identity",
             "not_checked",
             "requirements",
             "resources",
+            "summary",
             "tests"
         ]
     );
@@ -823,10 +825,19 @@ fn where_a_gained_method_is_used() {
     );
     let (_, out, _) = s.review(&["--json"]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let g = &v["authority"]["gained"];
+    assert_eq!(g.as_array().unwrap().len(), 1, "{g}");
+    let shape = serde_json::json!({"grant": g[0]["grant"], "method": g[0]["method"], "functions": g[0]["functions"]});
     assert_eq!(
-        v["authority"]["gained"],
-        serde_json::json!([{"grant": "d", "method": "write", "functions": ["save"]}])
+        shape,
+        serde_json::json!({"grant": "d", "method": "write", "functions": ["save"]})
     );
+    // RV3: the parameter and the call in `save`.
+    assert_eq!(
+        (g[0]["param"]["text"].as_str(), g[0]["param"]["line"].as_u64()),
+        (Some("d: Dir"), Some(5))
+    );
+    assert_eq!(g[0]["use"]["text"], r#"d.write("b", "x".to_bytes())"#);
     assert_eq!(v["not_checked"]["methods"][0]["changed"], serde_json::json!(["save"]));
     // `main` changed, `save` did not: the line is unmarked.
     let moved = SAVES.replace("save(d)?; shown(r)", "save(d)?;\n    shown(r)");
@@ -4958,4 +4969,144 @@ fn a_grant_after_the_file_replaces_the_files() {
     assert!(!out.contains("feeds.db") && !out.contains("2026-01-01"), "{out}");
     // Not checked reads the replacement's `:memory:`, not the file's `:ro`.
     assert!(out.contains("db: Db exec: the SQL text and what it changes"), "{out}");
+}
+
+/// RV3: each method a grant gained names `main`'s parameter and the first call that uses it,
+/// in the function that makes it.
+#[test]
+fn gained_methods_name_the_parameter_and_the_first_use() {
+    let s = Sides::new(OLD, NEW);
+    let (_, out, err) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {err}"));
+    let g = &v["authority"]["gained"][0];
+    assert_eq!(g["method"], "write", "{g}");
+    let at = |x: &serde_json::Value| {
+        (
+            x["text"].clone(),
+            x["file"].clone(),
+            x["line"].clone(),
+            x["col"].clone(),
+        )
+    };
+    let file = serde_json::json!(s.new);
+    assert_eq!(
+        at(&g["param"]),
+        (serde_json::json!("d: Dir"), file.clone(), 3.into(), 9.into())
+    );
+    let used = serde_json::json!(r#"d.write("b.txt", "x".to_bytes())"#);
+    assert_eq!(at(&g["use"]), (used, file, 3.into(), 40.into()));
+    // Through a helper: the helper's call.
+    let helper = "fn save(out: Dir) -> Result<(), IoErr> {\n    out.append(\"log\", \"x\".to_bytes())\n}\n\nfn main(d: Dir) -> Result<(), IoErr> { save(d)?; let _ = d.read(\"a.txt\")?; Ok(()) }";
+    let main = r#"fn main(d: Dir) -> Result<(), IoErr> { let _ = d.read("a.txt")?; Ok(()) }"#;
+    let s = Sides::new(OLD, &OLD.replace(main, helper));
+    let (_, out, _) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let g = &v["authority"]["gained"][0];
+    assert_eq!(g["functions"], serde_json::json!(["save"]), "{g}");
+    assert_eq!(g["param"]["line"], 7, "{g}");
+    assert_eq!(g["use"]["text"], r#"out.append("log", "x".to_bytes())"#, "{g}");
+    assert_eq!(
+        (g["use"]["line"].as_u64(), g["use"]["col"].as_u64()),
+        (Some(4), Some(5)),
+        "{g}"
+    );
+}
+
+/// RV3: `changed[]` names each function, tests aside, whose body or contract changed.
+#[test]
+fn changed_lists_each_function_whose_body_or_contract_changed() {
+    let old = "#[requires(x >= 0)]\nfn f(x: Int) -> Int { x }\n\nfn g(x: Int) -> Int { x + 1 }\n\nfn main() -> Int { f(1) + g(1) }\n\n#[test]\nfn t() { assert_eq(f(1), 1); }\n";
+    let new = "#[requires(x >= 1)]\nfn f(x: Int) -> Int { x }\n\nfn g(x: Int) -> Int {\n    x + 2\n}\n\nfn h() -> Int { 0 }\n\nfn main() -> Int { f(1) + g(1) + h() }\n\n#[test]\nfn t() { assert_eq(f(2), 2); }\n";
+    let s = Sides::new(old, new);
+    let (_, out, err) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {err}"));
+    let rows: Vec<_> = (v["changed"].as_array().unwrap().iter())
+        .map(|r| {
+            assert_eq!(r["file"], s.new.as_str());
+            assert!(r["program"].is_null());
+            let f = r["function"].as_str().unwrap().to_string();
+            (
+                f,
+                r["line"].as_u64().unwrap(),
+                r["body_changed"] == true,
+                r["contract_changed"] == true,
+            )
+        })
+        .collect();
+    let want = [
+        ("f".to_string(), 1, false, true),
+        ("g".to_string(), 4, true, false),
+        ("h".to_string(), 8, true, false),
+        ("main".to_string(), 10, true, false),
+    ];
+    assert_eq!(rows, want, "{out}");
+}
+
+/// RV3: `summary` gives the counts the page shows: the Tests section's `old:`, `new:` and
+/// `mutants:` lines; no contract, no proof counts.
+#[test]
+fn summary_counts_are_the_pages() {
+    let old = "fn big(a: Int, b: Int) -> Int { if a > b { a } else { b } }\n\nfn main() -> Int { big(1, 2) }\n\n#[test]\nfn bigs() { assert_eq(big(1, 2), 2); }\n";
+    let s = Sides::new(old, &old.replace("a > b", "b < a"));
+    let (_, page, _) = s.review(&[]);
+    let (_, out, _) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let sum = &v["summary"];
+    assert_eq!(
+        sum["tests"],
+        serde_json::json!({"old": {"passed": 1, "failed": 0}, "new": {"passed": 1, "failed": 0}})
+    );
+    assert!(sum["mutants"]["total"].as_u64() > Some(0), "{sum}");
+    let m = &sum["mutants"];
+    let line = format!("mutants: {} of {} killed (", m["killed"], m["total"]);
+    assert!(page.lines().any(|l| l.contains(&line)), "{line}\n{page}");
+    assert_eq!(m["total"], v["tests"]["mutants"]["rows"].as_array().unwrap().len());
+    assert_eq!(m["clause_not_listed"], 0);
+    for k in ["proved", "kept", "lost", "unknown", "refuted", "contradictory"] {
+        assert!(sum[k].is_null(), "{k}: {sum}");
+    }
+}
+
+/// RV3: `--json-and-page PATH` is one run: `--json`'s object on stdout, the page in PATH.
+#[test]
+fn json_and_page_writes_both_in_one_run() {
+    let s = Sides::new(OLD, NEW);
+    let (_, page, _) = s.review(&[]);
+    let (_, json, _) = s.review(&["--json"]);
+    let path = s.dir.path().join("page.txt");
+    let p = path.to_str().unwrap();
+    let (code, out, err) = s.review(&["--json-and-page", p]);
+    assert_eq!((code, err.as_str()), (3, ""));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), page);
+    let (a, b): (serde_json::Value, serde_json::Value) = (
+        serde_json::from_str(&out).unwrap(),
+        serde_json::from_str(&json).unwrap(),
+    );
+    assert_eq!(a["summary"], b["summary"]);
+    assert_eq!(a["exit"], b["exit"]);
+    // Usage: exit 2 with the error in the json, and in the page.
+    let (code, out, _) = s.review(&["--json-and-page", p, "--seed", "x"]);
+    assert_eq!(code, 2);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["ok"], false);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .starts_with("kio: --seed x: expected"),
+        "{out}"
+    );
+    let (code, out, _) = s.review(&["--json-and-page", "/nonexistent/dir/page.txt"]);
+    assert_eq!(code, 2);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let e = &v["errors"][0];
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("--json-and-page /nonexistent/dir/page.txt: cannot write it"),
+        "{e}"
+    );
+    assert_eq!(e["hint"], "name a file in a directory that exists");
+    let (code, out, _) = s.review(&["--json-and-page"]);
+    assert_eq!(code, 2, "{out}");
 }

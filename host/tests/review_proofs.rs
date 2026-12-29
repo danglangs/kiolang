@@ -407,6 +407,7 @@ fn the_json_fields() {
         "test",
         "vacuity",
         "values",
+        "values_ordered",
         "what",
     ];
     let twice = (c["functions"].as_array().unwrap().iter())
@@ -435,7 +436,14 @@ fn the_json_fields() {
     for k in c["kept"].as_array().unwrap() {
         assert_eq!(
             keys(k),
-            ["callees_changed", "function", "obligations", "program", "what"]
+            [
+                "callees_changed",
+                "function",
+                "listed",
+                "obligations",
+                "program",
+                "what"
+            ]
         );
     }
     for p in c["proof_changes"].as_array().unwrap() {
@@ -447,6 +455,7 @@ fn the_json_fields() {
                 "obligations",
                 "program",
                 "reason",
+                "span",
                 "status",
                 "what"
             ]
@@ -1083,4 +1092,84 @@ fn h90_surviving_mutants_of_contracted_functions_are_proved() {
     };
     assert_eq!(tests_reasons(&with), tests_reasons(&without));
     assert_eq!((code, code_without), (1, 3));
+}
+
+/// RV3: a refuted row of `proof_changes` carries its span, its values in parameter order and the
+/// replay test; `summary` counts it.
+#[test]
+fn a_refuted_proof_change_has_its_span_ordered_values_and_replay() {
+    let Some(z3) = z3() else { return };
+    let src = "#[requires(z >= 0 && z <= 100 && a >= 0 && a <= 100)]
+#[ensures(result >= z)]
+fn f(z: Int, a: Int) -> Int { z + a }
+
+fn main() -> Int { f(3, 1) }
+
+#[test]
+fn t() { assert(f(3, 0) >= 3, \"ok\"); }
+";
+    let s = Sides::new(src, &src.replace("z + a", "z - a"));
+    let (code, v) = s.json(&z3);
+    assert_eq!(code, 1);
+    let ch = (v["contracts"]["proof_changes"].as_array().unwrap().iter())
+        .find(|c| c["change"] == "refuted")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(
+        ch["span"],
+        serde_json::json!({"file": "new/app.kio", "line": 2, "col": 1})
+    );
+    let names: Vec<&str> = (ch["values_ordered"].as_array().unwrap().iter())
+        .map(|x| x["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["z", "a"], "{ch}");
+    for x in ch["values_ordered"].as_array().unwrap() {
+        assert_eq!(ch["values"][x["name"].as_str().unwrap()], x["value"], "{ch}");
+    }
+    assert!(
+        ch["replay"]
+            .as_str()
+            .unwrap()
+            .starts_with("#[test]\nfn f_refuted_ensures_1() {"),
+        "{ch}"
+    );
+    // The clause's proof has the same list.
+    let clause = &v["contracts"]["functions"][0]["clauses"][1]["proof"];
+    assert_eq!(clause["values_ordered"], ch["values_ordered"]);
+    assert_eq!(v["summary"]["refuted"], 1, "{}", v["summary"]);
+}
+
+/// RV3: `summary`'s proof counts are the page's: NEW's obligations by status, the functions
+/// with a `kept:` row (each kept claim `listed`), the claims lost; `proof_changes` rows carry
+/// NEW's span; `changed[]` names the rewritten callee.
+#[test]
+fn summary_counts_the_proofs_as_the_page_shows_them() {
+    let Some(z3) = z3() else { return };
+    let s = Sides::new(OLD, &OLD.replace(GROW, "fn grow(n: Int) -> Int { 1 + n + 0 }"));
+    let (code, v) = s.json(&z3);
+    assert_eq!(code, 0);
+    let sum = &v["summary"];
+    // `grow`'s ensures and its 2 overflow obligations, `twice`'s ensures and its call: 5.
+    let want = serde_json::json!({"proved": 5, "kept": 1, "lost": 0, "unknown": 0, "refuted": 0, "contradictory": 0});
+    for (k, n) in want.as_object().unwrap() {
+        assert_eq!(&sum[k], n, "{k}: {sum}");
+    }
+    let kept = v["contracts"]["kept"].as_array().unwrap();
+    assert!(
+        kept.iter()
+            .filter(|k| k["function"] == "twice")
+            .all(|k| k["listed"] == true),
+        "{kept:?}"
+    );
+    for ch in v["contracts"]["proof_changes"].as_array().unwrap() {
+        assert_eq!(ch["span"]["file"], "new/app.kio", "{ch}");
+    }
+    let changed = &v["changed"][0];
+    assert_eq!(
+        (changed["function"].as_str(), changed["line"].as_u64()),
+        (Some("grow"), Some(1))
+    );
+    assert_eq!(
+        (changed["body_changed"].as_bool(), changed["contract_changed"].as_bool()),
+        (Some(true), Some(false))
+    );
 }

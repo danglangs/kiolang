@@ -23,6 +23,8 @@ pub(super) struct Section {
     pub value: serde_json::Value,
     pub reasons: Vec<Reason>,
     pub solver: Option<prove::Solver>,
+    /// RV3's `summary` counts of the proofs: `{proved, kept, lost, unknown, refuted, contradictory}`.
+    pub counts: serde_json::Value,
 }
 
 pub(super) fn section(
@@ -48,6 +50,7 @@ pub(super) fn section(
             value: json!(null),
             reasons: Vec::new(),
             solver: None,
+            counts: counts(&Compared::default()),
         };
     }
     // The solver `--solver` names, else the pinned z3 on `PATH`; without one, proofs do not run
@@ -449,7 +452,17 @@ pub(super) fn section(
         value,
         reasons,
         solver: found,
+        counts: counts(&compared),
     }
+}
+
+/// The proofs' counts as the page shows them: NEW's obligations by status, the functions with a
+/// `kept:` row, the claims no longer proved (RV3).
+fn counts(c: &Compared) -> serde_json::Value {
+    let n = |w: &str| c.statuses.get(w).copied().unwrap_or(0);
+    let lost = c.changes.iter().filter(|ch| ch["change"] == "lost").count();
+    json!({"proved": n("proved"), "kept": c.kept_listed, "lost": lost, "unknown": n("unknown"),
+        "refuted": n("refuted"), "contradictory": n("contradictory")})
 }
 
 /// Each clause and invariant whose proof settles it, `proved` or `refuted`, by function (as the
