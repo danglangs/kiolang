@@ -1,0 +1,26 @@
+# .github/workflows/kio-review.yml: `kio review` on every pull request. It runs the pull
+# request's code (inside kio's sandbox) with a read-only token and no secrets; the summary is the
+# job summary and the `kio-review` artifact. Posting it as a comment is kio-review-comment.yml.
+name: kio review
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04 # the pinned z3 needs glibc 2.39
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }} # NEW is the head; OLD is the base commit
+          fetch-depth: 0 # the base's files are read from git
+          persist-credentials: false
+      # Pin the action by commit SHA to trust only what you reviewed.
+      - uses: danglangs/kiolang@v0.1.41
+        with:
+          kio-version: v0.1.41
+          # The release's kio-x86_64-unknown-linux-musl.tar.gz.sha256, so the archive is checked
+          # against what you pinned, not only against a file from the same release.
+          kio-sha256: <sha256 of kio-x86_64-unknown-linux-musl.tar.gz>
+          program: app.kio
+          grants: app.grants
+          policy: .github/kio-review.policy # read at the base, so a pull request cannot loosen it

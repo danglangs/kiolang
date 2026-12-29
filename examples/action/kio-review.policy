@@ -1,0 +1,5 @@
+# .github/kio-review.policy: which `kio review` reasons pass the step. Without a policy, every
+# exit 1 and exit 3 reason fails it. Read at the pull request's base.
+allow = contracts.clause_added   # a new clause is more evidence, not less
+fuel_growth = 10                 # a test whose fuel grows over 10% fails the step
+# A growth limit with `allow = tests.removed` is refused: a renamed test is not compared.

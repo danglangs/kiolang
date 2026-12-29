@@ -1,0 +1,92 @@
+# .github/workflows/kio-review-comment.yml (optional): posts kio-review.yml's summary on the pull
+# request. It runs from the default branch after the review finishes and never checks out or runs
+# the pull request's code. A pull request can change the review workflow, so it can write
+# anything into the artifact: the artifact is untrusted text, the pull request is found from the
+# event, and a pull request that changes .github/ gets no summary.
+name: kio review comment
+on:
+  workflow_run:
+    workflows: [kio review]
+    types: [completed]
+permissions:
+  actions: read
+  pull-requests: write
+jobs:
+  comment:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.path == '.github/workflows/kio-review.yml'
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          python3 -I - <<'EOF'
+          import json, os, re, stat, subprocess, sys, tempfile, urllib.parse
+          env = os.environ
+          repo, sha = env["REPO"], env["HEAD_SHA"]
+          MARKER = "<!-- kio-review -->"
+          UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏  ‪-‮⁦-⁩]")
+
+          def gh(*args, check=True):
+              return subprocess.run(["gh", *args], capture_output=True, text=True, check=check)
+
+          if env["WORKFLOW_PATH"] != ".github/workflows/kio-review.yml":
+              sys.exit(f"run {env['RUN_ID']} is {env['WORKFLOW_PATH']}, not .github/workflows/kio-review.yml")
+          if not re.fullmatch(r"[0-9a-f]{40}", sha):
+              sys.exit("head_sha is not a commit id")
+
+          # The pull request, from the event (never the artifact): open, at the reviewed commit,
+          # from that repository and branch.
+          head = urllib.parse.quote(f"{env['HEAD_OWNER']}:{env['HEAD_BRANCH']}", safe="")
+          prs = [p for p in json.loads(gh("api", f"repos/{repo}/pulls?state=open&head={head}").stdout)
+                 if p["head"]["sha"] == sha and (p["head"].get("repo") or {}).get("full_name") == env["HEAD_REPO"]
+                 and p["head"]["ref"] == env["HEAD_BRANCH"]]
+          if len(prs) != 1:
+              print(f"no single open pull request at {sha} from {env['HEAD_REPO']}:{env['HEAD_BRANCH']}; nothing posted")
+              sys.exit(0)
+          pr = prs[0]["number"]
+
+          def post(text):
+              with open("body.json", "w") as f:
+                  json.dump({"body": f"{MARKER}\n**kio review** of {sha} ([run]({env['RUN_URL']}), {env['CONCLUSION']})\n\n{text}"}, f)
+              ids = gh("api", "--paginate", f"repos/{repo}/issues/{pr}/comments", "--jq",
+                       f'.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("{MARKER}"))) | .id').stdout.split()
+              if ids:
+                  gh("api", "--method", "PATCH", f"repos/{repo}/issues/comments/{ids[0]}", "--input", "body.json")
+              else:
+                  gh("api", "--method", "POST", f"repos/{repo}/issues/{pr}/comments", "--input", "body.json")
+
+          # A pull request that changes .github/ can change what the review ran: show no summary.
+          changed = json.loads(gh("api", f"repos/{repo}/pulls/{pr}").stdout)["changed_files"]
+          files = gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/files", "--jq",
+                     ".[] | .filename, (.previous_filename // empty)").stdout.splitlines()
+          if changed > 3000 or any(f.startswith(".github/") for f in files):
+              post("This pull request changes .github/ (or more files than the API lists); no review summary shown.")
+              sys.exit(0)
+
+          try:
+              d = tempfile.mkdtemp(dir=env.get("RUNNER_TEMP"))
+              gh("run", "download", env["RUN_ID"], "--repo", repo, "--name", "kio-review", "--dir", d)
+              p = os.path.join(d, "summary.md")
+              if not stat.S_ISREG(os.lstat(p).st_mode):
+                  raise OSError("summary.md is not a regular file")
+              with open(p, "rb") as f:
+                  text = f.read(60000).decode("utf-8", errors="replace")
+          except (OSError, subprocess.CalledProcessError) as e:
+              post(f"No review summary for {sha}.")
+              sys.exit(f"no review summary: {e}")
+          text = UNSAFE.sub("?", text)
+          fence = "`" * max(3, max((len(m) for m in re.findall(r"`+", text)), default=0) + 1)
+          post(f"The review job's summary, as text:\n\n{fence}text\n{text}\n{fence}")
+          EOF

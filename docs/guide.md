@@ -1433,6 +1433,33 @@ Exit 1: a side or entry does not check, G or an entry's grants do not bind, T or
 
 **What it compares.** Two source trees, OLD's and NEW's, each checked, tested and measured by the one `kio` binary that runs the review (its version is in Identity); never an old binary against a new one. So after a kio upgrade, review the change that adapts the code: OLD failing its own tests (`not checked  old: .. the base fails its own tests`) is the new binary refusing what the old one ran, NEW's passing shows the fix, and the fuel lines compare both trees under the new binary. Fuel under the old binary is that binary's to report (`kio test --verbose` with each).
 
+### Reviewing in CI
+
+`action.yml` at the repository root runs `kio review` on a pull request ([examples/action](../examples/action)). It writes OLD from the base commit (every file under the program's directory, and the paths its `kio.deps` names), runs `kio review PROGRAM --base OLD --json` and the text page, and writes the job summary from the json: the verdict first, then Authority, Contracts, Tests, Resources and Not checked. Text the json quotes from the code stays on its line (newlines shown as `\n`, 300 characters at most) and each section has its own size budget, so quoted code cannot forge a line or push a section out. Mutants of a clause the solver proved or refuted are counted on one line (`clause mutants: 3 of money::refund ensures 1 not killed (the clause is proved)`), not listed as survivors.
+
+```
+### Kio review: FAILED
+Why
+  fails: contracts.refuted: money::refund: ensures 1 `result >= 0 && result <= paid` refuted at shop/money.kio:3:1: values paid = 0, asked = 1
+Contracts
+  proved 4, kept 0, lost 0, unknown 0, refuted 1
+  refuted: money::refund: ensures 1 `result >= 0 && result <= paid` at shop/money.kio:3:1: asked = 1, paid = 0
+    replay (paste it; `kio test` fails on it):
+      ...
+```
+
+| Verdict | When | Step |
+|---|---|---|
+| `OK` | exit 0, or exit 3 with every reason allowed by the policy | passes |
+| `REVIEW REQUIRED` | exit 3 with a reason the policy does not allow, or a test over a growth limit | fails |
+| `FAILED` | exit 1 or 2, or no json, or json that disagrees with the exit | fails |
+
+Inputs: `kio-version` (a release tag) with `kio-sha256` (the archive's sha256 for the runner's OS: set it, or the archive is checked only against a file from the same release), `kio-path` (a binary on the runner instead, for testing or a self-hosted runner), `program`, `base-ref` (default the pull request's base), `grants`, `tests` (`--test-grants`), `args` (more flags), `policy`, `solver` (`pinned` installs the z3 kio pins, `none`, or a path). Outputs `verdict` and `exit-code`; the summary, json and page are the `kio-review` artifact.
+
+The policy is a file of `key = value` lines, read at the base so a pull request cannot loosen its own: `allow = authority.added, tests.removed` (exit-3 kinds, `section.kind` as in `exit.reasons`; an exit-1 kind is refused), `fuel_growth = 10` and `memory_growth = 10` (percent per test, at least 2). A limit compares a test present on both sides, so a policy with a limit cannot also allow `tests.removed` (a renamed test would escape it). Without a policy, every exit-1 and exit-3 reason fails the step.
+
+The review job needs `contents: read` only and no secrets: it runs the pull request's code. Check out the pull request's head (`ref: ${{ github.event.pull_request.head.sha }}`), not the default merge commit, so NEW and the base commit OLD is read from line up. `examples/action/kio-review-comment.yml` posts the summary as a comment from a separate `workflow_run` job (`pull-requests: write`) that never checks out or runs the pull request's code: it takes only runs of `.github/workflows/kio-review.yml`, finds the pull request from the event (open, at the reviewed commit, same repository and branch), shows no summary for one that changes `.github/`, posts the artifact as text in a code block under the commit's sha, and replaces its comment with `No review summary for SHA` when the artifact is missing. A pull request can edit the review workflow itself, so protect `.github/` (CODEOWNERS) for the check to mean anything. `tools/review-action/test.sh` runs the action's steps on a scratch repository.
+
 ## Compiling
 
 Every `kio run` compiles the program to native code in memory (about 20-25 ms of a hello run's 30 ms); nothing compiled is kept on disk or loaded from it, since native code loaded from a file a program could write would run as the host. `--listen` compiles once at startup. Earlier versions kept compiled programs in `~/.cache/kio` (or `$XDG_CACHE_HOME/kio`); kio no longer reads that directory, and you can delete it.

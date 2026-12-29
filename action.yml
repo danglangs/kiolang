@@ -1,0 +1,99 @@
+name: kio review
+description: Run `kio review` on a pull request and write its evidence to the job summary.
+branding:
+  icon: check-square
+  color: gray-dark
+inputs:
+  kio-version:
+    description: A kio release tag, such as v0.1.40. The binary comes from that release, its sha256 checked. Required unless kio-path is set.
+    required: false
+    default: ''
+  kio-sha256:
+    description: The release archive's expected sha256 (recommended; the archive for the runner's OS). Without it, the archive is checked only against the release's own .sha256 file.
+    required: false
+    default: ''
+  kio-path:
+    description: A kio binary already on the runner, used instead of kio-version (for testing, or a self-hosted runner).
+    required: false
+    default: ''
+  program:
+    description: NEW's root, relative to the repository root, such as app.kio.
+    required: true
+  base-ref:
+    description: The revision OLD is read from. Default the pull request's base commit.
+    required: false
+    default: ${{ github.event.pull_request.base.sha }}
+  grants:
+    description: A grants file for main (`kio review --grants`).
+    required: false
+    default: ''
+  tests:
+    description: A grants file for the tests (`kio review --test-grants`).
+    required: false
+    default: ''
+  args:
+    description: More `kio review` flags, split as a shell would (no expansion).
+    required: false
+    default: ''
+  policy:
+    description: A policy file of `key = value` lines (guide.md, Reviewing in CI). Default every exit 1 and exit 3 reason fails the step.
+    required: false
+    default: ''
+  solver:
+    description: '`pinned` installs the z3 kio pins (tools/install-z3.sh), `none` reviews without proofs, or a path to that z3.'
+    required: false
+    default: pinned
+outputs:
+  verdict:
+    description: OK, REVIEW REQUIRED or FAILED.
+    value: ${{ steps.review.outputs.verdict }}
+  exit-code:
+    description: kio review's exit code (2 when it could not review).
+    value: ${{ steps.review.outputs.exit-code }}
+runs:
+  using: composite
+  steps:
+    - id: tools
+      shell: bash
+      env:
+        KIO_VERSION: ${{ inputs.kio-version }}
+        KIO_SHA256: ${{ inputs.kio-sha256 }}
+        KIO_PATH: ${{ inputs.kio-path }}
+        SOLVER: ${{ inputs.solver }}
+        ACTION: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        if [ -n "$KIO_PATH" ]; then kio=$KIO_PATH
+        elif [ -z "$KIO_VERSION" ]; then echo "::error::kio review: set kio-version (a release tag) or kio-path"; exit 1
+        else kio=$("$ACTION/tools/review-action/install-kio.sh" "$KIO_VERSION" "$KIO_SHA256"); fi
+        "$kio" --version
+        case $SOLVER in
+          pinned) z3=$("$ACTION/tools/install-z3.sh" "$RUNNER_TEMP/kio-z3") ;;
+          none) z3= ;;
+          *) z3=$SOLVER ;;
+        esac
+        { echo "kio=$kio"; echo "z3=$z3"; } >>"$GITHUB_OUTPUT"
+    - id: review
+      shell: bash
+      env:
+        RV_KIO: ${{ steps.tools.outputs.kio }}
+        RV_SOLVER: ${{ steps.tools.outputs.z3 }}
+        RV_PROGRAM: ${{ inputs.program }}
+        RV_BASE: ${{ inputs.base-ref }}
+        RV_GRANTS: ${{ inputs.grants }}
+        RV_TESTS: ${{ inputs.tests }}
+        RV_ARGS: ${{ inputs.args }}
+        RV_POLICY: ${{ inputs.policy }}
+        RV_OUT: ${{ runner.temp }}/kio-review
+        ACTION: ${{ github.action_path }}
+      run: python3 -I "$ACTION/tools/review-action/review.py"
+    - if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: kio-review
+        path: |
+          ${{ runner.temp }}/kio-review/summary.md
+          ${{ runner.temp }}/kio-review/review.json
+          ${{ runner.temp }}/kio-review/review.txt
+        if-no-files-found: ignore
+        retention-days: 14

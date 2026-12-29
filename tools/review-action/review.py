@@ -1,0 +1,636 @@
+#!/usr/bin/env python3
+"""RV1: the review step of action.yml. Writes OLD's files from git, runs `kio review --json` and
+the text page, writes the job summary from the json, and applies the policy.
+
+Environment (action.yml sets it from the inputs): RV_KIO, RV_PROGRAM, RV_BASE (a git revision),
+RV_GRANTS, RV_TESTS, RV_ARGS, RV_POLICY, RV_SOLVER (a z3 path, or empty), RV_OUT (a fresh
+directory for summary.md, review.json, review.txt). GITHUB_STEP_SUMMARY and GITHUB_OUTPUT as
+GitHub sets them; each is optional.
+
+Exit 0 when the verdict is OK, 1 otherwise (REVIEW REQUIRED, FAILED, or kio could not review).
+"""
+
+import json
+import math
+import os
+import posixpath
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+# exit.reasons kinds, as section.kind (guide.md, Reviewing a change). An exit-1 kind cannot be
+# allowed: it is a failure, not a change to approve.
+EXIT3 = {
+    "authority.added",
+    "dependencies.added",
+    "dependencies.changed",
+    "tests.removed",
+    "tests.written_survived",
+    "contracts.clause_added",
+    "contracts.clause_removed",
+    "contracts.clause_changed",
+    "contracts.invariant_added",
+    "contracts.invariant_removed",
+    "contracts.invariant_changed",
+    "contracts.proof_lost",
+    "contracts.assumes",
+    "contracts.assumes_weaker",
+}
+EXIT1 = {
+    "authority.check",
+    "authority.bind",
+    "tests.failed",
+    "tests.mutants_unfinished",
+    "tests.mutation_entry",
+    "contracts.refuted",
+    "identity.file_changed",
+}
+LIST_CAP = 20  # lines per list before "and N more"
+SURVIVORS = 5  # surviving mutants shown
+FIELD_CAP = 300  # characters of one field from the json
+LINE_CAP = 400  # characters of one summary line
+# Characters per section, so no section can push another out (60,000 in all; a PR comment holds
+# 65,536). Not checked gets the most: what no check covers is the last thing to lose.
+BUDGET = {"Why": 10000, "Authority": 9000, "Contracts": 9000, "Tests": 8000, "Resources": 4000, "Not checked": 12000}
+# Stripped from text the review quotes: C0 and C1 controls, DEL, bidi marks and overrides, line and
+# paragraph separators (newlines are escaped instead).
+UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+REV = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+class Stop(Exception):
+    """kio could not review, or the setup is wrong: the step fails with this message."""
+
+
+def git(*args, binary=False):
+    r = subprocess.run(["git", *args], capture_output=True)
+    if r.returncode != 0:
+        raise Stop(f"git {' '.join(args)}: {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout if binary else r.stdout.decode()
+
+
+def safe_rel(path):
+    """A repository path that stays inside the tree, or None."""
+    p = posixpath.normpath(path)
+    if p.startswith("/") or p == ".." or p.startswith("../") or "/.git/" in f"/{p}/":
+        return None
+    return p
+
+
+def write_blob(rev, path, dest):
+    """`git show REV:PATH` into DEST/PATH when PATH is a regular file at REV."""
+    for entry in git("ls-tree", "-z", "--full-tree", rev, "--", path).split("\0"):
+        if not entry:
+            continue
+        meta, name = entry.split("\t", 1)
+        mode, kind, sha = meta.split()
+        if kind == "blob" and mode in ("100644", "100755") and name == path:
+            out = os.path.join(dest, name)
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with open(out, "wb") as f:
+                f.write(git("cat-file", "blob", sha, binary=True))
+            return True
+    return False
+
+
+def write_old(rev, program, dest):
+    """OLD at REV: every regular file under the program's directory (modules, kio.deps, grants,
+    test fakes, requirements), then each path the directory's kio.deps names. Symlinks and
+    submodules are skipped; a path leaving the tree is skipped."""
+    root = posixpath.dirname(program)
+    os.makedirs(os.path.join(dest, root), exist_ok=True)
+    spec = [root] if root else []
+    listing = git("ls-tree", "-r", "-z", "--full-tree", rev, "--", *spec)
+    for entry in listing.split("\0"):
+        if not entry:
+            continue
+        meta, name = entry.split("\t", 1)
+        mode, kind, sha = meta.split()
+        if kind != "blob" or mode not in ("100644", "100755") or safe_rel(name) != name:
+            continue
+        out = os.path.join(dest, name)
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with open(out, "wb") as f:
+            f.write(git("cat-file", "blob", sha, binary=True))
+    deps = os.path.join(dest, root, "kio.deps")
+    if os.path.isfile(deps):
+        with open(deps, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                fields = line.split("#", 1)[0].split()
+                if len(fields) >= 2:
+                    p = safe_rel(posixpath.join(root, fields[1]))
+                    if p and not os.path.exists(os.path.join(dest, p)):
+                        write_blob(rev, p, dest)
+
+
+def resolve_base(rev):
+    """REV (a commit id or a valid ref name) as a commit, fetched from origin when the checkout
+    lacks it."""
+    ok = not rev.startswith("-") and (
+        REV.fullmatch(rev)
+        or subprocess.run(["git", "check-ref-format", "--allow-onelevel", rev], capture_output=True).returncode == 0
+    )
+    if not ok:
+        raise Stop(f"base-ref `{clean(rev)}`: want a commit id or a ref name")
+    if subprocess.run(["git", "cat-file", "-e", f"{rev}^{{commit}}"], capture_output=True).returncode != 0:
+        git("fetch", "--no-tags", "--depth=1", "--", "origin", rev)
+        rev = "FETCH_HEAD"
+    return git("rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}").strip()
+
+
+def read_policy(path, rev):
+    """PATH as it is at REV (the base), so a pull request cannot loosen its own policy: `key =
+    value` lines, `allow = KIND, ..` (repeatable), `fuel_growth = PERCENT`, `memory_growth =
+    PERCENT`; `#` comments. Returns (allow, limits, note)."""
+    allow, limits = set(), {}
+    if not path:
+        return allow, limits, None
+    if safe_rel(path) != path:
+        raise Stop(f"policy `{path}`: want a path relative to the repository root")
+    r = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True)
+    if r.returncode != 0:
+        return allow, limits, f"policy {path} is not in the base; the defaults apply until it is merged"
+    lines = r.stdout.decode("utf-8", errors="replace").splitlines()
+    for n, line in enumerate(lines, 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        key, eq, value = (s.strip() for s in line.partition("="))
+        where = f"policy {path}:{n}"
+        if not eq:
+            raise Stop(f"{where}: `{line}` is not `key = value`")
+        if key == "allow":
+            for kind in (k.strip() for k in value.split(",")):
+                if kind in EXIT1:
+                    raise Stop(f"{where}: {kind} is a failure (kio exits 1); a policy cannot allow it")
+                if kind not in EXIT3:
+                    raise Stop(f"{where}: unknown kind `{kind}`; one of {', '.join(sorted(EXIT3))}")
+                allow.add(kind)
+        elif key in ("fuel_growth", "memory_growth"):
+            try:
+                pct = float(value)
+            except ValueError:
+                pct = math.nan
+            if not math.isfinite(pct):
+                raise Stop(f"{where}: {key} wants a percent, got `{value}`")
+            if pct < 2:
+                raise Stop(f"{where}: {key} below 2: kio lists only tests that moved by more than 2%")
+            limits[key] = pct
+        else:
+            raise Stop(f"{where}: unknown key `{key}`; one of allow, fuel_growth, memory_growth")
+    if limits and "tests.removed" in allow:
+        # A growth limit covers tests on both sides; a renamed test is removed and added.
+        raise Stop(f"policy {path}: a growth limit with `allow = tests.removed` is void (rename a test and it is not compared); drop one")
+    return allow, limits, None
+
+
+# --- the summary, from the json ---------------------------------------------------------------
+
+def clean(s):
+    """One field of the review (it quotes PR code) on one line: newlines escaped, controls and
+    bidi characters stripped, at most FIELD_CAP characters."""
+    s = str(s).replace("\r", "\\r").replace("\n", "\\n").replace("\t", " ")
+    s = UNSAFE.sub("?", s)
+    return s if len(s) <= FIELD_CAP else s[: FIELD_CAP - 2] + ".."
+
+
+def lines_of(s):
+    """A multi-line field, each line cleaned."""
+    return [clean(x) for x in str(s).split("\n")]
+
+
+def at(span):
+    if span and span.get("file"):
+        return clean(f"{span['file']}:{span.get('line')}:{span.get('col')}")
+    return None
+
+
+def capped(lines, indent="  "):
+    if len(lines) <= LIST_CAP:
+        return lines
+    return lines[:LIST_CAP] + [f"{indent}.. and {len(lines) - LIST_CAP} more (the page has them all)"]
+
+
+def pct(old, new):
+    if not old:
+        return "new"
+    v = (new - old) * 100 / old
+    r = math.ceil(abs(v) * 100) / 100  # away from zero, as the page rounds
+    return f"{'-' if v < 0 else '+'}{r:.2f}%"
+
+
+def kb(b):
+    return f"{int(b) // 1024} KB"
+
+
+def error_line(e):
+    if isinstance(e, dict):
+        where = at(e)
+        msg = lines_of(e.get("message", ""))
+        out = [f"error: {where + ': ' if where else ''}{msg[0]}"] + [f"  {m}" for m in msg[1:]]
+        if e.get("hint"):
+            out.append(f"  hint: {clean(e['hint'])}")
+        return out
+    return [f"error: {clean(e)}"]
+
+
+def authority(d):
+    a = d.get("authority") or {}
+    out = []
+    for e in (a.get("errors") or []) + (a.get("grant_errors") or []):
+        for x in error_line(e):
+            if x not in out:
+                out.append(x)
+    errors = bool(out)
+    if a.get("new_entry"):
+        out.append("new entry: the base has no file at this path")
+
+    def grant_lines(src, prefix=""):
+        lines = []
+        gained = {}
+        for g in src.get("gained") or []:
+            gained.setdefault(g["grant"], []).append(g)
+        for g in src.get("grants") or []:
+            lines.append(prefix + clean(g))
+            name = g[2:].split(":", 1)[0]
+            for x in gained.get(name, []):
+                lines.append(f"{prefix}    {clean(x['method'])} in {clean(', '.join(x['functions']))}")
+        if not src.get("grants"):
+            lines += [prefix + clean(f) for f in src.get("funcs") or []]
+        return lines
+
+    lines = grant_lines(a)
+    out += lines or ([] if errors else ["no change in authority"])
+    gf = a.get("grants_file")
+    if gf:
+        if gf.get("not_compared"):
+            out.append(f"{clean(gf['path'])}: not compared: {clean(gf['not_compared'])}")
+        out += [f"{clean(gf['path'])}: {clean(x)}" for x in gf.get("diff") or []]
+    if a.get("bound"):
+        out.append("grants bind main: " + clean(", ".join(a["bound"])))
+    for e in a.get("entries") or []:
+        p = f"{clean(e.get('entry'))}: "
+        if e.get("new_entry"):
+            out.append(p + "new entry")
+        if e.get("test_root"):
+            out.append(p + "test root, no main")
+        out += grant_lines(e, p)
+    return capped(out)
+
+
+def contracts(d):
+    c = d.get("contracts")
+    if c is None:
+        if (d.get("authority") or {}).get("errors"):
+            return ["not run (see Authority)"]
+        return ["no contract or invariant on either side"]
+    out = []
+    proofs = {}  # (function, program, what) -> NEW's proof
+    unchecked = []
+    for fn in c.get("functions") or []:
+        name = fn["function"]
+        for cl in fn.get("clauses") or []:
+            if cl.get("proof"):
+                proofs[(name, fn.get("program"), cl["proof"]["what"])] = cl["proof"]
+            if cl.get("status") == "not checked":
+                why = f": {clean(cl['why'])}" if cl.get("why") else ""
+                unchecked.append(f"not checked: {clean(name)}: {clean(cl['kind'])} {clean(cl['index'])} `{clean(cl['text'])}`{why}")
+        for ob in fn.get("obligations") or []:
+            proofs[(name, fn.get("program"), ob["what"])] = ob
+
+    def refuted_under(p):
+        return any(
+            x.get("status") == "refuted" or any(r.get("status") == "refuted" for r in x.get("rests_on") or [])
+            for x in (p or {}).get("assumes") or []
+        )
+
+    # `kept` lists every obligation proved the same on both sides; like the page, keep the ones
+    # whose callee changed and that rest on nothing refuted, one line per function.
+    kept = {}
+    for k in c.get("kept") or []:
+        if k.get("callees_changed") and not refuted_under(proofs.get((k["function"], k.get("program"), k["what"]))):
+            row = kept.setdefault((k["function"], k.get("program")), [[], set()])
+            row[0].append(k["what"].split(" `")[0])
+            row[1].update(k["callees_changed"])
+    changes = c.get("proof_changes") or []
+    n = {s: sum(p.get("status") == s for p in proofs.values()) for s in ("proved", "unknown", "refuted", "contradictory")}
+    lost = sum(ch["change"] == "lost" for ch in changes)
+    counts = f"proved {n['proved']}, kept {len(kept)}, lost {lost}, unknown {n['unknown']}, refuted {n['refuted']}"
+    if n["contradictory"]:
+        counts += f", contradictory {n['contradictory']}"
+    if c.get("not_run"):
+        out.append(f"proofs not run: {clean(c['not_run'].get('why'))}")
+    else:
+        out.append(counts)
+
+    for (name, _, what), p in proofs.items():
+        where = at(p.get("span"))
+        if p.get("status") == "refuted":
+            values = ", ".join(f"{clean(k)} = {clean(v)}" for k, v in (p.get("values") or {}).items())
+            out.append(f"refuted: {clean(name)}: {clean(what)} at {where}" + (f": {values}" if values else ""))
+            if p.get("test"):
+                out.append("  replay (paste it; `kio test` fails on it):")
+                out += [f"    {t}" for t in lines_of(p["test"])]
+        elif p.get("status") in ("unknown", "contradictory"):
+            out.append(f"{clean(p['status'])}: {clean(name)}: {clean(what)} at {where}: {clean(p.get('reason') or '')}")
+
+    for ch in c.get("changes") or []:
+        place = clean(f"{ch['loop']}.{ch['index']}" if ch.get("loop") is not None else ch.get("index"))
+        kind = clean(ch["kind"])
+        if ch["change"] == "added":
+            out.append(f"clause added: {clean(ch['function'])}: {kind} {place} `{clean(ch.get('text'))}`")
+        elif ch["change"] == "removed":
+            out.append(f"clause removed: {clean(ch['function'])}: {kind} {place} `{clean(ch.get('old_text'))}`")
+        else:
+            out.append(f"clause changed: {clean(ch['function'])}: {kind} {place} `{clean(ch.get('old_text'))}` -> `{clean(ch.get('text'))}`")
+
+    for ch in changes:
+        f, kind = clean(ch["function"]), ch["change"]
+        if kind == "lost":
+            out.append(f"lost: {f}: {clean(ch.get('what'))}: {clean(ch.get('reason') or ch.get('status'))}")
+        elif kind == "gained":
+            out.append(f"newly proved: {f}: {clean(ch.get('what'))}")
+        elif kind == "changed":
+            out.append(f"proved again, obligation changed: {f}: {clean(ch.get('what'))}")
+        elif kind == "not_compared":
+            out.append(f"not compared: {f}: {clean(ch.get('what'))}: {clean(ch.get('reason') or '')}")
+        elif kind == "assumes":
+            out.append(f"new assumption: {f} assumes `{clean(ch.get('name'))}`'s {clean(ch.get('kind'))} ({clean(ch.get('status'))})")
+        elif kind == "assumes_weaker":
+            out.append(f"weaker assumption: {f} assumes `{clean(ch.get('name'))}`'s {clean(ch.get('kind'))}, now {clean(ch.get('status'))}")
+    for (f, _), (whats, callees) in kept.items():
+        callees = ", ".join(f"`{x}`" for x in sorted(callees))
+        out.append(f"kept: {clean(f)}: {clean(', '.join(whats))} ({clean(callees)} changed, the contract did not)")
+    m = c.get("mutants")
+    if m and m.get("total"):
+        out.append(f"contract mutants: {clean(m['killed'])} of {clean(m['total'])} killed")
+    return capped(out + unchecked)
+
+
+def clause_status(d):
+    """(function, "ensures 1") -> the clause's status in NEW."""
+    out = {}
+    for fn in (d.get("contracts") or {}).get("functions") or []:
+        for cl in fn.get("clauses") or []:
+            if cl.get("loop") is None:
+                out[(fn["function"], f"{cl['kind']} {cl['index']}")] = cl.get("status")
+    return out
+
+
+def tests(d):
+    t = d.get("tests")
+    if t is None:
+        return ["did not run (see Authority)"]
+    out = []
+    if t.get("setup_error"):
+        out += error_line(t["setup_error"])
+    old, new = t.get("old") or {}, t.get("new") or {}
+    out.append(clean(f"old: {old.get('passed', 0)} passed, {old.get('failed', 0)} failed; new: {new.get('passed', 0)} passed, {new.get('failed', 0)} failed"))
+    for side in (old, new):
+        for e in side.get("errors") or []:
+            out += error_line(e)
+    for f in t.get("failures") or []:
+        e = f.get("error") or {}
+        msg = lines_of(e["message"]) if e.get("message") else []
+        out.append(f"FAIL {clean(f['name'])}" + (f" at {at(e)}" if at(e) else "") + (f": {msg[0]}" if msg else ""))
+        out += [f"  {m}" for m in msg[1:]]
+    if t.get("added"):
+        out.append("added: " + clean(", ".join(t["added"])))
+    if t.get("removed"):
+        out.append("removed: " + clean(", ".join(t["removed"])))
+    for c in t.get("changed_detail") or []:
+        why = ["own text changed"] if c.get("own") else []
+        if c.get("reaches"):
+            why.append("reaches changed " + ", ".join(c["reaches"]))
+        out.append(f"changed: {clean(c['name'])}" + (f" ({clean('; '.join(why))})" if why else ""))
+    unreached = [u["function"] for u in t.get("unreached_changed") or []]
+    if unreached:
+        out.append("changed, reached by no test: " + clean(", ".join(unreached)))
+    m = t.get("mutants")
+    if m:
+        if m.get("error"):
+            out += error_line(m["error"])
+        rows = m.get("rows") or []
+        killed = [r for r in rows if r.get("killed_by")]
+        out.append(clean(f"mutants: {len(killed)} of {len(rows)} killed (seed {m.get('seed')}; {m.get('drawn')} drawn of {m.get('sites')} sites" + (f", {m['did_not_check']} did not check" if m.get("did_not_check") else "") + ")"))
+        survivors = [r for r in rows if not r.get("killed_by")]
+        # A mutant of a clause the solver proved or refuted weakens a claim already settled:
+        # one line per clause, not a survivor row each.
+        settled = clause_status(d)
+        by_clause = {}
+        for r in survivors:
+            st = settled.get((r.get("function"), r.get("clause"))) if r.get("clause") else None
+            if st in ("proved", "refuted"):
+                by_clause.setdefault((r.get("function"), r.get("clause"), st), []).append(r)
+        survivors = [r for r in survivors if not any(r in v for v in by_clause.values())]
+        for (f, cl, st), rs in by_clause.items():
+            out.append(f"clause mutants: {len(rs)} of {clean(f)} {clean(cl)} not killed (the clause is {st})")
+        for r in survivors[:SURVIVORS]:
+            src = "written" if r.get("written") else r.get("source", "generated")
+            proof = f"; proof: {clean(r['proof'])}" if r.get("proof") else ""
+            out.append(f"survived ({clean(src)}): {clean(r.get('file'))}:{clean(r.get('line'))}:{clean(r.get('col'))}: {clean(r.get('function'))}: {clean(r.get('description'))}{proof}")
+        if len(survivors) > SURVIVORS:
+            out.append(f"  .. and {len(survivors) - SURVIVORS} more survived (the page has them all)")
+        for u in m.get("unmutated_changed") or []:
+            out.append(f"not mutated: {clean(u['function'])} ({clean(u.get('reason'))})")
+    return capped(out)
+
+
+def resources(d, limits):
+    r = d.get("resources")
+    if r is None:
+        return ["not measured"], []
+    out, over = [], []
+    if r.get("failed"):
+        out.append(f"{clean(r['failed'])} test(s) failed in new; left out")
+    for row in r.get("rows") or []:
+        (fo, fn), (mo, mn) = row["fuel"], row["peak_memory"]
+        line = f"{clean(row['name'])}: fuel {int(fo)} -> {int(fn)} ({pct(fo, fn)}), peak memory {kb(mo)} -> {kb(mn)} ({pct(mo, mn)})"
+        if row.get("unchanged_code"):
+            line += "; unchanged code"
+        for key, old, new in (("fuel_growth", fo, fn), ("memory_growth", mo, mn)):
+            lim = limits.get(key)
+            if lim is not None and old and (new - old) * 100 / old > lim:
+                line += f"; over the policy's {key} {lim:g}%"
+                over.append(f"policy {key} {lim:g}%: {clean(row['name'])} {pct(old, new)}")
+        out.append(line)
+    if not r.get("rows"):
+        out.append("no test changed by more than 2%")
+    for a in r.get("added") or []:
+        out.append(f"added: {clean(a['name'])}: fuel {clean(a.get('fuel'))}, peak memory {kb(a.get('peak_memory') or 0)}")
+    tot = r.get("total")
+    if tot:
+        (fo, fn), (mo, mn) = tot["fuel"], tot["peak_memory"]
+        out.append(f"total over {clean(r.get('tests'))} tests: fuel {int(fo)} -> {int(fn)} ({pct(fo, fn)}), largest peak memory {kb(mo)} -> {kb(mn)}")
+    return capped(out), over
+
+
+def not_checked(d):
+    nc = d.get("not_checked") or {}
+    out = []
+    unseen = (d.get("identity") or {}).get("unseen") or []
+    if unseen:
+        out.append("files kio did not read: " + ", ".join(clean(u) for u in unseen[:LIST_CAP]) + (f" .. and {len(unseen) - LIST_CAP} more" if len(unseen) > LIST_CAP else ""))
+    for m in nc.get("methods") or []:
+        p = f"{clean(m['entry'])}: " if m.get("entry") else ""
+        line = f"{p}{clean(m['grant'])}: {clean(m['type'])} {clean(', '.join(m['methods']))}: {clean(m['what'])}"
+        if m.get("changed"):
+            line += f" (changed code using it: {clean(', '.join(m['changed']))})"
+        out.append(line)
+    for dep in nc.get("deps") or []:
+        p = f"{clean(dep['entry'])}: " if dep.get("entry") else ""
+        old, new = dep.get("old"), dep.get("new")
+        if old and new:
+            what = clean(f"changed (sha256:{old[:12]}.. -> sha256:{new[:12]}..)")
+        else:
+            what = "added" if new else "removed"
+        out.append(f"{p}dependency {clean(dep['name'])} {what}: its code is not shown")
+    for f in nc.get("fakes_changed") or []:
+        out.append(f"test fake changed: {clean(f if isinstance(f, str) else json.dumps(f))}")
+    req = d.get("requirements")
+    if req and req.get("diff"):
+        out.append(f"requirements {clean(req.get('new') or req.get('old'))}: what the change claims")
+        out += capped([f"  {clean(x)}" for x in req["diff"][2:]], "    ")
+    if nc.get("author"):
+        out.append(clean(nc["author"]))
+    return capped(out)
+
+
+def fence(text):
+    """A code fence longer than any backtick run in TEXT, so the text cannot close it."""
+    run = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, run + 1)
+
+
+def section(title, lines):
+    """TITLE and its lines, each at most LINE_CAP characters, within the section's budget."""
+    out, used = [title], len(title)
+    for n, x in enumerate(lines):
+        x = f"  {x}"
+        if len(x) > LINE_CAP:
+            x = x[: LINE_CAP - 2] + ".."
+        if used + len(x) + 1 > BUDGET[title]:
+            out.append(f"  .. {len(lines) - n} more lines (the page has them all)")
+            break
+        out.append(x)
+        used += len(x) + 1
+    return out
+
+
+def summary(verdict, why, d, limits):
+    body = section("Why", [clean(w) for w in why]) if why else []
+    if d is not None:
+        res, _ = resources(d, limits)
+        for title, lines in (
+            ("Authority", authority(d)),
+            ("Contracts", contracts(d)),
+            ("Tests", tests(d)),
+            ("Resources", res),
+            ("Not checked", not_checked(d)),
+        ):
+            body += section(title, lines)
+        i = d.get("identity") or {}
+        solver = (i.get("solver") or {}).get("version")
+        body.append(f"kio {clean(i.get('kio'))} ({clean(i.get('commit'))})" + (f", z3 {clean(solver)}" if solver else ", no solver") + "; the full page and json are in the kio-review artifact")
+    text = "\n".join(body)
+    f = fence(text)
+    return f"### Kio review: {verdict}\n\n{f}text\n{text}\n{f}\n"
+
+
+def verdict(d, code, allow, limits):
+    """(verdict, why lines, ok)."""
+    if code not in (0, 1, 3):
+        raise Stop(f"kio review exited {code}: not an exit code a review gives (0, 1 or 3)")
+    reasons = (d.get("exit") or {}).get("reasons")
+    if not isinstance(reasons, list) or (code == 0) != (not reasons):
+        raise Stop(f"kio review exited {code} but its json gives {len(reasons or [])} reasons")
+    why = []
+    for r in reasons:
+        kind = f"{r.get('section')}.{r.get('kind')}"
+        tag = "allowed by policy" if kind in allow and code != 1 else "fails"
+        why.append(f"{tag}: {clean(kind)}: {clean(r.get('what'))}")
+    _, over = resources(d, limits)
+    why += [f"fails: {o}" for o in over]
+    if code == 1:
+        return "FAILED", why, False
+    if any(w.startswith("fails") for w in why):
+        return "REVIEW REQUIRED", why, False
+    return "OK", why, True
+
+
+def main():
+    env = os.environ
+    kio, program, out_dir = env["RV_KIO"], env["RV_PROGRAM"], env["RV_OUT"]
+    shutil.rmtree(out_dir, ignore_errors=True)
+    os.makedirs(out_dir)
+    if git("rev-parse", "--show-prefix").strip():
+        raise Stop("run from the repository's root: `program` and OLD's paths are relative to it")
+    if not program or safe_rel(program) != program or not os.path.isfile(program):
+        raise Stop(f"program `{program}`: not a file under the checkout (a path relative to the repository root)")
+    if not env.get("RV_BASE"):
+        raise Stop("base-ref is empty: outside a pull request, set it to the revision to compare against")
+    base = resolve_base(env["RV_BASE"])
+    allow, limits, note = read_policy(env.get("RV_POLICY", ""), base)
+    old_root = os.path.join(out_dir, "base")
+    write_old(base, program, old_root)
+
+    argv = [kio, "review", program, "--base", os.path.join(old_root, program)]
+    if env.get("RV_GRANTS"):
+        argv += ["--grants", env["RV_GRANTS"]]
+    if env.get("RV_TESTS"):
+        argv += ["--test-grants", env["RV_TESTS"]]
+    if env.get("RV_SOLVER"):
+        argv += ["--solver", env["RV_SOLVER"]]
+    argv += shlex.split(env.get("RV_ARGS", ""))
+
+    print("+ " + " ".join(shlex.quote(a) for a in argv + ["--json"]), file=sys.stderr)
+    r = subprocess.run(argv + ["--json"], capture_output=True)
+    with open(os.path.join(out_dir, "review.json"), "wb") as f:
+        f.write(r.stdout)
+    sys.stderr.write(r.stderr.decode(errors="replace"))
+    page = subprocess.run(argv, capture_output=True)
+    with open(os.path.join(out_dir, "review.txt"), "wb") as f:
+        f.write(page.stdout + page.stderr)
+
+    try:
+        d = json.loads(r.stdout)
+    except ValueError:
+        d = None
+    if not isinstance(d, dict):
+        raise Stop(f"kio review exited {r.returncode} without parsable json")
+    if r.returncode == 2 or "exit" not in d:
+        lines = [x for e in d.get("errors") or [] for x in error_line(e)]
+        raise Stop(f"kio review exited {r.returncode}: it could not review the change", lines)
+    if d["exit"].get("code") != r.returncode:
+        raise Stop(f"kio review exited {r.returncode} but its json says {d['exit'].get('code')}")
+    v, why, ok = verdict(d, r.returncode, allow, limits)
+    if note:
+        why.append(note)
+    finish(out_dir, summary(v, why, d, limits), v, r.returncode)
+    return 0 if ok else 1
+
+
+def finish(out_dir, text, v, code):
+    with open(os.path.join(out_dir, "summary.md"), "w", encoding="utf-8") as f:
+        f.write(text)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write(text)
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"verdict={v}\nexit-code={code}\n")
+    sys.stdout.write(text)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Stop as e:
+        detail = e.args[1] if len(e.args) > 1 else []
+        print(f"::error::kio review: {e.args[0]}", file=sys.stderr)
+        out_dir = os.environ.get("RV_OUT")
+        if out_dir and os.path.isdir(out_dir):
+            finish(out_dir, summary("FAILED", [e.args[0]] + detail, None, {}), "FAILED", 2)
+        sys.exit(1)
