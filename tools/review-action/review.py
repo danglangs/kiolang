@@ -60,9 +60,13 @@ LINE_CAP = 400  # characters of one summary line
 # Characters per section, so no section can push another out (60,000 in all; a PR comment holds
 # 65,536). Not checked gets the most: what no check covers is the last thing to lose.
 BUDGET = {"Why": 10000, "Authority": 9000, "Contracts": 9000, "Tests": 8000, "Resources": 4000, "Not checked": 12000}
-# Stripped from text the review quotes: C0 and C1 controls, DEL, bidi marks and overrides, line and
-# paragraph separators (newlines are escaped instead).
-UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+# Stripped from text the review quotes: C0 and C1 controls, DEL, zero-width characters, bidi marks
+# and overrides, line and paragraph separators (newlines are escaped instead).
+UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
+# Grants-file flags that grant a capability (review.rs GRANT_FLAGS), and those that set a limit or
+# pin the version: a diff line of any other flag is listed first under Authority.
+GRANT_FLAGS = {"--dir", "--http", "--http-methods", "--http-header", "--kv", "--db", "--rng", "--clock", "--log", "--hmac", "--secret", "--value"}
+LIMIT_FLAGS = {"--fuel", "--timeout", "--memory", "--stack", "--calls", "--io", "--kv-mb", "--db-mb", "--body-mb", "--kio"}
 REV = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
@@ -211,8 +215,8 @@ def read_policy(path, rev):
 # --- the summary, from the json ---------------------------------------------------------------
 
 def clean(s):
-    """One field of the review (it quotes PR code) on one line: newlines escaped, controls and
-    bidi characters stripped, at most FIELD_CAP characters."""
+    """One field of the review (it quotes PR code) on one line: newlines escaped, controls,
+    zero-width and bidi characters stripped, at most FIELD_CAP characters (`..` at a cut)."""
     s = str(s).replace("\r", "\\r").replace("\n", "\\n").replace("\t", " ")
     s = UNSAFE.sub("?", s)
     return s if len(s) <= FIELD_CAP else s[: FIELD_CAP - 2] + ".."
@@ -272,7 +276,7 @@ def authority(d):
         for x in error_line(e):
             if x not in out:
                 out.append(x)
-    errors = bool(out)
+    errors, out = out, []
     if a.get("new_entry"):
         out.append("new entry: the base has no file at this path")
 
@@ -296,7 +300,10 @@ def authority(d):
 
     lines = grant_lines(a)
     out += lines or ([] if errors else ["no change in authority"])
-    out += grants_file(a)
+    # Every grants-file line that adds or removes a grant (any flag but a limit or `--kio`), of the
+    # root and each entry, comes first and is never cut by LIST_CAP: padding cannot push one out.
+    first = []
+    out += grants_file(a, first)
     for e in a.get("entries") or []:
         p = f"{clean(e.get('entry'))}: "
         if e.get("new_entry"):
@@ -304,12 +311,19 @@ def authority(d):
         if e.get("test_root"):
             out.append(p + "test root, no main")
         out += grant_lines(e, p)
-        out += grants_file(e, p)
-    return capped(out)
+        out += grants_file(e, first, p)
+    return first + capped(errors + out)
 
 
-def grants_file(a, p=""):
-    """The grants file's change from OLD's and what it binds, of the root or an entry (prefix P)."""
+def flag_of(line):
+    """The flag of a grants diff line (`+ --dir x=y` -> `--dir`), or None."""
+    m = re.match(r"[+-] (\S+)", str(line))
+    return m.group(1) if m else None
+
+
+def grants_file(a, first, p=""):
+    """The grants file's change from OLD's and what it binds, of the root or an entry (prefix P);
+    diff lines of a grant go to FIRST."""
     out = []
     gf = a.get("grants_file")
     if gf:
@@ -318,7 +332,8 @@ def grants_file(a, p=""):
         if gf.get("not_compared"):
             out.append(f"{path}: not compared: {clean(gf['not_compared'])}")
         elif isinstance(diff, list):
-            out += [f"{path}: {clean(x)}" for x in diff]
+            for x in diff:
+                (out if flag_of(x) in LIMIT_FLAGS or flag_of(x) is None else first).append(f"{path}: {clean(x)}")
         else:  # `new file`
             out.append(f"{path}: {clean(diff or 'not compared')}")
     elif a.get("bound") is not None:  # kio gives `null` for a file outside the program's directory
@@ -333,6 +348,8 @@ def contracts(d):
     if c is None:
         if (d.get("authority") or {}).get("errors"):
             return ["not run (see Authority)"]
+        if not tests_ran(d):  # kio's `null` is also "the tests did not run"
+            return ["not run (no test ran)"]
         return ["no contract or invariant on either side"]
     out = []
     shown = set()  # (function, program, what): an obligation a clause and the list both hold
@@ -408,6 +425,13 @@ def contracts(d):
     return capped(out + unchecked)
 
 
+def tests_ran(d):
+    """Whether the tests ran on both sides: no setup error and both sides counted."""
+    t = d.get("tests")
+    n = (d.get("summary") or {}).get("tests") or {}
+    return t is not None and not t.get("setup_error") and n.get("old") is not None and n.get("new") is not None
+
+
 def clause_status(d):
     """(function, "ensures 1") -> the clause's status in NEW."""
     out = {}
@@ -426,8 +450,10 @@ def tests(d):
     if t.get("setup_error"):
         out += error_line(t["setup_error"])
     n = (d.get("summary") or {}).get("tests") or {}
-    old, new = n.get("old") or {}, n.get("new") or {}
-    out.append(clean(f"old: {old.get('passed', 0)} passed, {old.get('failed', 0)} failed; new: {new.get('passed', 0)} passed, {new.get('failed', 0)} failed"))
+    def count(side):
+        c = n.get(side)
+        return f"{c.get('passed')} passed, {c.get('failed')} failed" if c is not None else "did not run"
+    out.append(clean(f"old: {count('old')}; new: {count('new')}"))
     for side in (t.get("old") or {}, t.get("new") or {}):
         for e in side.get("errors") or []:
             out += error_line(e)
@@ -482,6 +508,8 @@ def resources(d, limits):
     r = d.get("resources")
     if r is None:
         return ["not measured"], []
+    if d.get("tests") is not None and not tests_ran(d):
+        return ["not measured (no test ran on a side)"], []
     out, over = [], []
     if r.get("failed"):
         out.append(f"{clean(r['failed'])} test(s) failed in new; left out")
@@ -652,7 +680,7 @@ def footer(d, artifact):
     i = d.get("identity") or {}
     solver = (i.get("solver") or {}).get("version")
     if d.get("contracts") is None and not (d.get("authority") or {}).get("errors"):
-        solver = ", no contracts"
+        solver = ", no contracts" if tests_ran(d) else ", contracts not run"
     else:
         solver = f", z3 {clean(solver)}" if solver else ", no solver"
     return f"kio {clean(i.get('kio'))} ({clean(i.get('commit'))}){solver}; the full page and json are in the {clean(artifact)} artifact"
@@ -681,6 +709,27 @@ def summary(verdict, why, d, limits, artifact="kio-review"):
     return f"{head}\n{f}text\n{text}\n{f}\n"
 
 
+def grant_line(d, kind, what):
+    """For a `grants_widened` reason naming a limit or `--kio` line, a line under it naming the
+    first `+` grant line of that file's diff (kio names the first added line, maybe not the
+    widest); on a line of its own, so a long reason cannot cut it."""
+    if kind != "authority.grants_widened" or not isinstance(what, str):
+        return []
+    a = d.get("authority") or {}
+    for p, e in [("", a)] + [(f"{x.get('entry')}: ", x) for x in a.get("entries") or []]:
+        gf = e.get("grants_file") or {}
+        head = f"{p}{gf.get('path')}: "
+        diff = gf.get("diff")
+        if not gf or not isinstance(diff, list) or not what.startswith(head):
+            continue
+        if flag_of(what[len(head):]) not in LIMIT_FLAGS:
+            return []
+        for x in diff:
+            if str(x).startswith("+ ") and flag_of(x) in GRANT_FLAGS:
+                return [f"  first grant line: {clean(x)}"]
+    return []
+
+
 def verdict(d, code, allow, limits):
     """(verdict, why lines, ok)."""
     if code not in (0, 1, 3):
@@ -693,6 +742,7 @@ def verdict(d, code, allow, limits):
         kind = f"{r.get('section')}.{r.get('kind')}"
         tag = "allowed by policy" if kind in allow and code != 1 else "fails"
         why.append(f"{tag}: {clean(kind)}: {clean(r.get('what'))}")
+        why += grant_line(d, kind, r.get("what"))
     _, over = resources(d, limits)
     why += [f"fails: {o}" for o in over]
     if code == 1:

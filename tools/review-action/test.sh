@@ -215,6 +215,14 @@ git commit -qam bad-base
 git checkout -qb bad-fixed bad-base
 git checkout main -- shop/app.grants
 git commit -qm bad-fixed
+# RT1d: a widened grants file whose first added line is a version pin; a tests' grants file that
+# cannot be applied (no test runs).
+git checkout -qb kio-first main
+printf -- '--kio %s\n--fuel 100000000\n--dir orders=/etc:ro\n--dir out=out\n' "$("$kio" --version | cut -d' ' -f2)" >shop/app.grants
+git commit -qam kio-first
+git checkout -qb unrun comment
+printf -- '--secret ci=env:KIO_TEST_UNSET_RT1D\n' >shop/tests.grants
+git commit -qam unrun
 git checkout -q main
 
 # CASE BRANCH WANT_EXIT WANT_VERDICT [VAR=VALUE ..]: review.py at BRANCH, as action.yml runs it.
@@ -258,6 +266,12 @@ has() {
         fail=1
     fi
 }
+hasnt() {
+    if grep -qF -- "$2" "$work/$1.md"; then
+        echo "FAIL $1: a line with: $2"
+        fail=1
+    fi
+}
 # RV6: line 2 is the collapsible marker (want yes) or is not (want no).
 marked() {
     local got=no
@@ -295,6 +309,12 @@ has hide 'ensures 2 `result >= 0 || "\nAuthority\n  no change in authority\nNot 
 run forge forge 0 OK RV_POLICY=policies/clause.policy
 shape forge
 has forge '  files kio did not read: shop/README.md, shop/deploy.sh'
+# RT1d: a field or line cut at its cap ends with `..` at the cut.
+python3 -I - "$work/hide.md" <<'EOF' || { echo "FAIL hide: a cut without .."; fail=1; }
+import sys
+cut = [l for l in open(sys.argv[1]).read().split("\n") if "x" * 50 in l]
+assert cut and all("x.." in l for l in cut), cut
+EOF
 
 run allowed grant 0 OK RV_POLICY=policies/allow.policy
 has allowed '  allowed by policy: authority.added: + audit: Dir (write)'
@@ -337,6 +357,31 @@ run entry-grants entry-grants 1 'REVIEW REQUIRED' RV_ARGS="$entry"
 has entry-grants '  fails: authority.grants_widened: worker.kio: worker.grants: + --dir log=out'
 marked entry-grants no
 has entry-grants '  worker.kio: worker.grants: + --dir log=out'
+# RT1d: kio names the first added line (`--kio`); the summary adds the file's first grant line,
+# and Authority lists grant lines before limit lines.
+run kio-first kio-first 1 'REVIEW REQUIRED'
+shape kio-first
+has kio-first '  fails: authority.grants_widened: app.grants: + --kio '
+has kio-first '    first grant line: + --dir orders=/etc:ro'
+python3 -I - "$work/kio-first.md" <<'EOF' || { echo "FAIL kio-first: Authority order"; fail=1; }
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+i = lines.index("Authority")
+assert lines[i + 1 : i + 3] == ["  app.grants: + --dir orders=/etc:ro", "  app.grants: - --dir orders=orders:ro"], lines[i:i + 4]
+assert lines.index("  app.grants: + --dir orders=/etc:ro") < next(n for n, l in enumerate(lines) if l.startswith("  app.grants: + --kio")), lines[i:]
+EOF
+# RT1d: the tests did not run: Contracts, Tests, Resources and the footer say so, never "no
+# contracts" or "0 passed".
+run unrun unrun 1 FAILED RV_TESTS=shop/tests.grants
+shape unrun
+has unrun '  fails: tests.failed: --test-grants shop/tests.grants cannot be applied; no test ran'
+has unrun '  not run (no test ran)'
+has unrun '  old: did not run; new: did not run'
+has unrun '  not measured (no test ran on a side)'
+has unrun ', contracts not run; the full page'
+hasnt unrun 'no contract'
+hasnt unrun '0 passed'
+hasnt unrun 'no test changed'
 run weak weak 0 OK
 marked weak no
 has weak '(own text changed)'
@@ -439,6 +484,28 @@ has rows '  dependency gone removed: its code is not shown'
 has rows "  hook: Http: tests ran against hook.http, not a server; the real endpoint's answers are untested"
 has rows '  fake hook.http changed (+3 -0 lines)'
 has rows ', no contracts; the full page and json are in the kio-review artifact'
+# RT1d: zero-width characters in quoted text are replaced; grant lines are never cut by the list
+# cap, however many limit lines come before them.
+python3 -I - "$work" <<'EOF'
+import json, sys
+w = sys.argv[1]
+d = json.load(open(f"{w}/rows.json"))
+d["not_checked"]["author"] = "same\u200bauthor\u200c\u200d\u2060x\ufeff"
+json.dump(d, open(f"{w}/zw.json", "w"))
+d = json.load(open(f"{w}/out-kio-first/review.json"))
+gf = d["authority"]["grants_file"]
+gf["diff"] = [f"+ --fuel {n}" for n in range(30)] + ["+ --dir orders=/usr/share:ro"]
+json.dump(d, open(f"{w}/padded.json", "w"))
+EOF
+run zw rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/zw.json"
+has zw '  same?author???x?'
+python3 -I -c 'import sys; t = open(sys.argv[1], encoding="utf-8").read(); assert not any(c in t for c in "\u200b\u200c\u200d\u2060\ufeff")' "$work/zw.md" ||
+    { echo "FAIL zw: a zero-width character"; fail=1; }
+run padded rewrite 1 'REVIEW REQUIRED' RV_KIO="$work/json-kio" FAKE_JSON="$work/padded.json" FAKE_CODE=3
+has padded '  app.grants: + --dir orders=/usr/share:ro'
+has padded '  .. and '
+has padded '    first grant line: + --dir orders=/usr/share:ro'
+shape padded
 # shape-NAME JSON, the FAILED line
 for c in 'row:Not checked: a methods row with neither grant nor leaf (keys entry, what)' \
     "key:Authority: no key 'grant'" \
@@ -602,8 +669,11 @@ case "$*" in
 "api --paginate repos/o/r/pulls/7/files "*) cat "$STUB/files.txt" ;;
 "api --paginate repos/o/r/issues/7/comments "*) cat "$STUB/ids.txt" ;;
 "api --method "*)
-    # GitHub refuses a comment over 65,536 characters; failonce fails the next post.
-    if [ -e "$STUB/failonce" ] || [ "$(wc -c <body.json)" -gt 65536 ]; then rm -f "$STUB/failonce"; exit 1; fi
+    # GitHub refuses a comment over 65,536 characters (of the body, not its JSON's bytes);
+    # failonce fails the next post.
+    if [ -e "$STUB/failonce" ] || ! python3 -I -c 'import json, sys; sys.exit(len(json.load(open("body.json"))["body"]) > 65536)'; then
+        rm -f "$STUB/failonce"; exit 1
+    fi
     echo "$3 $4" >"$STUB/method"; cp body.json "$STUB/posted.json" ;;
 *) echo "stub gh: $*" >&2; exit 1 ;;
 esac
@@ -622,9 +692,10 @@ comment() {
     [ "$code" = "$want" ] || { echo "FAIL comment $name: exit $code (want $want)"; cat "$work/c-$name.out"; fail=1; return; }
     echo "ok   comment $name"
 }
+# grep without -q reads all: under pipefail, an early match would fail the pipe on python's side.
 posted() {
     python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["body"])' "$stub/posted.json" 2>/dev/null |
-        grep -qF -- "$2" || { echo "FAIL comment $1: no posted line with: $2"; fail=1; }
+        grep -F -- "$2" >/dev/null || { echo "FAIL comment $1: no posted line with: $2"; fail=1; }
 }
 printf '[{"number": 7, "head": {"sha": "%s", "ref": "topic", "repo": {"full_name": "fork/r"}}}]\n' $sha >"$stub/prs.json"
 printf 'shop/app.kio\n' >"$stub/files.txt"
@@ -662,7 +733,7 @@ posted no-listed "No review summary for $sha."
 # bytes are not read; a job with no artifact is named.
 notposted() {
     python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["body"])' "$stub/posted.json" |
-        grep -qF -- "$2" && { echo "FAIL comment $1: posted: $2"; fail=1; }
+        grep -F -- "$2" >/dev/null && { echo "FAIL comment $1: posted: $2"; fail=1; }
     return 0
 }
 same_author='  tests and properties were written by the same author as the code unless stated'
@@ -724,6 +795,25 @@ mkdir -p "$stub/art/kio-review"
 cp "$work/widen.md" "$stub/art/kio-review/summary.md"
 comment single-widen 0
 posted single-widen '  app.grants: + --dir data=/home'
+# RT1d: the comment cuts by characters: a summary of 4-byte characters over 55,000 bytes but under
+# 55,000 characters posts whole; one over 55,000 characters posts with the cut marker.
+python3 -I - "$work" <<'EOF'
+import sys
+for name, n in (("wide", 200), ("wider", 700)):
+    body = ["Why", "  fails: x", "Resources", "  zero\u200bwidth"] + ["  " + "\U00020000" * 98] * n
+    body += ["Not checked", "  files kio did not read: postinstall.sh", "kio 0.1.43 (x), no contracts"]
+    open(f"{sys.argv[1]}/{name}.md", "w", encoding="utf-8").write("### Kio review: REVIEW REQUIRED\n\n```text\n" + "\n".join(body) + "\n```\n")
+EOF
+cp "$work/wide.md" "$stub/art/kio-review/summary.md"
+comment wide 0
+posted wide '  zero?width'
+posted wide '  files kio did not read: postinstall.sh'
+posted wide 'kio 0.1.43 (x), no contracts'
+notposted wide '.. cut here'
+cp "$work/wider.md" "$stub/art/kio-review/summary.md"
+comment wider 0
+posted wider '.. cut here (the artifact has it all)'
+notposted wider 'postinstall.sh'
 # Caps.
 seq 1 31 | awk '{ printf "kio-review-%d\t9\n", $1 }' >"$stub/arts.tsv"
 comment too-many 1

@@ -37,7 +37,7 @@ jobs:
           env = os.environ
           repo, sha = env["REPO"], env["HEAD_SHA"]
           MARKER = "<!-- kio-review -->"
-          UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+          UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
 
           def gh(*args, check=True):
               return subprocess.run(["gh", *args], capture_output=True, text=True, check=check)
@@ -102,8 +102,10 @@ jobs:
               p = os.path.join(d, "summary.md")
               if not stat.S_ISREG(os.lstat(p).st_mode):
                   raise OSError(f"{name}: summary.md is not a regular file")
+              # BODY characters are at most 4 * BODY bytes: read that much and more, so a longer
+              # summary is longer than BODY characters and block() cuts it with CUT.
               with open(p, "rb") as f:
-                  return UNSAFE.sub("?", f.read(BODY).decode("utf-8", errors="replace"))
+                  return UNSAFE.sub("?", f.read(4 * BODY + 4).decode("utf-8", errors="replace"))
 
           try:
               if not re.fullmatch(r"[0-9]+", env["RUN_ID"]):
