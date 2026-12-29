@@ -509,6 +509,8 @@ def not_checked(d):
     nc = d.get("not_checked") or {}
     out = []
     unseen = (d.get("identity") or {}).get("unseen") or []
+    if (d.get("identity") or {}).get("test_grants_same") is False:
+        out.append("tests grants files: changed since the base (what the tests may reach)")
     if unseen:
         out.append("files kio did not read: " + ", ".join(clean(u) for u in unseen[:LIST_CAP]) + (f" .. and {len(unseen) - LIST_CAP} more" if len(unseen) > LIST_CAP else ""))
     for m in nc.get("methods") or []:

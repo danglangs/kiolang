@@ -337,6 +337,7 @@ run tests-same comment 0 OK RV_TESTS=shop/tests.grants
 marked tests-same yes
 run test-grants test-grants 0 OK RV_TESTS=shop/tests.grants
 marked test-grants no
+has test-grants '  tests grants files: changed since the base (what the tests may reach)'
 run outside outside 0 OK RV_GRANTS=grants/app.grants
 marked outside no
 has outside '  grants file: not compared with the base (outside the program'"'"'s directory)'
