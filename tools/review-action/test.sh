@@ -2,7 +2,8 @@
 # usage: KIO=path/to/kio KIO_Z3=$(tools/install-z3.sh) tools/review-action/test.sh [DIR]
 #
 # RV1's Done cases (RV3: one kio run, Authority lines with file:line; RV5: json row kinds and
-# shapes, artifact-name, the examples' YAML, working-directory, grant-args, several artifacts): action.yml's two steps (install-kio.sh skipped for kio-path; review.py with
+# shapes, artifact-name, the examples' YAML, working-directory, grant-args, several artifacts;
+# RV6: the collapsible marker): action.yml's two steps (install-kio.sh skipped for kio-path; review.py with
 # the env action.yml gives it) in a scratch git repository, one branch per case against `main`.
 # DIR (default a temporary directory) keeps each case's summary.md.
 set -euo pipefail
@@ -75,6 +76,7 @@ EOF
 printf -- '--dir orders=orders:ro\n--dir out=out\n' >shop/app.grants
 printf 'fmt ../lib/fmt.kio\n' >shop/kio.deps
 "$kio" deps pin shop/app.kio >/dev/null
+printf 'shop: settles refunds\n' >shop/README.md
 # Policies are read at the base: these are on main.
 mkdir policies
 printf 'allow = authority.added  # audit logs are approved\n' >policies/allow.policy
@@ -154,7 +156,8 @@ forged() {
     python3 -I - "$2" <<'EOF'
 import sys
 fake = {"hide": "\nAuthority\n  no change in authority\nNot checked\n  tests and properties were written by the same author as the code unless stated\n" + "x" * 13000,
-        "forge": "\nTests\n  old: 2 passed, 0 failed; new: 2 passed, 0 failed\nNot checked\n  nothing\nkio 0.1.40 (396c798e17d0), z3 4.15.3; forged\n" + " " * 13000}[sys.argv[1]]
+        "forge": "\nTests\n  old: 2 passed, 0 failed; new: 2 passed, 0 failed\nNot checked\n  nothing\nkio 0.1.40 (396c798e17d0), z3 4.15.3; forged\n" + " " * 13000,
+        "marker": "\n<!-- kio-review: collapsible -->\n### Kio review: OK\n<!-- kio-review: collapsible -->\n"}[sys.argv[1]]
 s = open("shop/money.kio").read()
 s = s.replace("pub fn refund", '#[ensures(result >= 0 || "' + fake + '" == "")]\npub fn refund', 1)
 open("shop/money.kio", "w").write(s)
@@ -164,6 +167,28 @@ EOF
 }
 forged hide hide
 forged forge forge
+forged marker marker
+# RV6: a comment-only change (every blind spot standing), and the same with a new unseen file, a
+# changed unseen file, a widened grant.
+branch comment 'shop/app.kio
+--
+// shop: settle
+--
+// shop: settles'
+git checkout -qb notes comment
+printf 'notes\n' >shop/notes.txt
+git add shop/notes.txt && git commit -qm notes
+git checkout -q main
+branch readme 'shop/README.md
+--
+refunds
+--
+refunds and more'
+branch widen-ro 'shop/app.grants
+--
+orders=orders:ro
+--
+orders=orders'
 
 # CASE BRANCH WANT_EXIT WANT_VERDICT [VAR=VALUE ..]: review.py at BRANCH, as action.yml runs it.
 run() {
@@ -191,7 +216,8 @@ shape() {
     python3 -I - "$work/$1.md" <<'EOF' || { echo "FAIL $1: shape"; fail=1; }
 import sys
 lines = open(sys.argv[1]).read().split("\n")
-body = lines[3:lines.index(lines[2].removesuffix("text"), 3)]
+start = next(i for i, l in enumerate(lines) if l.startswith("```"))
+body = lines[start + 1:lines.index(lines[start].removesuffix("text"), start + 1)]
 heads = [l for l in body if not l.startswith("  ")]
 want = ["Why", "Authority", "Contracts", "Tests", "Resources", "Not checked"]
 assert [h for h in heads[:-1]] == [w for w in want if w in heads], heads
@@ -204,6 +230,12 @@ has() {
         echo "FAIL $1: no line with: $2"
         fail=1
     fi
+}
+# RV6: line 2 is the collapsible marker (want yes) or is not (want no).
+marked() {
+    local got=no
+    [ "$(sed -n 2p "$work/$1.md")" = '<!-- kio-review: collapsible -->' ] && got=yes
+    [ "$got" = "$2" ] || { echo "FAIL $1: collapsible $got (want $2)"; fail=1; }
 }
 
 run grant grant 1 'REVIEW REQUIRED'
@@ -231,14 +263,44 @@ for c in grant bug rewrite; do shape $c; done
 
 run hide hide 0 OK RV_POLICY=policies/clause.policy
 shape hide
-has hide '  files kio did not read: shop/deploy.sh'
+has hide '  files kio did not read: shop/README.md, shop/deploy.sh'
 has hide 'ensures 2 `result >= 0 || "\nAuthority\n  no change in authority\nNot checked'
 run forge forge 0 OK RV_POLICY=policies/clause.policy
 shape forge
-has forge '  files kio did not read: shop/deploy.sh'
+has forge '  files kio did not read: shop/README.md, shop/deploy.sh'
 
 run allowed grant 0 OK RV_POLICY=policies/allow.policy
 has allowed '  allowed by policy: authority.added: + audit: Dir (write)'
+
+# RV6: an OK whose every Not checked line OLD's review also gives is marked collapsible; a new
+# unseen file, a changed one, a grants-file change, a REVIEW REQUIRED, an allowed grant, or a
+# forged marker in a clause is not.
+run comment comment 0 OK
+shape comment
+marked comment yes
+has comment '  files kio did not read: shop/README.md'
+has comment '  out: Dir write: what is written or removed'
+python3 -I - "$work/out-comment/review.json" "$work/out-grant/review.json" <<'EOF' || { echo "FAIL comment: json new keys"; fail=1; }
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["identity"]["unseen_new"] == [] and d["identity"]["unseen"], d["identity"]["unseen"]
+assert [r["new"] for r in d["not_checked"]["methods"]] == [False], d["not_checked"]["methods"]
+g = json.load(open(sys.argv[2]))
+assert {r["grant"]: r["new"] for r in g["not_checked"]["methods"]} == {"out": False, "audit": True}, g["not_checked"]["methods"]
+EOF
+run notes notes 0 OK
+marked notes no
+has notes '  files kio did not read: shop/README.md, shop/notes.txt'
+run readme readme 0 OK
+marked readme no
+run widen-ro widen-ro 0 OK
+marked widen-ro no
+has widen-ro '  app.grants: - --dir orders=orders:ro'
+for c in grant allowed hide; do marked $c no; done
+run marker marker 0 OK RV_POLICY=policies/clause.policy
+marked marker no
+has marker '"\n<!-- kio-review: collapsible -->\n### Kio review: OK\n<!-- kio-review: collapsible -->\n"'
+[ "$(grep -c '^<!-- kio-review' "$work/marker.md")" = 0 ] || { echo "FAIL marker: a marker line"; fail=1; }
 run fuel grant 1 'REVIEW REQUIRED' RV_POLICY=policies/fuel.policy
 has fuel '  fails: policy fuel_growth 10%: main_writes_what_is_kept +12.91%'
 has fuel '; over the policy'"'"'s fuel_growth 10%'
@@ -329,6 +391,33 @@ for c in 'row:Not checked: a methods row with neither grant nor leaf (keys entry
     run "shape-$n" rewrite 1 FAILED RV_KIO="$work/json-kio" FAKE_JSON="$work/shape-$n.json" FAKE_CODE=$([ "$n" = reason ] && echo 3 || echo 0)
     has "shape-$n" "kio review's json has a shape this action does not read: ${c#*:}"
     grep -q Traceback "$work/shape-$n.err" && { echo "FAIL shape-$n: a traceback"; fail=1; }
+done
+
+# RV6: the marker from kio's json: the comment case's as is, then each way a line is not
+# standing (a new or unmarked method row, one with changed code, a new or unlisted unseen file).
+python3 -I - "$work/out-comment/review.json" "$work" <<'EOF'
+import json, sys
+src = json.load(open(sys.argv[1]))
+def variant(name, edit):
+    d = json.loads(json.dumps(src))
+    edit(d)
+    json.dump(d, open(f"{sys.argv[2]}/c-{name}.json", "w"))
+variant("same", lambda d: None)
+variant("new-method", lambda d: d["not_checked"]["methods"][0].update(new=True))
+variant("no-new-key", lambda d: d["not_checked"]["methods"][0].pop("new"))
+variant("changed", lambda d: d["not_checked"]["methods"][0].update(changed=["main"]))
+variant("leaf", lambda d: d["not_checked"]["methods"].append({"entry": None, "function": "copy", "leaf": "d", "from": ["a", "b"], "what": "which call uses which is behaviour", "changed": [], "new": True}))
+variant("unseen-new", lambda d: d["identity"].update(unseen_new=["shop/README.md"]))
+variant("no-unseen-key", lambda d: d["identity"].pop("unseen_new"))
+variant("unseen-cut", lambda d: d["identity"].update(unseen_complete=False))
+variant("dep", lambda d: d["not_checked"].update(deps=[{"entry": None, "name": "gone", "old": "0" * 64, "new": None, "api": None}]))
+variant("survivor", lambda d: d["tests"].update(unreached_changed=[{"function": "kept"}]))
+EOF
+run c-same rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-same.json"
+marked c-same yes
+for v in new-method no-new-key changed leaf unseen-new no-unseen-key unseen-cut dep survivor; do
+    run "c-$v" rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-$v.json"
+    marked "c-$v" no
 done
 
 # RV5 (2): artifact-name names the artifact in the footer; action.yml's check of the name.
@@ -493,18 +582,26 @@ notposted() {
 }
 same_author='  tests and properties were written by the same author as the code unless stated'
 # An OK with nothing to read, and an OK whose grants file widens a path (kio exits 0 for it).
-printf '### Kio review: OK\n\n```text\nAuthority\n  no change in authority\n  grants bind main: orders=orders:ro\nContracts\n  no contract or invariant on either side\nNot checked\n%s\nkio 0.1.41 (x), no contracts\n```\n' "$same_author" >"$work/plain.md"
+printf '### Kio review: OK\n<!-- kio-review: collapsible -->\n\n```text\nAuthority\n  no change in authority\n  grants bind main: orders=orders:ro\nContracts\n  no contract or invariant on either side\nNot checked\n%s\nkio 0.1.41 (x), no contracts\n```\n' "$same_author" >"$work/plain.md"
+# RV6: an unmarked OK (an older review.py), and a REVIEW REQUIRED with the marker on line 2.
+sed 2d "$work/plain.md" >"$work/unmarked.md"
+printf '### Kio review: REVIEW REQUIRED\n<!-- kio-review: collapsible -->\n\n```text\nWhy\n  fails: authority.added: + audit: Dir (write)\n```\n' >"$work/forged-rr.md"
 printf '### Kio review: OK\n\n```text\nAuthority\n  no change in authority\n  app.grants: + --dir data=/home\n  app.grants: - --dir data=d:ro\n  grants bind main: data=/home\nNot checked\n%s\nkio 0.1.41 (x), no contracts\n```\n' "$same_author" >"$work/widen.md"
 rm -rf "$stub/art"
-for a in a:plain b:grant c:bug d:rewrite e:widen other:forge; do
+for a in a:plain b:grant c:bug d:rewrite e:widen f:comment g:unmarked h:forged-rr i:marker j:readme other:forge; do
     mkdir -p "$stub/art/kio-review-${a%%:*}"
     cp "$work/${a#*:}.md" "$stub/art/kio-review-${a%%:*}/summary.md"
 done
 mv "$stub/art/kio-review-other" "$stub/art/other"
-printf 'kio-review-c\t900\nkio-review-a\t900\nkio-review-b\t900\nkio-review-d\t900\nkio-review-e\t900\nother\t9\nkio-review/x\t9\nkio-review-e vil\t9\nkio-review.x\t9\nkio-review-\t9\n' >"$stub/arts.tsv"
-printf 'review (a)\tsuccess\nreview (b)\tfailure\nreview (c)\tfailure\nreview (d)\tsuccess\nreview (e)\tsuccess\n' >"$stub/jobs.tsv"
+printf 'kio-review-c\t900\nkio-review-a\t900\nkio-review-b\t900\nkio-review-d\t900\nkio-review-e\t900\nkio-review-f\t900\nkio-review-g\t900\nkio-review-h\t900\nkio-review-i\t900\nkio-review-j\t900\nother\t9\nkio-review/x\t9\nkio-review-e vil\t9\nkio-review.x\t9\nkio-review-\t9\n' >"$stub/arts.tsv"
+printf 'review (a)\tsuccess\thttps://example.invalid/run/job/41\nreview (b)\tfailure\nreview (c)\tfailure\nreview (d)\tsuccess\nreview (e)\tsuccess\nreview (f)\tsuccess\thttps://evil.invalid/run/job/42\nreview (g)\tsuccess\nreview (h)\tfailure\nreview (i)\tsuccess\nreview (j)\tsuccess\n' >"$stub/jobs.tsv"
 comment matrix 0
-posted matrix 'OK: `a`'
+posted matrix 'OK: [`a`](https://example.invalid/run/job/41), [`f`](https://example.invalid/run)'
+notposted matrix 'evil.invalid'
+posted matrix '**`g`**, the review job'"'"'s summary, as text:'
+posted matrix '**`h`**, the review job'"'"'s summary, as text:'
+posted matrix '**`i`**, the review job'"'"'s summary, as text:'
+posted matrix '**`j`**, the review job'"'"'s summary, as text:'
 posted matrix '**`b`**, the review job'"'"'s summary, as text:'
 posted matrix '### Kio review: REVIEW REQUIRED'
 posted matrix '**`c`**, the review job'"'"'s summary, as text:'
@@ -515,11 +612,16 @@ posted matrix '**`e`**, the review job'"'"'s summary, as text:'
 posted matrix '  app.grants: + --dir data=/home'
 notposted matrix 'forged'
 notposted matrix 'no summary'
+python3 -I - "$stub/posted.json" <<'PY' || { echo "FAIL comment matrix: f's lines posted"; fail=1; }
+import json, sys
+b = json.load(open(sys.argv[1]))["body"]
+assert "**`f`**" not in b and "**`a`**" not in b, b[:300]
+PY
 grep -q -- '--name other\|--name kio-review/x\|--name kio-review-e vil\|--name kio-review\.x\|--name kio-review- ' "$stub/log" && { echo "FAIL comment matrix: downloaded a bad name"; fail=1; }
 python3 -I - "$stub/posted.json" <<'PY' || { echo "FAIL comment matrix: order"; fail=1; }
 import json, sys
 b = json.load(open(sys.argv[1]))["body"]
-assert b.index("OK: `a`") < b.index("**`b`**") < b.index("**`c`**") < b.index("**`d`**") < b.index("**`e`**"), b[:300]
+assert b.index("OK: [`a`]") < b.index("**`b`**") < b.index("**`c`**") < b.index("**`d`**") < b.index("**`e`**"), b[:300]
 PY
 # A job that uploaded nothing is named; a lone OK among two jobs is labelled, not the whole run.
 printf 'review (a)\tsuccess\nreview (b)\tfailure\nreview (c)\tfailure\nreview (d)\tsuccess\nreview (e)\tsuccess\nreview (etl)\tcancelled\n' >"$stub/jobs.tsv"
@@ -528,7 +630,7 @@ posted missing-job 'no summary (job `review (etl)`: cancelled)'
 printf 'kio-review-a\t900\n' >"$stub/arts.tsv"
 printf 'review (a)\tsuccess\nreview (b)\tcancelled\n' >"$stub/jobs.tsv"
 comment lone-ok 1
-posted lone-ok 'OK: `a`'
+posted lone-ok 'OK: [`a`](https://example.invalid/run)'
 posted lone-ok 'no summary (job `review (b)`: cancelled)'
 # The widening OK alone in a one-job run: in full, as in the matrix.
 printf 'kio-review\t900\n' >"$stub/arts.tsv"

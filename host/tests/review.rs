@@ -839,6 +839,8 @@ fn where_a_gained_method_is_used() {
     );
     assert_eq!(g[0]["use"]["text"], r#"d.write("b", "x".to_bytes())"#);
     assert_eq!(v["not_checked"]["methods"][0]["changed"], serde_json::json!(["save"]));
+    // RV6: OLD reaches no `write`: the row is new.
+    assert_eq!(v["not_checked"]["methods"][0]["new"], true);
     // `main` changed, `save` did not: the line is unmarked.
     let moved = SAVES.replace("save(d)?; shown(r)", "save(d)?;\n    shown(r)");
     let s = Sides::new(
@@ -851,6 +853,10 @@ fn where_a_gained_method_is_used() {
         Sides::section(&out, "Not checked")[0],
         "  not checked  d: Dir write: what is written or removed"
     );
+    // RV6: OLD's review gives the same row: not new.
+    let (_, out, _) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["not_checked"]["methods"][0]["new"], false, "{out}");
 }
 
 /// R1a4: the grants file is part of the change: its flags against the file at the same path
@@ -3575,6 +3581,12 @@ fn identity_hashes_kio_deps_and_lists_unseen_files() {
     assert_eq!(v["identity"]["unseen"], serde_json::json!([readme, db_py, test_sh]));
     assert_ne!(v["identity"]["kio_deps"]["new"], pin("new"));
     assert_eq!(v["identity"]["kio_deps"]["old"], pin("old"));
+    // RV6: OLD leaves the same README unseen; the others are not in OLD. A changed README is new.
+    assert_eq!(v["identity"]["unseen_new"], serde_json::json!([db_py, test_sh]));
+    write(root, "new/README.md", "r2\n");
+    let (_, out, _) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["identity"]["unseen_new"], serde_json::json!([readme, db_py, test_sh]));
 }
 
 /// R1f: `tests.mutants.unmutated_changed` names each changed function that got no mutant and
@@ -3918,6 +3930,18 @@ fn a_function_reached_through_a_closure_is_attributed() {
             Sides::section(&out, "Not checked").contains(&row.to_string()),
             "{arg}: {out}"
         );
+        // RV6: the leaf row is new against OLD, and not against itself.
+        for (old, want) in [(&old, true), (&new, false)] {
+            let s = Sides::new(old, &new);
+            let (_, out, _) = s.review(&["--json"]);
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let rows = v["not_checked"]["methods"].as_array().unwrap();
+            let leaf = rows
+                .iter()
+                .find(|r| r["leaf"] == "a")
+                .unwrap_or_else(|| panic!("{out}"));
+            assert_eq!(leaf["new"], want, "{arg}: {out}");
+        }
     }
 }
 

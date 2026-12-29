@@ -533,6 +533,49 @@ def not_checked(d):
     return capped(out)
 
 
+# Line 2 of an OK summary whose every line OLD's review also gives (RV6): the PR comment shows it
+# on one line. Only review.py writes line 2; text from the review is inside the fence below it.
+COLLAPSIBLE = "<!-- kio-review: collapsible -->"
+
+
+def collapsible(d):
+    """True when nothing in D (an OK review's json) is new to read: Authority unchanged, no
+    contract or clause change, no test failed or changed code unreached or unkilled, and every
+    Not checked line standing (OLD's review gives it too, per kio's `new` and `unseen_new`).
+    Anything this does not know keeps the summary in full."""
+    a = d["authority"]
+    tests_ok = [f"{clean(e['entry'])}: test root, no main" for e in a.get("entries") or [] if e.get("test_root")]
+    lines = authority(d)
+    if a.get("added") or "no change in authority" not in lines:
+        return False
+    if not all(x == "no change in authority" or x.startswith("grants bind main: ") or x in tests_ok for x in lines):
+        return False
+    c = d.get("contracts")
+    if c is not None and (c.get("not_run") or c.get("proof_changes") or c.get("changes")):
+        return False
+    t = d.get("tests")
+    if t is None or t.get("setup_error") or t.get("failures") or t.get("removed") or t.get("unreached_changed"):
+        return False
+    if any(side.get("errors") for side in (t.get("old") or {}, t.get("new") or {})):
+        return False
+    m = t.get("mutants") or {}
+    if m.get("error") or m.get("unmutated_changed") or any(not r.get("killed_by") for r in m.get("rows") or []):
+        return False
+    # A clause no test reaches is standing only while no test changed.
+    unreached = any(cl.get("status") == "not checked" for fn in (c or {}).get("functions") or [] for cl in fn.get("clauses") or [])
+    if unreached and t.get("changed_detail"):
+        return False
+    i = d.get("identity") or {}
+    if i.get("unseen_complete") is not True or i.get("unseen_new") != []:
+        return False
+    nc = d.get("not_checked") or {}
+    if any(r.get("new") is not False or r.get("changed") for r in nc.get("methods") or []):
+        return False
+    if nc.get("deps") or any("path" in f for f in nc.get("fakes") or []) or nc.get("fakes_changed"):
+        return False
+    return not (d.get("requirements") or {}).get("diff")
+
+
 def fence(text):
     """A code fence longer than any backtick run in TEXT, so the text cannot close it."""
     run = max((len(m) for m in re.findall(r"`+", text)), default=0)
@@ -566,6 +609,10 @@ def footer(d, artifact):
 
 def summary(verdict, why, d, limits, artifact="kio-review"):
     body = section("Why", [clean(w) for w in why]) if why else []
+    try:
+        mark = verdict == "OK" and not why and d is not None and part("collapsible", collapsible, d)
+    except Shape:  # a shape it does not know: in full
+        mark = False
     if d is not None:
         res, _ = part("Resources", resources, d, limits)
         for title, lines in (
@@ -579,7 +626,8 @@ def summary(verdict, why, d, limits, artifact="kio-review"):
         body.append(part("identity", footer, d, artifact))
     text = "\n".join(body)
     f = fence(text)
-    return f"### Kio review: {verdict}\n\n{f}text\n{text}\n{f}\n"
+    head = f"### Kio review: {verdict}\n" + (COLLAPSIBLE + "\n" if mark else "")
+    return f"{head}\n{f}text\n{text}\n{f}\n"
 
 
 def verdict(d, code, allow, limits):

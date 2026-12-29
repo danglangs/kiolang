@@ -93,7 +93,7 @@ jobs:
           # capped, only summary.md read, and only up to a cap.
           ART = re.compile(r"kio-review(-[A-Za-z0-9_.-]{1,79})?")
           MAX_ARTIFACTS, MAX_BYTES, BODY = 30, 50 * 1024 * 1024, 55000
-          SAME_AUTHOR = "tests and properties were written by the same author as the code unless stated"
+          COLLAPSIBLE = "### Kio review: OK\n<!-- kio-review: collapsible -->\n"
           CUT = "\n.. cut here (the artifact has it all)"
 
           def summary_of(name):
@@ -120,8 +120,8 @@ jobs:
                   raise OSError(f"{len(sizes)} kio-review artifacts, {sum(sizes.values())} bytes: over {MAX_ARTIFACTS} or {MAX_BYTES}")
               texts = {n: summary_of(n) for n in sorted(sizes)}
               # The run's jobs, so a job that uploaded nothing (cancelled, killed) is named.
-              jobs = [r.partition("\t") for r in gh("api", "--paginate", f"repos/{repo}/actions/runs/{env['RUN_ID']}/jobs?per_page=100", "--jq",
-                                                    '.jobs[] | [.name, (.conclusion // .status // "unknown")] | @tsv').stdout.splitlines()]
+              jobs = [(r.split("\t") + ["", ""])[:3] for r in gh("api", "--paginate", f"repos/{repo}/actions/runs/{env['RUN_ID']}/jobs?per_page=100", "--jq",
+                                                                  '.jobs[] | [.name, (.conclusion // .status // "unknown"), .html_url] | @tsv').stdout.splitlines()]
           except (OSError, subprocess.CalledProcessError) as e:
               post(f"No review summary for {sha}.")
               sys.exit(f"no review summary: {e}")
@@ -130,9 +130,10 @@ jobs:
               return n[len("kio-review-"):] if n != "kio-review" else n
 
           def plain(text):
-              """An OK summary with nothing to read: no Why, Authority exactly `no change in
-              authority` (and the grants bind line), Not checked only the same-author line."""
-              if not text.startswith("### Kio review: OK\n"):
+              """An OK summary with nothing new to read: line 2 is review.py's collapsible marker
+              (every Not checked line standing, RV6; text from the review is inside the fence
+              below it), and, checked again here, no Why and Authority `no change in authority`."""
+              if not text.startswith(COLLAPSIBLE):
                   return False
               secs, cur = {}, None
               for line in text.split("\n"):
@@ -145,14 +146,16 @@ jobs:
                       secs[cur] = []
                   else:
                       cur = None
-              a = secs.get("Authority") or []
-              return ("Why" not in secs and a[:1] == ["no change in authority"] and len(a) <= 2
-                      and all(x.startswith("grants bind main: ") for x in a[1:]) and secs.get("Not checked") == [SAME_AUTHOR])
+              return "Why" not in secs and (secs.get("Authority") or [])[:1] == ["no change in authority"]
 
-          missing = []
-          for name, _, conclusion in jobs:
+          missing, link = [], {}
+          for name, conclusion, url in jobs:
               m = re.fullmatch(r".*\((.*)\)", name)
               tokens = [t.strip() for t in m.group(1).split(",")] if m else []
+              # Each artifact's job summary, when the API gives a job of this run.
+              for n in texts:
+                  if (label(n) == name or label(n) in tokens) and re.fullmatch(re.escape(env["RUN_URL"]) + r"/job/[0-9]+", url):
+                      link.setdefault(n, url)
               if len(jobs) == 1 and len(texts) == 1:
                   continue
               if not any(label(n) == name or label(n) in tokens for n in texts):
@@ -176,7 +179,9 @@ jobs:
           ok = [n for n, t in texts.items() if plain(t)]
           bad = [n for n, t in texts.items() if n not in ok and not t.startswith("### Kio review: OK\n")]
           okfull = [n for n in texts if n not in ok and n not in bad]
-          lines = ([f"OK: {', '.join(f'`{label(n)}`' for n in ok)}"] if ok else []) + missing
+          # An OK app links its job summary (the run's page when the API gave no job).
+          ok_link = {n: link.get(n, env["RUN_URL"]) for n in ok}
+          lines = ([f"OK: {', '.join(f'[`{label(n)}`]({ok_link[n]})' for n in ok)}"] if ok else []) + missing
           heads = {n: f"**`{label(n)}`**, the review job's summary, as text:" for n in bad + okfull}
           left = BODY - sum(len(x) + 2 for x in lines) - sum(len(h) + 2 * len(fence(texts[n])) + len(CUT) + 16 for n, h in heads.items())
           caps = {}

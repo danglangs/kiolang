@@ -20,7 +20,9 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-None yet.
+None breaking.
+
+- `kio review --json`: `identity.unseen_new` and `not_checked.methods[].new` say which unseen files and blind spots OLD's review does not give (RV6); the Action marks an OK summary with none, and the example comment workflow shows it on one line.
 
 ## 0.1.42
 

@@ -2545,23 +2545,17 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
         let changes = Changes::of(old, prog);
         let prefix = entry.map_or(String::new(), |e| format!("{e}: "));
         let a = lang::authority(&p);
-        for (param, methods) in a.funcs.get("main").into_iter().flatten() {
-            let Some((_, ty)) = a.main.iter().find(|(n, _)| n == param) else {
-                continue;
-            };
-            let Some(&(_, of, mut what)) = BLIND_SPOTS.iter().find(|(t, _, _)| t == ty) else {
-                continue;
-            };
-            // A `Db` the grants file binds `:ro` changes nothing (R1d7).
-            if ty == "Db" && ro.contains(param) {
-                what = "the SQL text and what it reads";
-            }
-            let reached: Vec<&str> = (methods.iter().map(String::as_str))
-                .filter(|m| of.is_empty() || of.contains(&m.split(' ').next().unwrap_or_default()))
-                .collect();
-            if reached.is_empty() {
-                continue;
-            }
+        // OLD's rows, so each of NEW's says whether it is `new` (RV6); an OLD that does not
+        // check has none. NEW's `:ro` grants on both sides: a grants file's change is on Authority.
+        let old_p = kio_host::check_program(&old.files).ok();
+        let old_a = old_p.as_ref().map(lang::authority);
+        let old_spots = old_a.as_ref().map_or(Vec::new(), |oa| blind_spots(oa, &ro));
+        let old_leaves = (old_p.as_ref().zip(old_a.as_ref())).map_or(Vec::new(), |(op, oa)| shared_leaves(op, oa));
+        let spots = blind_spots(&a, &ro);
+        for (param, ty, reached, what) in &spots {
+            let new = !old_spots.contains(&(param.clone(), ty.clone(), reached.clone(), *what));
+            let (param, ty, what) = (param.as_str(), ty.as_str(), *what);
+            let reached: Vec<&str> = reached.iter().map(String::as_str).collect();
             // The functions that use these methods (`main` only when no other does): the changed
             // functions they reach, themselves included.
             let mut users = lang::users(&p, param, &reached);
@@ -2574,7 +2568,7 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
             }
             page.unchecked(format!("{prefix}{param}: {ty} {}: {what}", reached.join(", ")));
             let changed: Vec<String> = users.iter().map(|f| format!("{prefix}{f}")).collect();
-            let mut row = json!({"entry": entry, "grant": param, "type": ty, "methods": reached, "what": what, "changed": changed});
+            let mut row = json!({"entry": entry, "grant": param, "type": ty, "methods": reached, "what": what, "changed": changed, "new": new});
             // The SQL each changed function passes, as far as its literals show it (H68).
             if ty == "Db" {
                 let statements = lang::statements::statements(&p, param, &users);
@@ -2610,32 +2604,21 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
         }
         // A leaf bound to two or more grants of one type (L32): which call site binds which is
         // behaviour, which no line shows; a reordering of those calls moves nothing above.
-        let origins = lang::origins(&p);
-        for ((f, leaf), grants) in &origins {
-            if f == "main" || grants.len() < 2 {
-                continue;
-            }
-            let ty = |g: &String| a.main.iter().find(|(n, _)| n == g).map(|(_, t)| t.clone());
-            let mut tys: Vec<Option<String>> = grants.iter().map(ty).collect();
-            tys.sort();
-            tys.dedup();
-            if tys.len() == grants.len() {
-                continue;
-            }
+        for (f, leaf, from) in shared_leaves(&p, &a) {
+            let new = !old_leaves.contains(&(f.clone(), leaf.clone(), from.clone()));
             // Marked when a caller's text changed (R1a4): the callers `main` reaches.
             let users: Vec<String> = (lang::reachable(&p, ["main"]).into_iter())
-                .filter(|c| c != f && changes.changed.contains(c) && lang::reachable(&p, [c.as_str()]).contains(f))
+                .filter(|c| *c != f && changes.changed.contains(c) && lang::reachable(&p, [c.as_str()]).contains(&f))
                 .collect();
             let mark = match users.is_empty() {
                 true => String::new(),
                 false => format!(" (changed: {})", users.join(", ")),
             };
-            let from: Vec<String> = grants.iter().cloned().collect();
             let what = "which call uses which is behaviour";
             page.unchecked(format!("{prefix}{f}: {leaf} from {}; {what}{mark}", from.join(", ")));
             rows.push(
                 json!({"entry": entry, "function": format!("{prefix}{f}"), "leaf": leaf, "from": from, "what": what,
-                    "changed": users.iter().map(|u| format!("{prefix}{u}")).collect::<Vec<_>>()}),
+                    "changed": users.iter().map(|u| format!("{prefix}{u}")).collect::<Vec<_>>(), "new": new}),
             );
         }
     }
@@ -2705,6 +2688,50 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
     }
     page.unchecked(SAME_AUTHOR.into());
     page.not_checked_json = json!({"methods": rows, "deps": dep_rows, "fakes": fakes_json(&inputs.test), "fakes_changed": fakes_changed, "author": SAME_AUTHOR});
+}
+
+/// The blind spots `main` reaches, per capability parameter: (grant, type, methods, what the host
+/// does not look at). A `Db` in `ro` (bound `:ro`) changes nothing (R1d7).
+fn blind_spots(a: &lang::Authority, ro: &[String]) -> Vec<(String, String, Vec<String>, &'static str)> {
+    let mut out = Vec::new();
+    for (param, methods) in a.funcs.get("main").into_iter().flatten() {
+        let Some((_, ty)) = a.main.iter().find(|(n, _)| n == param) else {
+            continue;
+        };
+        let Some(&(_, of, mut what)) = BLIND_SPOTS.iter().find(|(t, _, _)| t == ty) else {
+            continue;
+        };
+        if ty == "Db" && ro.contains(param) {
+            what = "the SQL text and what it reads";
+        }
+        let reached: Vec<String> = (methods.iter())
+            .filter(|m| of.is_empty() || of.contains(&m.split(' ').next().unwrap_or_default()))
+            .cloned()
+            .collect();
+        if !reached.is_empty() {
+            out.push((param.clone(), ty.clone(), reached, what));
+        }
+    }
+    out
+}
+
+/// Each leaf outside `main` bound to two or more grants of one type (L32): (function, leaf,
+/// grants).
+fn shared_leaves(p: &lang::Program, a: &lang::Authority) -> Vec<(String, String, Vec<String>)> {
+    let mut out = Vec::new();
+    for ((f, leaf), grants) in lang::origins(p) {
+        if f == "main" || grants.len() < 2 {
+            continue;
+        }
+        let ty = |g: &String| a.main.iter().find(|(n, _)| n == g).map(|(_, t)| t.clone());
+        let mut tys: Vec<Option<String>> = grants.iter().map(ty).collect();
+        tys.sort();
+        tys.dedup();
+        if tys.len() < grants.len() {
+            out.push((f, leaf, grants.into_iter().collect()));
+        }
+    }
+    out
 }
 
 /// The lines added and removed from the fake FILE `f` beside OLD's program to NEW's, when both
@@ -2907,6 +2934,14 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
     };
+    let old_dir = match Path::new(&inputs.old.0).parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let old_unseen = match inputs.old_absent {
+        true => Vec::new(),
+        false => unseen(old_dir, &shown).0,
+    };
     let (unseen, unseen_complete) = unseen(dir, &shown);
     (page.identity).extend(
         unseen
@@ -2917,6 +2952,22 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
         page.identity
             .push(format!("new unseen: over {UNSEEN_MAX} files; the rest not listed"));
     }
+    // The unseen files OLD's directory does not also leave unseen with the same bytes (RV6):
+    // added, changed, or read by OLD. A file not compared (a symlink, too large) is new.
+    let bytes = |p: &Path| read_regular(p, CHANGED_READ_MAX, true).ok();
+    let unseen_new: Vec<&String> = (unseen.iter())
+        .filter(|p| {
+            let Ok(rel) = Path::new(p).strip_prefix(dir) else {
+                return true;
+            };
+            let o = old_dir.join(rel);
+            let old_bytes = old_unseen
+                .contains(&o.display().to_string())
+                .then(|| bytes(&o))
+                .flatten();
+            old_bytes.is_none() || old_bytes != bytes(p.as_ref())
+        })
+        .collect();
     page.identity.push(format!("test seed {}", inputs.seed));
     let solver = page.solver.as_ref().map(|s| {
         // Its hash names the binary; where it was found only with `--verbose`.
@@ -2931,7 +2982,7 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     page.changed = changed(&shown);
     json!({
         "kio": version, "commit": commit, "fuel_model": fuel_model, "wasmtime": wasmtime, "engine": engine, "old": sides["old"], "new": sides["new"], "deps": deps,
-        "kio_deps": kio_deps, "unseen": unseen, "unseen_complete": unseen_complete,
+        "kio_deps": kio_deps, "unseen": unseen, "unseen_complete": unseen_complete, "unseen_new": unseen_new,
         "grants": grants, "test_grants": test_grants, "test_fakes": test_fakes, "entry_test_grants": entry_test_grants, "old_test_fakes": old_test_fakes, "entry_grants": entry_grants, "old_grants": old_grants, "old_entry_grants": old_entry_grants, "requirements": requirements, "mutations": mutations, "seed": inputs.seed, "solver": solver,
         "changed": page.changed,
     })

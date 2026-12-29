@@ -695,6 +695,7 @@ json review identity.test_fakes array
 json review identity.test_grants null
 json review identity.unseen array
 json review identity.unseen_complete bool
+json review identity.unseen_new array
 json review identity.wasmtime string
 json review not_checked object
 json review not_checked.author string
@@ -709,6 +710,7 @@ json review not_checked.methods[].entry null
 json review not_checked.methods[].grant string
 json review not_checked.methods[].methods array
 json review not_checked.methods[].methods[] string
+json review not_checked.methods[].new bool
 json review not_checked.methods[].type string
 json review not_checked.methods[].what string
 json review ok bool
