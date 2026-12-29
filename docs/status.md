@@ -368,7 +368,7 @@ Libraries are added when an application is blocked; library count is not the pro
 
 Open, pinned: L18/L19 (concurrency stages 2 and 3, when a program needs them; L19's trigger restated, open_questions 1119). Not taken: C8c9 (per-loop fuel), C8c5, C8c6. Tuples stay a hint (L20) unless an eval shows models reach for them. Instantiation trimming stays deferred (8-10 µs, under C28's bar).
 
-Releases: v0.1.0 to v0.1.42, 2026-11-12 to 2026-12-29; breaking changes in [upgrading.md](upgrading.md); GitHub notes for every release to v0.1.33 (v0.1.13-v0.1.29 published from their drafts with notes from upgrading.md, REL10).
+Releases: v0.1.0 to v0.1.43, 2026-11-12 to 2026-12-29; breaking changes in [upgrading.md](upgrading.md); GitHub notes for every release to v0.1.33 (v0.1.13-v0.1.29 published from their drafts with notes from upgrading.md, REL10).
 
 ## Waiting on the maintainer
 
