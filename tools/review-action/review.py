@@ -29,6 +29,7 @@ import sys
 EXIT3 = {
     "authority.added",
     "authority.grants_widened",
+    "authority.grants_not_compared",
     "dependencies.added",
     "dependencies.changed",
     "tests.removed",

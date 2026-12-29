@@ -195,19 +195,59 @@ impl OldGrants {
     }
 }
 
-/// The most bytes of OLD's grants file read; a longer one is not compared.
-const OLD_GRANTS_MAX: u64 = 64 << 10;
-
-/// The file at `g`'s path relative to `new`'s directory, beside the program `old`.
-fn beside_old(old: &str, new: &str, g: &str) -> Beside {
-    let dir = |p: &str| match Path::new(p).parent() {
+/// The directory of the program at `p`.
+fn dir_of(p: &str) -> std::path::PathBuf {
+    match Path::new(p).parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
         _ => ".".into(),
+    }
+}
+
+/// `g`'s path below the directory of the program `new`, as given (RV7): the shortest ancestor of
+/// `g` (made absolute; a `..` refused) that is NEW's directory, and the rest, in which no symlink
+/// is followed, so the path compared with OLD's is the one `g` names. `None` when not below.
+fn below(new: &str, g: &str) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let nd = dir_of(new).canonicalize().ok()?;
+    let abs = std::path::absolute(g).ok()?;
+    if abs.components().any(|c| c == std::path::Component::ParentDir) {
+        return None;
+    }
+    let mut ancestors: Vec<&Path> = abs.ancestors().collect();
+    ancestors.reverse();
+    let top = ancestors
+        .into_iter()
+        .find(|a| a.canonicalize().is_ok_and(|c| c == nd))?;
+    let rel = abs.strip_prefix(top).ok()?;
+    (!rel.as_os_str().is_empty()).then(|| (top.to_path_buf(), rel.to_path_buf()))
+}
+
+/// Refuses a run grants file `g` below NEW's directory that is a symlink or reached through one
+/// (RV7): the review compares the file at the path given, and a link would run another one.
+fn no_link(flag: &str, new: &str, g: &str) -> Result<(), i32> {
+    let Some((mut path, rel)) = below(new, g) else {
+        return Ok(());
     };
-    let (Ok(nd), Ok(gc)) = (dir(new).canonicalize(), Path::new(g).canonicalize()) else {
+    for c in rel.components() {
+        path.push(c);
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(fail(format!(
+                "{flag} {}: {} is a symlink; the review compares the file at the path given with the base's\n  hint: put the grants file itself at that path, not a link to another",
+                kio_host::escape_line(g),
+                kio_host::escape_line(&path.display().to_string())
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The file at `g`'s path relative to `new`'s directory, beside the program `old`. OLD's file is
+/// read up to `GRANTS_MAX`, as NEW's is: a longer one is not compared.
+fn beside_old(old: &str, new: &str, g: &str) -> Beside {
+    let dir = dir_of;
+    let Some((_, rel)) = below(new, g) else {
         return Err(());
     };
-    let Ok(rel) = gc.strip_prefix(&nd) else {
+    let Ok(nd) = dir(new).canonicalize() else {
         return Err(());
     };
     let shown = kio_host::escape_line(&rel.display().to_string());
@@ -220,7 +260,7 @@ fn beside_old(old: &str, new: &str, g: &str) -> Beside {
         return Ok((shown, OldGrants::Shared));
     }
     // Every component below OLD's directory a directory, the last a regular file, none a symlink
-    // (`rel` has no `..`: it is below a canonical path).
+    // (`rel` has no `..`: `below` refuses one).
     let mut path = dir(old);
     let parts: Vec<_> = rel.components().collect();
     for (i, c) in parts.iter().enumerate() {
@@ -237,9 +277,9 @@ fn beside_old(old: &str, new: &str, g: &str) -> Beside {
         return not(refused);
     }
     // A hard link could be to any file (NEW's own included): `nofollow` refuses one too.
-    match read_regular(&path, OLD_GRANTS_MAX, true) {
+    match read_regular(&path, GRANTS_MAX, true) {
         Ok(bytes) => Ok((shown, OldGrants::File(path.display().to_string(), bytes))),
-        Err(Unread::TooLarge) => not("is over 64 KiB"),
+        Err(Unread::TooLarge) => not("is over 1 MiB"),
         Err(_) => not(refused),
     }
 }
@@ -428,9 +468,10 @@ struct Reason {
 const SECTIONS: [&str; 5] = ["authority", "contracts", "tests", "dependencies", "identity"];
 
 /// The causes of exit 3; every other cause exits 1, so a kind not listed fails closed.
-const EXIT_3: [(&str, &str); 15] = [
+const EXIT_3: [(&str, &str); 16] = [
     ("authority", "added"),
     ("authority", "grants_widened"),
+    ("authority", "grants_not_compared"),
     ("dependencies", "added"),
     ("dependencies", "changed"),
     ("tests", "removed"),
@@ -642,6 +683,9 @@ fn inputs(path: &str, flags: &[&str], verbose: bool) -> Result<Inputs, i32> {
     let mutations = mutations.map(|m| mutants::read(m, path)).transpose()?;
     let read = |flag: &str, g: Option<&str>| g.map(|g| read_grants(flag, g)).transpose();
     let grants = read("--grants", grants)?;
+    if let Some((g, _)) = &grants {
+        no_link("--grants", path, g)?;
+    }
     let old_grants = match &grants {
         Some((g, _)) => beside_old(base, path, g),
         None => Err(()),
@@ -663,6 +707,7 @@ fn inputs(path: &str, flags: &[&str], verbose: bool) -> Result<Inputs, i32> {
         let mut e = entry(base, path, g.path, read("--entry-grants", g.grants)?)?;
         e.extra = g.extra.clone();
         if let Some((g, _)) = &e.grants {
+            no_link("--entry-grants", &e.new.0, g)?;
             e.old_grants = beside_old(&e.old_path, &e.new.0, g);
         }
         if e.new.0 == new.0 || read_entries.iter().any(|x| x.new.0 == e.new.0) {
@@ -1373,7 +1418,10 @@ fn entry_authority(
                 _ => None,
             };
             if let Some(line) = &not {
-                page.authority.push(("not checked", format!("{prefix}{rel}: {line}")));
+                let row = format!("{prefix}{rel}: {line}");
+                page.reasons
+                    .push(Reason::new("authority", "grants_not_compared", None, row.clone()));
+                page.authority.push(("not checked", row));
                 value["grants_file"] = json!({"path": rel, "old": null, "diff": null, "not_compared": line});
             } else {
                 let old_g = old_g.file();
@@ -1392,13 +1440,21 @@ fn entry_authority(
                     page.reasons
                         .push(Reason::new("authority", "grants_widened", None, what));
                 }
-                // A side that does not parse gives no diff: `not_compared` names it (RV6).
+                // A side that does not parse gives no diff: `not_compared` names it (RV6); it may
+                // hide a widening, so it is a reason (RV7).
                 let not = v.is_null().then(|| lines[0].clone());
+                if let Some(l) = &not {
+                    let what = format!("{prefix}{rel}: {l}");
+                    page.reasons
+                        .push(Reason::new("authority", "grants_not_compared", None, what));
+                }
                 value["grants_file"] =
                     json!({"path": rel, "old": old_g.as_ref().map(|o| &o.0), "diff": v, "not_compared": not});
             }
         } else {
             let line = format!("{prefix}{shown_g}: outside the program's directory; not compared with the base");
+            page.reasons
+                .push(Reason::new("authority", "grants_not_compared", None, line.clone()));
             page.authority.push(("not checked", line));
             // `null` (not an object with `not_compared`): a retype is a break (RV6 kept it).
             value["grants_file"] = json!(null);
@@ -1503,10 +1559,12 @@ const GRANT_FLAGS: [&str; 12] = [
 ];
 
 /// The flags of a grants file whose removal loosens what the operator relies on (RV7): `kio
-/// test`'s limits, the stores' and server's sizes, `--audit` (the log stops) and `--kio` (the
-/// version pin goes). Every flag of `kio run` is a grant, one of these, or neither (a unit test).
+/// test`'s limits, the stores' and server's sizes, `--audit` (the log stops), `--kio` (the
+/// version pin goes) and `--host` (on a non-loopback `--listen` the last one removed turns the
+/// `Host` check off). Every flag of `kio run` is a grant, one of these, or neither (a unit test).
 fn loosens_when_removed(flag: &str) -> bool {
-    LIMIT_FLAGS.contains(&flag) || ["--kv-mb", "--db-mb", "--body-mb", "--audit", "--kio"].contains(&flag)
+    let others = ["--kv-mb", "--db-mb", "--body-mb", "--audit", "--kio", "--host"];
+    LIMIT_FLAGS.contains(&flag) || others.contains(&flag)
 }
 
 /// Whether line `l` of `grants_diff` widens the run (RV7): any line added, or a removed line
@@ -3102,9 +3160,9 @@ mod tests {
     /// or is neither; a new flag must be placed.
     #[test]
     fn every_grants_file_flag_is_classified() {
-        // Removing each of these narrows: `--listen` (the program no longer serves), `--host`
-        // (fewer `Host` names accepted), `--ws-origin` (fewer origins may open a WebSocket).
-        let neither = ["--listen", "--ws-origin", "--host"];
+        // Removing each of these narrows: `--listen` (the program no longer serves), `--ws-origin`
+        // (fewer origins may open a WebSocket, the server's own host still may).
+        let neither = ["--listen", "--ws-origin"];
         for f in crate::RUN_FLAGS {
             let places = [GRANT_FLAGS.contains(&f), loosens_when_removed(f), neither.contains(&f)];
             assert_eq!(

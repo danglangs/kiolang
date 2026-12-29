@@ -345,12 +345,14 @@ marked tests-same yes
 run test-grants test-grants 0 OK RV_TESTS=shop/tests.grants
 marked test-grants no
 has test-grants '  tests grants files: changed since the base (what the tests may reach)'
-run outside outside 0 OK RV_GRANTS=grants/app.grants
+run outside outside 1 'REVIEW REQUIRED' RV_GRANTS=grants/app.grants
 marked outside no
 has outside '  grants file: not compared with the base (outside the program'"'"'s directory)'
-run bad-grants bad-fixed 0 OK RV_BASE=bad-base
+has outside '  fails: authority.grants_not_compared: grants/app.grants: outside the program'"'"'s directory; not compared with the base'
+run bad-grants bad-fixed 1 'REVIEW REQUIRED' RV_BASE=bad-base
 marked bad-grants no
 has bad-grants '  app.grants: not compared: a side'"'"'s file does not parse'
+has bad-grants '  fails: authority.grants_not_compared: app.grants: a side'"'"'s file does not parse; not compared'
 run marker marker 0 OK RV_POLICY=policies/clause.policy
 marked marker no
 has marker '"\n<!-- kio-review: collapsible -->\n### Kio review: OK\n<!-- kio-review: collapsible -->\n"'

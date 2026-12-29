@@ -394,7 +394,8 @@ fn grants_bind_to_new_main() {
     // One that binds says so (R1a2). The tests take `--test-grants`.
     let g = write(s.dir.path(), "g.grants", "--dir d=.\n");
     let (code, out, _) = s.review(&["--grants", &g, "--test-grants", &t]);
-    assert_eq!(code, 0, "{out}");
+    // Exit 3: outside the program's directory, not compared (RV7).
+    assert_eq!(code, 3, "{out}");
     assert_eq!(
         Sides::section(&out, "Authority"),
         [
@@ -420,7 +421,8 @@ fn tests_never_get_mains_grants() {
     std::fs::create_dir(&prod).unwrap();
     let g = write(s.dir.path(), "g.grants", &format!("--dir d={}\n", prod.display()));
     let (code, out, err) = s.review(&["--grants", &g]);
-    assert_eq!(code, 0, "{out}{err}");
+    // Exit 3: outside the program's directory, not compared (RV7).
+    assert_eq!(code, 3, "{out}{err}");
     assert_eq!(Sides::section(&out, "Tests")[0], DEFAULT_GRANTS);
     assert_eq!(
         std::fs::read_dir(&prod).unwrap().count(),
@@ -499,7 +501,8 @@ fn a_server_grants_file_binds() {
     let g = write(s.dir.path(), "app.grants", "--listen 127.0.0.1:8080\n--timeout 20\n");
     let t = write(s.dir.path(), "test.grants", "--timeout 20\n");
     let (code, out, err) = s.review(&["--grants", &g, "--test-grants", &t, "--json"]);
-    assert_eq!(code, 0, "{out}{err}");
+    // Exit 3: outside the program's directory, not compared (RV7).
+    assert_eq!(code, 3, "{out}{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["authority"]["grant_errors"], serde_json::json!([]));
 }
@@ -992,6 +995,68 @@ fn rv7_an_entry_grants_file_widened() {
     assert_eq!(v["exit"], want);
 }
 
+/// RV7: a NEW run grants file that is a symlink, or reached through one, is refused: the review
+/// compares the path given, and a link would run another file (outside, or a wider sibling).
+#[test]
+fn rv7_a_symlinked_grants_file_is_refused() {
+    let s = Sides::new(SAVES, SAVES);
+    let root = s.dir.path();
+    std::fs::create_dir(root.join("shared")).unwrap();
+    write(root, "shared/wide.grants", "--dir d=/\n--dir r=/\n");
+    write(root, "old/app.grants", "--dir d=.:ro\n--dir r=.:ro\n");
+    write(root, "new/ops.grants", "--dir d=.\n--dir r=.\n");
+    write(root, "old/ops.grants", "--dir d=.\n--dir r=.\n");
+    let g = root.join("new/app.grants");
+    for target in ["../shared/wide.grants", "ops.grants"] {
+        _ = std::fs::remove_file(&g);
+        std::os::unix::fs::symlink(target, &g).unwrap();
+        let g = g.to_str().unwrap();
+        let (code, out, err) = s.review(&["--grants", g]);
+        assert_eq!(code, 2, "{target}: {out}{err}");
+        let want = format!(
+            "--grants {g}: {g} is a symlink; the review compares the file at the path given with the base's\n  hint: "
+        );
+        assert!(err.contains(&want), "{err}");
+    }
+    // Reached through a linked directory; an entry's grants file too.
+    std::fs::remove_file(&g).unwrap();
+    std::os::unix::fs::symlink("../shared", root.join("new/conf")).unwrap();
+    let linked = root.join("new/conf/wide.grants");
+    let (code, _, err) = s.review(&["--grants", linked.to_str().unwrap()]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("new/conf is a symlink"), "{err}");
+    write(root, "new/worker.kio", WORKER);
+    write(root, "new/lib.kio", LIB);
+    let (code, _, err) = s.review(&["--entry", "worker.kio", "--entry-grants", linked.to_str().unwrap()]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--entry-grants "), "{err}");
+}
+
+/// RV7: a run grants file outside the program's directory is not compared, so it is an exit-3
+/// reason (a policy may allow `authority.grants_not_compared`).
+#[test]
+fn rv7_a_grants_file_not_compared_is_exit_3() {
+    let s = Sides::new(SAVES, SAVES);
+    let g = write(s.dir.path(), "app.grants", "--dir d=.\n--dir r=.\n");
+    let what = format!("{g}: outside the program's directory; not compared with the base");
+    let want = serde_json::json!({"code": 3, "reasons": [reason("authority", "grants_not_compared", None, &what)]});
+    assert_eq!(exit_of(&s, &["--grants", &g])["exit"], want);
+}
+
+/// RV7: on a non-loopback `--listen`, the last `--host` removed turns the `Host` check off, so a
+/// removed `--host` widens.
+#[test]
+fn rv7_a_removed_host_widens() {
+    let app = "fn main(req: Incoming, res: Outgoing) -> Result<(), WebErr> { let _ = req.body(); res.send(200, [], [], \"ok\".to_bytes()) }\n";
+    let s = Sides::new(app, app);
+    let root = s.dir.path();
+    write(root, "old/app.grants", "--listen 0.0.0.0:8080\n--host app.example\n");
+    let g = write(root, "new/app.grants", "--listen 0.0.0.0:8080\n");
+    let what = "app.grants: - --host app.example";
+    let want = serde_json::json!({"code": 3, "reasons": [reason("authority", "grants_widened", None, what)]});
+    assert_eq!(exit_of(&s, &["--grants", &g])["exit"], want);
+}
+
 const HTTP_GET: &str = "fn main(h: Http) -> Result<(), IoErr> { let _ = h.get(\"/\"); Ok(()) }\n";
 
 /// R1a4: every test that failed in NEW is counted, an added one and a property included.
@@ -1029,7 +1094,8 @@ fn an_old_grants_file_that_is_not_a_regular_file_inside_its_directory() {
     let why = "app.grants: the base's app.grants is not a regular file inside its directory; not compared";
     let check = |what: &str| {
         let (code, out, err) = s.review(&["--grants", &g]);
-        assert_eq!(code, 0, "{what}: {out}{err}");
+        // Exit 3: not compared (RV7).
+        assert_eq!(code, 3, "{what}: {out}{err}");
         assert_eq!(
             Sides::section(&out, "Authority")[1],
             format!("  not checked  {why}"),
@@ -1067,26 +1133,40 @@ fn an_old_grants_file_that_is_not_a_regular_file_inside_its_directory() {
     write(root, "elsewhere/app.grants", "--dir d=/etc\n");
     std::os::unix::fs::symlink(root.join("elsewhere"), root.join("old/conf")).unwrap();
     let (code, out, err) = s.review(&["--grants", &g]);
-    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(code, 3, "{out}{err}");
     let line = "  not checked  conf/app.grants: the base's conf/app.grants is not a regular file inside its directory; not compared\n";
     assert!(out.contains(line), "{out}");
     assert!(!out.contains(&hash) && !out.contains("/etc"), "{out}");
 }
 
-/// Review: an OLD grants file over 64 KiB is not compared; a NEW one over 1 MiB, or one that is
-/// not a regular file, is refused, as `kio run --grants` refuses one over 1 MiB.
+/// Review: OLD's grants file is read up to 1 MiB, as NEW's is (RV7: padding OLD in one change
+/// cannot hide a widening in the next); one over it is not compared, exit 3. A NEW one over 1 MiB,
+/// or one that is not a regular file, is refused, as `kio run --grants` refuses one over 1 MiB.
 #[test]
 fn grants_files_have_a_size_cap() {
     let s = Sides::new(SAVES, SAVES);
     let root = s.dir.path();
     let g = write(root, "new/app.grants", "--dir d=.\n--dir r=.\n");
-    write(root, "old/app.grants", &format!("--dir d=.\n{}", "#\n".repeat(40_000)));
+    // Padded past 64 KiB, then widened: compared.
+    write(
+        root,
+        "old/app.grants",
+        &format!("--dir d=.\n--dir r=.:ro\n{}", "#\n".repeat(40_000)),
+    );
+    let v = exit_of(&s, &["--grants", &g]);
+    let what = "app.grants: + --dir r=.";
+    let want = serde_json::json!({"code": 3, "reasons": [reason("authority", "grants_widened", None, what)]});
+    assert_eq!(v["exit"], want);
+    write(root, "old/app.grants", &format!("--dir d=.\n{}", "#\n".repeat(600_000)));
     let (code, out, err) = s.review(&["--grants", &g]);
-    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(code, 3, "{out}{err}");
     assert_eq!(
         Sides::section(&out, "Authority")[1],
-        "  not checked  app.grants: the base's app.grants is over 64 KiB; not compared"
+        "  not checked  app.grants: the base's app.grants is over 1 MiB; not compared"
     );
+    let what = "app.grants: the base's app.grants is over 1 MiB; not compared";
+    let want = serde_json::json!({"code": 3, "reasons": [reason("authority", "grants_not_compared", None, what)]});
+    assert_eq!(exit_of(&s, &["--grants", &g])["exit"], want);
     assert!(!out.contains("old grants"), "{out}");
     let big = write(root, "new/big.grants", &format!("--dir d=.\n{}", "#\n".repeat(600_000)));
     let (code, _, err) = s.review(&["--grants", &big]);
@@ -1110,7 +1190,8 @@ fn a_base_in_the_same_directory() {
     let g = write(root, "new/app.grants", "--dir d=.\n--dir r=.\n");
     let tmp = root.join("tmp");
     let (code, out, err) = kio(&tmp, &["review", &s.new, "--base", &old, "--grants", &g]);
-    assert_eq!(code, 0, "{out}{err}");
+    // Exit 3: not compared (RV7).
+    assert_eq!(code, 3, "{out}{err}");
     assert_eq!(
         Sides::section(&out, "Authority")[1],
         "  not checked  app.grants: the base shares this directory; not compared"
@@ -1581,7 +1662,8 @@ fn the_binds_line_cannot_be_mistaken() {
     let g = write(s.dir.path(), "app.grants", grants);
     let t = write(s.dir.path(), "test.grants", "--timeout 20\n");
     let (code, out, err) = s.review(&["--grants", &g, "--test-grants", &t]);
-    assert_eq!(code, 0, "{out}{err}");
+    // Exit 3: outside the program's directory, not compared (RV7).
+    assert_eq!(code, 3, "{out}{err}");
     let binds = format!(
         "  enforced     --grants {g} binds {}'s main: --listen 127.0.0.1:8080, --host app.example, \
          --ws-origin https://app.example, d=./data:r\\u{{43e}}, e=a\\u{{ff0c}}\\u{{a0}}f=b\\\\c",
@@ -4764,10 +4846,12 @@ fn h88_a_grants_file_that_does_not_bind() {
     let g = write(s.dir.path(), "g.grants", "--dir e=.\n");
     let v = exit_of(&s, &["--grants", &g]);
     let what = format!("--grants {g} does not bind to {}'s main:", s.new);
-    assert_eq!(
-        v["exit"],
-        serde_json::json!({"code": 1, "reasons": [reason("authority", "bind", None, &what)]})
-    );
+    let outside = format!("{g}: outside the program's directory; not compared with the base");
+    let reasons = [
+        reason("authority", "grants_not_compared", None, &outside),
+        reason("authority", "bind", None, &what),
+    ];
+    assert_eq!(v["exit"], serde_json::json!({"code": 1, "reasons": reasons}));
     assert!(!v["authority"]["grant_errors"].as_array().unwrap().is_empty());
 }
 

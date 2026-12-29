@@ -20,7 +20,7 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-Breaking [exit] for a CI step or Action policy reading `kio review`'s exit 0: a run or entry grants file that gains a flag line against OLD's, drops a limit, `--audit` or `--kio` line, or is new (OLD had none), is now exit 3, reason `authority.grants_widened` (RV7); a policy that allowed `authority.added` for such a change adds `authority.grants_widened`. `grep -rn 'allow *=' --include='*.policy' .`
+Breaking [exit] for a CI step or Action policy reading `kio review`'s exit 0: a run or entry grants file that gains a flag line against OLD's, drops a limit, `--audit`, `--kio` or `--host` line, or is new (OLD had none), is now exit 3, reason `authority.grants_widened`; one not compared (outside the program's directory, a side that does not parse, OLD's over 1 MiB, OLD sharing NEW's directory) is exit 3 `authority.grants_not_compared`, and a NEW run grants file that is a symlink is exit 2 (RV7); a repository that keeps its grants outside the program's directory allows `authority.grants_not_compared` in its policy; a policy that allowed `authority.added` for such a change adds `authority.grants_widened`. `grep -rn 'allow *=' --include='*.policy' .`
 
 ## 0.1.43
 
