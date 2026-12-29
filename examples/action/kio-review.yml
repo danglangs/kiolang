@@ -20,7 +20,7 @@ jobs:
           kio-version: v0.1.41
           # The release's kio-x86_64-unknown-linux-musl.tar.gz.sha256, so the archive is checked
           # against what you pinned, not only against a file from the same release.
-          kio-sha256: <sha256 of kio-x86_64-unknown-linux-musl.tar.gz>
+          kio-sha256: cb1f2f0a38e257471f9a424bc087a0f9ae80329dcad1b5ad6803f9fec5c33d5b # v0.1.41, kio-x86_64-unknown-linux-musl.tar.gz
           program: app.kio
           grants: app.grants
           policy: .github/kio-review.policy # read at the base, so a pull request cannot loosen it
