@@ -98,7 +98,7 @@ The kio review Action runs on every pull request and posts the summary as a comm
 ```yaml
 - uses: danglangs/kiolang@<commit sha> # pin a release by its commit
   with:
-    kio-version: v0.1.43
+    kio-version: v0.1.44
     kio-sha256: <the release's kio-x86_64-unknown-linux-musl.tar.gz.sha256>
     program: app.kio
     grants: app.grants
@@ -142,7 +142,7 @@ Agents write kio from its reference: Haiku, Sonnet and Opus pass 42-43 of 45 bac
 
 ## Roadmap
 
-- **New in v0.1.43:** an app whose review is OK and adds nothing new to read is one line in the pull request comment.
+- **New in v0.1.44:** kio review closes nine gaps found by our own red team before any public challenge: unread programs and grants files, symlinked grant paths, proofs resting on changed code, test constants and `init`, and the PR comment's summary.
 - **Being evaluated:** outside developers reviewing real changes. So far, with agents as reviewers, no wrong change was merged ([evidence](docs/evidence.md)).
 - **Next:** a review page a newcomer reads without help; concurrency in the language only when apps outgrow parallel requests and worker processes. Where work stands: [status](docs/status.md).
 
