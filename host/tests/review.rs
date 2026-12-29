@@ -911,8 +911,8 @@ fn the_grants_file_is_part_of_the_change() {
 }
 
 /// RV7: a grants file that adds a flag line widens what the program runs with: exit 3, reason
-/// `authority` `grants_widened`, the first added line as the page prints it. Only removing lines,
-/// or changing comments, stays exit 0.
+/// `authority` `grants_widened`, the first added line (else the first limit removed) as the page
+/// prints it. Removing a grant, or changing comments, stays exit 0.
 #[test]
 fn rv7_a_widened_grants_file_is_exit_3() {
     let s = Sides::new(SAVES, SAVES);
@@ -944,8 +944,12 @@ fn rv7_a_widened_grants_file_is_exit_3() {
     );
     // Comments and blank lines only: exit 0.
     assert_eq!(review(Some(dot), "# reports\n\n--dir d=.\n\n--dir r=.\n"), none);
-    // A line removed narrows: exit 0.
-    assert_eq!(review(Some("--dir d=.\n--dir r=.\n--calls 200000\n"), dot), none);
+    // A grant removed narrows: exit 0. A limit removed lifts it, and one raised is a line added.
+    assert_eq!(review(Some("--dir d=.\n--dir r=.\n--dir x=.\n"), dot), none);
+    let calls = "--dir d=.\n--dir r=.\n--calls 100\n";
+    assert_eq!(review(Some(calls), dot), widened("app.grants: - --calls 100"));
+    let more = calls.replace("100", "200");
+    assert_eq!(review(Some(calls), &more), widened("app.grants: + --calls 200"));
     // A file OLD had none of.
     assert_eq!(review(None, dot), widened("app.grants: new file"));
     // A method added to an `Http` grant; the page's Why names it.

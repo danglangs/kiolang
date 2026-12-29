@@ -1381,10 +1381,10 @@ fn entry_authority(
                 lines
                     .iter()
                     .for_each(|l| page.authority.push(("enforced", format!("{prefix}{rel}: {l}"))));
-                // A line added, or a file OLD had none of, widens what the program runs with (RV7).
+                // A line added, a limit removed, or a file OLD had none of widens the run (RV7).
                 let widened = match &v {
                     serde_json::Value::String(_) => lines.first(),
-                    serde_json::Value::Array(_) => lines.iter().find(|l| l.starts_with("+ ")),
+                    serde_json::Value::Array(_) => lines.iter().find(|l| widens(l)),
                     _ => None,
                 };
                 if let Some(l) = widened {
@@ -1501,6 +1501,19 @@ const GRANT_FLAGS: [&str; 12] = [
     "--secret",
     "--value",
 ];
+
+/// The flags of a grants file that bound the run rather than grant: `kio test`'s limits and the
+/// stores' and server's sizes. Every flag of `kio run` is a grant, a limit, or neither (a unit test).
+fn is_limit(flag: &str) -> bool {
+    LIMIT_FLAGS.contains(&flag) || ["--kv-mb", "--db-mb", "--body-mb"].contains(&flag)
+}
+
+/// Whether line `l` of `grants_diff` widens the run (RV7): any line added, or a limit removed
+/// (`- --calls 100`); a grant removed narrows.
+fn widens(l: &str) -> bool {
+    let removed = l.strip_prefix("- ").and_then(|f| f.split(' ').next());
+    l.starts_with("+ ") || removed.is_some_and(is_limit)
+}
 
 /// The flag-level change from OLD's grants file `old` (`None`: there is none) to `new`, each a
 /// path and the bytes read once: lines (`+ --dir x=y`, `- ..`, `unchanged`, `new file`) and
@@ -3082,7 +3095,22 @@ fn changed(files: &[(String, Option<String>)]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{changed, percent, unified, BLIND_SPOTS, NO_BLIND_SPOT};
+    use super::{changed, is_limit, percent, unified, BLIND_SPOTS, GRANT_FLAGS, NO_BLIND_SPOT};
+
+    /// RV7: each flag of a grants file is a grant (or a grant's modifier), a limit, or one of
+    /// these, whose removal narrows or changes no bound; a new flag must be placed.
+    #[test]
+    fn every_grants_file_flag_is_classified() {
+        let neither = ["--audit", "--listen", "--ws-origin", "--host", "--kio"];
+        for f in crate::RUN_FLAGS {
+            let places = [GRANT_FLAGS.contains(&f), is_limit(f), neither.contains(&f)];
+            assert_eq!(
+                places.iter().filter(|p| **p).count(),
+                1,
+                "{f}: a grant, a limit, or neither"
+            );
+        }
+    }
 
     #[test]
     fn a_file_changed_after_it_was_hashed() {
