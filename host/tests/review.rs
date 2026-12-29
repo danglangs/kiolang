@@ -911,7 +911,7 @@ fn the_grants_file_is_part_of_the_change() {
 }
 
 /// RV7: a grants file that adds a flag line widens what the program runs with: exit 3, reason
-/// `authority` `grants_widened`, the first added line (else the first limit removed) as the page
+/// `authority` `grants_widened`, the first added line (else the first loosening line removed) as the page
 /// prints it. Removing a grant, or changing comments, stays exit 0.
 #[test]
 fn rv7_a_widened_grants_file_is_exit_3() {
@@ -950,6 +950,12 @@ fn rv7_a_widened_grants_file_is_exit_3() {
     assert_eq!(review(Some(calls), dot), widened("app.grants: - --calls 100"));
     let more = calls.replace("100", "200");
     assert_eq!(review(Some(calls), &more), widened("app.grants: + --calls 200"));
+    // The audit log stops, the version pin goes: both loosen.
+    let audit = "--dir d=.\n--dir r=.\n--audit audit.log\n";
+    assert_eq!(review(Some(audit), dot), widened("app.grants: - --audit audit.log"));
+    let pin = format!("--dir d=.\n--dir r=.\n--kio {}\n", env!("CARGO_PKG_VERSION"));
+    let what = format!("app.grants: - --kio {}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(review(Some(&pin), dot), widened(&what));
     // A file OLD had none of.
     assert_eq!(review(None, dot), widened("app.grants: new file"));
     // A method added to an `Http` grant; the page's Why names it.
