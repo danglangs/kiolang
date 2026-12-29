@@ -3251,7 +3251,7 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
     let by_key: HashMap<String, &Fn> = fns.iter().map(|(m, f)| (key(m, &f.name).into_owned(), f)).collect();
     let reach = |roots: Vec<&str>| {
         let generic = |s: &Span| generics.get(s).map(String::as_str);
-        crate::report::reach(&|k| by_key.get(k).copied(), &generic, &item_uses, roots)
+        crate::report::reach(&|k| by_key.get(k).copied(), &generic, &item_uses, roots, false)
     };
     let from_main = reach(crate::report::ENTRIES.to_vec());
     let from_tests = reach(by_key.iter().filter(|(_, f)| f.test).map(|(k, _)| k.as_str()).collect());

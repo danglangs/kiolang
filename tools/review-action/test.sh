@@ -244,6 +244,13 @@ git commit -qm rm-unseen
 git checkout -qb added-test comment
 printf '\n#[test]\nfn keeps_all_of_little() {\n    assert_eq(kept(5, 0), 5);\n}\n' >>shop/app.kio
 git commit -qam added-test
+# A base with a symlink kio does not read (write_old skips it), and NEW without it.
+git checkout -qb with-link main
+ln -s README.md shop/link.txt
+git add shop/link.txt && git commit -qm with-link
+git checkout -qb rm-link with-link
+git rm -q shop/link.txt
+git commit -qm rm-link
 git checkout -q main
 
 # CASE BRANCH WANT_EXIT WANT_VERDICT [VAR=VALUE ..]: review.py at BRANCH, as action.yml runs it.
@@ -371,6 +378,9 @@ has rm-unseen '  files kio did not read, removed: shop/README.md'
 run added-test added-test 0 OK
 marked added-test no
 has added-test '  added: keeps_all_of_little'
+run rm-link rm-link 0 OK RV_BASE=with-link
+marked rm-link no
+has rm-link '  symlinks kio did not read, removed: shop/link.txt'
 run widen-ro widen-ro 1 'REVIEW REQUIRED'
 has widen-ro '  fails: authority.grants_widened: app.grants: + --dir orders=orders'
 marked widen-ro no
@@ -633,6 +643,8 @@ variant("no-unseen-key", lambda d: d["identity"].pop("unseen_new"))
 variant("unseen-cut", lambda d: d["identity"].update(unseen_complete=False))
 variant("unseen-removed", lambda d: d["identity"].update(unseen_removed=["shop/README.md"]))
 variant("no-removed-key", lambda d: d["identity"].pop("unseen_removed"))
+variant("base-cut", lambda d: d["identity"].update(unseen_base_complete=False))
+variant("no-base-key", lambda d: d["identity"].pop("unseen_base_complete"))
 variant("test-added", lambda d: d["tests"].update(added=["fresh"]))
 variant("resource-added", lambda d: d["resources"].update(added=[{"name": "fresh", "fuel": 100, "peak_memory": 65536}]))
 # RT1c: a changed function a test reaches collapses; one neither reached nor listed unreached
@@ -675,7 +687,7 @@ has c-grants-new '  app.grants: new file'
 grep -qx '  app.grants: n' "$work/c-grants-new.md" && { echo "FAIL c-grants-new: a character a line"; fail=1; }
 run c-entry-diff rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-entry-diff.json"
 has c-entry-diff '  worker.kio: worker.grants: + --dir log=/tmp'
-for v in new-method no-new-key changed leaf unseen-new no-unseen-key unseen-cut unseen-removed no-removed-key test-added resource-added \
+for v in new-method no-new-key changed leaf unseen-new no-unseen-key unseen-cut unseen-removed no-removed-key base-cut no-base-key test-added resource-added \
     changed-unaccounted no-reached-key dep unreached survivor real-survivor contract-mutant \
     test-changed grew grew-memory test-grants no-test-grants-key clause-unreached grants-null grants-unparsed grants-new entry-diff entry-null; do
     run "c-$v" rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/c-$v.json"

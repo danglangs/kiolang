@@ -463,16 +463,25 @@ pub(crate) const ENTRIES: [&str; 2] = ["init", "main"];
 /// module path `web::f` names only `web::f`, never the caller's own `f`.
 pub fn reachable<'a>(p: &Program, roots: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
     let generic = |s: &Span| p.instances.get(s).map(|(g, _)| g.as_str());
-    reach(&|k| p.funcs.get(k), &generic, &p.item_uses, roots)
+    reach(&|k| p.funcs.get(k), &generic, &p.item_uses, roots, false)
+}
+
+/// `reachable`, also through each reached function's `requires` and `ensures` (its loop
+/// invariants are in its body): what a call may run with contracts checked, as a test runs.
+pub fn reachable_with_contracts<'a>(p: &Program, roots: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
+    let generic = |s: &Span| p.instances.get(s).map(|(g, _)| g.as_str());
+    reach(&|k| p.funcs.get(k), &generic, &p.item_uses, roots, true)
 }
 
 /// `reachable` before a `Program` exists (the checker's L41 rule): `func` gives each function's
-/// body by key, `generic` the generic function a span names, as `Program::instances`.
+/// body by key, `generic` the generic function a span names, as `Program::instances`; with
+/// `contracts`, its `requires` and `ensures` too.
 pub(crate) fn reach<'f, 'a>(
     func: &dyn std::ops::Fn(&str) -> Option<&'f Fn>,
     generic: &dyn std::ops::Fn(&Span) -> Option<&'f str>,
     item_uses: &HashMap<Span, String>,
     roots: impl IntoIterator<Item = &'a str>,
+    contracts: bool,
 ) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     let mut todo: Vec<String> = roots.into_iter().map(String::from).collect();
@@ -484,7 +493,7 @@ pub(crate) fn reach<'f, 'a>(
         let module = module_of(&k);
         // The inner name of each `web::f` seen: resolved by its `Module` expression, not here.
         let mut pathed = HashSet::new();
-        walk_block(&f.body, &mut |n| {
+        let mut visit = |n: Node| {
             let Node::Expr(e) = n else { return };
             todo.extend(generic(&e.span).map(String::from));
             let resolved = item_uses.get(&e.span);
@@ -501,7 +510,11 @@ pub(crate) fn reach<'f, 'a>(
                 }
                 _ => {}
             }
-        });
+        };
+        walk_block(&f.body, &mut visit);
+        if contracts {
+            f.contract.iter().for_each(|c| walk(&c.expr, &mut visit));
+        }
     }
     seen
 }

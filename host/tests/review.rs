@@ -2629,7 +2629,7 @@ fn an_entry_constant_that_differs_from_the_roots() {
     assert_eq!(
         tests[4..],
         [
-            "  not checked  changed, reached by no test: worker.kio: main, over",
+            "  not checked  changed, reached by no test: worker.kio: LIMIT, main, over",
             "  not checked  constants not mutated, reached by no test: worker.kio: LIMIT",
         ],
         "{out}"
@@ -5669,4 +5669,61 @@ fn a_removed_unseen_file_is_named() {
     let (_, out, _) = s.review(&["--json"]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["identity"]["unseen_removed"], serde_json::json!([]), "{out}");
+}
+
+/// RT1c: a test runs its callees' `requires` and `ensures`, so a changed constant a helper those
+/// call reads changes the test.
+#[test]
+fn a_constant_a_clause_reads_through_a_helper_changes_the_test() {
+    let old = "const MAX: Int = 3;\n\nfn ok(n: Int) -> Bool { n < MAX }\n\n#[requires(ok(n))]\nfn f(n: Int) -> Int { n }\n\nfn main() -> Int { f(1) }\n\n#[test]\nfn t() { assert_eq(f(2), 2); }\n";
+    let s = Sides::new(old, &old.replace("= 3;", "= 1000000;"));
+    let (code, out, err) = s.review(&["--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v["tests"]["changed_detail"],
+        serde_json::json!([{"name": "t", "own": false, "reaches": ["MAX"]}]),
+        "{out}"
+    );
+}
+
+/// RT1c: a changed constant or type only `main` or `init` uses, and no test, is `changed, reached
+/// by no test`.
+#[test]
+fn a_changed_type_only_main_uses_is_unreached() {
+    let old = "struct P { a: Int, b: Int }\n\nfn make() -> P { P { a: 1, b: 2 } }\n\nfn main() -> P { make() }\n\nfn two() -> Int { 2 }\n\n#[test]\nfn t() { assert_eq(two(), 2); }\n";
+    let s = Sides::new(old, &old.replace("{ a: Int, b: Int }", "{ b: Int, a: Int }"));
+    let (code, out, err) = s.review(&[]);
+    assert_eq!(code, 0, "{out}{err}");
+    let line = "  not checked  changed, reached by no test: P".to_string();
+    assert!(Sides::section(&out, "Tests").contains(&line), "{out}");
+    let (_, out, _) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v["tests"]["unreached_changed"],
+        serde_json::json!([{"entry": null, "function": "P"}]),
+        "{out}"
+    );
+}
+
+/// RT1c: when OLD's unseen listing stops at its cap, a removal past it cannot be ruled out:
+/// `identity.unseen_base_complete` is false, with a line.
+#[test]
+fn a_cut_base_listing_is_said() {
+    let s = Sides::new(BARE, BARE);
+    let root = s.dir.path();
+    for i in 0..1010 {
+        write(root, &format!("old/f{i:04}.txt"), "x\n");
+    }
+    let (_, out, err) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+    assert_eq!(v["identity"]["unseen_base_complete"], false, "{out}");
+    assert_eq!(v["identity"]["unseen_complete"], true, "{out}");
+    let (_, out, _) = s.review(&[]);
+    let line = "  removed unseen: OLD's listing stopped at 1000 files; one removed past it is not listed";
+    assert!(Sides::section(&out, "Identity").iter().any(|l| l == line), "{out}");
+    let s = Sides::new(BARE, BARE);
+    let (_, out, _) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["identity"]["unseen_base_complete"], true, "{out}");
 }

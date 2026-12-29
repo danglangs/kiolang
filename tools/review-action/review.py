@@ -136,16 +136,20 @@ def write_blob(rev, path, dest):
 def write_old(rev, program, dest):
     """OLD at REV: every regular file under the program's directory (modules, kio.deps, grants,
     test fakes, requirements), then each path the directory's kio.deps names. Symlinks and
-    submodules are skipped; a path leaving the tree is skipped."""
+    submodules are skipped; a path leaving the tree is skipped. Returns the symlinks skipped
+    under the directory, so one NEW removed is said (kio cannot see it)."""
     root = posixpath.dirname(program)
     os.makedirs(os.path.join(dest, root), exist_ok=True)
     spec = [root] if root else []
     listing = git("ls-tree", "-r", "-z", "--full-tree", rev, "--", *spec)
+    links = []
     for entry in listing.split("\0"):
         if not entry:
             continue
         meta, name = entry.split("\t", 1)
         mode, kind, sha = meta.split()
+        if mode == "120000":
+            links.append(name)
         if kind != "blob" or mode not in ("100644", "100755") or safe_rel(name) != name:
             continue
         out = os.path.join(dest, name)
@@ -161,6 +165,7 @@ def write_old(rev, program, dest):
                     p = safe_rel(posixpath.join(root, fields[1]))
                     if p and not os.path.exists(os.path.join(dest, p)):
                         write_blob(rev, p, dest)
+    return links
 
 
 def resolve_base(rev):
@@ -732,7 +737,9 @@ def collapsible(d):
         if grew(*row["fuel"]) or grew(*row["peak_memory"]):
             return False
     i = d.get("identity") or {}
-    if i.get("unseen_complete") is not True or i.get("unseen_new") != [] or i.get("unseen_removed") != [] or i.get("test_grants_same") is not True:
+    if i.get("unseen_complete") is not True or i.get("unseen_base_complete") is not True:
+        return False
+    if i.get("unseen_new") != [] or i.get("unseen_removed") != [] or i.get("test_grants_same") is not True:
         return False
     nc = d.get("not_checked") or {}
     if any(r.get("new") is not False or r.get("changed") for r in nc.get("methods") or []):
@@ -774,9 +781,10 @@ def footer(d, artifact):
     return f"kio {clean(i.get('kio'))} ({clean(i.get('commit'))}){solver}; the full page and json are in the {clean(artifact)} artifact"
 
 
-def summary(verdict, why, d, limits, artifact="kio-review"):
+def summary(verdict, why, d, limits, artifact="kio-review", links_removed=()):
+    """LINKS_REMOVED: the base's symlinks under the directory that NEW removed (write_old)."""
     try:
-        mark = verdict == "OK" and not why and d is not None and part("collapsible", collapsible, d)
+        mark = verdict == "OK" and not why and not links_removed and d is not None and part("collapsible", collapsible, d)
     except Shape:  # a shape it does not know: in full
         mark = False
     body = []
@@ -792,7 +800,7 @@ def summary(verdict, why, d, limits, artifact="kio-review"):
             ("Contracts", part("Contracts", contracts, d)),
             ("Tests", part("Tests", tests, d)),
             ("Resources", res),
-            ("Not checked", part("Not checked", not_checked, d)),
+            ("Not checked", part("Not checked", not_checked, d) + (["symlinks kio did not read, removed: " + ", ".join(clean(x) for x in links_removed)] if links_removed else [])),
         ):
             body += section(title, lines)[0]
         body.append(part("identity", footer, d, artifact))
@@ -886,7 +894,8 @@ def main():
     base = resolve_base(env["RV_BASE"])
     allow, limits, note = read_policy(env.get("RV_POLICY", ""), base)
     old_root = os.path.join(out_dir, "base")
-    write_old(base, repo_program, old_root)
+    links = write_old(base, repo_program, old_root)
+    links_removed = [x for x in links if not os.path.lexists(x)]
 
     # kio runs from the working directory, so grants files' paths resolve as in a local run.
     if wd:
@@ -923,7 +932,7 @@ def main():
     v, why, ok = part("exit.reasons", verdict, d, r.returncode, allow, limits)
     if note:
         why.append(note)
-    finish(out_dir, summary(v, why, d, limits, env.get("RV_ARTIFACT") or "kio-review"), v, r.returncode)
+    finish(out_dir, summary(v, why, d, limits, env.get("RV_ARTIFACT") or "kio-review", links_removed), v, r.returncode)
     return 0 if ok else 1
 
 

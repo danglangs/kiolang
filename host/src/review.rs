@@ -2505,11 +2505,11 @@ impl Changes {
         reach.intersection(&self.changed).cloned().collect()
     }
 
-    /// `reached`, with the changed constants, structs and enums those functions use (R4): what a
-    /// test runs on.
+    /// `reached` with contracts checked, as a test runs (through `requires` and `ensures`), and
+    /// the changed constants, structs and enums those functions use (R4): what a test runs on.
     fn reached_with_items(&self, roots: &[&str]) -> Vec<String> {
         let Some(p) = &self.new else { return vec![] };
-        let mut reach = lang::reachable(p, roots.iter().copied());
+        let mut reach = lang::reachable_with_contracts(p, roots.iter().copied());
         reach.extend(lang::items_used(p, &reach));
         reach.intersection(&self.changed).cloned().collect()
     }
@@ -2520,21 +2520,34 @@ type PerProgram<'a> = Vec<(Option<&'a str>, Vec<String>)>;
 
 /// Per suite's program (`changes`, the root's then each `--entry`'s), its changed functions
 /// `main` or `init` reaches that no test reaches (`lang::reachable` from every test, as the
-/// report's `reached only from tests:`), in key order; a program with none is left out. A
-/// function counts as reached by another program's tests when they reach one of its key and it
-/// runs as there (`same_as_root`, #290, #312), so a module two entries share is tested by
-/// either's. Then, the same way, each program's changed functions, tests aside, that a test
-/// reaches (`tests.reached_changed`, R5).
+/// report's `reached only from tests:`), and the changed constants, structs and enums those use
+/// that no test's functions do, in key order; a program with none is left out. A function
+/// counts as reached by another program's tests when they reach one of its key and it runs as
+/// there (`same_as_root`, #290, #312), so a module two entries share is tested by either's; a
+/// constant or type when another program's tests use one of its key with the same tokens. Then,
+/// the same way, each program's changed functions, tests aside, that a test reaches
+/// (`tests.reached_changed`, R5).
 fn unreached_changed<'a>(suites: &[Suite<'a>], changes: &[Changes]) -> (PerProgram<'a>, PerProgram<'a>) {
     let reach: Vec<BTreeSet<String>> = changes.iter().map(tests_reach).collect();
+    let used: Vec<BTreeSet<String>> = (changes.iter().zip(&reach))
+        .map(|(c, r)| c.new.as_ref().map_or_else(BTreeSet::new, |p| lang::items_used(p, r)))
+        .collect();
     let (mut out, mut reached) = (Vec::new(), Vec::new());
     for (i, c) in changes.iter().enumerate() {
         let tested = |k: &String| {
             (0..changes.len()).any(|j| reach[j].contains(k) && (j == i || same_as_root(&changes[j], c, k)))
         };
-        let fs: Vec<String> = (c.reached(&["main", "init"]).into_iter())
+        let item_tested = |k: &String| {
+            (0..changes.len()).any(|j| used[j].contains(k) && (j == i || changes[j].texts.get(k) == c.texts.get(k)))
+        };
+        let mut fs: Vec<String> = (c.reached(&["main", "init"]).into_iter())
             .filter(|k| !tested(k))
             .collect();
+        if let Some(p) = &c.new {
+            let items = lang::items_used(p, &lang::reachable(p, ["main", "init"]));
+            fs.extend((items.intersection(&c.changed)).filter(|k| !item_tested(k)).cloned());
+            fs.sort();
+        }
         if !fs.is_empty() {
             out.push((suites[i].entry, fs));
         }
@@ -2552,11 +2565,12 @@ fn unreached_changed<'a>(suites: &[Suite<'a>], changes: &[Changes]) -> (PerProgr
     (out, reached)
 }
 
-/// What the tests of `c`'s NEW program may run, themselves included.
+/// What the tests of `c`'s NEW program may run, themselves included, with contracts checked
+/// (the functions their `requires` and `ensures` call).
 fn tests_reach(c: &Changes) -> BTreeSet<String> {
     let Some(p) = &c.new else { return BTreeSet::new() };
     let tests: Vec<String> = p.tests().into_iter().map(|t| t.name).collect();
-    lang::reachable(p, tests.iter().map(String::as_str))
+    lang::reachable_with_contracts(p, tests.iter().map(String::as_str))
 }
 
 /// The first `--hmac`, `--secret` or `--http-header` secret the tests' grants `flags` name that
@@ -3133,9 +3147,9 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
     };
-    let old_unseen = match inputs.old_absent {
-        true => Vec::new(),
-        false => unseen(old_dir, &shown).0,
+    let (old_unseen, unseen_base_complete) = match inputs.old_absent {
+        true => (Vec::new(), true),
+        false => unseen(old_dir, &shown),
     };
     let (unseen, unseen_complete) = unseen(dir, &shown);
     (page.identity).extend(
@@ -3151,6 +3165,11 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
         .map(|n| n.display().to_string())
         .collect();
     (page.identity).extend((unseen_removed.iter()).map(|p| format!("removed unseen {}", kio_host::escape_line(p))));
+    if !unseen_base_complete {
+        page.identity.push(format!(
+            "removed unseen: OLD's listing stopped at {UNSEEN_MAX} files; one removed past it is not listed"
+        ));
+    }
     if !unseen_complete {
         page.identity
             .push(format!("new unseen: over {UNSEEN_MAX} files; the rest not listed"));
@@ -3205,7 +3224,7 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
     json!({
         "kio": version, "commit": commit, "fuel_model": fuel_model, "wasmtime": wasmtime, "engine": engine, "old": sides["old"], "new": sides["new"], "deps": deps,
         "kio_deps": kio_deps, "unseen": unseen, "unseen_complete": unseen_complete, "unseen_new": unseen_new,
-        "unseen_removed": unseen_removed,
+        "unseen_removed": unseen_removed, "unseen_base_complete": unseen_base_complete,
         "grants": grants, "test_grants": test_grants, "test_fakes": test_fakes, "entry_test_grants": entry_test_grants, "test_grants_same": test_grants_same, "old_test_fakes": old_test_fakes, "entry_grants": entry_grants, "old_grants": old_grants, "old_entry_grants": old_entry_grants, "requirements": requirements, "mutations": mutations, "seed": inputs.seed, "solver": solver,
         "changed": page.changed,
     })

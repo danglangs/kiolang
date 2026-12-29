@@ -695,6 +695,7 @@ json review identity.test_fakes array
 json review identity.test_grants null
 json review identity.test_grants_same bool
 json review identity.unseen array
+json review identity.unseen_base_complete bool
 json review identity.unseen_complete bool
 json review identity.unseen_new array
 json review identity.unseen_removed array
