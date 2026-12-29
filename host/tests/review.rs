@@ -4961,8 +4961,14 @@ fn h88_contract_clauses_added_removed_and_changed() {
         ),
         (
             old.replace("#[ensures", "#[ensures(result >= 1)]\n#[ensures"),
-            "clause_added",
+            "ensures_added",
             "+ grow: ensures 1 added: result >= 1",
+        ),
+        // RT1b: an added `requires` narrows what the `ensures` promise: a kind of its own.
+        (
+            old.replace("#[requires", "#[requires(n <= 9)]\n#[requires"),
+            "requires_added",
+            "+ grow: requires 1 added: n <= 9",
         ),
     ];
     for (new, kind, what) in cases {

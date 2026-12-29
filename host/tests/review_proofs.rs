@@ -545,6 +545,88 @@ fn main() -> Int { f(1) }
     );
 }
 
+/// RT1b: `next_try` proved through `delay`'s contract, which nothing proves (a loop with no
+/// invariant): `unknown` on both sides.
+const DELAY: &str = "#[requires(base >= 1 && cap >= base && cap <= 1000000000000 && attempts >= 1)]
+#[ensures(result >= base && result <= cap)]
+fn delay(base: Int, cap: Int, attempts: Int) -> Int {
+    let mut d = base;
+    for i in 1..attempts {
+        if i >= 30 { return d; }
+        if d > cap - d { return cap; }
+        d = d * 2;
+    }
+    d.min(cap)
+}
+
+#[requires(base >= 1 && cap >= base && cap <= 1000000000000 && attempts >= 1 && now >= 0 && now <= 1000000000000000)]
+#[ensures(result > now)]
+fn next_try(base: Int, cap: Int, attempts: Int, now: Int) -> Int { now + delay(base, cap, attempts) }
+
+fn main() -> Int { next_try(1, 10, 3, 0) }
+
+#[test]
+fn t() { assert(next_try(1, 10, 3, 0) > 0, \"later\"); }
+";
+
+#[test]
+fn a_proof_resting_on_a_changed_unproved_contract_is_not_kept() {
+    let Some(z3) = z3() else { return };
+    let s = Sides::new(DELAY, &DELAY.replace("return d; }", "return base - 1; }"));
+    let (code, lines, out) = s.contracts(&z3);
+    assert_eq!(code, 3, "{out}");
+    let row = "~ next_try rests on `delay`'s contract (unknown; its body changed)";
+    has(&lines, &format!("  not checked  {row}"), &out);
+    assert!(!lines.iter().any(|l| l.contains("kept:")), "{out}");
+    let v = exit(&s, &z3);
+    let own = |k: &str, f: &str, w: &str| (k.to_string(), f.to_string(), w.to_string());
+    assert_eq!(reasons(&v), [own("assumes_changed", "next_try", row)]);
+    // Only the call's `requires`, which does not rest on `delay`'s contract, is kept.
+    let kept: Vec<&Value> = (v["contracts"]["kept"].as_array().unwrap().iter())
+        .map(|k| &k["what"])
+        .collect();
+    assert_eq!(
+        kept,
+        ["call to `delay`: requires 1 `base >= 1 && cap >= base && cap <= 1000000000000 && attempts >= 1`"],
+        "{v}"
+    );
+    let c = (v["contracts"]["proof_changes"].as_array().unwrap().iter())
+        .find(|c| c["change"] == "assumes_changed")
+        .unwrap();
+    assert_eq!(
+        (&c["function"], &c["name"], &c["status"]),
+        (&"next_try".into(), &"delay".into(), &"unknown".into())
+    );
+    // `delay` unchanged and still unproved: what rests on it is kept.
+    let s = Sides::new(
+        DELAY,
+        &DELAY.replace(
+            "next_try(1, 10, 3, 0) }\n\n#[test]",
+            "next_try(1, 10, 4, 0) }\n\n#[test]",
+        ),
+    );
+    let (code, v) = s.json(&z3);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        (v["contracts"]["kept"].as_array().unwrap().iter())
+            .any(|k| k["function"] == "next_try" && k["what"] == "ensures 1 `result > now`"),
+        "{v}"
+    );
+    // A caller of `next_try` rests on `delay` through it: not kept either.
+    let later = format!(
+        "{DELAY}\n#[requires(now >= 0 && now <= 1000)]\n#[ensures(result > now)]\nfn later(now: Int) -> Int {{ next_try(1, 10, 3, now) }}\n"
+    );
+    let s = Sides::new(&later, &later.replace("return d; }", "return base - 1; }"));
+    let v = exit(&s, &z3);
+    assert_eq!(v["exit"]["code"], 3, "{v}");
+    let row = "~ later assumes `next_try`'s contract, which rests on `delay`'s contract (unknown; its body changed)";
+    assert!(reasons(&v).contains(&own("assumes_changed", "later", row)), "{v}");
+    assert!(
+        !(v["contracts"]["kept"].as_array().unwrap().iter()).any(|k| k["what"] == "ensures 1 `result > now`"),
+        "{v}"
+    );
+}
+
 #[test]
 fn an_assumption_only_an_unproved_old_obligation_made_is_new() {
     // OLD's `f` assumed `g`'s contract in an obligation it could not prove; NEW's proof rests on

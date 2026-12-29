@@ -91,6 +91,7 @@ printf 'allow = authority.added, authority.grants_widened\nfuel_growth = 10\n' >
 printf 'allow = authority.added, tests.removed\nfuel_growth = 10\n' >policies/void.policy
 printf 'fuel_growth = nan\n' >policies/nan.policy
 printf 'allow = contracts.clause_added\n' >policies/clause.policy
+printf 'allow = contracts.ensures_added\n' >policies/ensures.policy
 git add -A && git commit -qm base
 
 # Case branches, each one commit on main.
@@ -197,6 +198,19 @@ orders=orders:ro
 orders=orders'
 # RV6 review: an entry's grants file widened, a weakened test, a tests' grants file changed, the
 # outside grants file changed, and a base whose grants file does not parse.
+# RT1b: an added `requires` and an added `ensures` are kinds of their own.
+branch narrow 'shop/money.kio
+--
+#[ensures(result >= 0 && result <= paid)]
+--
+#[requires(paid >= 0)]
+#[ensures(result >= 0 && result <= paid)]'
+branch promise 'shop/money.kio
+--
+#[ensures(result >= 0 && result <= paid)]
+--
+#[ensures(result >= 0 && result <= paid)]
+#[ensures(result <= paid)]'
 git checkout -qb entry-grants comment
 printf -- '--dir log=out\n' >shop/worker.grants
 git commit -qam entry-grants
@@ -401,6 +415,12 @@ marked bad-grants no
 has bad-grants '  app.grants: not compared: a side'"'"'s file does not parse'
 has bad-grants '  fails: authority.grants_not_compared: app.grants: a side'"'"'s file does not parse; not compared'
 run marker marker 0 OK RV_POLICY=policies/clause.policy
+run narrow narrow 1 'REVIEW REQUIRED' RV_POLICY=policies/ensures.policy
+has narrow '  fails: contracts.requires_added: + money::refund: requires 2 added: paid >= 0'
+run promise promise 0 OK RV_POLICY=policies/ensures.policy
+has promise '  allowed by policy: contracts.ensures_added: + money::refund: ensures 2 added: result <= paid'
+# The old kind, for one release, allows both.
+run narrow-old narrow 0 OK RV_POLICY=policies/clause.policy
 marked marker no
 has marker '"\n<!-- kio-review: collapsible -->\n### Kio review: OK\n<!-- kio-review: collapsible -->\n"'
 [ "$(grep -c '^<!-- kio-review' "$work/marker.md")" = 0 ] || { echo "FAIL marker: a marker line"; fail=1; }

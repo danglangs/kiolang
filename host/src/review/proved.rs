@@ -108,6 +108,17 @@ fn span_json(src: &[(String, String)], span: lang::Span) -> serde_json::Value {
     json!({"file": name, "line": line, "col": col})
 }
 
+/// RT1b: the first contract `x` stands on, its own or one it rests on, whose function's body
+/// changed (`changed`) and whose proof is not `proved` here: a proof resting on it is not kept.
+fn changed_unproved<'a>(x: &'a proofs::Assumed, changed: &BTreeSet<String>) -> Option<(&'a str, Status)> {
+    if x.kind != "contract" {
+        return None;
+    }
+    let own = (x.name.as_str(), x.status.unwrap_or(Status::Unknown));
+    (std::iter::once(own).chain(x.rests.iter().map(|(g, s)| (g.as_str(), *s))))
+        .find(|(g, s)| *s != Status::Proved && changed.contains(*g))
+}
+
 /// An assumption as the page names it.
 fn assumption(kind: &str, name: &str) -> String {
     match kind {
@@ -202,6 +213,16 @@ pub(super) fn compare(
                     .push(change("lost", &shown, st, Some(&reason), hashes(ls), at));
             };
             match nc.get(key) {
+                // RT1b: the same obligations, but resting on a changed contract with no proof:
+                // shown with its reason below, not kept.
+                Some(d)
+                    if status(d) == Status::Proved
+                        && hashes(d) == hashes(ls)
+                        && (d.iter().filter(|l| l.status == Status::Proved).flat_map(|l| &l.assumes))
+                            .any(|x| changed_unproved(x, changed).is_some()) =>
+                {
+                    all_kept = false;
+                }
                 Some(d) if status(d) == Status::Proved && hashes(d) == hashes(ls) => {
                     let because: Vec<&String> = (d.iter().flat_map(|l| &l.assumes))
                         .filter(|x| x.kind == "contract" && changed.contains(&x.name))
@@ -335,22 +356,41 @@ pub(super) fn compare(
             let before = proved(o_all).find(|o| o.kind == x.kind && o.name == x.name);
             let a = assumption(x.kind, &x.name);
             let now = x.standing();
-            let (line, c) = match before {
-                None => (format!("+ {f} assumes {a}"), "assumes"),
+            // RT1b: the assumed contract, or one it rests on, has a changed body and no proof
+            // here: the proof stands on a claim nothing checked, even where the wall cap stopped it.
+            let on_changed = changed_unproved(x, changed).map(|(g, st)| {
+                let line = if g == x.name {
+                    format!("~ {f} rests on `{g}`'s contract ({}; its body changed)", st.word())
+                } else {
+                    let w = st.word();
+                    format!("~ {f} assumes {a}, which rests on `{g}`'s contract ({w}; its body changed)")
+                };
+                (line, "assumes_changed", g, Some(st))
+            });
+            let (line, c, name, now) = match before {
+                None => (format!("+ {f} assumes {a}"), "assumes", x.name.as_str(), now),
                 Some(o) if o.standing() == Some(Status::Proved) && now != Some(Status::Proved) => {
                     // A callee the wall cap stopped is not compared.
                     let callee = |g: &str| new.lines.get(g).is_some_and(|ls| ls.iter().any(|l| l.wall));
                     if callee(&x.name) || x.rests.iter().any(|(g, _)| callee(g)) {
-                        continue;
+                        match on_changed {
+                            Some(r) => r,
+                            None => continue,
+                        }
+                    } else {
+                        let word = now.map_or("unknown", Status::word);
+                        let shown = match x.weakest() {
+                            Some((g, w)) => format!("rests on `{g}`'s contract: {}", w.word()),
+                            None => word.to_string(),
+                        };
+                        let line = format!("~ {f} assumes {a}, now {shown} (was proved)");
+                        (line, "assumes_weaker", x.name.as_str(), now)
                     }
-                    let word = now.map_or("unknown", Status::word);
-                    let shown = match x.weakest() {
-                        Some((g, w)) => format!("rests on `{g}`'s contract: {}", w.word()),
-                        None => word.to_string(),
-                    };
-                    (format!("~ {f} assumes {a}, now {shown} (was proved)"), "assumes_weaker")
                 }
-                Some(_) => continue,
+                Some(_) => match on_changed {
+                    Some(r) => r,
+                    None => continue,
+                },
             };
             all_kept = false;
             out.reasons
@@ -362,7 +402,7 @@ pub(super) fn compare(
                 .map(|l| span_json(&new.src, l.span));
             out.changes
                 .push(json!({"function": f, "program": entry, "change": c, "kind": x.kind,
-                "name": x.name, "status": now.map(Status::word), "span": at}));
+                "name": name, "status": now.map(Status::word), "span": at}));
         }
         // A proof resting on a contract refuted here is not shown `kept`.
         if (n_all.iter().flat_map(|l| &l.assumes)).any(|x| x.standing() == Some(Status::Refuted)) {

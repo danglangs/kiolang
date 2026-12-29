@@ -93,7 +93,10 @@ pub(super) fn section(
                 ("invariant", "added") => "invariant_added",
                 ("invariant", "removed") => "invariant_removed",
                 ("invariant", _) => "invariant_changed",
-                (_, "added") => "clause_added",
+                // RT1b: an added `requires` narrows what every `ensures` promises; an added
+                // `ensures` promises more: a policy allows them apart.
+                ("requires", "added") => "requires_added",
+                (_, "added") => "ensures_added",
                 (_, "removed") => "clause_removed",
                 _ => "clause_changed",
             };

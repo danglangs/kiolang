@@ -35,7 +35,8 @@ EXIT3 = {
     "dependencies.changed",
     "tests.removed",
     "tests.written_survived",
-    "contracts.clause_added",
+    "contracts.requires_added",
+    "contracts.ensures_added",
     "contracts.clause_removed",
     "contracts.clause_changed",
     "contracts.invariant_added",
@@ -44,7 +45,11 @@ EXIT3 = {
     "contracts.proof_lost",
     "contracts.assumes",
     "contracts.assumes_weaker",
+    "contracts.assumes_changed",
 }
+# Kinds a policy may still name, for one release (upgrading.md), each meaning the kinds it was split
+# into; an older kio's reason of that kind is allowed too.
+RENAMED = {"contracts.clause_added": {"contracts.requires_added", "contracts.ensures_added"}}
 EXIT1 = {
     "authority.check",
     "authority.bind",
@@ -197,7 +202,9 @@ def read_policy(path, rev):
             for kind in (k.strip() for k in value.split(",")):
                 if kind in EXIT1:
                     raise Stop(f"{where}: {kind} is a failure (kio exits 1); a policy cannot allow it")
-                if kind not in EXIT3:
+                if kind in RENAMED:
+                    allow |= RENAMED[kind]
+                elif kind not in EXIT3:
                     raise Stop(f"{where}: unknown kind `{kind}`; one of {', '.join(sorted(EXIT3))}")
                 allow.add(kind)
         elif key in ("fuel_growth", "memory_growth"):
@@ -482,6 +489,8 @@ def contracts(d):
             out.append(f"new assumption: {f} assumes `{clean(ch.get('name'))}`'s {clean(ch.get('kind'))} ({clean(ch.get('status'))})")
         elif kind == "assumes_weaker":
             out.append(f"weaker assumption: {f} assumes `{clean(ch.get('name'))}`'s {clean(ch.get('kind'))}, now {clean(ch.get('status'))}")
+        elif kind == "assumes_changed":
+            out.append(f"rests on changed code: {f} rests on `{clean(ch.get('name'))}`'s contract ({clean(ch.get('status'))}; its body changed)")
     for (f, _), (whats, callees) in kept.items():
         callees = ", ".join(f"`{x}`" for x in sorted(callees))
         out.append(f"kept: {clean(f)}: {clean(', '.join(whats))} ({clean(callees)} changed, the contract did not)")
