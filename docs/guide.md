@@ -1460,6 +1460,8 @@ The policy is a file of `key = value` lines, read at the base so a pull request 
 
 The review job needs `contents: read` only and no secrets: it runs the pull request's code. Check out the pull request's head (`ref: ${{ github.event.pull_request.head.sha }}`), not the default merge commit, so NEW and the base commit OLD is read from line up. `examples/action/kio-review-comment.yml` posts the summary as a comment from a separate `workflow_run` job (`pull-requests: write`) that never checks out or runs the pull request's code: it takes only runs of `.github/workflows/kio-review.yml`, finds the pull request from the event (open, at the reviewed commit, same repository and branch), shows no summary for one that changes `.github/`, posts the artifact as text in a code block under the commit's sha, and replaces its comment with `No review summary for SHA` when the artifact is missing. A pull request can edit the review workflow itself, so protect `.github/` (CODEOWNERS) for the check to mean anything. `tools/review-action/test.sh` runs the action's steps on a scratch repository.
 
+A real run: kio-web reviews each app with kio tests on every pull request ([its workflow](https://github.com/danglangs/kio-web/blob/main/.github/workflows/kio-review.yml), [pull request 3](https://github.com/danglangs/kio-web/pull/3)).
+
 ## Compiling
 
 Every `kio run` compiles the program to native code in memory (about 20-25 ms of a hello run's 30 ms); nothing compiled is kept on disk or loaded from it, since native code loaded from a file a program could write would run as the host. `--listen` compiles once at startup. Earlier versions kept compiled programs in `~/.cache/kio` (or `$XDG_CACHE_HOME/kio`); kio no longer reads that directory, and you can delete it.
