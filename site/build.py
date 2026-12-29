@@ -108,6 +108,7 @@ def inline(text, base):
         text,
     )
     text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(r"(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?![\w*])", r"<em>\1</em>", text)
     while "\x00" in text:
         text = re.sub(r"\x00(\d+)\x00", lambda m: slots[int(m.group(1))], text)
     return text
