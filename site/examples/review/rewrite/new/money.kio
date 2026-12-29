@@ -1,0 +1,9 @@
+// money: percentages of amounts in cents, rounded half up.
+#[requires(0 <= amount && amount <= 100000000 && 0 <= pct && pct <= 100)]
+#[ensures(0 <= result && result <= amount)]
+pub fn pct_of(amount: Int, pct: Int) -> Int {
+  (amount * pct + 50) / 100
+}
+
+#[test]
+fn ten_percent() { assert_eq(pct_of(1999, 10), 200); }

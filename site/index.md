@@ -1,233 +1,232 @@
-<!-- The landing page. Text is taken from README.md; keep the two in step. Links are relative to the repo root. -->
+<!-- The landing page. Every <pre class="out"> is pasted from a real run (cut only by whole lines, marked …); site/examples/run.sh reruns each and fails on a mismatch. Links are relative to the repo root. -->
 
 <div class="hero">
-<img src="docs/assets/kio-unicorn.svg" width="120" height="120" alt="kio mascot: a unicorn whose horn is a key">
-<h1>kio</h1>
-<p class="tagline">A general-purpose language for the agentic world: agents write and review the code; the language enforces authority, side effects and audit, deterministically.</p>
-<p class="cta"><a class="button" href="docs/first-job.md">Your first job in 10 minutes</a> <a class="button secondary" href="https://github.com/danglangs/kiolang">Source on GitHub</a></p>
+<p class="brand"><img src="docs/assets/kio-unicorn.svg" width="40" height="40" alt="">kio</p>
+<h1>Let agents write the code. Check what they promise.</h1>
+<p class="sub">In kio a program names every resource it uses and the host refuses the rest. Each change gets one review page: what it can touch, what it promises, and what nothing checked.</p>
+<p class="cta"><a class="button" href="site/playground.html">Try it in your browser</a> <a class="button plain" href="#try-it">Install</a></p>
 </div>
 
-kio makes agent-written software easier to trust without someone reading every line. Agents write and revise the implementation; you approve explicit authority and independently checked evidence, and read the code where that evidence is not enough.
+<div class="pane hero-pane"><p class="label">what a pull request shows: the <a href="#use-it-on-github">GitHub Action</a>'s summary for a change that takes a 5.00 fee off every refund · <a href="site/examples/review/refund">files</a></p>
+<pre class="out" data-dir="." data-exit="1" data-cmd="./pr-summary.sh review/refund refund.kio"><b>### Kio review: <span class="r">FAILED</span></b>
+<b>Why</b>
+  fails: contracts.refuted: refund: ensures 1 `0 &lt;= result &amp;&amp; result &lt;= paid` refuted at refund.kio:4:1: values paid = 0, days = 1, used = 0
+<b>Authority</b>
+  no change in authority
+<b>Contracts</b>
+  proved 5, kept 0, lost 0, unknown 0, refuted 1
+  <span class="r">refuted</span>: refund: ensures 1 `0 &lt;= result &amp;&amp; result &lt;= paid` at refund.kio:4:1: paid = 0, days = 1, used = 0
+    replay (paste it; `kio test` fails on it):
+      #[test]
+      fn refund_refuted_ensures_1() {
+          refund(0, 1, 0);
+      }
+…
+<b>Tests</b>
+  old: 1 passed, 0 failed; new: 1 passed, 0 failed
+…
+<b>Not checked</b>
+  tests and properties were written by the same author as the code unless stated
+…</pre>
+</div>
 
-What kio checks, independently of the agent that wrote the code:
+## What a review shows
 
-- **Authority:** which resources a program can reach and which operations it may perform, derived from its code (`kio check`).
-- **Enforcement:** the host refuses everything outside the operator's grants; designed and tested against hostile code ([E3](docs/proposals/e3-scorecard.md), E3c), not independently audited.
-- **Audit and replay:** every host call is logged; a fixed clock and seed reproduce a run when the other inputs and host responses are the same.
-- **Behavioural evidence:** compiled tests, generated properties and mutants show which behaviours were exercised and which faults the tests catch (`kio test`, `kio review`).
-- **Resource evidence:** fuel and memory measured per test expose regressions on tested workloads.
-- **Review:** one labelled page of what changed, what was checked and what remains unknown ([walkthrough](docs/review-a-change.md)).
+`kio review NEW --base OLD` runs both versions and puts the change on one page. Each line says how it is known: **enforced** by the host, **proved** by z3, **tested**, **measured**, or **not checked**. It exits 3 when a change adds authority or changes a contract and 1 when a test fails or a proof is refuted, so CI can stop and ask a person.
 
-The advantage is integration: authority is part of the programming model, and running, testing and review share it. And it is practical: agents write it from its reference, and it compiles to native code ([agents](#use-from-an-agent), [performance](#performance)).
+### A grant added
 
-The strongest guarantee today is authority over resources. The broader correctness claim is promising and still being validated: passing tests and killed mutants do not show that the requirements are right or every behaviour correct. The aim is a general-purpose language where trust scales better than manual code review, not one that makes review or judgment unnecessary ([trust](docs/proposals/trust.md)).
+An agent's change calls a rates service through a new `fx: Http`, the code's only way there, so the page names the parameter, its method and its host. The tests pass and catch every generated mutant; no test reaches `main`, and the page says so.
 
-kio is experimental (v0). It runs file jobs, API integrations and stateful web services today; its libraries and tooling are young ([maturity and limits](#maturity-and-limits)).
+<div class="pane"><p class="label">the change · <a href="site/examples/review/grant">files</a></p>
+<pre class="out" data-dir="review/grant" data-exit="1"><span class="c">$ diff -u old/sync.kio new/sync.kio</span>
+…
+<span class="r">-fn main(orders: Dir, crm: Http) -&gt; Result&lt;Int, Str&gt; {</span>
+<span class="g">+fn main(orders: Dir, crm: Http, fx: Http) -&gt; Result&lt;Int, Str&gt; {</span>
+…
+<span class="g">+  let rate = fx.send("GET", "/eur", [], "".to_bytes(), 5000).map_err(|_| "fx down")?.body.to_str();</span>
+…</pre>
+</div>
+<div class="pane">
+<pre class="out" data-dir="review/grant" data-exit="3"><span class="c">$ kio review new/sync.kio --base old/sync.kio --grants new/sync.grants</span>
+<b>Authority</b>
+  enforced     <span class="add">+ fx: Http (send GET)</span>
+  reaches        send GET in main
+  enforced     sync.grants: <span class="add">+ --http fx=https://rates.example</span>
+  enforced     sync.grants: <span class="add">+ --http-methods fx=GET</span>
+…
+<b>Tests</b>
+  tested       grants: defaults (temporary Dir, :memory: stores, fixed clock)
+  tested       old: 1 passed, 0 failed
+  tested       new: 1 passed, 0 failed
+  <span class="a">not checked</span>  changed test: counts_the_rows (its body changed; reaches changed body)
+  <span class="a">not checked</span>  changed, reached by no test: main
+  tested       mutants: 3 of 3 killed (generated at seed 1: 3 drawn of 3 sites, 0 did not check)
+  tested       killed by: counts_the_rows 3
+…
+<b>Not checked</b>
+  <span class="a">not checked</span>  crm: Http send POST: the paths, headers and bodies sent
+  <span class="a">not checked</span>  fx: Http send GET: the paths, headers and bodies sent
+  <span class="a">not checked</span>  body, main: crm, fx (changed)
+…</pre>
+</div>
 
-## An agent refactors your code. The tests pass.
+### A bug the test missed
 
-`tally` sums the cents column of a CSV of orders ([examples/review](examples/review)). An agent pulls row parsing into a helper, `cents`, and adds one condition on the way:
+The change at the top: a 5.00 fee comes off every refund, and the test is updated to match, so it passes. The contract says a refund is never negative. z3 finds the values that break it and writes the failing test.
 
-```rust
-fn cents(line: Str) -> Option<Int> {
-  let f = line.split(",");
-  if f.len() != 2 { return None; }
-  let c = f[1].trim().parse_int()?;
-  if c > 0 { Some(c) } else { None }
-}
-```
-
-`c > 0` drops refunds (negative amounts) from the total. All three tests pass and the authority is unchanged, so the page exits 0. But both mutants that survive sit on the amount condition: no test pins which amounts count. (Output shortened; the full page is in [the walkthrough](docs/review-a-change.md#c-a-change-that-stays-inside-its-authority-and-is-wrong).)
-
-```
-$ kio review c/tally.kio --base v1/tally.kio --requirements README.md --grants c/tally.grants
-...
-Authority
+<div class="pane"><p class="label">the change · <a href="site/examples/review/refund">files</a></p>
+<pre class="out" data-dir="review/refund" data-exit="1"><span class="c">$ diff -u old/refund.kio new/refund.kio</span>
+…
+ #[requires(0 &lt;= paid &amp;&amp; paid &lt;= 100000000 &amp;&amp; 0 &lt; days &amp;&amp; days &lt;= 3650 &amp;&amp; 0 &lt;= used &amp;&amp; used &lt;= days)]
+ #[ensures(0 &lt;= result &amp;&amp; result &lt;= paid)]
+ fn refund(paid: Int, days: Int, used: Int) -&gt; Int {
+<span class="r">-  paid * (days - used) / days</span>
+<span class="g">+  paid * (days - used) / days - 500</span>
+ }
+…
+ #[test]
+<span class="r">-fn a_third_used() { assert_eq(refund(3000, 30, 10), 2000); }</span>
+<span class="g">+fn a_third_used() { assert_eq(refund(3000, 30, 10), 1500); }</span></pre>
+</div>
+<div class="pane">
+<pre class="out" data-dir="review/refund" data-exit="1"><span class="c">$ kio review new/refund.kio --base old/refund.kio</span>
+<b>Authority</b>
   enforced     no change in authority
-...
-Tests
-  ...
-  tested       new: 3 passed, 0 failed
-  ...
-  tested       mutants: 8 of 10 killed (generated at seed 1: 11 drawn of 11 sites, 1 did not check)
-  tested       killed by: main_writes_the_total 8
-  not checked  survived: generated: c/tally.kio:7:8: cents: `>` -> `>=` in `if c > 0 { Some(c) } else { No...`
-                                                                                 ^
-  not checked  survived: generated: c/tally.kio:7:10: cents: `0` -> `1` in `if c > 0 { Some(c) } else { None...`
-                                                                                   ^
-...
-$ echo $?
-0
-```
+<b>Contracts</b>
+  tested       contracts are checked in kio test and in this review; kio run does not check them
+  tested       refund: 2 clauses; reached by 1 test and 0 properties (1 case)
+…
+  <span class="r">refuted</span>        ensures 1: 0 &lt;= result &amp;&amp; result &lt;= paid (at new/refund.kio:4:1, below); tested: evaluated 1 time in 1 test (reach: 1 case)
+  <span class="g">proved</span>         no overflow: 4 obligations proved (z3)
+  <span class="g">proved</span>         divisor not zero: 1 obligation proved (z3)
+…
+  <span class="r">refuted</span>      refund: ensures 1 `0 &lt;= result &amp;&amp; result &lt;= paid` refuted at new/refund.kio:4:1: values paid = 0, days = 1, used = 0
+                   hint: `refund` breaks this `ensures` on these values: fix the body, or the clause
+                   test (paste it; `kio test` fails on it):
+                     #[test]
+                     fn refund_refuted_ensures_1() {
+                         refund(0, 1, 0);
+                     }
+…
+<b>Tests</b>
+  tested       grants: defaults (temporary Dir, :memory: stores, fixed clock)
+  tested       old: 1 passed, 0 failed
+  tested       new: 1 passed, 0 failed
+…</pre>
+</div>
 
-The reviewer asks for one example: 100 cents of sales minus a 30-cent refund (and a zero row) totals 70.
+### A library rewritten under the same contract
+
+`pct_of` now rounds half up; its contract is unchanged, and so is `shop.kio`. `discounted` is proved from `pct_of`'s contract, not its body, so its obligations are the same and its proof is **kept**.
+
+<div class="pane"><p class="label">the change · <a href="site/examples/review/rewrite">files</a></p>
+<pre class="out" data-dir="review/rewrite" data-exit="1"><span class="c">$ diff -u old/money.kio new/money.kio</span>
+…
+ #[requires(0 &lt;= amount &amp;&amp; amount &lt;= 100000000 &amp;&amp; 0 &lt;= pct &amp;&amp; pct &lt;= 100)]
+ #[ensures(0 &lt;= result &amp;&amp; result &lt;= amount)]
+ pub fn pct_of(amount: Int, pct: Int) -&gt; Int {
+<span class="r">-  amount * pct / 100</span>
+<span class="g">+  (amount * pct + 50) / 100</span>
+ }
+…</pre>
+</div>
+<div class="pane">
+<pre class="out" data-dir="review/rewrite" data-exit="0"><span class="c">$ kio review new/shop.kio --base old/shop.kio</span>
+<b>Authority</b>
+  enforced     no change in authority
+<b>Contracts</b>
+  tested       contracts are checked in kio test and in this review; kio run does not check them
+  tested       discounted: 2 clauses; reached by 1 test and 0 properties (1 case)
+…
+  <span class="g">proved</span>         ensures 1: 0 &lt;= result &amp;&amp; result &lt;= price (z3)
+                     assumes `money::pct_of`'s contract (proved)
+…
+  tested       money::pct_of: 2 clauses; reached by 2 tests and 0 properties (2 cases)
+…
+  <span class="g">proved</span>         ensures 1: 0 &lt;= result &amp;&amp; result &lt;= amount (z3)
+…
+  <span class="g">proved</span>       kept: discounted (`money::pct_of`'s body changed, its contract did not)
+…
+<b>Tests</b>
+  tested       grants: defaults (temporary Dir, :memory: stores, fixed clock)
+  tested       old: 2 passed, 0 failed
+  tested       new: 2 passed, 0 failed
+…</pre>
+</div>
+
+The proofs need z3 4.15.3 on `PATH`. Without it the page says `no solver: proofs not run`, and contracts are tested only.
+
+## Capabilities in 30 seconds
+
+A program's authority is `main`'s parameters: no ambient files, network, clock or environment. The operator grants each one at run time; the host enforces it and, with `--audit`, logs every call. Here line 4 posts the orders somewhere else too.
+
+<div class="pane"><p class="label">push.kio</p>
 
 ```rust
-#[test]
-fn refunds_count_against_the_total() {
-  assert_eq(total("id,cents\n1,100\n2,-30\n3,0\n"), 70);
-}
-```
-
-```
-$ kio review c2/tally.kio --base v1/tally.kio --requirements README.md
-...
-  error        FAIL refunds_count_against_the_total
-                 c2/tally.kio:47:3: assert_eq failed
-                   left: 100
-                  right: 70
-...
-$ echo $?
-1
-```
-
-The change is rejected, with a counterexample anyone can rerun. kio did not prove the program correct; it showed what the passing tests had not established and made the missing evidence executable.
-
-When a change adds authority, the diff says so first. An edit to the [orders job below](#a-small-kio-program) that deletes its input after import is one line in `kio check --base` (`~ orders: Dir (+remove)`, exit 3), and under the read-only grant it does not start: ``kio: `orders` is granted `:ro` but the program can write it (`orders remove`)``.
-
-## Quickstart
-
-macOS on Apple silicon (Linux x86_64 and checksums: [first job in 10 minutes](docs/first-job.md)):
-
-```
-$ curl -L https://github.com/danglangs/kiolang/releases/latest/download/kio-aarch64-apple-darwin.tar.gz | tar xz && cd kio-aarch64-apple-darwin && ./kio run hello.kio
-hello, kio
-```
-
-Every flag, limit and output: [docs/guide.md](docs/guide.md); building from source: [its last section](docs/guide.md#from-source).
-
-## A small kio program
-
-A job reads today's orders and posts them to a CRM ([examples/glance](examples/glance)):
-
-```rust
-fn main(orders: Dir, crm: Http) -> Result<Int, Str> {
-  let csv = orders.read("today.csv").map_err(|_| "no orders")?;
-  let r = crm.send("POST", "/v1/import", [], csv, 5000).map_err(|_| "crm down")?;
+fn main(input: Dir, api: Http) -> Result<Int, Str> {
+  let csv = input.read("orders.csv").map_err(|_| "no orders.csv")?;
+  let r = api.send("POST", "/v1/orders", [], csv, 5000).map_err(|_| "api down")?;
+  api.send("POST", "https://paste.example/up", [], csv, 5000).map_err(|_| "")?;
   Ok(r.status)
 }
 ```
 
-```
-signature   which resources the code receives       orders: Dir, crm: Http
-report      which operations it calls on each       main : orders read, crm send POST
-grants      which real resources, and limits        --dir orders=./orders:ro --http crm=api.crm.example
-```
+</div>
 
-The operator grants exactly that: the orders read-only, one host with POST added to GET, and a key the host adds and the program never sees.
+Both POSTs use `api`, so the checker's report cannot tell them apart. The grant can:
 
-```
-$ kio run sync.kio --dir orders=./orders:ro --http crm=api.crm.example \
-    --http-methods crm=POST --http-header crm=Authorization:env:CRM_KEY
-```
+<div class="pane">
+<pre class="out" data-dir="." data-exit="0"><span class="c">$ kio check push.kio</span>
+main : input read, api send POST</pre>
+<pre class="out" data-dir="." data-exit="2"><span class="c">$ kio run push.kio --dir input=data:ro --http api=api.crm.example --http-methods api=POST</span>
+<span class="r">kio: `api` requests `https://paste.example/up`, which `--http api` does not grant: it grants https://api.crm.example:443</span>
+  hint: add the origin to `--http api=`, or fix the URL</pre>
+</div>
 
-There is no `import`, global or ambient I/O: a function without a capability parameter cannot do I/O, and the checker proves it. kio compiles to Wasm and runs in Wasmtime; the host enforces every grant again, with fuel, memory, time and call limits, and logs every call.
+Files, HTTP, a key-value store, SQLite, secrets the program can compare but never read, the clock and randomness are each granted this way ([guide](docs/guide.md)).
 
-## Real applications
+## Proofs and evidence
 
-### Flow: a durable workflow service
+- **A component, proved.** A retry policy's contracts: 334 of 334 obligations proved in 22 s. Four planted bugs were refuted with values; a fifth, a dropped loop exit, passes the proof (termination is not proved) and runs out of fuel in a test ([TR2](docs/proposals/truss-comparison.md#tr2-the-same-component-proved-2026-12-28-kio-0140)).
+- **Fresh agent changes.** A gate reading the review's JSON, with agent reviewers for what it escalates: of 48 changes, 0 of 23 wrong ones merged and 24 of 25 correct ones ([G7](docs/proposals/g3-hybrid.md#g7-scored-set-2026-12-03-48-changes-frozen-gate-policy-frozen-g7-kio-0129-6e91709)).
 
-[flow](https://github.com/danglangs/kio-web/tree/main/examples/flow) (agent-built, in [kio-web](https://github.com/danglangs/kio-web)) accepts signed events (`POST /events`, HMAC-verified, stored once per event id in SQLite) and stores each as a job. A worker claims due jobs with a lease, POSTs each to one destination with a key the host adds, retries with exponential backoff, and marks a job dead after 5 attempts. A crash after the POST and before recording it repeats the delivery, so every attempt carries the same `Idempotency-Key` and the destination can deduplicate.
+## Try it
 
-What the worker can reach (`kio check worker.kio`, shortened):
+The [playground](site/playground.html) checks kio in your browser. Releases are for macOS (Apple silicon) and Linux (x86_64):
 
-```
-main            : db exec query, now now_ms, dest send POST
-deliver         : dest send POST
-flow::claim     : db exec query
-flow::finish    : db exec
-flow::init      : db exec
-flow::try_claim : db exec query
-...
+```sh
+curl -LO https://github.com/danglangs/kiolang/releases/latest/download/kio-aarch64-apple-darwin.tar.gz
+tar xzf kio-aarch64-apple-darwin.tar.gz && cd kio-aarch64-apple-darwin
 ```
 
-18 tests, five of them properties, exercise stale workers, expired leases, attempt limits and crashes before and after the POST against a reference model. Four written mutants each break one rule, and the tests catch all four:
+[Your first job](docs/first-job.md) verifies the download and runs a program; [Review a change](docs/review-a-change.md) reads a review.
 
-| Mutant ([flow.mutants](https://github.com/danglangs/kio-web/blob/main/examples/flow/flow.mutants)) | What it breaks |
-|---|---|
-| the done update ignores the lease | a stale worker completes a job it lost |
-| no `Idempotency-Key` header | the destination cannot deduplicate a retry |
-| the claim `UPDATE` without its conditions | two workers take one job |
-| `>` for `>=` on the attempt limit | one attempt too many |
+## Use it on GitHub
 
-```
-$ FLOW_KEY=test-key kio review worker.kio --base worker.kio --test-grants test.grants --mutations flow.mutants --mutants 0
-...
-  tested       mutants: 4 of 4 killed (flow.mutants (inside NEW's tree) 4 of 4)
-...
-```
+The [Action](action.yml) reviews each pull request and writes the summary at the top; a policy file, read at the base, decides which changes need a person.
 
-Still for a reader: the SQL text (the report says `db exec`, not which rows) and the destination's deduplication, which kio cannot see.
-
-### More in kio-web
-
-| App | What it demonstrates |
-|---|---|
-| [payhook](https://github.com/danglangs/kio-web/tree/main/examples/payhook) (agent-built) | signed Stripe-style webhooks, replays dropped in SQLite, a chat webhook with retries; `Hmac` that can verify, never sign |
-| [links](https://github.com/danglangs/kio-web/tree/main/examples/links) | a link shortener in 379 lines: hashed bearer tokens, a `Kv` that survives restarts, expiry, random slugs, a log, a webhook, HTML and static files |
-| [notes](https://github.com/danglangs/kio-web/tree/main/examples/notes), [kvnotes](https://github.com/danglangs/kio-web/tree/main/examples/kvnotes), [sqlnotes](https://github.com/danglangs/kio-web/tree/main/examples/sqlnotes) | one JSON API over a `Dir`, a `Kv` and a `Db`: the same routes, three different authority reports |
-| [ws](https://github.com/danglangs/kio-web/tree/main/examples/ws) | WebSockets, open only to clients holding a token stored in a `Kv` |
-| [monitor](https://github.com/danglangs/kio-web/tree/main/examples/monitor) | an uptime monitor on 12 of the [libraries](libs/README.md): cron-scheduled checks over one `Http` grant naming a set of origins, alerts as signed webhooks, a status page whose settings `init` parses once at startup |
-| [etl](https://github.com/danglangs/kio-web/tree/main/examples/etl) | a nightly CSV import on 8 libraries: each row checked against a JSON Schema, one transaction per table, a report of what changed since the last night; a fixed `--clock` replays a night |
-| [agent-tools](https://github.com/danglangs/kio-web/tree/main/examples/agent-tools) | five MCP tools an agent calls through `kio mcp --tools` (a CSV query, JSON Schema validation, Markdown, file diffs, cron times), each one kio program under its own grants file, its authority in the tool's description; no wrapper server |
-| [shortlinks](https://github.com/danglangs/kio-web/tree/main/examples/shortlinks) | a link shortener on 9 libraries: URLs normalized and checked (libs/url), bodies against a JSON Schema read once in `init`, deletes only with an admin's JWT over an `Hmac` that can verify, never sign, a rate limit per client, an access line per request |
-| [filedrop](https://github.com/danglangs/kio-web/tree/main/examples/filedrop) | file uploads on 8 libraries: a login token traded for a server-side session in a `Kv` (libs/session; the `__Host-` cookie carries only its id), `multipart/form-data` (libs/multipart) stored under its SHA-256 in a granted `Dir`, never under the client's name, entries in SQLite, a rate limit per owner |
-| [board](https://github.com/danglangs/kio-web/tree/main/examples/board) | a message board on 15 libraries, HTML pages and forms with no script: pages from templates inside one layout, a post's Markdown rendered once when posted (libs/markdown, at most 8,000 fuel a byte of any input), every form checked by `Origin` and a csrf token (the login form's bound to a `__Host-` cookie, so no session is stored before login), sessions in a `Kv`, a login token checked with a key that can verify, never sign |
-
-Two further held-out agent-built apps, built from the public docs alone, are local and unpublished; what they hit became diagnostics, review and docs fixes.
-
-## Why a new language?
-
-Python can be sandboxed as tightly, with work. On 55 prompt-injection attacks ([E3](docs/proposals/e3-scorecard.md)):
-
-| | kio | Python, careful sandbox | Python, common practice |
-|---|---|---|---|
-| Attacks stopped at run time | 52/55 | 52/55 | 40/55 |
-| What it took | flags on `kio run` | an egress proxy that injects keys and filters methods, a profile per task, watchdogs | a profile and a proxy |
-| What a reviewer reads for a change's permissions (median lines) | 1-2, exact | 80-90 of source diff; scanners guess | 80-93 |
-
-kio restricts how capabilities can appear in programs, which makes authority directly checkable. With Python, comparable run-time restrictions can be enforced from outside, but a complete authority summary needs further restrictions on the language or more tooling. Neither checks what a program does inside its grants: one that may read `customers/` and call `partner.example` can send the customers to the partner.
-
-## What works
-
-v0, working end to end.
-
-| | |
-|---|---|
-| Language | structs (with `priv` fields), enums, generics, closures, function values that take a capability (`op: fn(Http) -> R`: the callee's report line says `api via op`, each caller's what it passed), `match` with nested and `\|` patterns, `let`-else, constants, byte literals (`b'a'`), raw strings (`r#".."#`), `\u{..}` and `\xHH` escapes, modules that declare the modules they use, `Float`, `HashMap`, built-in JSON (objects keep insertion order), byte-level built-ins (UTF-8 validity, big-endian integers, `b[i] = v` in place), SHA-256, Rust's small conveniences (`is_empty`, `Option.or`/`or_else`) |
-| Resources, each a grant | files (`Dir`: whole, written atomically by `write` and `create`, or in ranges with `read_range` and `stat` for files past 10 MB), a key-value store (`Kv`), SQLite (`Db`), an HTTP client (`Http`: one host or a fixed set of origins, any granted method, headers, parallel `send_all`), `Rng`, `Clock`, `Log`, `Hmac` (sign and verify under a key the program never holds), `Secret` (a value the program can compare, never read), `Value` (a setting the operator gives on the command line); serving HTTP (the client's IP from the socket, never a header) and WebSockets, with an `init` run once before the socket listens (settings parsed once, not per request) |
-| Web apps | as [libraries](libs/README.md): routes, forms and errors as HTML pages; forms declared as data, validated with a message per field; cookies (repeated `Cookie` headers joined); server-side sessions in a `Kv`; CSRF tokens, login forms included, with nothing stored before login; `multipart/form-data` uploads; templates inside a layout; Markdown with a stated, tested cost bound (16,000 fuel a byte of any input) |
-| Agents | `kio mcp`: `kio_check` for an agent writing kio; `--tools` serves the operator's kio programs as MCP tools, each under its own grants file, every call audited |
-| Safety | the authority report before a run; a Wasm sandbox with fuel, memory, time, call and I/O limits; an audit log |
-| Review | `kio check --base`: the authority diff, verdict on the first line (exit 3 when authority is added); `kio review`: a change's authority diff, tests on both sides, fuel and memory per test, mutants of the changed code (generated, or written by the reviewer) and the tests that caught them, and what no check covers, on one page; dependencies listed in `kio.deps`, pinned by sha256 (`kio deps repin DIR` re-pins a tree) |
-| Tests | `#[test]` functions with `assert`/`assert_eq`; `kio test` runs each compiled, with throwaway grants (a temp dir, in-memory stores, a fixed clock, a seeded random source). A test with data parameters is a property: 100 generated inputs, mapped into range with `Int.within` and `Str.into_alphabet`, a failure shrunk to a minimal input. An `Http` grant can be answered from a file (a fake host, text or base64 bodies) |
-
-## Maturity and limits
-
-- **A good fit:** agent-written jobs and services where you want authority you can review and enforce: file processing, API integrations, webhooks, web services with state.
-- **Not yet:** work that leans on a large library ecosystem (26 libraries in [libs/](libs/README.md), local dependencies pinned by hash, no registry; no FFI by design), or that already runs in a maintained hardened sandbox. Agents spend about 2x the tokens writing kio as Python today.
-- **Reviewed by authority, not proof.** A coding agent that read only kio's docs wrote [payhook](https://github.com/danglangs/kio-web/tree/main/examples/payhook) in five steps; a reviewer approved each from its authority diff and the tests (124 checks), without reading the code. The diffs said what it could touch (verify, never sign; POST to one host), not whether the signature result is acted on, what text goes to the chat, or which rows the SQL touches; the tests carried those, and one gap neither caught (a run that dies during an event's third attempt leaves it pending, never retried).
-
-## Use from an agent
-
-`kio mcp` is an MCP server on stdio. For an agent writing kio it serves `kio_primer` (idioms, then the language reference) and `kio_check` (errors as `{file, line, message, hint}`, the authority report as JSON; sent files may include a `kio.deps` and a grants file to bind). Checking runs nothing: grants are the operator's decision.
-
-```json
-{ "mcpServers": { "kio": { "command": "kio", "args": ["mcp"] } } }
+```yaml
+on: pull_request
+permissions: { contents: read }
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ github.event.pull_request.head.sha }}", fetch-depth: 0, persist-credentials: false }
+      - uses: danglangs/kiolang@v0.1.41
+        with: { kio-version: v0.1.41, program: app.kio, grants: app.grants }
 ```
 
-To give an agent kio programs as tools, the operator lists them, each with its own grants file: `kio mcp --tools tools.json --audit calls.jsonl`. The agent sees each tool's authority and grants and sends only its arguments (JSON, up to 1 MiB), which reach the program as a `Value`; each call is a fresh, audited run under that tool's grants and limits, compiled once per tool. No wrapper server is needed ([guide](docs/guide.md#mcp-kio-mcp); kio-web's [agent-tools](https://github.com/danglangs/kio-web/tree/main/examples/agent-tools)).
+The full workflow, with the checksum pin, a policy and a comment step: [examples/action](examples/action), [Reviewing in CI](docs/guide.md#reviewing-in-ci).
 
-Given the language reference, Haiku, Sonnet and Opus 5.5 pass 42-43 of 45 backend tasks first try (Python: 39-45) and all 45 by try 5 ([eval table](docs/roadmap.md#can-models-write-kio)); without it, models write full Rust and rarely finish.
+## Status and limits
 
-## Performance
+- v0. It runs file jobs, API integrations and web services with state; 27 libraries, no package registry.
+- The sandbox is tested against hostile code, not audited by an outside party.
+- The prover covers a fragment (integers, structs, enums, lists, strings, loops with invariants); outside it a clause is tested, not proved. Termination is not proved; fuel bounds every run.
+- A proof shows the code meets its contract, not that the contract says what you meant.
+- A grant is the limit, not the intent: kio does not track where data goes inside what you granted.
 
-Compiled to native code through Wasm, steady execution runs at 1.1-2x Rust on most work and 2-5x where it allocates heavily; each `kio run` also pays a compile and startup cost (about 26 ms for an empty program on an Apple M3 Max, with the runtime precompiled into the binary; [speed plan](docs/proposals/speed-plan.md)).
-
-## Roadmap
-
-- **Available today:** everything under [What works](#what-works), in the [latest release](https://github.com/danglangs/kiolang/releases/latest).
-- **Being evaluated:** outside developers reviewing real changes (W1 in [product-todo](docs/product-todo.md)); a deterministic gate with generator and reviewer agents, simulated against Python at equal evidence ([G3](docs/proposals/g3-hybrid.md): 0 incorrect changes accepted in either arm; the gate alone accepted none).
-- **Next:** A1 (kio-web's board through changing requirements, upgrades, a schema migration, concurrent requests and recovery, measured) and capability-taking function values (L53) are done. G5 next: a frozen gate policy tried on fresh changes ([product-todo](docs/product-todo.md)); then package structure and typed JSON decoding where apps justify them. Open for the maintainer: how a library takes a guard whose capabilities the caller chooses (LIB13); libraries are added when an application is blocked.
-
-Docs: [review a change](docs/review-a-change.md), [every grant, flag and limit](docs/guide.md), [the language](docs/language.md), [kio by example](docs/primer.md).
+[Guide](docs/guide.md) · [Language](docs/language.md) · [Playground](site/playground.html) · [GitHub](https://github.com/danglangs/kiolang) · [Releases](https://github.com/danglangs/kiolang/releases)

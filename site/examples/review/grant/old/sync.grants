@@ -1,0 +1,3 @@
+--dir orders=orders:ro
+--http crm=https://api.crm.example
+--http-methods crm=POST

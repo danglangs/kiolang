@@ -1,0 +1,14 @@
+// sync: post today's orders to the CRM, with the day's EUR rate.
+fn body(csv: Str, rate: Str) -> Str {
+  "{\"orders\":" + csv.lines().len().to_str() + ",\"eur\":" + rate.trim() + "}"
+}
+
+fn main(orders: Dir, crm: Http, fx: Http) -> Result<Int, Str> {
+  let csv = orders.read("today.csv").map_err(|_| "no orders")?.to_str();
+  let rate = fx.send("GET", "/eur", [], "".to_bytes(), 5000).map_err(|_| "fx down")?.body.to_str();
+  let r = crm.send("POST", "/v1/orders", [], body(csv, rate).to_bytes(), 5000).map_err(|_| "crm down")?;
+  Ok(r.status)
+}
+
+#[test]
+fn counts_the_rows() { assert_eq(body("a\nb\n", "1.08\n"), "{\"orders\":2,\"eur\":1.08}"); }

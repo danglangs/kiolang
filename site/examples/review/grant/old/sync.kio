@@ -1,0 +1,11 @@
+// sync: post today's orders to the CRM.
+fn body(csv: Str) -> Str { "{\"orders\":" + csv.lines().len().to_str() + "}" }
+
+fn main(orders: Dir, crm: Http) -> Result<Int, Str> {
+  let csv = orders.read("today.csv").map_err(|_| "no orders")?.to_str();
+  let r = crm.send("POST", "/v1/orders", [], body(csv).to_bytes(), 5000).map_err(|_| "crm down")?;
+  Ok(r.status)
+}
+
+#[test]
+fn counts_the_rows() { assert_eq(body("a\nb\n"), "{\"orders\":2}"); }

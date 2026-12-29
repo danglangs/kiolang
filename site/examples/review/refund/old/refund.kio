@@ -1,0 +1,11 @@
+// refund: what a customer gets back for the days of a plan they did not use.
+#[requires(0 <= paid && paid <= 100000000 && 0 < days && days <= 3650 && 0 <= used && used <= days)]
+#[ensures(0 <= result && result <= paid)]
+fn refund(paid: Int, days: Int, used: Int) -> Int {
+  paid * (days - used) / days
+}
+
+fn main() -> Int { refund(3000, 30, 10) }
+
+#[test]
+fn a_third_used() { assert_eq(refund(3000, 30, 10), 2000); }

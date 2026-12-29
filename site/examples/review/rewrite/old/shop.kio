@@ -1,0 +1,13 @@
+// shop: the price after a percentage discount.
+mod money;
+
+#[requires(0 <= price && price <= 100000000 && 0 <= pct && pct <= 100)]
+#[ensures(0 <= result && result <= price)]
+fn discounted(price: Int, pct: Int) -> Int {
+  price - money::pct_of(price, pct)
+}
+
+fn main() -> Int { discounted(1999, 10) }
+
+#[test]
+fn ten_off() { assert(discounted(1999, 10) < 1999, "cheaper"); }

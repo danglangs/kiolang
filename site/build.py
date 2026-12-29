@@ -173,9 +173,11 @@ def blocks(lines, base, seen):
                 i += 1
             i += 1
         elif line.startswith("<"):
-            chunk = []
-            while i < n and lines[i].strip():
+            # A raw block ends at a blank line outside a <pre> (pasted output may hold blank lines).
+            chunk, depth = [], 0
+            while i < n and (lines[i].strip() or depth > 0):
                 chunk.append(lines[i])
+                depth += lines[i].count("<pre") - lines[i].count("</pre>")
                 i += 1
             raw = "\n".join(chunk)
             if not raw.startswith("<!--"):
@@ -342,6 +344,7 @@ def main(argv):
     except BuildError as e:
         sys.exit(f"build: {e}")
     shutil.copy(os.path.join(SITE, "style.css"), out)
+    shutil.copy(os.path.join(SITE, "CNAME"), out)
     if with_playground:
         shutil.copy(WASM, os.path.join(out, "playground.wasm"))
     for src, rel in ASSETS.items():
