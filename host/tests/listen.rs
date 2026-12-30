@@ -1710,7 +1710,7 @@ impl Slow {
 /// clients each hold 1.25 MB less a byte (about 1 MB spooled each, within the budget); the first
 /// to finish would pass it and is 503 with `retry-after`, nothing more written; its spool is
 /// released at once, so the second finishes and runs; after its run the count is 0 and a fresh
-/// upload succeeds. Then a declared `content-length` far over the cap is 413 before the body is
+/// upload succeeds once the worker is free. Then a declared `content-length` far over the cap is 413 before the body is
 /// read (16 bytes sent, no 10 s wait) and spools nothing.
 #[test]
 fn spooled_bodies_stay_under_the_budget_and_a_declared_length_is_checked_first() {
@@ -1747,10 +1747,17 @@ fn spooled_bodies_stay_under_the_budget_and_a_declared_length_is_checked_first()
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(
-        send(port, "PUT", "/files", &body),
-        (200, format!("{n} {n}").into_bytes())
-    );
+    // H106: b's run drops its spool before its thread frees the one worker, and with no queue a
+    // request in between is 503. The spool is free, so a 503 now can only be the worker: retry,
+    // as `retry-after` says, until it is free.
+    let start = std::time::Instant::now();
+    let mut got = send(port, "PUT", "/files", &body);
+    while got.0 == 503 && start.elapsed() < std::time::Duration::from_secs(5) {
+        assert_eq!(kio_host::spooled_bytes(), 0);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        got = send(port, "PUT", "/files", &body);
+    }
+    assert_eq!(got, (200, format!("{n} {n}").into_bytes()));
     // L1: the declared length is checked before any frame.
     let start = std::time::Instant::now();
     let (status, _, _) = Slow::start(port, 10 << 30, &body[..16]).finish(b"");
