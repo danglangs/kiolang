@@ -123,5 +123,6 @@ runs:
           ${{ runner.temp }}/kio-review/review.json
           ${{ runner.temp }}/kio-review/review.txt
           ${{ runner.temp }}/kio-review/verdict.json
+          ${{ runner.temp }}/kio-review/coverage.json
         if-no-files-found: ignore
         retention-days: 14

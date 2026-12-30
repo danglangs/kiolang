@@ -3,3 +3,5 @@
 allow = contracts.ensures_added  # a new ensures is more evidence, not less (a new requires is not)
 fuel_growth = 10                 # a test whose fuel grows over 10% fails the step
 # A growth limit with `allow = tests.removed` is refused: a renamed test is not compared.
+# A changed file under no job's working-directory needs approval; these paths do not:
+# unreviewed_ok = *.md docs/**

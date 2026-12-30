@@ -56,6 +56,11 @@ EXIT3 = {
 RENAMED = {"contracts.clause_added": {"contracts.requires_added", "contracts.ensures_added"}}
 # A test over a policy growth limit (REVIEW REQUIRED without an exit-3 reason): its kind for approval.
 GROWTH_KINDS = {"resources.fuel_growth", "resources.memory_growth"}
+# RT2c: a changed file no job's review covers; the workflows give it, from coverage.json.
+UNREVIEWED = "coverage.unreviewed_path"
+# An `unreviewed_ok` glob: path segments of these characters, `*` and `?` within a segment, `**` a
+# whole segment (any number of them). The workflows check the same grammar.
+GLOB = re.compile(r"(?!/)(?!.*//)(?!.*/$)(?!(.*/)?\.\.?(/|$))(?!(.*/)?[^/]*(\*\*[^/]|[^/]\*\*))[A-Za-z0-9_.*?/-]{1,200}")
 EXIT1 = {
     "authority.check",
     "authority.bind",
@@ -192,16 +197,18 @@ def read_policy(path, rev):
     """PATH as it is at REV (the base), so a pull request cannot loosen its own policy: `key =
     value` lines, `allow = KIND, ..` (repeatable), `fuel_growth = PERCENT`, `memory_growth =
     PERCENT`, `approve_by_label = KIND ..`, `never_approve = KIND ..` and `approvers = LOGIN ..`
-    (RV8b; repeatable); `#` comments. Returns (allow, limits, note, label, approvers), LABEL the
-    kinds a label may approve, APPROVERS the logins whose label may (None: anyone with write access)."""
-    allow, limits, label, never, approvers = set(), {}, None, set(), None
+    (RV8b; repeatable), `unreviewed_ok = GLOB ..` (RT2c; repeatable); `#` comments. Returns (allow,
+    limits, note, label, approvers, ok), LABEL the kinds a label may approve, APPROVERS the logins
+    whose label may (None: anyone with write access), OK the globs of paths no job needs to review."""
+    allow, limits, label, never, approvers, ok = set(), {}, None, set(), None, []
+    every = EXIT3 | GROWTH_KINDS | {UNREVIEWED}
     if not path:
-        return allow, limits, None, EXIT3 | GROWTH_KINDS, None
+        return allow, limits, None, every, None, ok
     if safe_rel(path) != path:
         raise Stop(f"policy `{path}`: want a path relative to the repository root")
     r = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True)
     if r.returncode != 0:
-        return allow, limits, f"policy {path} is not in the base; the defaults apply until it is merged", EXIT3 | GROWTH_KINDS, None
+        return allow, limits, f"policy {path} is not in the base; the defaults apply until it is merged", every, None, ok
     lines = r.stdout.decode("utf-8", errors="replace").splitlines()
     for n, line in enumerate(lines, 1):
         line = line.split("#", 1)[0].strip()
@@ -235,8 +242,8 @@ def read_policy(path, rev):
             for kind in (k for k in re.split(r"[\s,]+", value) if k):
                 if kind in EXIT1:
                     raise Stop(f"{where}: {kind} is a failure (kio exits 1); a label cannot approve it")
-                if kind not in EXIT3 | GROWTH_KINDS | set(RENAMED):
-                    raise Stop(f"{where}: unknown kind `{kind}`; one of {', '.join(sorted(EXIT3 | GROWTH_KINDS))}")
+                if kind not in every | set(RENAMED):
+                    raise Stop(f"{where}: unknown kind `{kind}`; one of {', '.join(sorted(every))}")
                 kinds |= RENAMED.get(kind, {kind})
             if not kinds:
                 raise Stop(f"{where}: {key} names no kind")
@@ -250,14 +257,20 @@ def read_policy(path, rev):
             if bad or not logins:
                 raise Stop(f"{where}: approvers wants GitHub logins, got `{clean(value)}`")
             approvers = sorted(set(approvers or []) | {x.lower() for x in logins})
+        elif key == "unreviewed_ok":
+            globs = [x for x in re.split(r"[\s,]+", value) if x]
+            bad = [x for x in globs if not GLOB.fullmatch(x)]
+            if bad or not globs:
+                raise Stop(f"{where}: unreviewed_ok wants globs of repository paths such as `*.md` or `docs/**`, got `{clean(value)}`")
+            ok += [g for g in globs if g not in ok]
         else:
-            raise Stop(f"{where}: unknown key `{key}`; one of allow, fuel_growth, memory_growth, approve_by_label, never_approve, approvers")
+            raise Stop(f"{where}: unknown key `{key}`; one of allow, fuel_growth, memory_growth, approve_by_label, never_approve, approvers, unreviewed_ok")
     if limits and "tests.removed" in allow:
         # A growth limit covers tests on both sides; a renamed test is removed and added.
         raise Stop(f"policy {path}: a growth limit with `allow = tests.removed` is void (rename a test and it is not compared); drop one")
     if label and label & never:
         raise Stop(f"policy {path}: {', '.join(sorted(label & never))} in both approve_by_label and never_approve; drop one")
-    return allow, limits, None, (EXIT3 | GROWTH_KINDS if label is None else label) - never, approvers
+    return allow, limits, None, (every if label is None else label) - never, approvers, ok
 
 
 # --- the summary, from the json ---------------------------------------------------------------
@@ -952,7 +965,15 @@ def main():
     mode = env.get("RV_REVIEW_REQUIRED") or "fail"
     if mode not in ("fail", "pass"):
         raise Stop(f"review-required `{clean(mode)}`: want fail or pass")
-    allow, limits, note, label, approvers = read_policy(env.get("RV_POLICY", ""), base)
+    allow, limits, note, label, approvers, ok_globs = read_policy(env.get("RV_POLICY", ""), base)
+    head = git("rev-parse", "--verify", "HEAD^{commit}").strip()
+    # RT2c: what this job reviews, for the workflows' check that every changed file has a job: the
+    # directory kio reads (symlinks resolved, as workdir() checks it).
+    root = os.path.realpath(".")
+    real_wd = os.path.relpath(os.path.realpath(wd), root) if wd else ""
+    cover = {"head_sha": head, "base_sha": base, "working_directory": real_wd, "files": [],
+             "unreviewed_ok": ok_globs, "approvable": UNREVIEWED in label}
+    write_coverage(out_dir, cover)
     old_root = os.path.join(out_dir, "base")
     links = write_old(base, repo_program, old_root)
     links_removed = [x for x in links if not os.path.lexists(x)]
@@ -989,6 +1010,8 @@ def main():
     code = part("exit", lambda: d["exit"].get("code"))
     if code != r.returncode:
         raise Stop(f"kio review exited {r.returncode} but its json says {clean(code)}")
+    cover["files"] = part("identity", outside_files, d, real_wd, root)
+    write_coverage(out_dir, cover)
     v, why, ok, failing = part("exit.reasons", verdict, d, r.returncode, allow, limits)
     if note:
         why.append(note)
@@ -998,11 +1021,35 @@ def main():
     # RV8b: kio-review-status.yml decides a REVIEW REQUIRED. It uses this file only when head_sha
     # and base_sha are the pull request's, as the API gives them.
     word = {"OK": "ok", "REVIEW REQUIRED": "review_required", "FAILED": "failed"}[v]
-    head = git("rev-parse", "--verify", "HEAD^{commit}").strip()
     items = approval_items(failing, label) if v == "REVIEW REQUIRED" else []
     with open(os.path.join(out_dir, "verdict.json"), "w", encoding="utf-8") as f:
         json.dump({"verdict": word, "head_sha": head, "base_sha": base, "items": items, "approvers": approvers}, f)
     return 1 if v == "FAILED" else 0
+
+
+def write_coverage(out_dir, cover):
+    with open(os.path.join(out_dir, "coverage.json"), "w", encoding="utf-8") as f:
+        json.dump(cover, f)
+
+
+def outside_files(d, wd, root):
+    """The repository paths (symlinks resolved, from ROOT, the checkout's real path) of NEW's files
+    kio read outside WD (a dependency, a grants file), run from the working directory: the review
+    shows each, or names it not compared. At most 500, sorted; the rest are not covered."""
+    i = d.get("identity") or {}
+    rows = list(i.get("new") or []) + list((i.get("kio_deps") or {}).get("new") or [])
+    for k in ("grants", "test_grants", "entry_grants", "entry_test_grants", "test_fakes"):
+        x = i.get(k)
+        rows += x if isinstance(x, list) else [x] if x else []
+    out = set()
+    for r in rows:
+        p = r.get("path") if isinstance(r, dict) else None
+        if not isinstance(p, str) or p.startswith("/"):
+            continue
+        p = os.path.relpath(os.path.realpath(p), root)
+        if safe_rel(p) == p and wd and not p.startswith(wd + "/"):
+            out.add(p)
+    return sorted(out)[:500]
 
 
 def finish(out_dir, text, v, code):

@@ -6,8 +6,10 @@
 # cannot read are `failure`. It runs from the default branch and never checks out or runs the pull
 # request's code. A pull request can change the review workflow, so it can write anything into the
 # artifacts: they are untrusted text, and the head, base, labels and permissions come from the API.
-# A pull request that changes .github/ is never approved. The status is the commit's, so every open
-# pull request at that commit is evaluated and the worst result is set.
+# A pull request that changes .github/ is never approved. A changed file outside every job's
+# working directory (each artifact's coverage.json) and the policy's `unreviewed_ok` needs approval
+# too. The status is the commit's, so every open pull request at that commit is evaluated and the
+# worst result is set.
 name: kio review status
 on:
   workflow_run:
@@ -49,6 +51,9 @@ jobs:
           SHA = re.compile(r"[0-9a-f]{40}")
           ART = re.compile(r"kio-review(-[A-Za-z0-9_.-]{1,79})?")
           MAX_ARTIFACTS, MAX_BYTES, MAX_JSON, MAX_ITEMS, MAX_FIELD = 30, 50 * 1024 * 1024, 256 * 1024, 500, 2000
+          # review.py's: a repository path, and an `unreviewed_ok` glob.
+          PATH = re.compile(r"(?!/)(?!.*//)(?!.*/$)(?!(.*/)?\.\.?(/|$))[^\x00-\x1f]{1,1000}")
+          GLOB = re.compile(r"(?!/)(?!.*//)(?!.*/$)(?!(.*/)?\.\.?(/|$))(?!(.*/)?[^/]*(\*\*[^/]|[^/]\*\*))[A-Za-z0-9_.*?/-]{1,200}")
           RANK = {"failure": 0, "pending": 1, "success": 2}
 
           class Bad(Exception):
@@ -94,21 +99,35 @@ jobs:
                   raise ValueError(f"{c} is not JSON")
               return json.loads(b.decode("utf-8"), object_pairs_hook=pairs, parse_constant=const)
 
-          def verdict_of(run, name, pr):
-              """NAME's verdict.json, as review.py writes it, for the pull request's head and base."""
-              d = tempfile.mkdtemp(dir=env.get("RUNNER_TEMP"))
-              gh("run", "download", run, "--repo", repo, "--name", name, "--dir", d)
-              p = os.path.join(d, "verdict.json")
+          def read(d, name, file, why=""):
+              p = os.path.join(d, file)
               if not os.path.lexists(p) or not stat.S_ISREG(os.lstat(p).st_mode):
-                  raise Bad(f"{name}: no verdict.json (kio-review.yml wants review-required: pass)")
+                  raise Bad(f"{name}: no {file}{why}")
               with open(p, "rb") as f:
                   b = f.read(MAX_JSON + 1)
               if len(b) > MAX_JSON:
-                  raise Bad(f"{name}: verdict.json is over {MAX_JSON} bytes")
+                  raise Bad(f"{name}: {file} is over {MAX_JSON} bytes")
               try:
-                  v = strict(b)
+                  return strict(b)
               except (ValueError, RecursionError):
-                  raise Bad(f"{name}: verdict.json is not JSON") from None
+                  raise Bad(f"{name}: {file} is not JSON") from None
+
+          def glob_re(g):
+              """G as a regex: `*` and `?` within a segment, a `**` segment any number of them."""
+              segs, out = g.split("/"), []
+              for i, seg in enumerate(segs):
+                  last = i == len(segs) - 1
+                  if seg == "**":
+                      out.append(".+" if last else "(?:[^/]+/)*")
+                  else:
+                      out.append("".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in seg) + ("" if last else "/"))
+              return re.compile("".join(out))
+
+          def verdict_of(run, name, pr):
+              """NAME's verdict.json and coverage.json, as review.py writes them, for the pull request's head and base."""
+              d = tempfile.mkdtemp(dir=env.get("RUNNER_TEMP"))
+              gh("run", "download", run, "--repo", repo, "--name", name, "--dir", d)
+              v = read(d, name, "verdict.json", " (kio-review.yml wants review-required: pass)")
               item = lambda i: (isinstance(i, dict) and set(i) == {"key", "kind", "what", "approvable"}
                                 and all(isinstance(i[k], str) and len(i[k]) <= MAX_FIELD for k in ("key", "kind", "what"))
                                 and isinstance(i["approvable"], bool))
@@ -124,7 +143,24 @@ jobs:
                   raise Bad(f"{name}: verdict.json is not for the pull request's head")
               if v["base_sha"] != pr["base"]["sha"]:
                   raise Stale(f"{name}: reviewed against another base; push, or close and reopen the pull request")
-              return v
+              # RT2c: the directory this job reviewed, the files outside it kio read, the policy's globs.
+              c = read(d, name, "coverage.json", " (a kio review action older than this workflow)")
+              paths = lambda a: isinstance(a, list) and len(a) <= MAX_ITEMS and all(isinstance(x, str) and PATH.fullmatch(x) for x in a)
+              if not (isinstance(c, dict) and set(c) == {"head_sha", "base_sha", "working_directory", "files", "unreviewed_ok", "approvable"}
+                      and c["head_sha"] == v["head_sha"] and c["base_sha"] == v["base_sha"]
+                      and isinstance(c["working_directory"], str) and (c["working_directory"] == "" or PATH.fullmatch(c["working_directory"]))
+                      and paths(c["files"]) and isinstance(c["approvable"], bool)
+                      and isinstance(c["unreviewed_ok"], list) and len(c["unreviewed_ok"]) <= MAX_ITEMS
+                      and all(isinstance(g, str) and GLOB.fullmatch(g) for g in c["unreviewed_ok"])):
+                  raise Bad(f"{name}: coverage.json is not what review.py writes")
+              c["unreviewed_ok"] = [glob_re(g) for g in c["unreviewed_ok"]]
+              return v, c
+
+          def unreviewed(path, covers):
+              """PATH is under no job's working directory, no job read it, and some job's policy does not let it pass."""
+              if any(c["working_directory"] == "" or path.startswith(c["working_directory"] + "/") or path in c["files"] for c in covers):
+                  return False
+              return not all(any(g.fullmatch(path) for g in c["unreviewed_ok"]) for c in covers)
 
           def evaluate(pr):
               """(state, description, url) for the pull request at its head and base."""
@@ -169,12 +205,16 @@ jobs:
                   raise Bad("no kio-review artifact")
               if len(sizes) > MAX_ARTIFACTS or sum(sizes.values()) > MAX_BYTES:
                   raise Bad(f"{len(sizes)} kio-review artifacts, {sum(sizes.values())} bytes: over {MAX_ARTIFACTS} or {MAX_BYTES}")
-              verdicts = [verdict_of(str(run["id"]), name, pr) for name in sorted(sizes)]
+              verdicts, covers = zip(*(verdict_of(str(run["id"]), name, pr) for name in sorted(sizes)))
               if any(v["verdict"] == "failed" for v in verdicts):
                   return "failure", "FAILED: see the review", url
               if run["conclusion"] != "success":
                   return "failure", "the review job failed", url
-              items = [i for v in verdicts for i in v["items"]]
+              # RT2c: a changed file no job reviewed (both names of a rename) is an item to approve.
+              approvable = all(c["approvable"] for c in covers)
+              items = [{"key": f"coverage {p}", "kind": "coverage.unreviewed_path", "what": f"not reviewed by any job: {p}", "approvable": approvable}
+                       for p in sorted({f for r in rows for f in r.split("\t") if f}) if unreviewed(p, covers)]
+              items += [i for v in verdicts for i in v["items"]]
               if not items:
                   return "success", "OK", url
               more = lambda xs: f" and {len(xs) - 1} more" if len(xs) > 1 else ""

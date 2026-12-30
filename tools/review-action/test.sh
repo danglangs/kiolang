@@ -3,7 +3,8 @@
 #
 # RV1's Done cases (RV3: one kio run, Authority lines with file:line; RV5: json row kinds and
 # shapes, artifact-name, the examples' YAML, working-directory, grant-args, several artifacts;
-# RV6: the collapsible marker; RV8b: review-required, verdict.json, the status workflow):
+# RV6: the collapsible marker; RV8b: review-required, verdict.json, the status workflow; RT2c:
+# coverage.json, changed files no job reviews):
 # action.yml's two steps (install-kio.sh skipped for kio-path; review.py with the env action.yml
 # gives it) in a scratch git repository, one branch per case against `main`.
 # DIR (default a temporary directory) keeps each case's summary.md.
@@ -100,6 +101,9 @@ printf 'never_approve = contracts.refuted\n' >policies/label-exit1.policy
 printf 'approve_by_label = authority.added\nnever_approve = authority.added\n' >policies/label-both.policy
 printf 'approvers = Alice, bob\napprovers = alice\n' >policies/approvers.policy
 printf 'approvers = alice evil@example.com\n' >policies/approvers-bad.policy
+printf 'unreviewed_ok = *.md, docs/**\nunreviewed_ok = *.md **/*.txt\n' >policies/unreviewed-ok.policy
+printf 'unreviewed_ok = docs/\n' >policies/unreviewed-bad.policy
+printf 'never_approve = coverage.unreviewed_path\n' >policies/unreviewed-never.policy
 git add -A && git commit -qm base
 
 # Case branches, each one commit on main.
@@ -535,6 +539,23 @@ run label-exit1 grant 1 FAILED RV_REVIEW_REQUIRED=pass RV_POLICY=policies/label-
 has label-exit1 'contracts.refuted is a failure (kio exits 1); a label cannot approve it'
 run label-both grant 1 FAILED RV_REVIEW_REQUIRED=pass RV_POLICY=policies/label-both.policy
 has label-both 'authority.added in both approve_by_label and never_approve; drop one'
+# RT2c: coverage.json in either mode: the working directory, files read outside it, the policy's
+# unreviewed_ok globs, and whether a label may approve a file no job reviews.
+cj() {
+    python3 -I -c 'import json, sys; c = json.load(open(sys.argv[1])); h, b = sys.argv[3], sys.argv[4]; assert eval(sys.argv[2]), c' \
+        "$work/out-$1/coverage.json" "$2" "$(git rev-parse HEAD)" "$(git rev-parse main)" ||
+        { echo "FAIL $1: coverage.json: $2"; fail=1; }
+}
+cj grant 'c == {"head_sha": h, "base_sha": b, "working_directory": "", "files": [], "unreviewed_ok": [], "approvable": True}'
+cj rr-pass 'c["working_directory"] == "" and c["approvable"] is True'
+cj rr-label 'c["approvable"] is False'
+run unreviewed-ok grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/unreviewed-ok.policy
+cj unreviewed-ok 'c["unreviewed_ok"] == ["*.md", "docs/**", "**/*.txt"]'
+run unreviewed-never grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/unreviewed-never.policy
+cj unreviewed-never 'c["approvable"] is False'
+vj unreviewed-never '[i["approvable"] for i in v["items"]] == [True]'
+run unreviewed-bad grant 1 FAILED RV_POLICY=policies/unreviewed-bad.policy
+has unreviewed-bad 'policy policies/unreviewed-bad.policy:1: unreviewed_ok wants globs of repository paths such as `*.md` or `docs/**`, got `docs/`'
 
 # Fail closed: a policy that allows a failure, a kio that prints no json, a missing program.
 run bad-policy bug 1 FAILED RV_POLICY=policies/bad.policy
@@ -807,6 +828,13 @@ run workdir grant 1 'REVIEW REQUIRED' RV_WORKDIR=shop RV_PROGRAM=app.kio RV_GRAN
 has workdir '  fails: authority.added: + audit: Dir (write)'
 has workdir '  + audit: Dir (write) at app.kio:11'
 has workdir '  app.grants: + --dir audit=audit'
+cj workdir 'c["working_directory"] == "shop" and c["files"] == ["lib/fmt.kio"]'
+# RT2c: a symlinked working-directory covers the directory kio reads, and its `..` paths from there.
+mkdir -p "$repo/apps"
+ln -sfn ../shop "$repo/apps/shop"
+run workdir-link grant 1 'REVIEW REQUIRED' RV_WORKDIR=apps/shop RV_PROGRAM=app.kio RV_GRANTS=app.grants
+cj workdir-link 'c["working_directory"] == "shop" and c["files"] == ["lib/fmt.kio"]'
+rm -rf "$repo/apps"
 ln -sfn "$work" "$repo/outside"
 n=0
 for w in ../repo /tmp shop/../shop nope outside .git; do
@@ -866,8 +894,8 @@ case "$*" in
 "api --paginate repos/o/r/actions/runs/1/artifacts?per_page=100 "*) cat "$STUB/arts.tsv" ;;
 "api --paginate repos/o/r/actions/runs/1/jobs?per_page=100 "*) cat "$STUB/jobs.tsv" ;;
 "api repos/o/r/pulls?state=open&head="*) cat "$STUB/prs.json" ;;
-"api repos/o/r/pulls/7") echo '{"changed_files": 2}' ;;
-"api --paginate repos/o/r/pulls/7/files "*) cat "$STUB/files.txt" ;;
+"api repos/o/r/pulls/7") printf '{"changed_files": %s, "base": {"sha": "%s"}}\n' "$(cat "$STUB/changed" 2>/dev/null || wc -l <"$STUB/files.txt")" "$BASE" ;;
+"api --paginate repos/o/r/pulls/7/files?per_page=100 "*) cat "$STUB/files.txt" ;;
 "api --paginate repos/o/r/issues/7/comments "*) cat "$STUB/ids.txt" ;;
 "api --method "*)
     # GitHub refuses a comment over 65,536 characters (of the body, not its JSON's bytes);
@@ -881,12 +909,23 @@ esac
 EOF
 chmod +x "$stub/bin/gh"
 sha=0123456789abcdef0123456789abcdef01234567
-# comment NAME WANT_EXIT [VAR=VALUE ..]
+cbase=fedcba9876543210fedcba9876543210fedcba98
+# cov DIR [WORKDIR] [FILES] [OK] [HEAD]: DIR's coverage.json (RT2c), FILES and OK as JSON lists.
+cov() {
+    printf '{"head_sha": "%s", "base_sha": "%s", "working_directory": "%s", "files": %s, "unreviewed_ok": %s, "approvable": true}' \
+        "${5:-$sha}" $cbase "${2:-}" "${3:-[]}" "${4:-[]}" >"$1/coverage.json"
+}
+# comment NAME WANT_EXIT [VAR=VALUE ..]: an artifact without coverage.json gets the root's.
 comment() {
-    local name=$1 want=$2 code=0
+    local name=$1 want=$2 code=0 d
     shift 2
     rm -f "$stub/log" "$stub/method" "$stub/posted.json"
-    (cd "$stub" && env PATH="$stub/bin:$PATH" STUB="$stub" RUNNER_TEMP="$stub" GH_TOKEN=x REPO=o/r RUN_ID=1 \
+    if [ ! -e "$stub/nocov" ]; then
+        for d in "$stub"/art/*/; do
+            if [ -d "$d" ] && [ ! -e "$d/coverage.json" ]; then cov "$d"; fi
+        done
+    fi
+    (cd "$stub" && env PATH="$stub/bin:$PATH" STUB="$stub" BASE=$cbase RUNNER_TEMP="$stub" GH_TOKEN=x REPO=o/r RUN_ID=1 \
         RUN_URL=https://example.invalid/run CONCLUSION=success WORKFLOW_PATH=.github/workflows/kio-review.yml \
         HEAD_SHA=$sha HEAD_REPO=fork/r HEAD_OWNER=fork HEAD_BRANCH=topic "$@" \
         python3 -I "$work/comment.py" >"$work/c-$name.out" 2>&1) || code=$?
@@ -1050,6 +1089,77 @@ touch "$stub/failonce"
 comment post-fails 1
 posted post-fails "summary could not be posted for $sha"
 
+# RT2c: a changed file under no job's working directory, read by no job, and not under the
+# policy's unreviewed_ok is listed first, REVIEW REQUIRED, and nothing collapses.
+rm -rf "$stub/art"
+mkdir -p "$stub/art/kio-review"
+cp "$work/plain.md" "$stub/art/kio-review/summary.md"
+printf 'kio-review\t900\n' >"$stub/arts.tsv"
+printf 'review\tsuccess\n' >"$stub/jobs.tsv"
+cov "$stub/art/kio-review" shop '["lib/fmt.kio"]'
+printf 'examples/backup/backup.kio\nexamples/backup/backup.grants\nshop/app.kio\nlib/fmt.kio\nshopping/x.kio\n' >"$stub/files.txt"
+comment new-app 0
+posted new-app '### Kio review: REVIEW REQUIRED'
+posted new-app 'not reviewed by any job: examples/backup/backup.kio'
+posted new-app 'not reviewed by any job: examples/backup/backup.grants'
+posted new-app 'not reviewed by any job: shopping/x.kio'
+notposted new-app 'not reviewed by any job: shop/app.kio'
+notposted new-app 'not reviewed by any job: lib/fmt.kio'
+posted new-app '### Kio review: OK'
+# A root-level file; a rename's old name; the policy's globs (`*.md` the root's only).
+printf 'README.md\nshop/app.kio\nshop/new.kio\told/app.kio\n' >"$stub/files.txt"
+comment root-file 0
+posted root-file 'not reviewed by any job: README.md'
+posted root-file 'not reviewed by any job: old/app.kio'
+cov "$stub/art/kio-review" shop '[]' '["*.md", "docs/**"]'
+printf 'README.md\ndocs/a/b.txt\nshop/app.kio\nsub/x.md\n' >"$stub/files.txt"
+comment unreviewed-ok 0
+notposted unreviewed-ok 'not reviewed by any job: README.md'
+notposted unreviewed-ok 'not reviewed by any job: docs/a/b.txt'
+posted unreviewed-ok 'not reviewed by any job: sub/x.md'
+printf 'README.md\nshop/app.kio\n' >"$stub/files.txt"
+comment all-ok 0
+notposted all-ok 'REVIEW REQUIRED'
+# coverage.json for another head, or none: that job covers nothing.
+cov "$stub/art/kio-review" "" '[]' '[]' 1111111111111111111111111111111111111111
+comment other-head 0
+posted other-head 'not reviewed by any job: shop/app.kio'
+rm "$stub/art/kio-review/coverage.json"
+touch "$stub/nocov"
+comment no-coverage 0
+posted no-coverage 'not reviewed by any job: README.md'
+rm -f "$stub/nocov"
+# 25 files: 20 listed, then the count; fewer listed than changed_files: no summary.
+cov "$stub/art/kio-review" shop
+seq 1 25 | awk '{ printf "new/f%02d.kio\n", $1 }' >"$stub/files.txt"
+comment many 0
+posted many 'not reviewed by any job: new/f20.kio'
+notposted many 'not reviewed by any job: new/f21.kio'
+posted many 'and 5 more'
+echo 26 >"$stub/changed"
+comment unlisted 0
+posted unlisted 'more files than the API lists'
+rm "$stub/changed"
+# A matrix: the jobs' directories together cover; an OK with nothing to read is not collapsed when
+# a file has no job; a glob passes a path only when every job's policy has it.
+mkdir -p "$stub/art/kio-review-a" "$stub/art/kio-review-b"
+rm -rf "$stub/art/kio-review"
+cp "$work/plain.md" "$stub/art/kio-review-a/summary.md"
+cp "$work/plain.md" "$stub/art/kio-review-b/summary.md"
+cov "$stub/art/kio-review-a" shop '[]' '["*.md"]'
+cov "$stub/art/kio-review-b" lib
+printf 'kio-review-a\t900\nkio-review-b\t900\n' >"$stub/arts.tsv"
+printf 'review (a)\tsuccess\nreview (b)\tsuccess\n' >"$stub/jobs.tsv"
+printf 'shop/app.kio\nlib/fmt.kio\n' >"$stub/files.txt"
+comment matrix-covered 0
+posted matrix-covered 'OK: [`a`]'
+printf 'shop/app.kio\nlib/fmt.kio\nREADME.md\n' >"$stub/files.txt"
+comment matrix-uncovered 0
+posted matrix-uncovered 'not reviewed by any job: README.md'
+notposted matrix-uncovered 'OK: '
+posted matrix-uncovered '**`a`**, the review job'"'"'s summary, as text:'
+posted matrix-uncovered '**`b`**, the review job'"'"'s summary, as text:'
+
 # RV8b: the status workflow's script against a stub gh: each verdict and status, the label's
 # author, time and presence, every pull request at the head, .github/, and untrusted verdict.json bytes.
 sw=$here/../../examples/action/kio-review-status.yml
@@ -1135,7 +1245,14 @@ runs() {
         $head "$1" "$2" >"$st/runs.txt"
 }
 # verdict JSON: kio-review's verdict.json.
-verdict() { mkdir -p "$st/art/kio-review"; printf '%s' "$1" >"$st/art/kio-review/verdict.json"; : >"$st/art/kio-review/summary.md"; }
+verdict() { mkdir -p "$st/art/kio-review"; printf '%s' "$1" >"$st/art/kio-review/verdict.json"; : >"$st/art/kio-review/summary.md"; scov; }
+# scov [WORKDIR] [FILES] [OK] [APPROVABLE] [ARTIFACT]: the artifact's coverage.json (RT2c).
+scov() {
+    printf '{"head_sha": "%s", "base_sha": "%s", "working_directory": "%s", "files": %s, "unreviewed_ok": %s, "approvable": %s}' \
+        $head $basesha "${1:-}" "${2:-[]}" "${3:-[]}" "${4:-true}" >"$st/art/${5:-kio-review}/coverage.json"
+}
+# nfiles N: the pull request's changed_files.
+nfiles() { sed -E 's/"changed_files": [0-9]+/"changed_files": '"$1"'/' "$st/pr-7.json" >"$st/x" && mv "$st/x" "$st/pr-7.json"; }
 item='{"key": "grant audit", "kind": "authority.added, authority.grants_widened", "what": "+ audit: Dir (write); app.grants: + --dir audit=audit", "approvable": true}'
 rr='{"verdict": "review_required", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": ['"$item"'], "approvers": null}'
 approved='[{"name": "kio-review: approved"}]'
@@ -1290,6 +1407,7 @@ status hidden 0 success '#7: approved by alice: + audit?: Dir'
 # A matrix: every kio-review* artifact is read, others are not; one REVIEW REQUIRED makes it pending.
 mkdir -p "$st/art/kio-review-a" "$st/art/other"
 printf '{"verdict": "ok", "head_sha": "%s", "base_sha": "%s", "items": [], "approvers": null}' $head $basesha >"$st/art/kio-review-a/verdict.json"
+scov "" "[]" "[]" true kio-review-a
 verdict "$rr"
 printf 'kio-review\t300\nkio-review-a\t300\nother\t9\n' >"$st/arts.tsv"
 pr '[]'
@@ -1306,6 +1424,64 @@ status run 0 pending '#7: waiting for approval:' $wr
 status run-old-head 1 failure 'not evaluated: no open pull request at this head' $wr HEAD_SHA=$other
 [ "$(cat "$st/status-sha")" = $other ] || { echo "FAIL status run-old-head: not on the run's head"; fail=1; }
 status run-other-path 1 failure 'not evaluated: run of .github/workflows/evil.yml' $wr WORKFLOW_PATH=.github/workflows/evil.yml
+# RT2c: a changed file no job reviews is an item, approvable by label unless the policy says
+# never; a file under a job's directory, one a job read, or one every job's unreviewed_ok passes
+# is not; coverage.json is checked as verdict.json is.
+ok='{"verdict": "ok", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": [], "approvers": null}'
+pr '[]'
+verdict "$ok"
+scov shop '["lib/fmt.kio"]'
+printf 'examples/backup/backup.kio\nexamples/backup/backup.grants\nshop/app.kio\nlib/fmt.kio\n' >"$st/files.txt"
+nfiles 4
+status new-app 0 pending '#7: waiting for approval: not reviewed by any job: examples/backup/backup.grants and 1 more'
+pr "$approved"
+nfiles 4
+printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
+status new-app-approved 0 success '#7: approved by alice: not reviewed by any job: examples/backup/backup.grants; not reviewed by any job: examples/backup/backup.kio'
+scov shop '["lib/fmt.kio"]' '[]' false
+status new-app-never 0 failure '#7: needs a policy change: not reviewed by any job: examples/backup/backup.grants and 1 more'
+pr '[]'
+printf 'shop/app.kio\nlib/fmt.kio\n' >"$st/files.txt"
+nfiles 2
+scov shop '["lib/fmt.kio"]'
+status covered 0 success '#7: OK'
+printf 'README.md\nshop/app.kio\n' >"$st/files.txt"
+status root-file 0 pending '#7: waiting for approval: not reviewed by any job: README.md'
+printf 'README.md\ndocs/a/b.txt\nshop/app.kio\n' >"$st/files.txt"
+nfiles 3
+scov shop '[]' '["*.md", "docs/**"]'
+status unreviewed-ok 0 success '#7: OK'
+printf 'sub/x.md\nshop/app.kio\n' >"$st/files.txt"
+nfiles 2
+status unreviewed-ok-root 0 pending '#7: waiting for approval: not reviewed by any job: sub/x.md'
+# A rename out of a job's directory: the old name is the job's, the new one no job's.
+printf 'new/app.kio\tshop/app.kio\n' >"$st/files.txt"
+nfiles 1
+status rename-out 0 pending '#7: waiting for approval: not reviewed by any job: new/app.kio'
+# A matrix: the directories together; a glob in one job's policy only does not pass a path.
+mkdir -p "$st/art/kio-review-a"
+printf '%s' "$ok" >"$st/art/kio-review-a/verdict.json"
+scov lib '[]' '[]' true kio-review-a
+printf 'kio-review\t300\nkio-review-a\t300\n' >"$st/arts.tsv"
+printf 'shop/app.kio\nlib/fmt.kio\n' >"$st/files.txt"
+nfiles 2
+status matrix-covered 0 success '#7: OK'
+printf 'README.md\nlib/fmt.kio\n' >"$st/files.txt"
+status matrix-one-glob 0 pending '#7: waiting for approval: not reviewed by any job: README.md'
+printf 'kio-review\t300\n' >"$st/arts.tsv"
+printf 'shop/app.kio\n' >"$st/files.txt"
+nfiles 1
+# Untrusted coverage.json: none (an older action), another head or base, a bad glob or path, a wrong shape.
+rm "$st/art/kio-review/coverage.json"
+status no-coverage 1 failure 'not evaluated: kio-review: no coverage.json'
+n=0
+for c in "s/$head/$other/" "s/$basesha/$other/" 's/"\*\.md"/"a**"/' 's/"shop"/"..\/x"/' 's/"approvable": true/"approvable": 1/' 's/"files": \[\]/"files": ["\/etc"]/'; do
+    scov shop '[]' '["*.md"]'
+    sed "$c" "$st/art/kio-review/coverage.json" >"$st/x" && mv "$st/x" "$st/art/kio-review/coverage.json"
+    n=$((n + 1))
+    status "coverage-$n" 1 failure 'not evaluated: kio-review: coverage.json is not what review.py writes'
+done
+verdict "$rr"
 # A status the API refuses ends the job in failure.
 touch "$st/failpost"
 status post-fails 1 none ''
