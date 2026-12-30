@@ -20,6 +20,10 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
+None yet.
+
+## 0.1.45
+
 - The review Action (RT2c): a changed file outside every job's program directory (the directory of `program`, not `working-directory`) (and outside `.github/`) makes the comment REVIEW REQUIRED, `not reviewed by any job: PATH`, and the `kio review` status pending (kind `coverage.unreviewed_path`, approved by the label unless `never_approve` names it); new policy key `unreviewed_ok = GLOB ..` for paths that need no review (`*.md`, `docs/**`). The artifact gains `coverage.json`, which both workflows now read: update the action and the two workflows together (with an older action's artifact every changed file is listed, and the status is `failure`).
 - The review Action (RV8b): input `review-required` (`fail`, the default, unchanged; `pass` passes the step on REVIEW REQUIRED and adds `verdict.json` to the artifact), policy keys `approve_by_label`, `never_approve` and `approvers`, and `examples/action/kio-review-status.yml`, which sets the commit status `kio review`: pending on REVIEW REQUIRED until someone with write access, not an author of the change, labels the pull request `kio-review: approved` after the head's review finished. The example review workflow now also runs on an `edited` that changes the base (a retarget); the comment workflow ignores its skipped runs.
 

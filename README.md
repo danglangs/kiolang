@@ -98,15 +98,16 @@ The kio review Action runs on every pull request and posts the summary as a comm
 ```yaml
 - uses: danglangs/kiolang@<commit sha> # pin a release by its commit
   with:
-    kio-version: v0.1.44
+    kio-version: v0.1.45
     kio-sha256: <the release's kio-x86_64-unknown-linux-musl.tar.gz.sha256>
     program: app.kio
     grants: app.grants
+    review-required: pass # with the status workflow below
 ```
 
 With the status workflow, a REVIEW REQUIRED waits for a person: the pull request's `kio review` status stays pending until someone with write access who did not write the change adds the label `kio-review: approved` after the review finished, and a new push needs the label again. A change to `.github/` is never approved this way.
 
-Full workflow, the comment and status workflows: [examples/action](examples/action), [guide](docs/guide.md#reviewing-in-ci). In use on [kio-web](https://github.com/danglangs/kio-web/pulls?q=is%3Apr), 11 apps reviewed per pull request.
+Full workflow, the comment and status workflows: [examples/action](examples/action), [guide](docs/guide.md#reviewing-in-ci). In use on [kio-web](https://github.com/danglangs/kio-web/pulls?q=is%3Apr), 18 apps reviewed per pull request.
 
 ## Built with kio
 
@@ -144,7 +145,7 @@ Agents write kio from its reference: Haiku, Sonnet and Opus pass 42-43 of 45 bac
 
 ## Roadmap
 
-- **New in v0.1.44:** kio review closes nine gaps found by our own red team before any public challenge: unread programs and grants files, symlinked grant paths, proofs resting on changed code, test constants and `init`, and the PR comment's summary.
+- **New in v0.1.45:** a REVIEW REQUIRED change can be approved on the pull request, by a label from someone who did not write it; a second red-team round closed eight more gaps in what kio review reads and compares, and changed files no review job covers now need approval.
 - **Being evaluated:** outside developers reviewing real changes. So far, with agents as reviewers, no wrong change was merged ([evidence](docs/evidence.md)).
 - **Next:** a review page a newcomer reads without help; concurrency in the language only when apps outgrow parallel requests and worker processes. Where work stands: [status](docs/status.md).
 

@@ -233,7 +233,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ github.event.pull_request.head.sha }}", fetch-depth: 0, persist-credentials: false }
       - uses: danglangs/kiolang@v0.1.41
-        with: { kio-version: v0.1.41, program: app.kio, grants: app.grants }
+        with: { kio-version: v0.1.45, program: app.kio, grants: app.grants }
 ```
 
 The full workflow, with the checksum pin, a policy and a comment step: [examples/action](examples/action), [Reviewing in CI](docs/guide.md#reviewing-in-ci).
