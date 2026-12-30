@@ -546,8 +546,9 @@ cj() {
         "$work/out-$1/coverage.json" "$2" "$(git rev-parse HEAD)" "$(git rev-parse main)" ||
         { echo "FAIL $1: coverage.json: $2"; fail=1; }
 }
-cj grant 'c == {"head_sha": h, "base_sha": b, "working_directory": "", "files": [], "unreviewed_ok": [], "approvable": True}'
-cj rr-pass 'c["working_directory"] == "" and c["approvable"] is True'
+# A root job whose program is shop/app.kio covers shop/ (what kio walks), not the repository.
+cj grant 'c == {"head_sha": h, "base_sha": b, "working_directory": "shop", "files": ["lib/fmt.kio"], "unreviewed_ok": [], "approvable": True}'
+cj rr-pass 'c["working_directory"] == "shop" and c["approvable"] is True'
 cj rr-label 'c["approvable"] is False'
 run unreviewed-ok grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/unreviewed-ok.policy
 cj unreviewed-ok 'c["unreviewed_ok"] == ["*.md", "docs/**", "**/*.txt"]'
@@ -574,6 +575,10 @@ run exit-2 rewrite 1 FAILED RV_PROGRAM=shop/nope.kio
 has exit-2 'program `shop/nope.kio`: not a file under the checkout'
 run usage rewrite 1 FAILED RV_ARGS=--no-such-flag
 has usage 'kio review exited 2: it could not review the change'
+# RT2c: coverage.json only once kio reviewed: a job that stopped earlier covers nothing.
+for c in usage exit-2 label-unknown no-json; do
+    [ -e "$work/out-$c/coverage.json" ] && { echo "FAIL $c: coverage.json"; fail=1; }
+done
 
 # RV5 (1): every not_checked row kind of guide.md's json description, from a kio that prints a
 # given json (the rewrite case's, with rows added); a shape review.py does not know is FAILED,
@@ -834,6 +839,20 @@ mkdir -p "$repo/apps"
 ln -sfn ../shop "$repo/apps/shop"
 run workdir-link grant 1 'REVIEW REQUIRED' RV_WORKDIR=apps/shop RV_PROGRAM=app.kio RV_GRANTS=app.grants
 cj workdir-link 'c["working_directory"] == "shop" and c["files"] == ["lib/fmt.kio"]'
+# A nested program under a working-directory covers the program's directory only; a grants file at
+# the job's root is a file read outside it.
+mkdir -p "$repo/app/src"
+cp "$repo/shop/app.kio" "$repo/app/src/main.kio"
+python3 -I - "$work/rows.json" "$work/nested.json" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d.setdefault("identity", {})["new"] = [{"path": "src/main.kio", "sha256": "0" * 64}]
+d["identity"]["grants"] = {"path": "app.grants", "sha256": "0" * 64}
+json.dump(d, open(sys.argv[2], "w"))
+EOF
+run workdir-nested rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/nested.json" RV_WORKDIR=app RV_PROGRAM=src/main.kio RV_GRANTS=
+cj workdir-nested 'c["working_directory"] == "app/src" and "app/app.grants" in c["files"] and "app/src/main.kio" not in c["files"]'
+rm -rf "$repo/app"
 rm -rf "$repo/apps"
 ln -sfn "$work" "$repo/outside"
 n=0
@@ -894,8 +913,8 @@ case "$*" in
 "api --paginate repos/o/r/actions/runs/1/artifacts?per_page=100 "*) cat "$STUB/arts.tsv" ;;
 "api --paginate repos/o/r/actions/runs/1/jobs?per_page=100 "*) cat "$STUB/jobs.tsv" ;;
 "api repos/o/r/pulls?state=open&head="*) cat "$STUB/prs.json" ;;
-"api repos/o/r/pulls/7") printf '{"changed_files": %s, "base": {"sha": "%s"}}\n' "$(cat "$STUB/changed" 2>/dev/null || wc -l <"$STUB/files.txt")" "$BASE" ;;
-"api --paginate repos/o/r/pulls/7/files?per_page=100 "*) cat "$STUB/files.txt" ;;
+"api repos/o/r/pulls/7") printf '{"changed_files": %s, "base": {"sha": "%s"}}\n' "$(cat "$STUB/changed" 2>/dev/null || rows | wc -l)" "$BASE" ;;
+"api --paginate repos/o/r/pulls/7/files?per_page=100 --jq .[] | [.filename, .previous_filename] | tojson") rows ;;
 "api --paginate repos/o/r/issues/7/comments "*) cat "$STUB/ids.txt" ;;
 "api --method "*)
     # GitHub refuses a comment over 65,536 characters (of the body, not its JSON's bytes);
@@ -908,6 +927,20 @@ case "$*" in
 esac
 EOF
 chmod +x "$stub/bin/gh"
+# rows: the files as gh --jq gives them, one JSON row each: files.json as is, else files.txt's
+# `NAME[<tab>PREVIOUS]` lines.
+cat >"$stub/bin/rows" <<'EOF'
+#!/usr/bin/env python3
+import json, os
+d = os.environ["STUB"]
+if os.path.exists(f"{d}/files.json"):
+    print(open(f"{d}/files.json").read(), end="")
+else:
+    for line in open(f"{d}/files.txt").read().splitlines():
+        name, _, prev = line.partition("\t")
+        print(json.dumps([name, prev or None]))
+EOF
+chmod +x "$stub/bin/rows"
 sha=0123456789abcdef0123456789abcdef01234567
 cbase=fedcba9876543210fedcba9876543210fedcba98
 # cov DIR [WORKDIR] [FILES] [OK] [HEAD]: DIR's coverage.json (RT2c), FILES and OK as JSON lists.
@@ -1159,6 +1192,23 @@ posted matrix-uncovered 'not reviewed by any job: README.md'
 notposted matrix-uncovered 'OK: '
 posted matrix-uncovered '**`a`**, the review job'"'"'s summary, as text:'
 posted matrix-uncovered '**`b`**, the review job'"'"'s summary, as text:'
+# Security review: a nested program covers its own directory, not the job's root (kio walks only
+# that); a tab in a name is itself, not a covered file named with a backslash and a t.
+rm -rf "$stub/art/kio-review-b"
+printf 'kio-review-a\t900\n' >"$stub/arts.tsv"
+printf 'review (a)\tsuccess\n' >"$stub/jobs.tsv"
+cov "$stub/art/kio-review-a" app/src '["app/app.grants", "lib\\tx"]'
+printf 'app/src/main.kio\napp/deploy.sh\napp/other/x.kio\napp/app.grants\n' >"$stub/files.txt"
+comment nested 0
+posted nested 'not reviewed by any job: app/deploy.sh'
+posted nested 'not reviewed by any job: app/other/x.kio'
+notposted nested 'not reviewed by any job: app/src/main.kio'
+notposted nested 'not reviewed by any job: app/app.grants'
+printf '%s\n' '["lib\u0009x", null]' '["lib\\tx", null]' '["app/src/main.kio", null]' >"$stub/files.json"
+comment tab-name 0
+posted tab-name "not reviewed by any job: lib"$'\t'"x"
+notposted tab-name 'not reviewed by any job: lib\tx'
+rm "$stub/files.json"
 
 # RV8b: the status workflow's script against a stub gh: each verdict and status, the label's
 # author, time and presence, every pull request at the head, .github/, and untrusted verdict.json bytes.
@@ -1191,7 +1241,7 @@ case "$*" in
     n=${2##*/}
     echo >>"$STUB/fetched-$n"
     if [ -e "$STUB/later-$n.json" ] && [ "$(wc -l <"$STUB/fetched-$n")" -ge 3 ]; then cat "$STUB/later-$n.json"; else cat "$STUB/pr-$n.json"; fi ;;
-"api --paginate repos/o/r/compare/"*"...$HEAD?per_page=100 "*) cat "$STUB/files.txt" ;;
+"api --paginate repos/o/r/compare/"*"...$HEAD?per_page=100 --jq .files[]? | [.filename, .previous_filename] | tojson") rows ;;
 "api --paginate repos/o/r/pulls/7/commits?per_page=100 "*) cat "$STUB/commits.txt" ;;
 "api --paginate repos/o/r/actions/runs?event=pull_request&head_sha=$HEAD&per_page=100 "*) cat "$STUB/runs.txt" ;;
 "api --paginate repos/o/r/actions/runs/99/artifacts?per_page=100 "*) cat "$STUB/arts.tsv" ;;
@@ -1209,6 +1259,7 @@ case "$*" in
 esac
 EOF
 chmod +x "$st/bin/gh"
+cp "$stub/bin/rows" "$st/bin/rows"
 head=89abcdef0123456789abcdef0123456789abcdef
 basesha=fedcba9876543210fedcba9876543210fedcba98
 other=0123456789abcdef0123456789abcdef01234567
@@ -1434,6 +1485,19 @@ scov shop '["lib/fmt.kio"]'
 printf 'examples/backup/backup.kio\nexamples/backup/backup.grants\nshop/app.kio\nlib/fmt.kio\n' >"$st/files.txt"
 nfiles 4
 status new-app 0 pending '#7: waiting for approval: not reviewed by any job: examples/backup/backup.grants and 1 more'
+# Security review: a nested program's job covers its directory only; a tab in a name is itself.
+scov app/src '["app/app.grants", "lib\\tx"]'
+printf 'app/src/main.kio\napp/deploy.sh\napp/app.grants\n' >"$st/files.txt"
+nfiles 3
+status nested 0 pending '#7: waiting for approval: not reviewed by any job: app/deploy.sh'
+printf '%s\n' '["lib\u0009x", null]' '["lib\\tx", null]' >"$st/files.json"
+nfiles 2
+status tab-name 0 pending '#7: waiting for approval: not reviewed by any job: lib?x'
+grep -q more "$st/status.json" && { echo "FAIL status tab-name: the covered name listed"; fail=1; }
+rm "$st/files.json"
+scov shop '["lib/fmt.kio"]'
+printf 'examples/backup/backup.kio\nexamples/backup/backup.grants\nshop/app.kio\nlib/fmt.kio\n' >"$st/files.txt"
+nfiles 4
 pr "$approved"
 nfiles 4
 printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"

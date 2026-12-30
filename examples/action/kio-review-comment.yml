@@ -3,7 +3,7 @@
 # default branch after the review finishes and never checks out or runs the pull request's code.
 # A pull request can change the review workflow, so it can write anything into the artifacts:
 # they are untrusted text, the pull request is found from the event, and a pull request that
-# changes .github/ gets no summary. A changed file outside every job's working directory (each
+# changes .github/ gets no summary. A changed file outside every job's program directory (each
 # artifact's coverage.json) and the policy's `unreviewed_ok` is listed, REVIEW REQUIRED.
 name: kio review comment
 on:
@@ -107,13 +107,13 @@ jobs:
                   sys.exit(f"summary could not be posted for {sha}")
 
           # A pull request that changes .github/ can change what the review ran: show no summary.
-          # The files, one row each (a rename: both names); the API lists at most 3000, so every one
-          # listed, or no summary.
+          # The files, one JSON row each (a rename: both names; a tab or newline in a name is itself);
+          # the API lists at most 3000, so every one listed, or no summary.
           info = json.loads(gh("api", f"repos/{repo}/pulls/{pr}").stdout)
           changed, base = info["changed_files"], info["base"]["sha"]
           rows = gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/files?per_page=100", "--jq",
-                    '.[] | [.filename, (.previous_filename // "")] | @tsv').stdout.splitlines()
-          files = sorted({f for r in rows for f in r.split("\t") if f})
+                    '.[] | [.filename, .previous_filename] | tojson').stdout.splitlines()
+          files = sorted({f for r in rows for f in json.loads(r) if isinstance(f, str) and f})
           if changed > 3000 or len(rows) != changed or any(f.startswith(".github/") for f in files):
               post("This pull request changes .github/ (or more files than the API lists); no review summary shown.")
               sys.exit(0)
@@ -240,7 +240,7 @@ jobs:
                   text = text[: max(cap, 0)] + CUT
               return f"{head}\n\n{f}text\n{text}\n{f}"
 
-          # RT2c: a changed file under no job's working directory, read by no job, and not one every
+          # RT2c: a changed file under no job's program directory, read by no job, and not one every
           # job's policy lets pass (`unreviewed_ok`): nobody reviewed it. Listed first; nothing collapses.
           def reviewed(path):
               cs = [c for c in covers if c]

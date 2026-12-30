@@ -6,8 +6,8 @@
 # cannot read are `failure`. It runs from the default branch and never checks out or runs the pull
 # request's code. A pull request can change the review workflow, so it can write anything into the
 # artifacts: they are untrusted text, and the head, base, labels and permissions come from the API.
-# A pull request that changes .github/ is never approved. A changed file outside every job's
-# working directory (each artifact's coverage.json) and the policy's `unreviewed_ok` needs approval
+# A pull request that changes .github/ is never approved. A changed file outside every job's program
+# directory (each artifact's coverage.json) and the policy's `unreviewed_ok` needs approval
 # too. The status is the commit's, so every open pull request at that commit is evaluated and the
 # worst result is set.
 name: kio review status
@@ -157,7 +157,7 @@ jobs:
               return v, c
 
           def unreviewed(path, covers):
-              """PATH is under no job's working directory, no job read it, and some job's policy does not let it pass."""
+              """PATH is under no job's program directory, no job read it, and some job's policy does not let it pass."""
               if any(c["working_directory"] == "" or path.startswith(c["working_directory"] + "/") or path in c["files"] for c in covers):
                   return False
               return not all(any(g.fullmatch(path) for g in c["unreviewed_ok"]) for c in covers)
@@ -173,8 +173,10 @@ jobs:
               # A pull request that changes .github/ can change what the review ran: never approved.
               # The files of this head against this base, one row each (a rename: both names); the
               # compare lists at most 300, so every one listed, or not trusted.
-              rows = lines(f"repos/{repo}/compare/{base}...{sha}?per_page=100", '.files[]? | [.filename, (.previous_filename // "")] | @tsv')
-              if any(f.startswith(".github/") for r in rows for f in r.split("\t")):
+              # Each row JSON, so a name with a tab or newline is itself.
+              rows = lines(f"repos/{repo}/compare/{base}...{sha}?per_page=100", '.files[]? | [.filename, .previous_filename] | tojson')
+              names = sorted({f for r in rows for f in json.loads(r) if isinstance(f, str) and f})
+              if any(f.startswith(".github/") for f in names):
                   return "failure", "changes .github/: a maintainer merges it by hand", None
               if len(rows) >= 300 or pr["changed_files"] >= 300:
                   return "failure", f"too many files to check: {max(len(rows), pr['changed_files'])}", None
@@ -213,7 +215,7 @@ jobs:
               # RT2c: a changed file no job reviewed (both names of a rename) is an item to approve.
               approvable = all(c["approvable"] for c in covers)
               items = [{"key": f"coverage {p}", "kind": "coverage.unreviewed_path", "what": f"not reviewed by any job: {p}", "approvable": approvable}
-                       for p in sorted({f for r in rows for f in r.split("\t") if f}) if unreviewed(p, covers)]
+                       for p in names if unreviewed(p, covers)]
               items += [i for v in verdicts for i in v["items"]]
               if not items:
                   return "success", "OK", url

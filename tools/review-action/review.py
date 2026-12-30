@@ -968,12 +968,10 @@ def main():
     allow, limits, note, label, approvers, ok_globs = read_policy(env.get("RV_POLICY", ""), base)
     head = git("rev-parse", "--verify", "HEAD^{commit}").strip()
     # RT2c: what this job reviews, for the workflows' check that every changed file has a job: the
-    # directory kio reads (symlinks resolved, as workdir() checks it).
+    # program's directory, which kio walks for unseen files (symlinks resolved; "" the root).
     root = os.path.realpath(".")
-    real_wd = os.path.relpath(os.path.realpath(wd), root) if wd else ""
-    cover = {"head_sha": head, "base_sha": base, "working_directory": real_wd, "files": [],
-             "unreviewed_ok": ok_globs, "approvable": UNREVIEWED in label}
-    write_coverage(out_dir, cover)
+    covered = os.path.relpath(os.path.realpath(posixpath.dirname(repo_program) or "."), root)
+    covered = "" if covered == "." else covered
     old_root = os.path.join(out_dir, "base")
     links = write_old(base, repo_program, old_root)
     links_removed = [x for x in links if not os.path.lexists(x)]
@@ -1010,8 +1008,12 @@ def main():
     code = part("exit", lambda: d["exit"].get("code"))
     if code != r.returncode:
         raise Stop(f"kio review exited {r.returncode} but its json says {clean(code)}")
-    cover["files"] = part("identity", outside_files, d, real_wd, root)
-    write_coverage(out_dir, cover)
+    # Written only once kio has reviewed: a job that stopped earlier covers nothing.
+    cover = {"head_sha": head, "base_sha": base, "working_directory": covered,
+             "files": part("identity", outside_files, d, covered, root),
+             "unreviewed_ok": ok_globs, "approvable": UNREVIEWED in label}
+    with open(os.path.join(out_dir, "coverage.json"), "w", encoding="utf-8") as f:
+        json.dump(cover, f)
     v, why, ok, failing = part("exit.reasons", verdict, d, r.returncode, allow, limits)
     if note:
         why.append(note)
@@ -1027,15 +1029,11 @@ def main():
     return 1 if v == "FAILED" else 0
 
 
-def write_coverage(out_dir, cover):
-    with open(os.path.join(out_dir, "coverage.json"), "w", encoding="utf-8") as f:
-        json.dump(cover, f)
-
-
-def outside_files(d, wd, root):
+def outside_files(d, top, root):
     """The repository paths (symlinks resolved, from ROOT, the checkout's real path) of NEW's files
-    kio read outside WD (a dependency, a grants file), run from the working directory: the review
-    shows each, or names it not compared. At most 500, sorted; the rest are not covered."""
+    kio read outside TOP, the program's directory (a dependency, a grants file at the job's root),
+    run from the working directory: the review shows each, or names it not compared. At most 500,
+    sorted; the rest are not covered."""
     i = d.get("identity") or {}
     rows = list(i.get("new") or []) + list((i.get("kio_deps") or {}).get("new") or [])
     for k in ("grants", "test_grants", "entry_grants", "entry_test_grants", "test_fakes"):
@@ -1047,7 +1045,7 @@ def outside_files(d, wd, root):
         if not isinstance(p, str) or p.startswith("/"):
             continue
         p = os.path.relpath(os.path.realpath(p), root)
-        if safe_rel(p) == p and wd and not p.startswith(wd + "/"):
+        if safe_rel(p) == p and top and not p.startswith(top + "/"):
             out.add(p)
     return sorted(out)[:500]
 

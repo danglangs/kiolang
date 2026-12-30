@@ -20,13 +20,18 @@ jobs:
     # and under `with:` below:
     #       working-directory: apps/${{ matrix.app }} # kio runs there; grants files resolve as locally
     #       artifact-name: kio-review-${{ matrix.app }} # the comment matches it to job `review (shop)`
+    # Keep the matrix (directories, programs, policy, args) static in this file, never generated from
+    # the repository's files: a pull request could then choose what is reviewed. Each job covers the
+    # directory its program is in, so a changed file outside every one needs approval (RT2c).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }} # NEW is the head; OLD is the base commit
           fetch-depth: 0 # the base's files are read from git
           persist-credentials: false
-      # Pin the action by commit SHA to trust only what you reviewed.
+      # Pin the action by commit SHA to trust only what you reviewed. RT2c's comment and status
+      # workflows need an action that writes coverage.json: the release after v0.1.44 (each release
+      # bumps the version, sha256 and SHA below; until then these name an older one).
       - uses: danglangs/kiolang@v0.1.41
         with:
           kio-version: v0.1.41
