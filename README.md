@@ -104,7 +104,9 @@ The kio review Action runs on every pull request and posts the summary as a comm
     grants: app.grants
 ```
 
-Full workflow and the comment workflow: [examples/action](examples/action), [guide](docs/guide.md#reviewing-in-ci). In use on [kio-web](https://github.com/danglangs/kio-web/pulls?q=is%3Apr), 11 apps reviewed per pull request.
+With the status workflow, a REVIEW REQUIRED waits for a person: the pull request's `kio review` status stays pending until someone with write access adds the label `kio-review: approved`, and a new push needs the label again. A change to `.github/` is never approved this way.
+
+Full workflow, the comment and status workflows: [examples/action](examples/action), [guide](docs/guide.md#reviewing-in-ci). In use on [kio-web](https://github.com/danglangs/kio-web/pulls?q=is%3Apr), 11 apps reviewed per pull request.
 
 ## Built with kio
 

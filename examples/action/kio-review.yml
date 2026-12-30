@@ -36,3 +36,6 @@ jobs:
           # does not read is exit 3 when it changes.
           # args: --entry worker.kio --entry-grants worker.grants
           policy: .github/kio-review.policy # read at the base, so a pull request cannot loosen it
+          # With kio-review-status.yml: REVIEW REQUIRED passes this job and the `kio review`
+          # status waits for the label `kio-review: approved`.
+          # review-required: pass

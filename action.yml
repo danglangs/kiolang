@@ -47,6 +47,10 @@ inputs:
     description: A policy file of `key = value` lines, relative to the repository root and read at base-ref (guide.md, Reviewing in CI). Default every exit 1 and exit 3 reason fails the step.
     required: false
     default: ''
+  review-required:
+    description: '`fail` (the default) fails the step on REVIEW REQUIRED. `pass` passes it and writes verdict.json, for examples/action/kio-review-status.yml to set the `kio review` status (pending until a label approves).'
+    required: false
+    default: fail
   solver:
     description: '`pinned` installs the z3 kio pins (tools/install-z3.sh), `none` reviews without proofs, or a path to that z3.'
     required: false
@@ -105,6 +109,7 @@ runs:
         RV_TESTS: ${{ inputs.tests }}
         RV_ARGS: ${{ inputs.args }}
         RV_POLICY: ${{ inputs.policy }}
+        RV_REVIEW_REQUIRED: ${{ inputs.review-required }}
         RV_ARTIFACT: ${{ inputs.artifact-name }}
         RV_OUT: ${{ runner.temp }}/kio-review
         ACTION: ${{ github.action_path }}
@@ -117,5 +122,6 @@ runs:
           ${{ runner.temp }}/kio-review/summary.md
           ${{ runner.temp }}/kio-review/review.json
           ${{ runner.temp }}/kio-review/review.txt
+          ${{ runner.temp }}/kio-review/verdict.json
         if-no-files-found: ignore
         retention-days: 14

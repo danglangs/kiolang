@@ -1,0 +1,227 @@
+# .github/workflows/kio-review-status.yml (optional): sets the commit status `kio review` on a pull
+# request's head, for branch protection to require. With `review-required: pass` in kio-review.yml,
+# a REVIEW REQUIRED passes the review job and this status stays `pending` until someone with write
+# access adds the label `kio-review: approved` after the review of that head started; OK is
+# `success`, FAILED and anything this workflow cannot read are `failure`. It runs from the default
+# branch and never checks out or runs the pull request's code. A pull request can change the
+# review workflow, so it can write anything into the artifacts: they are untrusted text, and the
+# head, base, labels and permissions come from the API. A pull request that changes .github/ is
+# never approved.
+name: kio review status
+on:
+  workflow_run:
+    workflows: [kio review]
+    types: [completed]
+  pull_request_target:
+    types: [labeled, unlabeled, synchronize]
+permissions:
+  actions: read
+  statuses: write
+  pull-requests: write # read the pull request; remove the label on a push (best effort)
+concurrency:
+  group: kio-review-status-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+jobs:
+  status:
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.path == '.github/workflows/kio-review.yml') ||
+      (github.event_name == 'pull_request_target' &&
+       (github.event.action == 'synchronize' || github.event.label.name == 'kio-review: approved'))
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR: ${{ github.event.pull_request.number }}
+          WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          python3 -I - <<'EOF'
+          import datetime, json, os, re, stat, subprocess, sys, tempfile, urllib.parse
+          env = os.environ
+          repo = env["REPO"]
+          LABEL = "kio-review: approved"
+          WORKFLOW = ".github/workflows/kio-review.yml"
+          SHA = re.compile(r"[0-9a-f]{40}")
+          ART = re.compile(r"kio-review(-[A-Za-z0-9_.-]{1,79})?")
+          MAX_ARTIFACTS, MAX_BYTES, MAX_JSON, MAX_ITEMS, MAX_FIELD = 30, 50 * 1024 * 1024, 256 * 1024, 500, 2000
+
+          class Bad(Exception):
+              """An artifact or answer this workflow does not trust: the status is failure."""
+
+          def gh(*args, check=True, input=None):
+              return subprocess.run(["gh", *args], capture_output=True, text=True, check=check, input=input)
+
+          def api(path):
+              return json.loads(gh("api", path).stdout)
+
+          def lines(path, jq):
+              return gh("api", "--paginate", path, "--jq", jq).stdout.splitlines()
+
+          def plain(s, n=140):
+              """S as a status description: printable ASCII, at most N characters."""
+              s = re.sub(r"[^\x20-\x7e]", "?", str(s))
+              return s if len(s) <= n else s[: n - 2] + ".."
+
+          def when(s):
+              return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+          def status(sha, state, text, url=None):
+              body = {"state": state, "context": "kio review", "description": plain(text)}
+              if url:
+                  body["target_url"] = url
+              gh("api", "--method", "POST", f"repos/{repo}/statuses/{sha}", "--input", "-", input=json.dumps(body))
+              print(f"kio review: {state}: {plain(text, 1000)}")
+
+          def strict(b):
+              """B as JSON: UTF-8, no duplicate keys, no NaN or Infinity."""
+              def pairs(ps):
+                  d = {}
+                  for k, v in ps:
+                      if k in d:
+                          raise ValueError(f"duplicate key {k!r}")
+                      d[k] = v
+                  return d
+              def const(c):
+                  raise ValueError(f"{c} is not JSON")
+              return json.loads(b.decode("utf-8"), object_pairs_hook=pairs, parse_constant=const)
+
+          def verdict_of(run, name, pr):
+              """NAME's verdict.json, as review.py writes it, for the pull request's head and base."""
+              d = tempfile.mkdtemp(dir=env.get("RUNNER_TEMP"))
+              gh("run", "download", run, "--repo", repo, "--name", name, "--dir", d)
+              p = os.path.join(d, "verdict.json")
+              if not os.path.lexists(p) or not stat.S_ISREG(os.lstat(p).st_mode):
+                  raise Bad(f"{name}: no verdict.json (kio-review.yml wants review-required: pass)")
+              with open(p, "rb") as f:
+                  b = f.read(MAX_JSON + 1)
+              if len(b) > MAX_JSON:
+                  raise Bad(f"{name}: verdict.json is over {MAX_JSON} bytes")
+              try:
+                  v = strict(b)
+              except (ValueError, RecursionError):
+                  raise Bad(f"{name}: verdict.json is not JSON") from None
+              item = lambda i: (isinstance(i, dict) and set(i) == {"key", "kind", "what", "approvable"}
+                                and all(isinstance(i[k], str) and len(i[k]) <= MAX_FIELD for k in ("key", "kind", "what"))
+                                and isinstance(i["approvable"], bool))
+              if not (isinstance(v, dict) and set(v) == {"verdict", "head_sha", "base_sha", "items"}
+                      and v["verdict"] in ("ok", "review_required", "failed")
+                      and isinstance(v["items"], list) and len(v["items"]) <= MAX_ITEMS and all(map(item, v["items"]))
+                      and (v["verdict"] == "review_required") == bool(v["items"])):
+                  raise Bad(f"{name}: verdict.json is not what review.py writes")
+              if v["head_sha"] != pr["head"]["sha"]:
+                  raise Bad(f"{name}: verdict.json is not for the pull request's head")
+              if v["base_sha"] != pr["base"]["sha"]:
+                  raise Bad(f"{name}: reviewed against another base; re-run kio review")
+              return v
+
+          def evaluate(pr):
+              """(state, description, url) for the pull request's head."""
+              n, sha = pr["number"], pr["head"]["sha"]
+              # A pull request that changes .github/ can change what the review ran: never approved.
+              files = lines(f"repos/{repo}/pulls/{n}/files", ".[] | .filename, (.previous_filename // empty)")
+              if pr["changed_files"] > 3000 or any(f.startswith(".github/") for f in files):
+                  return "failure", "changes .github/: a maintainer merges it by hand", None
+              # The latest run of the review for this head, from this pull request's repository and branch.
+              runs = [json.loads(r) for r in lines(f"repos/{repo}/actions/runs?event=pull_request&head_sha={sha}&per_page=100",
+                                                   f'.workflow_runs[] | select(.path == "{WORKFLOW}") | tojson')]
+              runs = [r for r in runs if r["head_sha"] == sha and r["head_branch"] == pr["head"]["ref"]
+                      and (r.get("head_repository") or {}).get("full_name") == (pr["head"].get("repo") or {}).get("full_name")]
+              if not runs:
+                  return "pending", "waiting for kio review of this head", None
+              run = max(runs, key=lambda r: (when(r["created_at"]), r["id"]))
+              url = run["html_url"] if run["html_url"].startswith(f"https://github.com/{repo}/actions/runs/") else None
+              if run["status"] != "completed":
+                  return "pending", "kio review is running", url
+              if run["conclusion"] not in ("success", "failure"):
+                  return "failure", f"kio review did not finish ({plain(run['conclusion'], 30)})", url
+              # Every kio-review* artifact of the run (one per job in a matrix): names checked, count and size capped.
+              sizes = {}
+              for row in lines(f"repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100",
+                               ".artifacts[] | select(.expired | not) | [.name, .size_in_bytes] | @tsv"):
+                  name, _, size = row.partition("\t")
+                  if ART.fullmatch(name) and size.isdigit():
+                      sizes[name] = max(sizes.get(name, 0), int(size))
+              if not sizes:
+                  raise Bad("no kio-review artifact")
+              if len(sizes) > MAX_ARTIFACTS or sum(sizes.values()) > MAX_BYTES:
+                  raise Bad(f"{len(sizes)} kio-review artifacts, {sum(sizes.values())} bytes: over {MAX_ARTIFACTS} or {MAX_BYTES}")
+              verdicts = [verdict_of(str(run["id"]), name, pr) for name in sorted(sizes)]
+              if any(v["verdict"] == "failed" for v in verdicts):
+                  return "failure", "FAILED: see the review", url
+              if run["conclusion"] != "success":
+                  return "failure", "the review job failed", url
+              items = [i for v in verdicts for i in v["items"]]
+              if not items:
+                  return "success", "OK", url
+              more = lambda xs: f" and {len(xs) - 1} more" if len(xs) > 1 else ""
+              never = [i for i in items if not i["approvable"]]
+              if never:
+                  return "failure", f"needs a policy change: {never[0]['what']}{more(never)}", url
+              wait = f"waiting for approval: {items[0]['what']}{more(items)}"
+              if LABEL not in [l["name"] for l in pr["labels"]]:
+                  return "pending", wait, url
+              # The label's latest `labeled` event: by someone with write access now, after this head's run was created.
+              ev = [r.split("\t") for r in lines(f"repos/{repo}/issues/{n}/events",
+                                                 f'.[] | select(.event == "labeled" and .label.name == "{LABEL}") | [.actor.login, .created_at] | @tsv')]
+              if not ev:
+                  return "pending", wait, url
+              login, at = max(ev, key=lambda e: when(e[1]))
+              if not re.fullmatch(r"[A-Za-z0-9-]{1,39}", login):
+                  print(f"label by {plain(login, 60)}: not a user; ignored")
+                  return "pending", wait, url
+              if when(at) <= when(run["created_at"]):
+                  print(f"label by {login} at {plain(at, 30)} is older than this head's review; ignored")
+                  return "pending", wait, url
+              r = gh("api", f"repos/{repo}/collaborators/{login}/permission", check=False)
+              perm = json.loads(r.stdout).get("permission") if r.returncode == 0 else None
+              if perm not in ("admin", "maintain", "write"):
+                  print(f"label by {login} ({plain(perm, 20)}): no write access; ignored")
+                  return "pending", wait, url
+              return "success", f"approved by {login}: " + "; ".join(i["what"] for i in items), url
+
+          head = env.get("HEAD_SHA", "")
+          try:
+              if env["EVENT"] == "workflow_run":
+                  if env["WORKFLOW_PATH"] != WORKFLOW:
+                      raise Bad(f"run of {plain(env['WORKFLOW_PATH'], 60)}, not {WORKFLOW}")
+                  # The pull request, from the event (never the artifact): open, at the reviewed commit,
+                  # from that repository and branch. A run for an older head sets nothing.
+                  q = urllib.parse.quote(f"{env['HEAD_OWNER']}:{env['HEAD_BRANCH']}", safe="")
+                  prs = [p for p in api(f"repos/{repo}/pulls?state=open&head={q}")
+                         if p["head"]["sha"] == head and (p["head"].get("repo") or {}).get("full_name") == env["HEAD_REPO"]
+                         and p["head"]["ref"] == env["HEAD_BRANCH"]]
+                  if len(prs) != 1:
+                      print(f"no single open pull request at {plain(head, 40)}; nothing set")
+                      sys.exit(0)
+                  number = str(prs[0]["number"])
+              else:
+                  number = env["PR"]
+              if not re.fullmatch(r"[0-9]+", number):
+                  raise Bad("pull request number is not a number")
+              if env["EVENT"] == "pull_request_target" and env.get("ACTION") == "synchronize":
+                  # A push: the label approved the old head. Best effort; the time rule is what holds.
+                  gh("api", "--method", "DELETE", f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(LABEL, safe='')}", check=False)
+              pr = api(f"repos/{repo}/pulls/{number}")
+              head = pr["head"]["sha"]
+              if not SHA.fullmatch(head):
+                  raise Bad("the pull request's head is not a commit id")
+              if pr["state"] != "open":
+                  print("pull request is not open; nothing set")
+                  sys.exit(0)
+              status(head, *evaluate(pr))
+          except Exception as e:
+              why = str(e) if isinstance(e, Bad) else type(e).__name__
+              print(f"kio review status: {plain(why, 1000)}", file=sys.stderr)
+              if SHA.fullmatch(head):
+                  try:
+                      status(head, "failure", f"not evaluated: {why}")
+                  except Exception:
+                      pass
+              sys.exit(1)
+          EOF

@@ -8,10 +8,13 @@ to the repository root; empty for the root), RV_PROGRAM, RV_GRANTS, RV_TESTS (ea
 RV_WORKDIR), RV_GRANT_ARGS (placed right after --grants), RV_BASE (a git revision), RV_ARGS,
 RV_POLICY (relative to the repository root), RV_SOLVER (a z3 path, or empty), RV_ARTIFACT (the
 artifact's name, for the footer), RV_OUT (a fresh directory for summary.md, review.json,
-review.txt). GITHUB_STEP_SUMMARY and GITHUB_OUTPUT as GitHub sets them; each is optional.
+review.txt, and with `pass` verdict.json), RV_REVIEW_REQUIRED (`fail`, the default, or `pass`).
+GITHUB_STEP_SUMMARY and GITHUB_OUTPUT as GitHub sets them; each is optional.
 
 Exit 0 when the verdict is OK, 1 otherwise (REVIEW REQUIRED, FAILED, or kio could not review).
-Any json shape it does not know is FAILED, never a traceback (RV5).
+With RV_REVIEW_REQUIRED=pass, REVIEW REQUIRED exits 0 too and verdict.json says what needs
+approval, for kio-review-status.yml (RV8b). Any json shape it does not know is FAILED, never a
+traceback (RV5).
 """
 
 import json
@@ -51,6 +54,8 @@ EXIT3 = {
 # Kinds a policy may still name, for one release (upgrading.md), each meaning the kinds it was split
 # into; an older kio's reason of that kind is allowed too.
 RENAMED = {"contracts.clause_added": {"contracts.requires_added", "contracts.ensures_added"}}
+# A test over a policy growth limit (REVIEW REQUIRED without an exit-3 reason): its kind for approval.
+GROWTH_KINDS = {"resources.fuel_growth", "resources.memory_growth"}
 EXIT1 = {
     "authority.check",
     "authority.bind",
@@ -186,15 +191,16 @@ def resolve_base(rev):
 def read_policy(path, rev):
     """PATH as it is at REV (the base), so a pull request cannot loosen its own policy: `key =
     value` lines, `allow = KIND, ..` (repeatable), `fuel_growth = PERCENT`, `memory_growth =
-    PERCENT`; `#` comments. Returns (allow, limits, note)."""
-    allow, limits = set(), {}
+    PERCENT`, `approve_by_label = KIND ..` and `never_approve = KIND ..` (RV8b; repeatable); `#`
+    comments. Returns (allow, limits, note, label), LABEL the kinds a label may approve."""
+    allow, limits, label, never = set(), {}, None, set()
     if not path:
-        return allow, limits, None
+        return allow, limits, None, EXIT3 | GROWTH_KINDS
     if safe_rel(path) != path:
         raise Stop(f"policy `{path}`: want a path relative to the repository root")
     r = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True)
     if r.returncode != 0:
-        return allow, limits, f"policy {path} is not in the base; the defaults apply until it is merged"
+        return allow, limits, f"policy {path} is not in the base; the defaults apply until it is merged", EXIT3 | GROWTH_KINDS
     lines = r.stdout.decode("utf-8", errors="replace").splitlines()
     for n, line in enumerate(lines, 1):
         line = line.split("#", 1)[0].strip()
@@ -223,12 +229,28 @@ def read_policy(path, rev):
             if pct < 2:
                 raise Stop(f"{where}: {key} below 2: kio lists only tests that moved by more than 2%")
             limits[key] = pct
+        elif key in ("approve_by_label", "never_approve"):
+            kinds = set()
+            for kind in (k for k in re.split(r"[\s,]+", value) if k):
+                if kind in EXIT1:
+                    raise Stop(f"{where}: {kind} is a failure (kio exits 1); a label cannot approve it")
+                if kind not in EXIT3 | GROWTH_KINDS | set(RENAMED):
+                    raise Stop(f"{where}: unknown kind `{kind}`; one of {', '.join(sorted(EXIT3 | GROWTH_KINDS))}")
+                kinds |= RENAMED.get(kind, {kind})
+            if not kinds:
+                raise Stop(f"{where}: {key} names no kind")
+            if key == "never_approve":
+                never |= kinds
+            else:
+                label = (label or set()) | kinds
         else:
-            raise Stop(f"{where}: unknown key `{key}`; one of allow, fuel_growth, memory_growth")
+            raise Stop(f"{where}: unknown key `{key}`; one of allow, fuel_growth, memory_growth, approve_by_label, never_approve")
     if limits and "tests.removed" in allow:
         # A growth limit covers tests on both sides; a renamed test is removed and added.
         raise Stop(f"policy {path}: a growth limit with `allow = tests.removed` is void (rename a test and it is not compared); drop one")
-    return allow, limits, None
+    if label and label & never:
+        raise Stop(f"policy {path}: {', '.join(sorted(label & never))} in both approve_by_label and never_approve; drop one")
+    return allow, limits, None, (EXIT3 | GROWTH_KINDS if label is None else label) - never
 
 
 # --- the summary, from the json ---------------------------------------------------------------
@@ -834,25 +856,49 @@ def grant_line(d, kind, what):
 
 
 def verdict(d, code, allow, limits):
-    """(verdict, why lines, ok)."""
+    """(verdict, why lines, ok, failing), FAILING the (kind, what) of each reason that fails."""
     if code not in (0, 1, 3):
         raise Stop(f"kio review exited {code}: not an exit code a review gives (0, 1 or 3)")
     reasons = (d.get("exit") or {}).get("reasons")
     if not isinstance(reasons, list) or (code == 0) != (not reasons):
         raise Stop(f"kio review exited {code} but its json gives {len(reasons or [])} reasons")
-    why = []
+    why, failing = [], []
     for r in reasons:
         kind = f"{r.get('section')}.{r.get('kind')}"
         tag = "allowed by policy" if kind in allow and code != 1 else "fails"
         why.append(f"{tag}: {clean(kind)}: {clean(r.get('what'))}")
         why += grant_line(d, kind, r.get("what"))
+        if tag == "fails":
+            failing.append((kind, str(r.get("what"))))
     _, over = resources(d, limits)
     why += [f"fails: {o}" for o in over]
+    failing += [(f"resources.{o.split()[1]}", o) for o in over]
     if code == 1:
-        return "FAILED", why, False
-    if any(w.startswith("fails") for w in why):
-        return "REVIEW REQUIRED", why, False
-    return "OK", why, True
+        return "FAILED", why, False, failing
+    if failing:
+        return "REVIEW REQUIRED", why, False, failing
+    return "OK", why, True, failing
+
+
+def approval_items(failing, label):
+    """verdict.json's items (RV8b): one per grant name, so a grant added in code and the grants-file
+    line granting it are one item, keyed `grant NAME` (after an entry's prefix); any other reason is
+    an item of its own. Approvable when a label may approve every kind in it (LABEL)."""
+    items = {}
+    for kind, what in failing:
+        key = f"{kind}: {what}"
+        if kind == "authority.added":
+            m = re.match(r"(.*?)\+ ([A-Za-z_][A-Za-z0-9_]*): ", what)
+            key = f"{m.group(1)}grant {m.group(2)}" if m else key
+        elif kind == "authority.grants_widened":
+            m = re.match(r"(.*?)\S+: \+ (--[a-z-]+) ([A-Za-z_][A-Za-z0-9_]*)(=| |$)", what)
+            key = f"{m.group(1)}grant {m.group(3)}" if m and m.group(2) in GRANT_FLAGS else key
+        it = items.setdefault(clean(key), {"kind": [], "what": [], "approvable": True})
+        it["kind"].append(kind)
+        it["what"].append(clean(what))
+        it["approvable"] = it["approvable"] and kind in label
+    return [{"key": k, "kind": ", ".join(x["kind"]), "what": "; ".join(x["what"]), "approvable": x["approvable"]}
+            for k, x in items.items()]
 
 
 def workdir(wd):
@@ -892,7 +938,10 @@ def main():
     if not env.get("RV_BASE"):
         raise Stop("base-ref is empty: outside a pull request, set it to the revision to compare against")
     base = resolve_base(env["RV_BASE"])
-    allow, limits, note = read_policy(env.get("RV_POLICY", ""), base)
+    mode = env.get("RV_REVIEW_REQUIRED") or "fail"
+    if mode not in ("fail", "pass"):
+        raise Stop(f"review-required `{clean(mode)}`: want fail or pass")
+    allow, limits, note, label = read_policy(env.get("RV_POLICY", ""), base)
     old_root = os.path.join(out_dir, "base")
     links = write_old(base, repo_program, old_root)
     links_removed = [x for x in links if not os.path.lexists(x)]
@@ -929,11 +978,20 @@ def main():
     code = part("exit", lambda: d["exit"].get("code"))
     if code != r.returncode:
         raise Stop(f"kio review exited {r.returncode} but its json says {clean(code)}")
-    v, why, ok = part("exit.reasons", verdict, d, r.returncode, allow, limits)
+    v, why, ok, failing = part("exit.reasons", verdict, d, r.returncode, allow, limits)
     if note:
         why.append(note)
     finish(out_dir, summary(v, why, d, limits, env.get("RV_ARTIFACT") or "kio-review", links_removed), v, r.returncode)
-    return 0 if ok else 1
+    if mode == "fail":
+        return 0 if ok else 1
+    # RV8b: kio-review-status.yml decides a REVIEW REQUIRED. It uses this file only when head_sha
+    # and base_sha are the pull request's, as the API gives them.
+    word = {"OK": "ok", "REVIEW REQUIRED": "review_required", "FAILED": "failed"}[v]
+    head = git("rev-parse", "--verify", "HEAD^{commit}").strip()
+    items = approval_items(failing, label) if v == "REVIEW REQUIRED" else []
+    with open(os.path.join(out_dir, "verdict.json"), "w", encoding="utf-8") as f:
+        json.dump({"verdict": word, "head_sha": head, "base_sha": base, "items": items}, f)
+    return 1 if v == "FAILED" else 0
 
 
 def finish(out_dir, text, v, code):

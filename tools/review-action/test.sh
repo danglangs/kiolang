@@ -3,8 +3,9 @@
 #
 # RV1's Done cases (RV3: one kio run, Authority lines with file:line; RV5: json row kinds and
 # shapes, artifact-name, the examples' YAML, working-directory, grant-args, several artifacts;
-# RV6: the collapsible marker): action.yml's two steps (install-kio.sh skipped for kio-path; review.py with
-# the env action.yml gives it) in a scratch git repository, one branch per case against `main`.
+# RV6: the collapsible marker; RV8b: review-required, verdict.json, the status workflow):
+# action.yml's two steps (install-kio.sh skipped for kio-path; review.py with the env action.yml
+# gives it) in a scratch git repository, one branch per case against `main`.
 # DIR (default a temporary directory) keeps each case's summary.md.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -92,6 +93,11 @@ printf 'allow = authority.added, tests.removed\nfuel_growth = 10\n' >policies/vo
 printf 'fuel_growth = nan\n' >policies/nan.policy
 printf 'allow = contracts.clause_added\n' >policies/clause.policy
 printf 'allow = contracts.ensures_added\n' >policies/ensures.policy
+printf 'never_approve = authority.grants_widened\n' >policies/never.policy
+printf 'approve_by_label = authority.added tests.removed\n' >policies/label.policy
+printf 'approve_by_label = authority.nope\n' >policies/label-unknown.policy
+printf 'never_approve = contracts.refuted\n' >policies/label-exit1.policy
+printf 'approve_by_label = authority.added\nnever_approve = authority.added\n' >policies/label-both.policy
 git add -A && git commit -qm base
 
 # Case branches, each one commit on main.
@@ -456,6 +462,43 @@ run void grant 1 FAILED RV_POLICY=policies/void.policy
 has void 'a growth limit with `allow = tests.removed` is void'
 run nan grant 1 FAILED RV_POLICY=policies/nan.policy
 has nan 'fuel_growth wants a percent, got `nan`'
+
+# RV8b: review-required. `fail` (the default) as before and no verdict.json; `pass` passes a
+# REVIEW REQUIRED and writes verdict.json: one item per grant name, approvable unless the policy
+# says otherwise; FAILED still fails.
+# vj CASE PYTHON: PYTHON holds for v, the case's verdict.json (h: the checked-out commit).
+vj() {
+    python3 -I -c 'import json, sys; v = json.load(open(sys.argv[1])); h = sys.argv[3]; assert eval(sys.argv[2]), v' \
+        "$work/out-$1/verdict.json" "$2" "$(git rev-parse HEAD)" ||
+        { echo "FAIL $1: verdict.json: $2"; fail=1; }
+}
+[ -e "$work/out-grant/verdict.json" ] && { echo "FAIL grant: verdict.json under review-required: fail"; fail=1; }
+run rr-fail grant 1 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=fail
+[ -e "$work/out-rr-fail/verdict.json" ] && { echo "FAIL rr-fail: verdict.json"; fail=1; }
+cmp -s "$work/grant.md" "$work/rr-fail.md" || { echo "FAIL rr-fail: summary differs from the default's"; fail=1; }
+run rr-pass grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass
+grep -qx 'verdict=REVIEW REQUIRED' "$work/rr-pass.output" || { echo "FAIL rr-pass: GITHUB_OUTPUT"; fail=1; }
+vj rr-pass 'v["verdict"] == "review_required" and v["head_sha"] == h and v["base_sha"] == "'"$(git rev-parse main)"'"'
+vj rr-pass 'v["items"] == [{"key": "grant audit", "kind": "authority.added, authority.grants_widened", "what": "+ audit: Dir (write); app.grants: + --dir audit=audit", "approvable": True}]'
+run rr-never grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/never.policy
+vj rr-never '[i["approvable"] for i in v["items"]] == [False]'
+run rr-label grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/label.policy
+vj rr-label '[i["approvable"] for i in v["items"]] == [False]'
+run rr-fuel grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/fuel.policy
+vj rr-fuel 'v["items"] == [{"key": "resources.fuel_growth: policy fuel_growth 10%: main_writes_what_is_kept +12.91%", "kind": "resources.fuel_growth", "what": "policy fuel_growth 10%: main_writes_what_is_kept +12.91%", "approvable": True}]'
+run rr-ok rewrite 0 OK RV_REVIEW_REQUIRED=pass
+vj rr-ok 'v["verdict"] == "ok" and v["items"] == [] and v["head_sha"] == h'
+run rr-bug bug 1 FAILED RV_REVIEW_REQUIRED=pass
+vj rr-bug 'v["verdict"] == "failed" and v["items"] == []'
+run rr-bogus grant 1 FAILED RV_REVIEW_REQUIRED=yes
+has rr-bogus 'review-required `yes`: want fail or pass'
+run label-unknown grant 1 FAILED RV_REVIEW_REQUIRED=pass RV_POLICY=policies/label-unknown.policy
+has label-unknown 'policy policies/label-unknown.policy:1: unknown kind `authority.nope`'
+[ -e "$work/out-label-unknown/verdict.json" ] && { echo "FAIL label-unknown: verdict.json"; fail=1; }
+run label-exit1 grant 1 FAILED RV_REVIEW_REQUIRED=pass RV_POLICY=policies/label-exit1.policy
+has label-exit1 'contracts.refuted is a failure (kio exits 1); a label cannot approve it'
+run label-both grant 1 FAILED RV_REVIEW_REQUIRED=pass RV_POLICY=policies/label-both.policy
+has label-both 'authority.added in both approve_by_label and never_approve; drop one'
 
 # Fail closed: a policy that allows a failure, a kio that prints no json, a missing program.
 run bad-policy bug 1 FAILED RV_POLICY=policies/bad.policy
@@ -970,6 +1013,186 @@ python3 -I -c 'import json,sys; b = json.load(open(sys.argv[1]))["body"]; assert
 touch "$stub/failonce"
 comment post-fails 1
 posted post-fails "summary could not be posted for $sha"
+
+# RV8b: the status workflow's script against a stub gh: each verdict and status, the label's
+# author, time and presence, .github/, and untrusted verdict.json bytes.
+sw=$here/../../examples/action/kio-review-status.yml
+python3 -I - "$sw" >"$work/status.py" <<'EOF'
+import sys, textwrap
+lines = open(sys.argv[1]).read().split("\n")
+start = next(i for i, l in enumerate(lines) if l.strip() == "python3 -I - <<'EOF'")
+end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "EOF")
+print(textwrap.dedent("\n".join(lines[start + 1 : end])))
+EOF
+st=$work/st
+rm -rf "$st"
+mkdir -p "$st/bin" "$st/perm"
+cat >"$st/bin/gh" <<'EOF'
+#!/bin/sh
+echo "gh $*" >>"$STUB/log"
+case "$*" in
+"run download 99 "*)
+    prev= name=
+    for a; do [ "$prev" = --name ] && name=$a; prev=$a; d=$a; done
+    [ -d "$STUB/art/$name" ] || exit 1
+    cp -RP "$STUB/art/$name/"* "$d"/ ;;
+"api repos/o/r/pulls?state=open&head="*) cat "$STUB/prs.json" ;;
+"api repos/o/r/pulls/7") cat "$STUB/pr.json" ;;
+"api --paginate repos/o/r/pulls/7/files "*) cat "$STUB/files.txt" ;;
+"api --paginate repos/o/r/actions/runs?event=pull_request&head_sha=$HEAD&per_page=100 "*) cat "$STUB/runs.txt" ;;
+"api --paginate repos/o/r/actions/runs/99/artifacts?per_page=100 "*) cat "$STUB/arts.tsv" ;;
+"api --paginate repos/o/r/issues/7/events "*) cat "$STUB/events.tsv" ;;
+"api repos/o/r/collaborators/"*"/permission")
+    u=${2#repos/o/r/collaborators/}; u=${u%/permission}
+    [ -e "$STUB/perm/$u" ] || exit 1
+    printf '{"permission": "%s"}\n' "$(cat "$STUB/perm/$u")" ;;
+"api --method DELETE repos/o/r/issues/7/labels/kio-review%3A%20approved") echo deleted >"$STUB/deleted" ;;
+"api --method POST repos/o/r/statuses/$HEAD --input -")
+    [ -e "$STUB/failpost" ] && exit 1
+    cat >"$STUB/status.json" ;;
+*) echo "stub gh: $*" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$st/bin/gh"
+head=89abcdef0123456789abcdef0123456789abcdef
+basesha=fedcba9876543210fedcba9876543210fedcba98
+# status NAME WANT_EXIT WANT_STATE WANT_DESCRIPTION [VAR=VALUE ..]: WANT_STATE `none` when no status is set.
+status() {
+    local name=$1 want=$2 state=$3 text=$4 code=0
+    shift 4
+    rm -f "$st/log" "$st/status.json" "$st/deleted"
+    (cd "$st" && env PATH="$st/bin:$PATH" STUB="$st" HEAD=$head RUNNER_TEMP="$st" GH_TOKEN=x REPO=o/r \
+        EVENT=pull_request_target ACTION=labeled PR=7 WORKFLOW_PATH= HEAD_SHA=$head HEAD_REPO= HEAD_OWNER= HEAD_BRANCH= "$@" \
+        python3 -I "$work/status.py" >"$work/s-$name.out" 2>&1) || code=$?
+    [ "$code" = "$want" ] || { echo "FAIL status $name: exit $code (want $want)"; cat "$work/s-$name.out"; fail=1; return; }
+    if [ "$state" = none ]; then
+        [ -e "$st/status.json" ] && { echo "FAIL status $name: a status was set"; fail=1; return; }
+    else
+        python3 -I - "$st/status.json" "$state" "$text" <<'PY' || { echo "FAIL status $name: want $state: $text"; cat "$work/s-$name.out"; fail=1; return; }
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["context"] == "kio review" and s["state"] == sys.argv[2] and s["description"].startswith(sys.argv[3]), s
+assert len(s["description"]) <= 140 and all(" " <= c <= "~" for c in s["description"]), s
+PY
+    fi
+    echo "ok   status $name"
+}
+# pr LABELS (the json list of label objects): the pull request the API gives.
+pr() {
+    printf '{"number": 7, "state": "open", "changed_files": 1, "labels": %s, "head": {"sha": "%s", "ref": "topic", "repo": {"full_name": "fork/r"}}, "base": {"sha": "%s"}}\n' \
+        "$1" $head $basesha >"$st/pr.json"
+}
+# runs STATUS CONCLUSION: one run of the review for the head, created at 10:00.
+runs() {
+    printf '{"id": 99, "path": ".github/workflows/kio-review.yml", "head_sha": "%s", "head_branch": "topic", "head_repository": {"full_name": "fork/r"}, "created_at": "2026-12-29T10:00:00Z", "status": "%s", "conclusion": %s, "html_url": "https://github.com/o/r/actions/runs/99"}\n' \
+        $head "$1" "$2" >"$st/runs.txt"
+}
+# verdict JSON: kio-review's verdict.json.
+verdict() { mkdir -p "$st/art/kio-review"; printf '%s' "$1" >"$st/art/kio-review/verdict.json"; : >"$st/art/kio-review/summary.md"; }
+item='{"key": "grant audit", "kind": "authority.added, authority.grants_widened", "what": "+ audit: Dir (write); app.grants: + --dir audit=audit", "approvable": true}'
+rr='{"verdict": "review_required", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": ['"$item"']}'
+approved='[{"name": "kio-review: approved"}]'
+pr '[]'
+runs completed '"success"'
+printf 'shop/app.kio\n' >"$st/files.txt"
+printf 'kio-review\t300\n' >"$st/arts.tsv"
+: >"$st/events.tsv"
+echo write >"$st/perm/alice"
+echo read >"$st/perm/mallory"
+verdict '{"verdict": "ok", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": []}'
+status ok 0 success OK
+verdict '{"verdict": "failed", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": []}'
+runs completed '"failure"'
+status failed 0 failure 'FAILED'
+runs completed '"success"'
+verdict "$rr"
+status waiting 0 pending 'waiting for approval: + audit: Dir (write); app.grants: + --dir audit=audit'
+pr "$approved"
+printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
+status approved 0 success 'approved by alice: + audit: Dir (write)'
+# The label's latest event decides: an older one by alice, a newer one by a read-only user.
+printf 'alice\t2026-12-29T10:05:00Z\nmallory\t2026-12-29T10:06:00Z\n' >"$st/events.tsv"
+status read-only 0 pending 'waiting for approval:'
+printf 'bob\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
+status no-collaborator 0 pending 'waiting for approval:'
+# A label added before this head's review was created approved an older head.
+printf 'alice\t2026-12-29T09:59:00Z\n' >"$st/events.tsv"
+status old-head 0 pending 'waiting for approval:'
+printf 'alice\t2026-12-29T10:00:00Z\n' >"$st/events.tsv"
+status same-second 0 pending 'waiting for approval:'
+# Removed: the events still show alice's label, the pull request no longer has it.
+printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
+pr '[{"name": "other"}]'
+status removed 0 pending 'waiting for approval:'
+pr "$approved"
+# A push removes the label (best effort) and waits for the new head's review.
+: >"$st/runs.txt"
+status push 0 pending 'waiting for kio review of this head' ACTION=synchronize
+[ -e "$st/deleted" ] || { echo "FAIL status push: label not removed"; fail=1; }
+runs in_progress null
+status running 0 pending 'kio review is running'
+runs completed '"cancelled"'
+status cancelled 0 failure 'kio review did not finish (cancelled)'
+runs completed '"success"'
+# Never approved: a pull request changing .github/, a kind the policy never approves.
+printf 'shop/app.kio\n.github/workflows/kio-review.yml\n' >"$st/files.txt"
+status github 0 failure 'changes .github/: a maintainer merges it by hand'
+grep -q 'actions/runs' "$st/log" && { echo "FAIL status github: read the runs"; fail=1; }
+printf 'shop/app.kio\n' >"$st/files.txt"
+verdict "${rr/true/false}"
+status never 0 failure 'needs a policy change: + audit: Dir (write)'
+# Untrusted bytes: a head or base that is not the pull request's, a wrong shape, duplicate keys,
+# NaN, not UTF-8, too large, nested deep, no file, a symlink.
+verdict "${rr/$head/0123456789abcdef0123456789abcdef01234567}"
+status forged-head 1 failure 'not evaluated: kio-review: verdict.json is not for the pull request'"'"'s head'
+verdict "${rr/$basesha/0123456789abcdef0123456789abcdef01234567}"
+status other-base 1 failure 'not evaluated: kio-review: reviewed against another base'
+verdict '{"verdict": "ok", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": ['"$item"']}'
+status ok-with-items 1 failure 'not evaluated: kio-review: verdict.json is not what review.py writes'
+verdict '{"verdict": "review_required", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": [{"key": "k", "kind": "k", "what": "w", "approvable": 1}]}'
+status not-bool 1 failure 'not evaluated: kio-review: verdict.json is not what review.py writes'
+verdict '{"verdict": "ok", "verdict": "review_required", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": []}'
+status duplicate 1 failure 'not evaluated: kio-review: verdict.json is not JSON'
+verdict '{"verdict": "ok", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": [], "x": NaN}'
+status nan 1 failure 'not evaluated: kio-review: verdict.json is not JSON'
+printf '\377' >"$st/art/kio-review/verdict.json"
+status not-utf8 1 failure 'not evaluated: kio-review: verdict.json is not JSON'
+python3 -I -c 'import sys; open(sys.argv[1], "w").write("[" * 100000 + "]" * 100000)' "$st/art/kio-review/verdict.json"
+status deep 1 failure 'not evaluated: kio-review: verdict.json is not JSON'
+python3 -I -c 'import sys; open(sys.argv[1], "w").write(sys.argv[2][:-1] + ", " + "\"x\": \"" + "y" * 300000 + "\"}")' "$st/art/kio-review/verdict.json" "$rr"
+status huge 1 failure 'not evaluated: kio-review: verdict.json is over 262144 bytes'
+rm "$st/art/kio-review/verdict.json"
+status missing 1 failure 'not evaluated: kio-review: no verdict.json'
+ln -s /etc/hosts "$st/art/kio-review/verdict.json"
+status symlink 1 failure 'not evaluated: kio-review: no verdict.json'
+rm "$st/art/kio-review/verdict.json"
+# Hidden characters in an item are `?` in the description.
+verdict "${rr/+ audit: Dir (write)/+ audit\\u202e: Dir}"
+status hidden 0 success 'approved by alice: + audit?: Dir'
+# A matrix: every kio-review* artifact is read, others are not; one REVIEW REQUIRED makes it pending.
+mkdir -p "$st/art/kio-review-a" "$st/art/other"
+printf '{"verdict": "ok", "head_sha": "%s", "base_sha": "%s", "items": []}' $head $basesha >"$st/art/kio-review-a/verdict.json"
+verdict "$rr"
+printf 'kio-review\t300\nkio-review-a\t300\nother\t9\n' >"$st/arts.tsv"
+pr '[]'
+status matrix 0 pending 'waiting for approval: + audit: Dir (write)'
+grep -q -- '--name other' "$st/log" && { echo "FAIL status matrix: read other"; fail=1; }
+: >"$st/arts.tsv"
+status no-artifact 1 failure 'not evaluated: no kio-review artifact'
+seq 1 31 | awk '{ printf "kio-review-%d\t9\n", $1 }' >"$st/arts.tsv"
+status too-many 1 failure 'not evaluated: 31 kio-review artifacts'
+printf 'kio-review\t300\n' >"$st/arts.tsv"
+# workflow_run: the pull request from the event; a run for an older head sets nothing.
+printf '[{"number": 7, "head": {"sha": "%s", "ref": "topic", "repo": {"full_name": "fork/r"}}}]\n' $head >"$st/prs.json"
+wr="EVENT=workflow_run WORKFLOW_PATH=.github/workflows/kio-review.yml HEAD_REPO=fork/r HEAD_OWNER=fork HEAD_BRANCH=topic PR="
+status run 0 pending 'waiting for approval:' $wr
+status run-old-head 0 none '' $wr HEAD_SHA=0123456789abcdef0123456789abcdef01234567
+status run-other-repo 0 none '' $wr HEAD_REPO=someone/r
+status run-other-path 1 failure 'not evaluated: run of .github/workflows/evil.yml' $wr WORKFLOW_PATH=.github/workflows/evil.yml
+# A status the API refuses ends the job in failure.
+touch "$st/failpost"
+status post-fails 1 none ''
+rm "$st/failpost"
 
 [ $fail = 0 ] && echo "all passed; summaries in $work"
 exit $fail
