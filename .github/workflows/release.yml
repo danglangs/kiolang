@@ -111,7 +111,8 @@ jobs:
     # bench/apps/load.py (REL8, docs/perf.md "Per release"): req/s and p99 of kio-web's board,
     # shortlinks and filedrop under the candidate and the previous release, interleaved on this
     # one runner; fails on a regression (a steady row's median req/s under 0.90x or p99 over 1.25x
-    # the previous's) and on an inconclusive run (the old kio itself not steady: re-run). The step's
+    # the previous's) and on an inconclusive run (the old kio itself not steady: re-run). Stores on
+    # tmpfs (REL10): the runner's disk made the write rows unsteady. The step's
     # `verdict` output (pass, regression, inconclusive, error) tells publish which.
     needs: build
     runs-on: ubuntu-latest
@@ -138,7 +139,7 @@ jobs:
           set +e
           python3 bench/apps/load.py --oha "$OHA" --kio-web kio-web \
             --new "${NEW:-build/kio-x86_64-unknown-linux-musl/kio}" --old "${OLD:-previous}" \
-            --downloads "$RUNNER_TEMP/releases" --report load.md --json load.json
+            --downloads "$RUNNER_TEMP/releases" --store /dev/shm --report load.md --json load.json
           rc=$?
           case $rc in 0) v=pass ;; 1) v=regression ;; 3) v=inconclusive ;; *) v=error ;; esac
           echo "verdict=$v" >>"$GITHUB_OUTPUT"

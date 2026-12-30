@@ -297,7 +297,7 @@ class Oha:
 
 def measure(kio, oha, src, setup, app, conc, opts):
     """One fresh server: startup, idle RSS, a warm-up, the measured run, RSS after it."""
-    store = tempfile.mkdtemp(prefix=f"{app}-", dir=src)
+    store = tempfile.mkdtemp(prefix=f"{app}-", dir=opts.store or src)
     a = App(kio, src, app, store)
     try:
         req = setup(a)
@@ -400,7 +400,8 @@ def report(a, kios, sha, samples):
     med = lambda which, key, *k: statistics.median(s[key] for s in samples[which] if s["key"][:len(k)] == k)
     lines = [f"Old: {kios['old']['version']} ({kios['old']['from']}); new: {kios['new']['version']} ({kios['new']['from']}); "
              f"kio-web {sha[:12]}; {platform.system()} {platform.machine()}, {os.cpu_count()} CPUs; "
-             f"{a.rounds} rounds, oha {OHA_VERSION}, {a.warmup} s warm-up, {a.duration} s measured; medians.", "",
+             f"{a.rounds} rounds, oha {OHA_VERSION}, {a.warmup} s warm-up, {a.duration} s measured; "
+             f"stores in {a.store or 'the kio-web checkout'}; medians.", "",
              "| Row | c | req/s old | req/s new | ratio | p99 old | p99 new | ratio |", "|---|---|---|---|---|---|---|---|"]
     for app, route, _ in ROUTES:
         if app not in a.apps:
@@ -432,6 +433,7 @@ def main():
     ap.add_argument("--rev", help="the kio-web commit (default: the old release's, see web_rev)")
     ap.add_argument("--downloads", help="an empty directory for the release archives (default: a temporary one)")
     ap.add_argument("--rounds", type=int, default=5)
+    ap.add_argument("--store", help="make each server's fresh store under this directory (default: the kio-web checkout)")
     ap.add_argument("--duration", type=int, default=20, help="seconds measured")
     ap.add_argument("--warmup", type=int, default=3, help="seconds of warm-up")
     ap.add_argument("--conc", default="12,64", help="concurrencies, comma separated")
