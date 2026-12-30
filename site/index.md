@@ -42,7 +42,7 @@ Every review ends in one of three verdicts:
 | **REVIEW REQUIRED** | 3 | Nothing is wrong, but the change does something a person must approve | a new grant the feature needs, a changed contract, a removed test |
 | **FAILED** | 1 | Something is broken | a test fails, or a promise is proved false (the refund fee at the top) |
 
-On GitHub, with the status workflow, a REVIEW REQUIRED waits for a person: the pull request's `kio review` status stays pending until someone with write access adds the label `kio-review: approved`, and a new push needs the label again.
+On GitHub, with the status workflow, a REVIEW REQUIRED waits for a person: the pull request's `kio review` status stays pending until someone with write access who did not write the change adds the label `kio-review: approved` after the review finished, and a new push needs the label again.
 
 
 ### A grant added

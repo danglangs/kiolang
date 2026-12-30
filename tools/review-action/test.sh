@@ -1015,7 +1015,7 @@ comment post-fails 1
 posted post-fails "summary could not be posted for $sha"
 
 # RV8b: the status workflow's script against a stub gh: each verdict and status, the label's
-# author, time and presence, .github/, and untrusted verdict.json bytes.
+# author, time and presence, every pull request at the head, .github/, and untrusted verdict.json bytes.
 sw=$here/../../examples/action/kio-review-status.yml
 python3 -I - "$sw" >"$work/status.py" <<'EOF'
 import sys, textwrap
@@ -1027,6 +1027,8 @@ EOF
 st=$work/st
 rm -rf "$st"
 mkdir -p "$st/bin" "$st/perm"
+# open.txt: `NUMBER HEAD_SHA` per open pull request; pr-N.json what pulls/N gives, later-N.json
+# from its third fetch on (a push or retarget during the evaluation).
 cat >"$st/bin/gh" <<'EOF'
 #!/bin/sh
 echo "gh $*" >>"$STUB/log"
@@ -1036,9 +1038,15 @@ case "$*" in
     for a; do [ "$prev" = --name ] && name=$a; prev=$a; d=$a; done
     [ -d "$STUB/art/$name" ] || exit 1
     cp -RP "$STUB/art/$name/"* "$d"/ ;;
-"api repos/o/r/pulls?state=open&head="*) cat "$STUB/prs.json" ;;
-"api repos/o/r/pulls/7") cat "$STUB/pr.json" ;;
-"api --paginate repos/o/r/pulls/7/files "*) cat "$STUB/files.txt" ;;
+"api --paginate repos/o/r/pulls?state=open&per_page=100 "*)
+    sha=$(echo "$*" | sed 's/.*head\.sha == "\([0-9a-f]*\)".*/\1/')
+    awk -v s="$sha" '$2 == s { print $1 }' "$STUB/open.txt" ;;
+"api repos/o/r/pulls/"*)
+    n=${2##*/}
+    echo >>"$STUB/fetched-$n"
+    if [ -e "$STUB/later-$n.json" ] && [ "$(wc -l <"$STUB/fetched-$n")" -ge 3 ]; then cat "$STUB/later-$n.json"; else cat "$STUB/pr-$n.json"; fi ;;
+"api --paginate repos/o/r/compare/"*"...$HEAD?per_page=100 "*) cat "$STUB/files.txt" ;;
+"api --paginate repos/o/r/pulls/7/commits?per_page=100 "*) cat "$STUB/commits.txt" ;;
 "api --paginate repos/o/r/actions/runs?event=pull_request&head_sha=$HEAD&per_page=100 "*) cat "$STUB/runs.txt" ;;
 "api --paginate repos/o/r/actions/runs/99/artifacts?per_page=100 "*) cat "$STUB/arts.tsv" ;;
 "api --paginate repos/o/r/issues/7/events "*) cat "$STUB/events.tsv" ;;
@@ -1047,8 +1055,9 @@ case "$*" in
     [ -e "$STUB/perm/$u" ] || exit 1
     printf '{"permission": "%s"}\n' "$(cat "$STUB/perm/$u")" ;;
 "api --method DELETE repos/o/r/issues/7/labels/kio-review%3A%20approved") echo deleted >"$STUB/deleted" ;;
-"api --method POST repos/o/r/statuses/$HEAD --input -")
+"api --method POST repos/o/r/statuses/"*" --input -")
     [ -e "$STUB/failpost" ] && exit 1
+    echo "${4#repos/o/r/statuses/}" >"$STUB/status-sha"
     cat >"$STUB/status.json" ;;
 *) echo "stub gh: $*" >&2; exit 1 ;;
 esac
@@ -1056,13 +1065,15 @@ EOF
 chmod +x "$st/bin/gh"
 head=89abcdef0123456789abcdef0123456789abcdef
 basesha=fedcba9876543210fedcba9876543210fedcba98
+other=0123456789abcdef0123456789abcdef01234567
+fork='{"full_name": "fork/r"}'
 # status NAME WANT_EXIT WANT_STATE WANT_DESCRIPTION [VAR=VALUE ..]: WANT_STATE `none` when no status is set.
 status() {
     local name=$1 want=$2 state=$3 text=$4 code=0
     shift 4
-    rm -f "$st/log" "$st/status.json" "$st/deleted"
+    rm -f "$st/log" "$st/status.json" "$st/status-sha" "$st/deleted" "$st"/fetched-*
     (cd "$st" && env PATH="$st/bin:$PATH" STUB="$st" HEAD=$head RUNNER_TEMP="$st" GH_TOKEN=x REPO=o/r \
-        EVENT=pull_request_target ACTION=labeled PR=7 WORKFLOW_PATH= HEAD_SHA=$head HEAD_REPO= HEAD_OWNER= HEAD_BRANCH= "$@" \
+        EVENT=pull_request_target ACTION=labeled PR=7 WORKFLOW_PATH= HEAD_SHA=$head "$@" \
         python3 -I "$work/status.py" >"$work/s-$name.out" 2>&1) || code=$?
     [ "$code" = "$want" ] || { echo "FAIL status $name: exit $code (want $want)"; cat "$work/s-$name.out"; fail=1; return; }
     if [ "$state" = none ]; then
@@ -1077,14 +1088,14 @@ PY
     fi
     echo "ok   status $name"
 }
-# pr LABELS (the json list of label objects): the pull request the API gives.
+# pr LABELS [FILE] [BASE] [COMMITS] [HEAD_REPO]: the pull request the API gives (pr-7.json), by carol.
 pr() {
-    printf '{"number": 7, "state": "open", "changed_files": 1, "labels": %s, "head": {"sha": "%s", "ref": "topic", "repo": {"full_name": "fork/r"}}, "base": {"sha": "%s"}}\n' \
-        "$1" $head $basesha >"$st/pr.json"
+    printf '{"number": 7, "state": "open", "changed_files": 1, "commits": %s, "user": {"login": "carol"}, "labels": %s, "head": {"sha": "%s", "ref": "topic", "repo": %s}, "base": {"sha": "%s"}}\n' \
+        "${4:-1}" "$1" $head "${5:-$fork}" "${3:-$basesha}" >"$st/${2:-pr-7.json}"
 }
-# runs STATUS CONCLUSION: one run of the review for the head, created at 10:00.
+# runs STATUS CONCLUSION: one run of the review for the head, created at 10:00, finished at 10:02.
 runs() {
-    printf '{"id": 99, "path": ".github/workflows/kio-review.yml", "head_sha": "%s", "head_branch": "topic", "head_repository": {"full_name": "fork/r"}, "created_at": "2026-12-29T10:00:00Z", "status": "%s", "conclusion": %s, "html_url": "https://github.com/o/r/actions/runs/99"}\n' \
+    printf '{"id": 99, "path": ".github/workflows/kio-review.yml", "head_sha": "%s", "head_branch": "topic", "head_repository": {"full_name": "fork/r"}, "created_at": "2026-12-29T10:00:00Z", "updated_at": "2026-12-29T10:02:00Z", "status": "%s", "conclusion": %s, "html_url": "https://github.com/o/r/actions/runs/99"}\n' \
         $head "$1" "$2" >"$st/runs.txt"
 }
 # verdict JSON: kio-review's verdict.json.
@@ -1092,61 +1103,107 @@ verdict() { mkdir -p "$st/art/kio-review"; printf '%s' "$1" >"$st/art/kio-review
 item='{"key": "grant audit", "kind": "authority.added, authority.grants_widened", "what": "+ audit: Dir (write); app.grants: + --dir audit=audit", "approvable": true}'
 rr='{"verdict": "review_required", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": ['"$item"']}'
 approved='[{"name": "kio-review: approved"}]'
+echo "7 $head" >"$st/open.txt"
 pr '[]'
 runs completed '"success"'
 printf 'shop/app.kio\n' >"$st/files.txt"
+printf 'carol\ncarol\n' >"$st/commits.txt"
 printf 'kio-review\t300\n' >"$st/arts.tsv"
 : >"$st/events.tsv"
-echo write >"$st/perm/alice"
+for u in alice carol dave; do echo write >"$st/perm/$u"; done
 echo read >"$st/perm/mallory"
 verdict '{"verdict": "ok", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": []}'
-status ok 0 success OK
+status ok 0 success '#7: OK'
+[ "$(cat "$st/status-sha")" = $head ] || { echo "FAIL status ok: not on the head"; fail=1; }
+grep -qF "api --paginate repos/o/r/compare/$basesha...$head?per_page=100" "$st/log" || { echo "FAIL status ok: files not from compare"; fail=1; }
 verdict '{"verdict": "failed", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": []}'
 runs completed '"failure"'
-status failed 0 failure 'FAILED'
+status failed 0 failure '#7: FAILED'
 runs completed '"success"'
 verdict "$rr"
-status waiting 0 pending 'waiting for approval: + audit: Dir (write); app.grants: + --dir audit=audit'
+status waiting 0 pending '#7: waiting for approval: + audit: Dir (write); app.grants: + --dir audit=audit'
 pr "$approved"
 printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
-status approved 0 success 'approved by alice: + audit: Dir (write)'
+status approved 0 success '#7: approved by alice: + audit: Dir (write)'
 # The label's latest event decides: an older one by alice, a newer one by a read-only user.
 printf 'alice\t2026-12-29T10:05:00Z\nmallory\t2026-12-29T10:06:00Z\n' >"$st/events.tsv"
-status read-only 0 pending 'waiting for approval:'
+status read-only 0 pending '#7: waiting for approval:'
 printf 'bob\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
-status no-collaborator 0 pending 'waiting for approval:'
-# A label added before this head's review was created approved an older head.
+status no-collaborator 0 pending '#7: waiting for approval:'
+# Not by the pull request's author, nor by an author or committer of its commits (any case).
+printf 'carol\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
+status by-author 0 pending '#7: waiting for approval:'
+printf 'carol\nDave\n' >"$st/commits.txt"
+printf 'dave\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
+status by-committer 0 pending '#7: waiting for approval:'
+printf 'carol\ncarol\n' >"$st/commits.txt"
+status by-writer 0 success '#7: approved by dave:'
+pr "$approved" pr-7.json "$basesha" 251
+status many-commits 0 pending '#7: waiting for approval:'
+pr "$approved"
+# Only after the review of this head finished: before it was created, while it ran, as it finished.
 printf 'alice\t2026-12-29T09:59:00Z\n' >"$st/events.tsv"
-status old-head 0 pending 'waiting for approval:'
-printf 'alice\t2026-12-29T10:00:00Z\n' >"$st/events.tsv"
-status same-second 0 pending 'waiting for approval:'
+status old-head 0 pending '#7: waiting for approval:'
+printf 'alice\t2026-12-29T10:01:00Z\n' >"$st/events.tsv"
+status during-run 0 pending '#7: waiting for approval:'
+printf 'alice\t2026-12-29T10:02:00Z\n' >"$st/events.tsv"
+status same-second 0 pending '#7: waiting for approval:'
 # Removed: the events still show alice's label, the pull request no longer has it.
 printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
 pr '[{"name": "other"}]'
-status removed 0 pending 'waiting for approval:'
+status removed 0 pending '#7: waiting for approval:'
 pr "$approved"
+# Every open pull request at the head: the worst one is set, naming it.
+echo "7 $head
+8 $head
+9 $other" >"$st/open.txt"
+pr '[]' pr-8.json
+sed 's/"number": 7/"number": 8/' "$st/pr-8.json" >"$st/x" && mv "$st/x" "$st/pr-8.json"
+status two-prs 0 pending '#8: waiting for approval:'
+grep -q 'pulls/9' "$st/log" && { echo "FAIL status two-prs: read #9"; fail=1; }
+pr '[]' pr-8.json $other
+sed 's/"number": 7/"number": 8/' "$st/pr-8.json" >"$st/x" && mv "$st/x" "$st/pr-8.json"
+status two-prs-other-base 1 failure 'not evaluated: kio-review: reviewed against another base; push, or close and reopen'
+echo "7 $head" >"$st/open.txt"
 # A push removes the label (best effort) and waits for the new head's review.
 : >"$st/runs.txt"
-status push 0 pending 'waiting for kio review of this head' ACTION=synchronize
+status push 0 pending '#7: waiting for kio review of the current head and base' ACTION=synchronize
 [ -e "$st/deleted" ] || { echo "FAIL status push: label not removed"; fail=1; }
 runs in_progress null
-status running 0 pending 'kio review is running'
+status running 0 pending '#7: kio review is running'
 runs completed '"cancelled"'
-status cancelled 0 failure 'kio review did not finish (cancelled)'
+status cancelled 0 failure '#7: kio review did not finish (cancelled)'
 runs completed '"success"'
-# Never approved: a pull request changing .github/, a kind the policy never approves.
+# Opened, reopened or retargeted: a review of another base is waited for, not a failure.
+verdict "${rr/$basesha/$other}"
+for a in opened reopened edited; do
+    status "$a" 0 pending '#7: waiting for kio review of the current head and base' ACTION=$a
+done
+status other-base 1 failure 'not evaluated: kio-review: reviewed against another base; push, or close and reopen'
+verdict "$rr"
+# The head or base moving between the evaluation and the post; a closed pull request; a deleted fork.
+pr "$approved" later-7.json $other
+status moved 1 failure 'not evaluated: pull request #7 moved while evaluated'
+rm "$st/later-7.json"
+: >"$st/open.txt"
+status closed 1 failure 'not evaluated: no open pull request at this head'
+echo "7 $head" >"$st/open.txt"
+pr "$approved" pr-7.json "$basesha" 1 null
+status no-head-repo 0 failure '#7: the head repository is gone'
+pr "$approved"
+# Never approved: a pull request changing .github/, more files than listed, a kind the policy never approves.
 printf 'shop/app.kio\n.github/workflows/kio-review.yml\n' >"$st/files.txt"
-status github 0 failure 'changes .github/: a maintainer merges it by hand'
+status github 0 failure '#7: changes .github/: a maintainer merges it by hand'
 grep -q 'actions/runs' "$st/log" && { echo "FAIL status github: read the runs"; fail=1; }
+: >"$st/files.txt"
+status unlisted 0 failure '#7: more changed files than the API lists'
 printf 'shop/app.kio\n' >"$st/files.txt"
 verdict "${rr/true/false}"
-status never 0 failure 'needs a policy change: + audit: Dir (write)'
-# Untrusted bytes: a head or base that is not the pull request's, a wrong shape, duplicate keys,
-# NaN, not UTF-8, too large, nested deep, no file, a symlink.
-verdict "${rr/$head/0123456789abcdef0123456789abcdef01234567}"
+status never 0 failure '#7: needs a policy change: + audit: Dir (write)'
+# Untrusted bytes: a head that is not the pull request's, a wrong shape, duplicate keys, NaN, not
+# UTF-8, too large, nested deep, no file, a symlink.
+verdict "${rr/$head/$other}"
 status forged-head 1 failure 'not evaluated: kio-review: verdict.json is not for the pull request'"'"'s head'
-verdict "${rr/$basesha/0123456789abcdef0123456789abcdef01234567}"
-status other-base 1 failure 'not evaluated: kio-review: reviewed against another base'
 verdict '{"verdict": "ok", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": ['"$item"']}'
 status ok-with-items 1 failure 'not evaluated: kio-review: verdict.json is not what review.py writes'
 verdict '{"verdict": "review_required", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": [{"key": "k", "kind": "k", "what": "w", "approvable": 1}]}'
@@ -1168,31 +1225,33 @@ status symlink 1 failure 'not evaluated: kio-review: no verdict.json'
 rm "$st/art/kio-review/verdict.json"
 # Hidden characters in an item are `?` in the description.
 verdict "${rr/+ audit: Dir (write)/+ audit\\u202e: Dir}"
-status hidden 0 success 'approved by alice: + audit?: Dir'
+status hidden 0 success '#7: approved by alice: + audit?: Dir'
 # A matrix: every kio-review* artifact is read, others are not; one REVIEW REQUIRED makes it pending.
 mkdir -p "$st/art/kio-review-a" "$st/art/other"
 printf '{"verdict": "ok", "head_sha": "%s", "base_sha": "%s", "items": []}' $head $basesha >"$st/art/kio-review-a/verdict.json"
 verdict "$rr"
 printf 'kio-review\t300\nkio-review-a\t300\nother\t9\n' >"$st/arts.tsv"
 pr '[]'
-status matrix 0 pending 'waiting for approval: + audit: Dir (write)'
+status matrix 0 pending '#7: waiting for approval: + audit: Dir (write)'
 grep -q -- '--name other' "$st/log" && { echo "FAIL status matrix: read other"; fail=1; }
 : >"$st/arts.tsv"
 status no-artifact 1 failure 'not evaluated: no kio-review artifact'
 seq 1 31 | awk '{ printf "kio-review-%d\t9\n", $1 }' >"$st/arts.tsv"
 status too-many 1 failure 'not evaluated: 31 kio-review artifacts'
 printf 'kio-review\t300\n' >"$st/arts.tsv"
-# workflow_run: the pull request from the event; a run for an older head sets nothing.
-printf '[{"number": 7, "head": {"sha": "%s", "ref": "topic", "repo": {"full_name": "fork/r"}}}]\n' $head >"$st/prs.json"
-wr="EVENT=workflow_run WORKFLOW_PATH=.github/workflows/kio-review.yml HEAD_REPO=fork/r HEAD_OWNER=fork HEAD_BRANCH=topic PR="
-status run 0 pending 'waiting for approval:' $wr
-status run-old-head 0 none '' $wr HEAD_SHA=0123456789abcdef0123456789abcdef01234567
-status run-other-repo 0 none '' $wr HEAD_REPO=someone/r
+# workflow_run: the pull requests at the run's head; a run for an older head sets failure on it.
+wr="EVENT=workflow_run WORKFLOW_PATH=.github/workflows/kio-review.yml PR= ACTION=completed"
+status run 0 pending '#7: waiting for approval:' $wr
+status run-old-head 1 failure 'not evaluated: no open pull request at this head' $wr HEAD_SHA=$other
+[ "$(cat "$st/status-sha")" = $other ] || { echo "FAIL status run-old-head: not on the run's head"; fail=1; }
 status run-other-path 1 failure 'not evaluated: run of .github/workflows/evil.yml' $wr WORKFLOW_PATH=.github/workflows/evil.yml
 # A status the API refuses ends the job in failure.
 touch "$st/failpost"
 status post-fails 1 none ''
 rm "$st/failpost"
+# kio-review.yml re-runs on a retarget or reopen.
+grep -qF 'types: [opened, synchronize, reopened, edited]' "$here/../../examples/action/kio-review.yml" ||
+    { echo "FAIL kio-review.yml: pull_request types"; fail=1; }
 
 [ $fail = 0 ] && echo "all passed; summaries in $work"
 exit $fail

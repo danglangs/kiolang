@@ -2,7 +2,9 @@
 # request's code (inside kio's sandbox) with a read-only token and no secrets; the summary is the
 # job summary and the `kio-review` artifact. Posting it as a comment is kio-review-comment.yml.
 name: kio review
-on: pull_request
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited] # edited: a retarget reviews against the new base
 permissions:
   contents: read
 jobs:

@@ -20,7 +20,7 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-- The review Action (RV8b): input `review-required` (`fail`, the default, unchanged; `pass` passes the step on REVIEW REQUIRED and adds `verdict.json` to the artifact), policy keys `approve_by_label` and `never_approve`, and `examples/action/kio-review-status.yml`, which sets the commit status `kio review`: pending on REVIEW REQUIRED until someone with write access labels the head `kio-review: approved`.
+- The review Action (RV8b): input `review-required` (`fail`, the default, unchanged; `pass` passes the step on REVIEW REQUIRED and adds `verdict.json` to the artifact), policy keys `approve_by_label` and `never_approve`, and `examples/action/kio-review-status.yml`, which sets the commit status `kio review`: pending on REVIEW REQUIRED until someone with write access, not an author of the change, labels the pull request `kio-review: approved` after the head's review finished. The example review workflow now also runs on `edited` (a retarget).
 
 Scripts: `kio review`'s text page (and `--json-and-page`'s page file) now starts with a verdict line before its first section: `OK`, `REVIEW REQUIRED: <first exit-3 reason>` or `FAILED: <first exit-1 reason>`, with ` and N more` (RV8a); `--json` is unchanged. A script that reads the page's first line as a section title skips one line. `grep -rn 'kio review' .github tools`
 
