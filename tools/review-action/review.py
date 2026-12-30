@@ -995,8 +995,8 @@ def main():
     links_removed = [x for x in links if not (os.path.islink(x) or os.path.isfile(x))]
     # The directory's tree as git holds it: through a linked working directory, the target's.
     real = os.path.relpath(os.path.realpath(posixpath.dirname(repo_program) or "."), os.path.realpath("."))
-    root = "" if real == "." else real.replace(os.sep, "/")
-    old_subs, new_subs = gitlinks(base, root), gitlinks("HEAD", root)
+    sub_root = "" if real == "." else real.replace(os.sep, "/")
+    old_subs, new_subs = gitlinks(base, sub_root), gitlinks("HEAD", sub_root)
     subs = sorted({x for x, _ in old_subs + new_subs})
     subs_new = [x for x, sha in new_subs if (x, sha) not in old_subs]
 
