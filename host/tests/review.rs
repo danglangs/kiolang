@@ -5755,3 +5755,99 @@ fn a_cut_base_listing_is_said() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["identity"]["unseen_base_complete"], true, "{out}");
 }
+
+/// RT2b (R11): a module the review reads that gains a `fn main` is a program of its own, so it
+/// is exit 3 `unreviewed_authority` naming the file; a module `main` OLD had unchanged is not.
+#[test]
+fn rt2b_a_module_gaining_main_is_exit_3() {
+    let s = Sides::new(WORKER, WORKER);
+    let root = s.dir.path();
+    write(root, "old/lib.kio", LIB);
+    let main = "\npub fn main(d: Dir, o: Dir) -> Result<(), IoErr> { o.write(\"k\", d.read(\"a\")?) }\n";
+    let lib = write(root, "new/lib.kio", &format!("{LIB}{main}"));
+    let what = format!("{lib}: a module the review read has a new or changed `fn main`, a program the review did not review as one; review it as an `--entry`");
+    let want = serde_json::json!({"code": 3, "reasons": [reason("authority", "unreviewed_authority", None, &what)]});
+    assert_eq!(exit_of(&s, &[])["exit"], want);
+    // Standing: OLD's module had the same `main`.
+    write(root, "old/lib.kio", &format!("{LIB}{main}"));
+    assert_eq!(exit_of(&s, &[])["exit"]["code"], 0);
+}
+
+/// RT2b (R13): an unseen file of OLD's replaced by a directory in NEW (an empty one, as a
+/// submodule entry leaves) is `unseen_removed`.
+#[test]
+fn rt2b_an_unseen_file_replaced_by_a_directory_is_removed() {
+    let s = Sides::new(BARE, BARE);
+    let root = s.dir.path();
+    write(root, "old/guide.md", "read at run time\n");
+    std::fs::create_dir(root.join("new/guide.md")).unwrap();
+    let (_, out, err) = s.review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+    let gone = root.join("new/guide.md").display().to_string();
+    assert_eq!(v["identity"]["unseen_removed"], serde_json::json!([gone]), "{out}");
+}
+
+/// RT2b (R14): a function and a struct may share a name; the function's text is still compared,
+/// so its changed body is `changed`, the test that runs it is a changed test, and it is mutated.
+#[test]
+fn rt2b_a_function_named_like_a_type_is_compared() {
+    let old = "struct Rec { n: Int }\n\nfn Rec(n: Int) -> Rec { Rec { n: n } }\n\nfn main() -> Int { Rec(1).n }\n\n#[test]\nfn t() { assert_eq(Rec(2).n, 2); }\n";
+    let new = old.replace("Rec { n: n }", "Rec { n: if n > 5 { 0 } else { n } }");
+    let s = Sides::new(old, &new);
+    let (code, out, err) = s.review(&["--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let changed: Vec<_> = (v["changed"].as_array().unwrap().iter())
+        .map(|c| (c["function"].as_str().unwrap(), c["body_changed"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(changed, [("Rec", true)], "{out}");
+    assert_eq!(v["tests"]["changed_detail"][0]["name"], "t", "{out}");
+    let rows = v["tests"]["mutants"]["rows"].as_array().unwrap();
+    assert!(rows.iter().any(|r| r["function"] == "Rec"), "{out}");
+    // The struct alone changed: the key still changes.
+    let new = old
+        .replace("{ n: Int }", "{ n: Int, m: Int }")
+        .replace("Rec { n: n }", "Rec { n: n, m: 0 }");
+    let (_, out, _) = Sides::new(old, &new).review(&["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["tests"]["changed_detail"][0]["name"], "t", "{out}");
+}
+
+/// RT2b (H3): an unseen new file that parses as a grants file is exit 3 whatever its name; one
+/// of comments only, or prose, is not.
+#[test]
+fn rt2b_a_grants_file_by_its_contents_is_exit_3() {
+    let s = Sides::new(BARE, BARE);
+    let root = s.dir.path();
+    write(root, "new/notes.txt", "# only a comment\n\n");
+    write(root, "new/README.md", "A run grants a directory with `--dir d=PATH`.\n");
+    assert_eq!(exit_of(&s, &[])["exit"]["code"], 0);
+    let f = write(
+        root,
+        "new/app.grants.prod",
+        "# prod\n--dir d=/\n--listen 0.0.0.0:8080\n",
+    );
+    let what = format!("{f}: a file that reads as a grants file, new or changed, that the review did not read; give it as `--grants` or `--entry-grants`");
+    let want = serde_json::json!({"code": 3, "reasons": [reason("authority", "unreviewed_authority", None, &what)]});
+    assert_eq!(exit_of(&s, &[])["exit"], want);
+}
+
+/// RT2b (lead e): a tests' grants path through a symlink inside the checkout is refused, exit 2,
+/// as a run grant's is.
+#[test]
+fn rt2b_a_test_grant_path_through_a_symlink_is_refused() {
+    let s = Sides::new(BARE, BARE);
+    let root = s.dir.path();
+    std::fs::create_dir_all(root.join("data/long")).unwrap();
+    std::os::unix::fs::symlink(root.join("data/long"), root.join("new/long")).unwrap();
+    let link = root.join("new/long").display().to_string();
+    let t = write(root, "new/tests.grants", &format!("--dir long={link}:ro\n"));
+    let (code, out, err) = s.review(&["--test-grants", &t]);
+    assert_eq!(code, 2, "{out}{err}");
+    let want = format!("--test-grants {t}: `--dir long` names {link}, a symlink inside the checkout");
+    assert!(err.contains(&want), "{err}");
+    let real = root.join("data/long").display().to_string();
+    write(root, "new/tests.grants", &format!("--dir long={real}:ro\n"));
+    let (code, out, err) = s.review(&["--test-grants", &t]);
+    assert_ne!(code, 2, "{out}{err}");
+}

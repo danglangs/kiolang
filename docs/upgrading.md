@@ -29,6 +29,10 @@ Scripts: `kio review --json`'s `proof_changes[]` rows `gained` and `changed` gai
 
 Scripts: with RT2c's workflows, a pull request that changes a file outside every job's program directory (a root README, a new app) is no longer a collapsed OK comment or a `success` status: add a job, list the paths in the base policy's `unreviewed_ok`, or approve it by label; the comment also shows no summary when the files API lists fewer files than the pull request changes. `grep -n 'working-directory' .github/workflows/kio-review.yml`
 
+Breaking [exit] for a CI step or Action policy reading `kio review`'s exit 0 (RT2b): a module the review read (not the root or an `--entry`) whose `fn main` or `fn init` is new or changed, and a new or changed file under the program's directory the review did not read that parses as a grants file whatever its name, are now exit 3, reason `authority.unreviewed_authority`; a tests' grants file path (`--test-grants`, `--entry-test-grants`) through a symlink inside the checkout is exit 2, as a run grant's is. An unseen file OLD's review lists that NEW replaced by a directory is now `identity.unseen_removed`. Review a module with its own `main` as an `--entry`. `grep -rn 'kio review' .github tools`
+
+Scripts: the review Action (RT2b): a submodule entry (mode 160000) under the working directory at the base or the head is a Not checked line `submodules kio cannot read: ..` and keeps the summary in full; one new or changed at the head is REVIEW REQUIRED, `fails: authority.unreviewed_authority: PATH: ..`, output `exit-code` 3. A base symlink replaced by a directory counts as removed.
+
 Scripts: `kio review`'s text page (and `--json-and-page`'s page file) now starts with a verdict line before its first section: `OK`, `REVIEW REQUIRED: <first exit-3 reason>` or `FAILED: <first exit-1 reason>`, with ` and N more` (RV8a); `--json` is unchanged. A script that reads the page's first line as a section title skips one line. `grep -rn 'kio review' .github tools`
 
 ## 0.1.44

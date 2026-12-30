@@ -143,6 +143,20 @@ def write_blob(rev, path, dest):
     return False
 
 
+def gitlinks(rev, root):
+    """The submodule entries (mode 160000) under ROOT at REV, as (path, commit): kio cannot see
+    one, since a checkout without submodules leaves an empty directory there (R13)."""
+    spec = [root] if root else []
+    out = []
+    for entry in git("ls-tree", "-r", "-z", "--full-tree", rev, "--", *spec).split("\0"):
+        if entry:
+            meta, name = entry.split("\t", 1)
+            mode, _, sha = meta.split()
+            if mode == "160000":
+                out.append((name, sha))
+    return out
+
+
 def write_old(rev, program, dest):
     """OLD at REV: every regular file under the program's directory (modules, kio.deps, grants,
     test fakes, requirements), then each path the directory's kio.deps names. Symlinks and
@@ -827,10 +841,11 @@ def footer(d, artifact):
     return f"kio {clean(i.get('kio'))} ({clean(i.get('commit'))}){solver}; the full page and json are in the {clean(artifact)} artifact"
 
 
-def summary(verdict, why, d, limits, artifact="kio-review", links_removed=()):
-    """LINKS_REMOVED: the base's symlinks under the directory that NEW removed (write_old)."""
+def summary(verdict, why, d, limits, artifact="kio-review", links_removed=(), subs=()):
+    """LINKS_REMOVED: the base's symlinks under the directory that NEW removed (write_old). SUBS:
+    the submodule entries under it on either side (gitlinks)."""
     try:
-        mark = verdict == "OK" and not why and not links_removed and d is not None and part("collapsible", collapsible, d)
+        mark = verdict == "OK" and not why and not links_removed and not subs and d is not None and part("collapsible", collapsible, d)
     except Shape:  # a shape it does not know: in full
         mark = False
     body = []
@@ -846,7 +861,9 @@ def summary(verdict, why, d, limits, artifact="kio-review", links_removed=()):
             ("Contracts", part("Contracts", contracts, d)),
             ("Tests", part("Tests", tests, d)),
             ("Resources", res),
-            ("Not checked", part("Not checked", not_checked, d) + (["symlinks kio did not read, removed: " + ", ".join(clean(x) for x in links_removed)] if links_removed else [])),
+            ("Not checked", part("Not checked", not_checked, d)
+             + (["symlinks kio did not read, removed: " + ", ".join(clean(x) for x in links_removed)] if links_removed else [])
+             + (["submodules kio cannot read: " + ", ".join(clean(x) for x in subs)] if subs else [])),
         ):
             body += section(title, lines)[0]
         body.append(part("identity", footer, d, artifact))
@@ -974,7 +991,12 @@ def main():
     covered = "" if covered == "." else covered
     old_root = os.path.join(out_dir, "base")
     links = write_old(base, repo_program, old_root)
-    links_removed = [x for x in links if not os.path.lexists(x)]
+    # Removed: no symlink or file at its place now (an empty directory a submodule leaves, R13).
+    links_removed = [x for x in links if not (os.path.islink(x) or os.path.isfile(x))]
+    root = posixpath.dirname(repo_program)
+    old_subs, new_subs = gitlinks(base, root), gitlinks("HEAD", root)
+    subs = sorted({x for x, _ in old_subs + new_subs})
+    subs_new = [x for x, sha in new_subs if (x, sha) not in old_subs]
 
     # kio runs from the working directory, so grants files' paths resolve as in a local run.
     if wd:
@@ -1015,9 +1037,20 @@ def main():
     with open(os.path.join(out_dir, "coverage.json"), "w", encoding="utf-8") as f:
         json.dump(cover, f)
     v, why, ok, failing = part("exit.reasons", verdict, d, r.returncode, allow, limits)
+    code = r.returncode
+    # A submodule entry new or changed under the directory is authority kio never read (R13).
+    kind = "authority.unreviewed_authority"
+    for x in subs_new:
+        what = f"{clean(x)}: a submodule, new or changed, that kio cannot read; commit the files themselves"
+        tag = "allowed by policy" if kind in allow else "fails"
+        why.append(f"{tag}: {kind}: {what}")
+        if tag == "fails":
+            failing.append((kind, what))
+            if v == "OK":
+                v, ok, code = "REVIEW REQUIRED", False, 3
     if note:
         why.append(note)
-    finish(out_dir, summary(v, why, d, limits, env.get("RV_ARTIFACT") or "kio-review", links_removed), v, r.returncode)
+    finish(out_dir, summary(v, why, d, limits, env.get("RV_ARTIFACT") or "kio-review", links_removed, subs), v, code)
     if mode == "fail":
         return 0 if ok else 1
     # RV8b: kio-review-status.yml decides a REVIEW REQUIRED. It uses this file only when head_sha

@@ -414,6 +414,9 @@ pub(crate) fn review(path: &str, flags: &[&str], json: bool, verbose: bool) -> i
         }
     };
     not_checked(&inputs, &mut page);
+    if checks {
+        module_mains(&inputs, &mut page);
+    }
     // Every file was read before the runs; one that changed since does not match its hash.
     let identity = identity(&inputs, &mut page);
     for p in &page.changed {
@@ -900,6 +903,8 @@ fn read_test_grants(
     shared_state(flag, &t)?;
     let (fakes, fake_files, fakes_ok) = test_fakes(flag, &t, &bytes, new)?;
     source_dirs(flag, &t, sources)?;
+    // Its paths resolve as a run's do, so a link inside the checkout is refused as there (lead e).
+    no_linked_grant(flag, new, &t, &bytes, &[])?;
     let (flags, _) = with_grants(&["--grants", &t])?;
     let contended = (flags.chunks(2).filter(|p| p[0] == "--kv"))
         .filter_map(|p| {
@@ -2409,9 +2414,11 @@ fn fn_texts(prog: &Program) -> BTreeMap<String, String> {
     texts(prog).0
 }
 
-/// `fn_texts`, and each function's, constant's and type's source text by key.
+/// `fn_texts`, and each function's, constant's and type's source text by key. A function and a
+/// type may share a key (`fn Rec` and `struct Rec`, R14): its tokens are both's, functions
+/// first, so a change to either changes the key; its source is the function's.
 fn texts(prog: &Program) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
-    let (mut tokens, mut sources) = (BTreeMap::new(), BTreeMap::new());
+    let (mut tokens, mut sources) = (BTreeMap::<String, String>::new(), BTreeMap::new());
     let Ok(p) = kio_host::check_for_tests(&prog.files) else {
         return (tokens, sources);
     };
@@ -2420,8 +2427,13 @@ fn texts(prog: &Program) -> (BTreeMap<String, String>, BTreeMap<String, String>)
         let Some(text) = prog.files.get(s.file as usize).and_then(|f| f.1.get(s.start..s.end)) else {
             continue;
         };
-        tokens.insert(k.clone(), token_text(text));
-        sources.insert(k.clone(), text.to_string());
+        // Token text is a `Debug` list, one line, so the join is unambiguous.
+        let t = tokens.entry(k.clone()).or_default();
+        if !t.is_empty() {
+            t.push('\n');
+        }
+        t.push_str(&token_text(text));
+        sources.entry(k.clone()).or_insert_with(|| text.to_string());
     }
     (tokens, sources)
 }
@@ -3023,6 +3035,42 @@ fn side_programs(inputs: &Inputs, new: bool) -> Vec<(&Program, bool)> {
     [root].into_iter().chain(entries).collect()
 }
 
+/// R11: a module of a reviewed program (no root, no `--entry`) whose `fn main` or `fn init` is
+/// new or changed is a program of its own, which the review read only as a module: exit 3
+/// `unreviewed_authority`, naming the file once.
+fn module_mains(inputs: &Inputs, page: &mut Page) {
+    let none = no_program();
+    let roots: Vec<std::path::PathBuf> = (side_programs(inputs, true).into_iter())
+        .filter_map(|(p, _)| p.paths.first()?.canonicalize().ok())
+        .collect();
+    let pairs = std::iter::once((&inputs.old.1, &inputs.new.1))
+        .chain((inputs.entries.iter()).map(|e| (e.old.as_ref().map_or(&none, |o| &o.1), &e.new.1)));
+    let mut named = BTreeSet::new();
+    for (old, new) in pairs {
+        let c = Changes::of(old, new);
+        let Some(p) = &c.new else { continue };
+        for (k, span) in p.fn_spans() {
+            let Some((_, f)) = k.rsplit_once("::") else { continue };
+            let file = span.file as usize;
+            if !matches!(f, "main" | "init") || !c.changed.contains(&k) || file >= new.paths.len() {
+                continue;
+            }
+            let root = new.paths[file].canonicalize().is_ok_and(|p| roots.contains(&p));
+            let shown = json_path(new, file);
+            if root || !named.insert(shown.clone()) {
+                continue;
+            }
+            let what = format!(
+                "{}: a module the review read has a new or changed `fn {f}`, a program the review did not review as one; review it as an `--entry`",
+                kio_host::escape_line(&shown)
+            );
+            page.authority.push(("not checked", what.clone()));
+            page.reasons
+                .push(Reason::new("authority", "unreviewed_authority", None, what));
+        }
+    }
+}
+
 /// The dependencies one side's programs load, each once.
 fn side_deps(inputs: &Inputs, new: bool) -> Vec<kio_host::Dep> {
     let mut deps: Vec<kio_host::Dep> = Vec::new();
@@ -3189,11 +3237,12 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
             .iter()
             .map(|p| format!("new unseen {}", kio_host::escape_line(p))),
     );
-    // OLD's unseen files with nothing at their place in NEW (R6): a deleted file the program
-    // may read at run time, which NEW's walk cannot list. Named at NEW's place.
+    // OLD's unseen files with no file or symlink at their place in NEW (R6): a deleted file the
+    // program may read at run time, which NEW's walk cannot list; a directory there (an empty
+    // one a submodule entry leaves, R13) lists nothing in its place. Named at NEW's place.
     let unseen_removed: Vec<String> = (old_unseen.iter())
         .filter_map(|o| Some(dir.join(Path::new(o).strip_prefix(old_dir).ok()?)))
-        .filter(|n| std::fs::symlink_metadata(n).is_err())
+        .filter(|n| !std::fs::symlink_metadata(n).is_ok_and(|m| m.is_file() || m.is_symlink()))
         .map(|n| n.display().to_string())
         .collect();
     (page.identity).extend((unseen_removed.iter()).map(|p| format!("removed unseen {}", kio_host::escape_line(p))));
@@ -3264,8 +3313,9 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
 
 /// Why the new or changed file `p` the review did not read is authority (RT1a): a symlink
 /// that is not to a regular file (the walk does not follow it: a directory behind it, or one at
-/// the run's place), a `kio.deps`, a grants file (`*.grants`), a kio file (`*.kio`: a program, or a module an
-/// unreviewed program uses), or a `kio mcp --tools` manifest (JSON naming a `program` and
+/// the run's place), a `kio.deps`, a grants file (`*.grants`, or any file that parses as one with
+/// a flag, H3), a kio file (`*.kio`: a program, or a module an unreviewed program uses), or a
+/// `kio mcp --tools` manifest (JSON naming a `program` and
 /// `grants`; a `*.json` that is not a regular file counts).
 fn unreviewed(p: &Path) -> Option<&'static str> {
     let name = p.file_name()?.to_string_lossy();
@@ -3284,7 +3334,18 @@ fn unreviewed(p: &Path) -> Option<&'static str> {
     if name.ends_with(".kio") {
         return Some("a kio file the review did not read changed; review its program as an `--entry`");
     }
-    let manifest = match read_regular(p, CHANGED_READ_MAX, true) {
+    let read = read_regular(p, CHANGED_READ_MAX, true);
+    // A grants file by its contents, whatever its name (H3): `kio run --grants` takes any file.
+    let text = read.as_ref().ok().and_then(|b| std::str::from_utf8(b).ok());
+    let path = p.to_string_lossy();
+    if text.is_some_and(|t| {
+        captured(true, || grants_flags(t, &path, &[]))
+            .0
+            .is_ok_and(|f| !f.is_empty())
+    }) {
+        return Some("a file that reads as a grants file, new or changed, that the review did not read; give it as `--grants` or `--entry-grants`");
+    }
+    let manifest = match read {
         Ok(b) => serde_json::from_slice(&b).is_ok_and(|v| names_program(&v)),
         Err(_) => name.ends_with(".json"),
     };

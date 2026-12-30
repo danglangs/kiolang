@@ -288,6 +288,15 @@ git add flow/app.kio && git commit -qm flow-base
 git checkout -qb flow-helper flow-base
 python3 -I -c 's = open("flow/app.kio").read(); open("flow/app.kio", "w").write(s.replace("{ n }", "{ if n == 123456789 { n + 1 } else { n } }", 1))'
 git commit -qam flow-helper
+# RT2b (R13): submodule entries (mode 160000) kio cannot see: a file kio did not read replaced by
+# one, one added, and one the base has too.
+git checkout -qb sub-rm comment
+git rm -q shop/README.md
+git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),shop/README.md"
+git commit -qm sub-rm
+git checkout -qb with-sub main
+git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),shop/ext"
+git commit -qm with-sub
 git checkout -q main
 
 # CASE BRANCH WANT_EXIT WANT_VERDICT [VAR=VALUE ..]: review.py at BRANCH, as action.yml runs it.
@@ -422,6 +431,17 @@ run flow-helper flow-helper 1 'REVIEW REQUIRED' RV_BASE=flow-base RV_PROGRAM=flo
 has flow-helper '  fails: contracts.assumes_changed: ~ jitter rests on `spread`'"'"'s contract (unknown; `window`, which it uses, changed)'
 has flow-helper '  rests on changed code: jitter rests on `spread`'"'"'s contract (unknown; `window`, which it uses, changed)'
 has flow-helper '  proved again, obligation changed: jitter: ensures 1 `result == window(n)`, rests on `spread`'"'"'s contract (unknown)'
+run sub-rm sub-rm 1 'REVIEW REQUIRED'
+marked sub-rm no
+has sub-rm '  fails: authority.unreviewed_authority: shop/README.md: a submodule, new or changed, that kio cannot read; commit the files themselves'
+has sub-rm '  submodules kio cannot read: shop/README.md'
+has sub-rm '  files kio did not read, removed: shop/README.md'
+grep -qx 'exit-code=3' "$work/sub-rm.output" || { echo "FAIL sub-rm: exit-code"; fail=1; }
+run sub-new with-sub 1 'REVIEW REQUIRED'
+has sub-new '  fails: authority.unreviewed_authority: shop/ext: a submodule, new or changed, that kio cannot read; commit the files themselves'
+run sub-kept with-sub 0 OK RV_BASE=with-sub
+marked sub-kept no
+has sub-kept '  submodules kio cannot read: shop/ext'
 run widen-ro widen-ro 1 'REVIEW REQUIRED'
 has widen-ro '  fails: authority.grants_widened: app.grants: + --dir orders=orders'
 marked widen-ro no
