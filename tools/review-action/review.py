@@ -512,12 +512,14 @@ def contracts(d):
 
     for ch in changes:
         f, kind = clean(ch["function"]), ch["change"]
+        # RT2a (H4): a proof resting on a contract with no proof says so.
+        rests = "".join(f", rests on `{clean(r.get('name'))}`'s contract ({clean(r.get('status'))})" for r in ch.get("rests_on") or [])
         if kind == "lost":
             out.append(f"lost: {f}: {clean(ch.get('what'))}: {clean(ch.get('reason') or ch.get('status'))}")
         elif kind == "gained":
-            out.append(f"newly proved: {f}: {clean(ch.get('what'))}")
+            out.append(f"newly proved: {f}: {clean(ch.get('what'))}{rests}")
         elif kind == "changed":
-            out.append(f"proved again, obligation changed: {f}: {clean(ch.get('what'))}")
+            out.append(f"proved again, obligation changed: {f}: {clean(ch.get('what'))}{rests}")
         elif kind == "not_compared":
             out.append(f"not compared: {f}: {clean(ch.get('what'))}: {clean(ch.get('reason') or '')}")
         elif kind == "assumes":
@@ -525,7 +527,9 @@ def contracts(d):
         elif kind == "assumes_weaker":
             out.append(f"weaker assumption: {f} assumes `{clean(ch.get('name'))}`'s {clean(ch.get('kind'))}, now {clean(ch.get('status'))}")
         elif kind == "assumes_changed":
-            out.append(f"rests on changed code: {f} rests on `{clean(ch.get('name'))}`'s contract ({clean(ch.get('status'))}; its body changed)")
+            name, under = ch.get("name"), ch.get("touched")
+            what = "its body changed" if not under or under == str(name).split("<")[0] else f"`{clean(under)}`, which it uses, changed"
+            out.append(f"rests on changed code: {f} rests on `{clean(name)}`'s contract ({clean(ch.get('status'))}; {what})")
     for (f, _), (whats, callees) in kept.items():
         callees = ", ".join(f"`{x}`" for x in sorted(callees))
         out.append(f"kept: {clean(f)}: {clean(', '.join(whats))} ({clean(callees)} changed, the contract did not)")

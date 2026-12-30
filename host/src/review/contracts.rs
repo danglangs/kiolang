@@ -116,14 +116,16 @@ pub(super) fn section(
             Ok(solver) if contracted(&old_clauses) || contracted(&new_clauses) => {
                 let o = (old.as_ref().zip(s.old)).map(|(q, (_, prog))| proved::prove(q, prog, solver));
                 let n = proved::prove(p, prog, solver);
-                // RT1b: what changed under a function, from what it may run and what those use.
+                // RT1b: what changed under a function, from what it may run and what those use;
+                // RT2a: through every reached function's `requires` and `ensures` too, so a helper
+                // a clause calls, or the function being proved, counts.
                 let changed = &changes[i].changed;
                 let under = std::cell::RefCell::new(BTreeMap::new());
                 let touched = |g: &str| -> Option<String> {
                     let g = g.split('<').next().unwrap_or(g);
                     (under.borrow_mut().entry(g.to_string()))
                         .or_insert_with(|| {
-                            let fs = lang::reachable(p, [g]);
+                            let fs = lang::reachable_with_contracts(p, [g]);
                             let used = lang::items_used(p, &fs);
                             let first = |k: &&String| changed.contains(*k);
                             (changed.contains(g).then(|| g.to_string()))

@@ -22,6 +22,10 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 - The review Action (RV8b): input `review-required` (`fail`, the default, unchanged; `pass` passes the step on REVIEW REQUIRED and adds `verdict.json` to the artifact), policy keys `approve_by_label`, `never_approve` and `approvers`, and `examples/action/kio-review-status.yml`, which sets the commit status `kio review`: pending on REVIEW REQUIRED until someone with write access, not an author of the change, labels the pull request `kio-review: approved` after the head's review finished. The example review workflow now also runs on an `edited` that changes the base (a retarget); the comment workflow ignores its skipped runs.
 
+Breaking [exit] for a CI step or Action policy reading `kio review`'s exit 0: a proof resting on a contract that nothing proves is also not `kept` when a function, constant or type its `requires` or `ensures` use changed, the proved function included; it is exit 3, reason `contracts.assumes_changed` (RT2a). Prove the callee's contract, or approve the change. `grep -rn 'allow *=' --include='*.policy' .`
+
+Scripts: `kio review --json`'s `proof_changes[]` rows `gained` and `changed` gain `rests_on` (`[{name, status}]`, the unproved contracts the claim rests on) and an `assumes_changed` row gains `touched` (RT2a). The Action's summary ends a `newly proved` or `proved again` line with `, rests on `g`'s contract (STATUS)`, and its `rests on changed code` line names what changed in place of always `its body changed`. `grep -rn 'proved again\|rests on' .github tools`
+
 Scripts: `kio review`'s text page (and `--json-and-page`'s page file) now starts with a verdict line before its first section: `OK`, `REVIEW REQUIRED: <first exit-3 reason>` or `FAILED: <first exit-1 reason>`, with ` and N more` (RV8a); `--json` is unchanged. A script that reads the page's first line as a section title skips one line. `grep -rn 'kio review' .github tools`
 
 ## 0.1.44

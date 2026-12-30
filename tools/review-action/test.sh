@@ -259,6 +259,31 @@ git add shop/link.txt && git commit -qm with-link
 git checkout -qb rm-link with-link
 git rm -q shop/link.txt
 git commit -qm rm-link
+# RT2a: a proof resting on an unproved contract (`spread`: a loop with no invariant) whose clause
+# calls `window`; then `window` changed.
+git checkout -qb flow-base main
+mkdir flow
+cat >flow/app.kio <<'EOF'
+fn window(n: Int) -> Int { n }
+
+#[requires(n >= 0 && n <= 1000000000000)]
+#[ensures(result == window(n))]
+fn spread(n: Int) -> Int {
+    let mut c = 0;
+    for i in 0..n { c = c + 1; }
+    c
+}
+
+#[requires(n >= 0 && n <= 1000000000000)]
+#[ensures(result == window(n))]
+fn jitter(n: Int) -> Int { spread(n) }
+
+fn main() -> Int { jitter(3) }
+EOF
+git add flow/app.kio && git commit -qm flow-base
+git checkout -qb flow-helper flow-base
+python3 -I -c 's = open("flow/app.kio").read(); open("flow/app.kio", "w").write(s.replace("{ n }", "{ if n == 123456789 { n + 1 } else { n } }", 1))'
+git commit -qam flow-helper
 git checkout -q main
 
 # CASE BRANCH WANT_EXIT WANT_VERDICT [VAR=VALUE ..]: review.py at BRANCH, as action.yml runs it.
@@ -389,6 +414,10 @@ has added-test '  added: keeps_all_of_little'
 run rm-link rm-link 0 OK RV_BASE=with-link
 marked rm-link no
 has rm-link '  symlinks kio did not read, removed: shop/link.txt'
+run flow-helper flow-helper 1 'REVIEW REQUIRED' RV_BASE=flow-base RV_PROGRAM=flow/app.kio RV_GRANTS=
+has flow-helper '  fails: contracts.assumes_changed: ~ jitter rests on `spread`'"'"'s contract (unknown; `window`, which it uses, changed)'
+has flow-helper '  rests on changed code: jitter rests on `spread`'"'"'s contract (unknown; `window`, which it uses, changed)'
+has flow-helper '  proved again, obligation changed: jitter: ensures 1 `result == window(n)`, rests on `spread`'"'"'s contract (unknown)'
 run widen-ro widen-ro 1 'REVIEW REQUIRED'
 has widen-ro '  fails: authority.grants_widened: app.grants: + --dir orders=orders'
 marked widen-ro no

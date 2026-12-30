@@ -454,19 +454,13 @@ fn the_json_fields() {
         );
     }
     for p in c["proof_changes"].as_array().unwrap() {
-        assert_eq!(
-            keys(p),
-            [
-                "change",
-                "function",
-                "obligations",
-                "program",
-                "reason",
-                "span",
-                "status",
-                "what"
-            ]
-        );
+        let mut want = vec!["change", "function", "obligations", "program", "reason"];
+        // RT2a: a claim proved again or newly proved names the unproved contracts it rests on.
+        if p["change"] == "changed" || p["change"] == "gained" {
+            want.push("rests_on");
+        }
+        want.extend(["span", "status", "what"]);
+        assert_eq!(keys(p), want);
     }
     assert!(Path::new(c["solver"]["path"].as_str().unwrap()).is_file());
 }
@@ -744,6 +738,129 @@ fn t() { assert(later(0, 1) > 0, \"x\"); }
             )
         ]
     );
+}
+
+/// RT2a: `next_try` proved through `delay`'s contract (unknown: `pow`), whose `ensures` calls
+/// `usable`, a helper nothing else calls.
+const CLAUSE: &str = "const LO: Int = 0;
+
+fn usable(base: Int, d: Int) -> Bool { d >= base + LO }
+
+#[requires(base >= 1 && base <= 1000 && attempts >= 1 && attempts <= 3)]
+#[ensures(usable(base, result))]
+fn delay(base: Int, attempts: Int) -> Int { base.pow(attempts) }
+
+#[requires(base >= 1 && base <= 1000 && attempts >= 1 && attempts <= 3 && now >= 0 && now <= 1000)]
+#[ensures(result >= now)]
+fn next_try(base: Int, attempts: Int, now: Int) -> Int { now + delay(base, attempts) - base }
+
+fn main() -> Int { next_try(2, 2, 0) }
+
+#[test]
+fn t() { assert(next_try(2, 2, 0) >= 0, \"later\"); }
+";
+
+/// RT2a: `jitter` proved through `spread`'s contract (unknown: a loop with no invariant), whose
+/// `ensures` calls `window`.
+const HELPER: &str = "fn window(n: Int) -> Int { n }
+
+#[requires(n >= 0 && n <= 1000000000000)]
+#[ensures(result == window(n))]
+fn spread(n: Int) -> Int {
+    let mut c = 0;
+    for i in 0..n { c = c + 1; }
+    c
+}
+
+#[requires(n >= 0 && n <= 1000000000000)]
+#[ensures(result == window(n))]
+fn jitter(n: Int) -> Int { spread(n) }
+
+fn main() -> Int { jitter(3) }
+
+#[test]
+fn t() { assert(jitter(3) == 3, \"n\"); }
+";
+
+/// RT2a: `cols`'s clause names `pad`, the function whose proof rests on it.
+const CIRCULAR: &str = "#[ensures(pad(n) > n)]
+fn cols(n: Int) -> Int { n }
+
+#[requires(n >= 1 && n <= 1000)]
+#[ensures(result >= 1)]
+fn pad(n: Int) -> Int { cols(n) }
+
+fn main() -> Int { pad(1) }
+";
+
+#[test]
+fn a_change_a_clause_of_an_unproved_contract_reaches_is_not_kept() {
+    let Some(z3) = z3() else { return };
+    let changed = |f: &str, row: &str| ("assumes_changed".to_string(), f.to_string(), row.to_string());
+    let case = |old: &str, new: &str, f: &str| {
+        let (code, rs, kept) = changed_case(old, new, &z3, f);
+        let rs: Vec<_> = rs.into_iter().filter(|r| r.0 == "assumes_changed").collect();
+        (code, rs, kept)
+    };
+    // A helper only the assumed contract's `ensures` calls.
+    let new = CLAUSE.replace("d >= base + LO", "d > base + LO");
+    let row = "~ next_try rests on `delay`'s contract (unknown; `usable`, which it uses, changed)";
+    assert_eq!(
+        case(CLAUSE, &new, "next_try"),
+        (3, vec![changed("next_try", row)], false)
+    );
+    // A constant that helper reads.
+    let new = CLAUSE.replace("LO: Int = 0", "LO: Int = 1");
+    let row = "~ next_try rests on `delay`'s contract (unknown; `LO`, which it uses, changed)";
+    assert_eq!(
+        case(CLAUSE, &new, "next_try"),
+        (3, vec![changed("next_try", row)], false)
+    );
+    // Control: nothing under `delay` or its clauses changed.
+    let new = CLAUSE.replace("next_try(2, 2, 0) }\n\n#[test]", "next_try(3, 2, 0) }\n\n#[test]");
+    assert_eq!(changed_case(CLAUSE, &new, &z3, "next_try"), (0, vec![], true));
+    // A helper both contracts' clauses call; the assumed callee's body unchanged.
+    let new = HELPER.replace(
+        "fn window(n: Int) -> Int { n }",
+        "fn window(n: Int) -> Int { if n == 123456789 { n + 1 } else { n } }",
+    );
+    let row = "~ jitter rests on `spread`'s contract (unknown; `window`, which it uses, changed)";
+    assert_eq!(case(HELPER, &new, "jitter"), (3, vec![changed("jitter", row)], false));
+    // The same helper with a proved contract of its own: its body still defines the clause.
+    let proved = "#[requires(n >= 0)]\n#[ensures(result >= 0)]\nfn window(n: Int) -> Int { n }";
+    let old = HELPER.replace("fn window(n: Int) -> Int { n }", proved);
+    let new = old.replace("{ n }\n", "{ n + 0 * 1 }\n");
+    let (code, rs, kept) = case(&old, &new, "jitter");
+    assert_eq!((code, kept), (3, false), "{rs:?}");
+    assert!(rs.contains(&changed("jitter", row)), "{rs:?}");
+    // The function being proved is what the assumed contract's clause calls.
+    let new = CIRCULAR.replace("{ cols(n) }", "{ cols(n) - 1 }");
+    let row = "~ pad rests on `cols`'s contract (unknown; `pad`, which it uses, changed)";
+    assert_eq!(case(CIRCULAR, &new, "pad"), (3, vec![changed("pad", row)], false));
+}
+
+#[test]
+fn a_proof_resting_on_an_unproved_contract_names_it() {
+    // RT2a (H4): `rests_on` on a claim proved again or newly proved, for the summary.
+    let Some(z3) = z3() else { return };
+    let new = HELPER.replace(
+        "#[ensures(result == window(n))]\nfn jitter",
+        "#[ensures(result == window(n))]\n#[ensures(result >= 0)]\nfn jitter",
+    );
+    let (_, v) = Sides::new(HELPER, &new).json(&z3);
+    let gained = (v["contracts"]["proof_changes"].as_array().unwrap().iter())
+        .find(|c| c["change"] == "gained" && c["function"] == "jitter")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(
+        gained["rests_on"],
+        serde_json::json!([{"name": "spread", "status": "unknown"}])
+    );
+    let new = CIRCULAR.replace("{ cols(n) }", "{ cols(n) - 1 }");
+    let (_, v) = Sides::new(CIRCULAR, &new).json(&z3);
+    let c = (v["contracts"]["proof_changes"].as_array().unwrap().iter())
+        .find(|c| c["change"] == "assumes_changed")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!((&c["name"], &c["touched"]), (&"cols".into(), &"pad".into()));
 }
 
 #[test]

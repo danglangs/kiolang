@@ -125,6 +125,27 @@ fn changed_unproved<'a>(x: &'a proofs::Assumed, touched: Touched) -> Option<(&'a
         .find_map(|(g, s)| touched(g).map(|c| (g, s, c)))
 }
 
+/// RT2a (H4): the contracts with no proof here that a claim's proved lines rest on, each once
+/// with its status: the summary names them beside a claim newly proved or proved again.
+fn rests_on(ls: &[&Line]) -> Vec<serde_json::Value> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let assumed = (ls
+        .iter()
+        .filter(|l| l.status == Status::Proved)
+        .flat_map(|l| &l.assumes))
+    .filter(|x| x.kind == "contract");
+    for x in assumed {
+        let own = (x.name.as_str(), x.status.unwrap_or(Status::Unknown));
+        for (g, st) in std::iter::once(own).chain(x.rests.iter().map(|(g, s)| (g.as_str(), *s))) {
+            if st != Status::Proved && seen.insert(g) {
+                out.push(json!({"name": g, "status": st.word()}));
+            }
+        }
+    }
+    out
+}
+
 /// A function's generic function, for an instance (`lift<Bool>`), else itself.
 fn generic_of(g: &str) -> &str {
     g.split('<').next().unwrap_or(g)
@@ -250,14 +271,16 @@ pub(super) fn compare(
                     // NEW's words: an invariant's row names its text as edited (H102).
                     let shown = what(key, d);
                     again.push(shown.clone());
-                    out.changes.push(change(
+                    let mut c = change(
                         "changed",
                         &shown,
                         Some(Status::Proved),
                         None,
                         hashes(d),
                         d.first().copied(),
-                    ));
+                    );
+                    c["rests_on"] = json!(rests_on(d));
+                    out.changes.push(c);
                 }
                 // Shown as `refuted` below.
                 Some(d) if status(d) == Status::Refuted => all_kept = false,
@@ -340,14 +363,16 @@ pub(super) fn compare(
             if status(ls) == Status::Proved && before != Some(Status::Proved) && !ls.is_empty() {
                 let shown = what(key, ls);
                 out.rows.push(("proved", format!("+ {f}: {shown} proved")));
-                out.changes.push(change(
+                let mut c = change(
                     "gained",
                     &shown,
                     Some(Status::Proved),
                     None,
                     hashes(ls),
                     ls.first().copied(),
-                ));
+                );
+                c["rests_on"] = json!(rests_on(ls));
+                out.changes.push(c);
             }
         }
         // What NEW's proofs assume that OLD's did not, or a callee no longer proved.
@@ -383,11 +408,11 @@ pub(super) fn compare(
                     let w = st.word();
                     format!("~ {f} assumes {a}, which rests on `{g}`'s contract ({w}; {what})")
                 };
-                (line, "assumes_changed", g, Some(st))
+                (line, "assumes_changed", g, Some(st), Some(c))
             });
             let mut rows = Vec::new();
             match before {
-                None => rows.push((format!("+ {f} assumes {a}"), "assumes", x.name.as_str(), now)),
+                None => rows.push((format!("+ {f} assumes {a}"), "assumes", x.name.as_str(), now, None)),
                 Some(o) if o.standing() == Some(Status::Proved) && now != Some(Status::Proved) => {
                     // A callee the wall cap stopped is not compared.
                     let callee = |g: &str| new.lines.get(g).is_some_and(|ls| ls.iter().any(|l| l.wall));
@@ -398,7 +423,7 @@ pub(super) fn compare(
                             None => word.to_string(),
                         };
                         let line = format!("~ {f} assumes {a}, now {shown} (was proved)");
-                        rows.push((line, "assumes_weaker", x.name.as_str(), now));
+                        rows.push((line, "assumes_weaker", x.name.as_str(), now, None));
                     }
                 }
                 Some(_) => {}
@@ -408,14 +433,14 @@ pub(super) fn compare(
             let at = (n_all.iter())
                 .find(|l| l.status == Status::Proved && l.assumes.iter().any(|a| a.kind == x.kind && a.name == x.name))
                 .map(|l| span_json(&new.src, l.span));
-            for (line, c, name, st) in rows {
+            for (line, c, name, st, under) in rows {
                 all_kept = false;
                 out.reasons
                     .push(Reason::new("contracts", c, Some(f.clone()), line.clone()));
                 out.rows.push(("not checked", line));
                 out.changes
                     .push(json!({"function": f, "program": entry, "change": c, "kind": x.kind,
-                    "name": name, "status": st.map(Status::word), "span": at}));
+                    "name": name, "status": st.map(Status::word), "span": at, "touched": under}));
             }
         }
         // A proof resting on a contract refuted here is not shown `kept`.

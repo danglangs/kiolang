@@ -621,6 +621,7 @@ json review contracts.proof_changes[].obligations[] string
 json review contracts.proof_changes[].program null
 json review contracts.proof_changes[].reason null
 json review contracts.proof_changes[].replay string
+json review contracts.proof_changes[].rests_on array
 json review contracts.proof_changes[].span object
 json review contracts.proof_changes[].span.col number
 json review contracts.proof_changes[].span.file string
