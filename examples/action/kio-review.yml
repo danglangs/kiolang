@@ -29,15 +29,14 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }} # NEW is the head; OLD is the base commit
           fetch-depth: 0 # the base's files are read from git
           persist-credentials: false
-      # Pin the action by commit SHA to trust only what you reviewed. RT2c's comment and status
-      # workflows need an action that writes coverage.json: the release after v0.1.44 (each release
-      # bumps the version, sha256 and SHA below; until then these name an older one).
-      - uses: danglangs/kiolang@v0.1.41
+      # Pin the action by commit SHA to trust only what you reviewed. The comment and status
+      # workflows need v0.1.45 or later (coverage.json).
+      - uses: danglangs/kiolang@367ebde2cbb6ed26b8206e484e62725d3b4a99d7 # v0.1.45
         with:
-          kio-version: v0.1.41
+          kio-version: v0.1.45
           # The release's kio-x86_64-unknown-linux-musl.tar.gz.sha256, so the archive is checked
           # against what you pinned, not only against a file from the same release.
-          kio-sha256: cb1f2f0a38e257471f9a424bc087a0f9ae80329dcad1b5ad6803f9fec5c33d5b # v0.1.41, kio-x86_64-unknown-linux-musl.tar.gz
+          kio-sha256: d53b01cf666b50d07c41c5347a9338b317699dabf80c65a08eb3f4ef89a540da # v0.1.45, kio-x86_64-unknown-linux-musl.tar.gz
           program: app.kio
           grants: app.grants
           # Every other program with a main is an entry with its grants file; one the review
