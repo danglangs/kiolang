@@ -1209,6 +1209,12 @@ comment tab-name 0
 posted tab-name "not reviewed by any job: lib"$'\t'"x"
 notposted tab-name 'not reviewed by any job: lib\tx'
 rm "$stub/files.json"
+# A NEL (U+0085) in a name, which tojson leaves raw: one row, not two.
+printf '%s\n' "[\"lib"$'\xc2\x85'"x\", null]" >"$stub/files.json"
+printf 'kio-review-a\t900\n' >"$stub/arts.tsv"
+comment nel-name 0
+posted nel-name 'not reviewed by any job: lib?x'
+rm "$stub/files.json"
 
 # RV8b: the status workflow's script against a stub gh: each verdict and status, the label's
 # author, time and presence, every pull request at the head, .github/, and untrusted verdict.json bytes.
@@ -1494,6 +1500,10 @@ printf '%s\n' '["lib\u0009x", null]' '["lib\\tx", null]' >"$st/files.json"
 nfiles 2
 status tab-name 0 pending '#7: waiting for approval: not reviewed by any job: lib?x'
 grep -q more "$st/status.json" && { echo "FAIL status tab-name: the covered name listed"; fail=1; }
+rm "$st/files.json"
+printf '%s\n' "[\"lib"$'\xc2\x85'"x\", null]" >"$st/files.json"
+nfiles 1
+status nel-name 0 pending '#7: waiting for approval: not reviewed by any job: lib?x'
 rm "$st/files.json"
 scov shop '["lib/fmt.kio"]'
 printf 'examples/backup/backup.kio\nexamples/backup/backup.grants\nshop/app.kio\nlib/fmt.kio\n' >"$st/files.txt"

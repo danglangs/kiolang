@@ -69,7 +69,7 @@ jobs:
               return json.loads(gh("api", path).stdout)
 
           def lines(path, jq):
-              return gh("api", "--paginate", path, "--jq", jq).stdout.splitlines()
+              return [r for r in gh("api", "--paginate", path, "--jq", jq).stdout.split("\n") if r]  # not splitlines(): U+0085, U+2028
 
           def plain(s, n=140):
               """S as a status description: printable ASCII, at most N characters."""

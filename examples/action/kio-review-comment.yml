@@ -112,9 +112,13 @@ jobs:
           info = json.loads(gh("api", f"repos/{repo}/pulls/{pr}").stdout)
           changed, base = info["changed_files"], info["base"]["sha"]
           rows = gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/files?per_page=100", "--jq",
-                    '.[] | [.filename, .previous_filename] | tojson').stdout.splitlines()
-          files = sorted({f for r in rows for f in json.loads(r) if isinstance(f, str) and f})
-          if changed > 3000 or len(rows) != changed or any(f.startswith(".github/") for f in files):
+                    '.[] | [.filename, .previous_filename] | tojson').stdout.split("\n")
+          rows = [r for r in rows if r]  # split on newline only: tojson leaves U+0085 and U+2028 raw
+          try:
+              files = sorted({f for r in rows for f in json.loads(r) if isinstance(f, str) and f})
+          except ValueError:
+              files = None
+          if files is None or changed > 3000 or len(rows) != changed or any(f.startswith(".github/") for f in files):
               post("This pull request changes .github/ (or more files than the API lists); no review summary shown.")
               sys.exit(0)
 
