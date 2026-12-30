@@ -9,6 +9,7 @@ permissions:
   contents: read
 jobs:
   review:
+    if: github.event.action != 'edited' || github.event.changes.base # an edit of the title or body is not reviewed
     runs-on: ubuntu-24.04 # the pinned z3 needs glibc 2.39
     # Several apps: a matrix, one artifact per job (kio-review-comment.yml posts each, and names
     # a job that left none). fail-fast off, so one app's failure does not cancel the others.

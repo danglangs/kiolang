@@ -191,16 +191,17 @@ def resolve_base(rev):
 def read_policy(path, rev):
     """PATH as it is at REV (the base), so a pull request cannot loosen its own policy: `key =
     value` lines, `allow = KIND, ..` (repeatable), `fuel_growth = PERCENT`, `memory_growth =
-    PERCENT`, `approve_by_label = KIND ..` and `never_approve = KIND ..` (RV8b; repeatable); `#`
-    comments. Returns (allow, limits, note, label), LABEL the kinds a label may approve."""
-    allow, limits, label, never = set(), {}, None, set()
+    PERCENT`, `approve_by_label = KIND ..`, `never_approve = KIND ..` and `approvers = LOGIN ..`
+    (RV8b; repeatable); `#` comments. Returns (allow, limits, note, label, approvers), LABEL the
+    kinds a label may approve, APPROVERS the logins whose label may (None: anyone with write access)."""
+    allow, limits, label, never, approvers = set(), {}, None, set(), None
     if not path:
-        return allow, limits, None, EXIT3 | GROWTH_KINDS
+        return allow, limits, None, EXIT3 | GROWTH_KINDS, None
     if safe_rel(path) != path:
         raise Stop(f"policy `{path}`: want a path relative to the repository root")
     r = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True)
     if r.returncode != 0:
-        return allow, limits, f"policy {path} is not in the base; the defaults apply until it is merged", EXIT3 | GROWTH_KINDS
+        return allow, limits, f"policy {path} is not in the base; the defaults apply until it is merged", EXIT3 | GROWTH_KINDS, None
     lines = r.stdout.decode("utf-8", errors="replace").splitlines()
     for n, line in enumerate(lines, 1):
         line = line.split("#", 1)[0].strip()
@@ -243,14 +244,20 @@ def read_policy(path, rev):
                 never |= kinds
             else:
                 label = (label or set()) | kinds
+        elif key == "approvers":
+            logins = [x for x in re.split(r"[\s,]+", value) if x]
+            bad = [x for x in logins if not re.fullmatch(r"[A-Za-z0-9-]{1,39}", x)]
+            if bad or not logins:
+                raise Stop(f"{where}: approvers wants GitHub logins, got `{clean(value)}`")
+            approvers = sorted(set(approvers or []) | {x.lower() for x in logins})
         else:
-            raise Stop(f"{where}: unknown key `{key}`; one of allow, fuel_growth, memory_growth, approve_by_label, never_approve")
+            raise Stop(f"{where}: unknown key `{key}`; one of allow, fuel_growth, memory_growth, approve_by_label, never_approve, approvers")
     if limits and "tests.removed" in allow:
         # A growth limit covers tests on both sides; a renamed test is removed and added.
         raise Stop(f"policy {path}: a growth limit with `allow = tests.removed` is void (rename a test and it is not compared); drop one")
     if label and label & never:
         raise Stop(f"policy {path}: {', '.join(sorted(label & never))} in both approve_by_label and never_approve; drop one")
-    return allow, limits, None, (EXIT3 | GROWTH_KINDS if label is None else label) - never
+    return allow, limits, None, (EXIT3 | GROWTH_KINDS if label is None else label) - never, approvers
 
 
 # --- the summary, from the json ---------------------------------------------------------------
@@ -941,7 +948,7 @@ def main():
     mode = env.get("RV_REVIEW_REQUIRED") or "fail"
     if mode not in ("fail", "pass"):
         raise Stop(f"review-required `{clean(mode)}`: want fail or pass")
-    allow, limits, note, label = read_policy(env.get("RV_POLICY", ""), base)
+    allow, limits, note, label, approvers = read_policy(env.get("RV_POLICY", ""), base)
     old_root = os.path.join(out_dir, "base")
     links = write_old(base, repo_program, old_root)
     links_removed = [x for x in links if not os.path.lexists(x)]
@@ -990,7 +997,7 @@ def main():
     head = git("rev-parse", "--verify", "HEAD^{commit}").strip()
     items = approval_items(failing, label) if v == "REVIEW REQUIRED" else []
     with open(os.path.join(out_dir, "verdict.json"), "w", encoding="utf-8") as f:
-        json.dump({"verdict": word, "head_sha": head, "base_sha": base, "items": items}, f)
+        json.dump({"verdict": word, "head_sha": head, "base_sha": base, "items": items, "approvers": approvers}, f)
     return 1 if v == "FAILED" else 0
 
 

@@ -1,8 +1,8 @@
 # .github/workflows/kio-review-status.yml (optional): sets the commit status `kio review` on a pull
 # request's head, for branch protection to require. With `review-required: pass` in kio-review.yml,
 # a REVIEW REQUIRED passes the review job and this status stays `pending` until someone with write
-# access who wrote none of the pull request's commits adds the label `kio-review: approved` after
-# the review of that head and base finished; OK is `success`, FAILED and anything this workflow
+# access who wrote none of the pull request's commits (and is in the policy's `approvers`, when
+# set) adds the label `kio-review: approved` after the review of that head and base finished; OK is `success`, FAILED and anything this workflow
 # cannot read are `failure`. It runs from the default branch and never checks out or runs the pull
 # request's code. A pull request can change the review workflow, so it can write anything into the
 # artifacts: they are untrusted text, and the head, base, labels and permissions come from the API.
@@ -112,7 +112,10 @@ jobs:
               item = lambda i: (isinstance(i, dict) and set(i) == {"key", "kind", "what", "approvable"}
                                 and all(isinstance(i[k], str) and len(i[k]) <= MAX_FIELD for k in ("key", "kind", "what"))
                                 and isinstance(i["approvable"], bool))
-              if not (isinstance(v, dict) and set(v) == {"verdict", "head_sha", "base_sha", "items"}
+              logins = lambda a: a is None or (isinstance(a, list) and len(a) <= MAX_ITEMS
+                                                and all(isinstance(x, str) and re.fullmatch(r"[a-z0-9-]{1,39}", x) for x in a))
+              if not (isinstance(v, dict) and set(v) == {"verdict", "head_sha", "base_sha", "items", "approvers"}
+                      and logins(v["approvers"])
                       and v["verdict"] in ("ok", "review_required", "failed")
                       and isinstance(v["items"], list) and len(v["items"]) <= MAX_ITEMS and all(map(item, v["items"]))
                       and (v["verdict"] == "review_required") == bool(v["items"])):
@@ -132,17 +135,21 @@ jobs:
               if not SHA.fullmatch(base):
                   raise Bad("the pull request's base is not a commit id")
               # A pull request that changes .github/ can change what the review ran: never approved.
-              # The files of this head against this base; every one listed, or not trusted.
-              files = lines(f"repos/{repo}/compare/{base}...{sha}?per_page=100", ".files[]? | .filename, (.previous_filename // empty)")
-              if any(f.startswith(".github/") for f in files):
+              # The files of this head against this base, one row each (a rename: both names); the
+              # compare lists at most 300, so every one listed, or not trusted.
+              rows = lines(f"repos/{repo}/compare/{base}...{sha}?per_page=100", '.files[]? | [.filename, (.previous_filename // "")] | @tsv')
+              if any(f.startswith(".github/") for r in rows for f in r.split("\t")):
                   return "failure", "changes .github/: a maintainer merges it by hand", None
-              if pr["changed_files"] > 3000 or len(set(files)) < pr["changed_files"]:
-                  return "failure", "more changed files than the API lists: a maintainer merges it by hand", None
-              # The latest run of the review for this head, from this pull request's repository and branch.
+              if len(rows) >= 300 or pr["changed_files"] >= 300:
+                  return "failure", f"too many files to check: {max(len(rows), pr['changed_files'])}", None
+              if len(rows) != pr["changed_files"]:
+                  return "failure", f"the API lists {len(rows)} of {pr['changed_files']} changed files: a maintainer merges it by hand", None
+              # The latest run of the review for this head, from this pull request's repository and branch;
+              # a run kio-review.yml skipped (an edit that kept the base) is not a review.
               runs = [json.loads(r) for r in lines(f"repos/{repo}/actions/runs?event=pull_request&head_sha={sha}&per_page=100",
                                                    f'.workflow_runs[] | select(.path == "{WORKFLOW}") | tojson')]
               runs = [r for r in runs if r["head_sha"] == sha and r["head_branch"] == pr["head"]["ref"]
-                      and (r.get("head_repository") or {}).get("full_name") == head_repo]
+                      and (r.get("head_repository") or {}).get("full_name") == head_repo and r.get("conclusion") != "skipped"]
               if not runs:
                   return "pending", WAIT, None
               run = max(runs, key=lambda r: (when(r["created_at"]), r["id"]))
@@ -197,6 +204,9 @@ jobs:
                                                                                     ".[] | (.author.login // empty), (.committer.login // empty)")}
               if login.lower() in authors:
                   print(f"label by {login}, an author of the pull request or its commits; ignored")
+                  return "pending", wait, url
+              if any(v["approvers"] is not None and login.lower() not in v["approvers"] for v in verdicts):
+                  print(f"label by {login}, not in the policy's approvers; ignored")
                   return "pending", wait, url
               r = gh("api", f"repos/{repo}/collaborators/{login}/permission", check=False)
               perm = json.loads(r.stdout).get("permission") if r.returncode == 0 else None

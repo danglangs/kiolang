@@ -98,6 +98,8 @@ printf 'approve_by_label = authority.added tests.removed\n' >policies/label.poli
 printf 'approve_by_label = authority.nope\n' >policies/label-unknown.policy
 printf 'never_approve = contracts.refuted\n' >policies/label-exit1.policy
 printf 'approve_by_label = authority.added\nnever_approve = authority.added\n' >policies/label-both.policy
+printf 'approvers = Alice, bob\napprovers = alice\n' >policies/approvers.policy
+printf 'approvers = alice evil@example.com\n' >policies/approvers-bad.policy
 git add -A && git commit -qm base
 
 # Case branches, each one commit on main.
@@ -482,6 +484,11 @@ vj rr-pass 'v["verdict"] == "review_required" and v["head_sha"] == h and v["base
 vj rr-pass 'v["items"] == [{"key": "grant audit", "kind": "authority.added, authority.grants_widened", "what": "+ audit: Dir (write); app.grants: + --dir audit=audit", "approvable": True}]'
 run rr-never grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/never.policy
 vj rr-never '[i["approvable"] for i in v["items"]] == [False]'
+vj rr-pass 'v["approvers"] is None'
+run rr-approvers grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/approvers.policy
+vj rr-approvers 'v["approvers"] == ["alice", "bob"]'
+run approvers-bad grant 1 FAILED RV_REVIEW_REQUIRED=pass RV_POLICY=policies/approvers-bad.policy
+has approvers-bad 'policy policies/approvers-bad.policy:1: approvers wants GitHub logins'
 run rr-label grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/label.policy
 vj rr-label '[i["approvable"] for i in v["items"]] == [False]'
 run rr-fuel grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/fuel.policy
@@ -1101,7 +1108,7 @@ runs() {
 # verdict JSON: kio-review's verdict.json.
 verdict() { mkdir -p "$st/art/kio-review"; printf '%s' "$1" >"$st/art/kio-review/verdict.json"; : >"$st/art/kio-review/summary.md"; }
 item='{"key": "grant audit", "kind": "authority.added, authority.grants_widened", "what": "+ audit: Dir (write); app.grants: + --dir audit=audit", "approvable": true}'
-rr='{"verdict": "review_required", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": ['"$item"']}'
+rr='{"verdict": "review_required", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": ['"$item"'], "approvers": null}'
 approved='[{"name": "kio-review: approved"}]'
 echo "7 $head" >"$st/open.txt"
 pr '[]'
@@ -1112,11 +1119,11 @@ printf 'kio-review\t300\n' >"$st/arts.tsv"
 : >"$st/events.tsv"
 for u in alice carol dave; do echo write >"$st/perm/$u"; done
 echo read >"$st/perm/mallory"
-verdict '{"verdict": "ok", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": []}'
+verdict '{"verdict": "ok", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": [], "approvers": null}'
 status ok 0 success '#7: OK'
 [ "$(cat "$st/status-sha")" = $head ] || { echo "FAIL status ok: not on the head"; fail=1; }
 grep -qF "api --paginate repos/o/r/compare/$basesha...$head?per_page=100" "$st/log" || { echo "FAIL status ok: files not from compare"; fail=1; }
-verdict '{"verdict": "failed", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": []}'
+verdict '{"verdict": "failed", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": [], "approvers": null}'
 runs completed '"failure"'
 status failed 0 failure '#7: FAILED'
 runs completed '"success"'
@@ -1196,7 +1203,16 @@ printf 'shop/app.kio\n.github/workflows/kio-review.yml\n' >"$st/files.txt"
 status github 0 failure '#7: changes .github/: a maintainer merges it by hand'
 grep -q 'actions/runs' "$st/log" && { echo "FAIL status github: read the runs"; fail=1; }
 : >"$st/files.txt"
-status unlisted 0 failure '#7: more changed files than the API lists'
+status unlisted 0 failure '#7: the API lists 0 of 1 changed files'
+# A rename is one file with two names: 300 renames and a .github/ edit (301 files, the compare
+# lists 300) is too many to check, not a pass.
+seq 1 300 | awk '{ printf "new/f%d\told/f%d\n", $1, $1 }' >"$st/files.txt"
+sed 's/"changed_files": 1/"changed_files": 301/' "$st/pr-7.json" >"$st/x" && mv "$st/x" "$st/pr-7.json"
+status renames 0 failure '#7: too many files to check: 301'
+printf 'new/a\told/a\nshop/app.kio\t\n' >"$st/files.txt"
+sed 's/"changed_files": 301/"changed_files": 2/' "$st/pr-7.json" >"$st/x" && mv "$st/x" "$st/pr-7.json"
+status rename-counted 0 success '#7: approved by alice:'
+pr "$approved"
 printf 'shop/app.kio\n' >"$st/files.txt"
 verdict "${rr/true/false}"
 status never 0 failure '#7: needs a policy change: + audit: Dir (write)'
@@ -1204,11 +1220,11 @@ status never 0 failure '#7: needs a policy change: + audit: Dir (write)'
 # UTF-8, too large, nested deep, no file, a symlink.
 verdict "${rr/$head/$other}"
 status forged-head 1 failure 'not evaluated: kio-review: verdict.json is not for the pull request'"'"'s head'
-verdict '{"verdict": "ok", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": ['"$item"']}'
+verdict '{"verdict": "ok", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": ['"$item"'], "approvers": null}'
 status ok-with-items 1 failure 'not evaluated: kio-review: verdict.json is not what review.py writes'
-verdict '{"verdict": "review_required", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": [{"key": "k", "kind": "k", "what": "w", "approvable": 1}]}'
+verdict '{"verdict": "review_required", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": [{"key": "k", "kind": "k", "what": "w", "approvable": 1}], "approvers": null}'
 status not-bool 1 failure 'not evaluated: kio-review: verdict.json is not what review.py writes'
-verdict '{"verdict": "ok", "verdict": "review_required", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": []}'
+verdict '{"verdict": "ok", "verdict": "review_required", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": [], "approvers": null}'
 status duplicate 1 failure 'not evaluated: kio-review: verdict.json is not JSON'
 verdict '{"verdict": "ok", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": [], "x": NaN}'
 status nan 1 failure 'not evaluated: kio-review: verdict.json is not JSON'
@@ -1223,12 +1239,28 @@ status missing 1 failure 'not evaluated: kio-review: no verdict.json'
 ln -s /etc/hosts "$st/art/kio-review/verdict.json"
 status symlink 1 failure 'not evaluated: kio-review: no verdict.json'
 rm "$st/art/kio-review/verdict.json"
+# The policy's approvers: only they approve (still with write access, not an author, after the run).
+verdict "${rr/\"approvers\": null/\"approvers\": [\"bob\"]}"
+status not-an-approver 0 pending '#7: waiting for approval:'
+verdict "${rr/\"approvers\": null/\"approvers\": [\"bob\", \"alice\"]}"
+status an-approver 0 success '#7: approved by alice:'
+verdict "${rr/\"approvers\": null/\"approvers\": [\"Alice\"]}"
+status approvers-shape 1 failure 'not evaluated: kio-review: verdict.json is not what review.py writes'
+# An edit that keeps the base: kio-review.yml skips the run, and the approval stands; a base
+# edit re-runs the review, and the status waits for it.
+verdict "$rr"
+skipped='{"id": 100, "path": ".github/workflows/kio-review.yml", "head_sha": "'$head'", "head_branch": "topic", "head_repository": '"$fork"', "created_at": "2026-12-29T10:10:00Z", "updated_at": "2026-12-29T10:10:01Z", "status": "completed", "conclusion": "skipped", "html_url": "https://github.com/o/r/actions/runs/100"}'
+echo "$skipped" >>"$st/runs.txt"
+status title-edit 0 success '#7: approved by alice:' ACTION=edited
+echo "${skipped//skipped/null}" | sed 's/"id": 100/"id": 101/; s/"completed"/"in_progress"/' >>"$st/runs.txt"
+status base-edit 0 pending '#7: kio review is running' ACTION=edited
+runs completed '"success"'
 # Hidden characters in an item are `?` in the description.
 verdict "${rr/+ audit: Dir (write)/+ audit\\u202e: Dir}"
 status hidden 0 success '#7: approved by alice: + audit?: Dir'
 # A matrix: every kio-review* artifact is read, others are not; one REVIEW REQUIRED makes it pending.
 mkdir -p "$st/art/kio-review-a" "$st/art/other"
-printf '{"verdict": "ok", "head_sha": "%s", "base_sha": "%s", "items": []}' $head $basesha >"$st/art/kio-review-a/verdict.json"
+printf '{"verdict": "ok", "head_sha": "%s", "base_sha": "%s", "items": [], "approvers": null}' $head $basesha >"$st/art/kio-review-a/verdict.json"
 verdict "$rr"
 printf 'kio-review\t300\nkio-review-a\t300\nother\t9\n' >"$st/arts.tsv"
 pr '[]'
@@ -1252,6 +1284,10 @@ rm "$st/failpost"
 # kio-review.yml re-runs on a retarget or reopen.
 grep -qF 'types: [opened, synchronize, reopened, edited]' "$here/../../examples/action/kio-review.yml" ||
     { echo "FAIL kio-review.yml: pull_request types"; fail=1; }
+grep -qF "if: github.event.action != 'edited' || github.event.changes.base" "$here/../../examples/action/kio-review.yml" ||
+    { echo "FAIL kio-review.yml: an edit that keeps the base is reviewed"; fail=1; }
+grep -qF "github.event.workflow_run.conclusion != 'skipped'" "$here/../../examples/action/kio-review-comment.yml" ||
+    { echo "FAIL kio-review-comment.yml: a skipped run replaces the comment"; fail=1; }
 
 [ $fail = 0 ] && echo "all passed; summaries in $work"
 exit $fail
