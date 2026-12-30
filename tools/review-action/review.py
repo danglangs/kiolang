@@ -993,7 +993,9 @@ def main():
     links = write_old(base, repo_program, old_root)
     # Removed: no symlink or file at its place now (an empty directory a submodule leaves, R13).
     links_removed = [x for x in links if not (os.path.islink(x) or os.path.isfile(x))]
-    root = posixpath.dirname(repo_program)
+    # The directory's tree as git holds it: through a linked working directory, the target's.
+    real = os.path.relpath(os.path.realpath(posixpath.dirname(repo_program) or "."), os.path.realpath("."))
+    root = "" if real == "." else real.replace(os.sep, "/")
     old_subs, new_subs = gitlinks(base, root), gitlinks("HEAD", root)
     subs = sorted({x for x, _ in old_subs + new_subs})
     subs_new = [x for x, sha in new_subs if (x, sha) not in old_subs]

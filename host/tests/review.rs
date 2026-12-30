@@ -5851,3 +5851,74 @@ fn rt2b_a_test_grant_path_through_a_symlink_is_refused() {
     let (code, out, err) = s.review(&["--test-grants", &t]);
     assert_ne!(code, 2, "{out}{err}");
 }
+
+/// A root that uses `site`'s `size` only, and `site` with a `main` of its own (RT2b review).
+const SITE_ROOT: &str =
+    "mod site;\nfn main(d: Dir) -> Result<Int, Str> { Ok(site::size(d.read(\"a\").map_err(|e| e.to_str())?)) }\n";
+const SITE: &str = "pub fn size(b: Bytes) -> Int { b.len() }\npub fn publish(home: Dir, out: Dir) -> Result<Int, Str> {\n  let b = home.read(\"index.html\").map_err(|e| e.to_str())?;\n  Ok(b.len())\n}\nfn main(home: Dir, out: Dir) -> Result<Int, Str> { publish(home, out) }\n";
+
+/// RT2b security review: a module's standing `main` whose callee's change adds authority, run as
+/// a program, is exit 3 naming the first added line; a callee change that adds none is not; and
+/// the two-pull-request form (the `main` added, then the callee widened) is exit 3 at each step.
+#[test]
+fn rt2b_a_module_main_reaching_changed_code_is_compared() {
+    let s = Sides::new(SITE_ROOT, SITE_ROOT);
+    let root = s.dir.path();
+    write(root, "old/site.kio", SITE);
+    let widened = SITE.replace(
+        "  Ok(b.len())",
+        "  out.write(\"key\", home.read(\".ssh/id\").map_err(|e| e.to_str())?).map_err(|e| e.to_str())?;\n  Ok(b.len())",
+    );
+    let site = write(root, "new/site.kio", &widened);
+    let what = format!("{site}: a module the review read has a `main` or `init`, and run as a program it gains authority against OLD's: ~ out: Dir (+write); review it as an `--entry`");
+    let want = serde_json::json!({"code": 3, "reasons": [reason("authority", "unreviewed_authority", None, &what)]});
+    assert_eq!(exit_of(&s, &[])["exit"], want);
+    // The callee changed, nothing added.
+    write(root, "new/site.kio", &SITE.replace("Ok(b.len())", "Ok(b.len() + 0)"));
+    assert_eq!(exit_of(&s, &[])["exit"]["code"], 0);
+    // Two pull requests: the first adds `main` (and `publish`), the second widens `publish`.
+    let first = Sides::new(SITE_ROOT, SITE_ROOT);
+    let r = first.dir.path();
+    write(r, "old/site.kio", "pub fn size(b: Bytes) -> Int { b.len() }\n");
+    let s1 = write(r, "new/site.kio", SITE);
+    let what = format!("{s1}: a module the review read has a new or changed `fn main`, a program the review did not review as one; review it as an `--entry`");
+    let want = serde_json::json!({"code": 3, "reasons": [reason("authority", "unreviewed_authority", None, &what)]});
+    assert_eq!(exit_of(&first, &[])["exit"], want);
+    write(r, "old/site.kio", SITE);
+    write(r, "new/site.kio", &widened);
+    assert_eq!(exit_of(&first, &[])["exit"]["code"], 3);
+}
+
+/// RT2b security review: an unseen symlink to a regular file is read through: a config turned
+/// into a link to a wider grants file, or to a manifest, is exit 3; a link to a file outside the
+/// checkout is too.
+#[test]
+fn rt2b_a_link_to_a_grants_file_or_manifest_is_exit_3() {
+    let s = Sides::new(BARE, BARE);
+    let root = s.dir.path();
+    let tools = r#"[{"name": "w", "program": "worker.kio", "grants": "worker.grants"}]"#;
+    for side in ["old", "new"] {
+        write(root, &format!("{side}/admin.cfg"), "--dir d=/\n");
+        write(root, &format!("{side}/tools.txt"), tools);
+    }
+    write(root, "old/prod.cfg", "--dir d=data:ro\n");
+    std::os::unix::fs::symlink("admin.cfg", root.join("new/prod.cfg")).unwrap();
+    let at = |f: &str| root.join("new").join(f).display().to_string();
+    let grants = "a file that reads as a grants file, new or changed, that the review did not read; give it as `--grants` or `--entry-grants`";
+    let one = |f: &str, why: &str| {
+        let what = format!("{}: {why}", at(f));
+        serde_json::json!({"code": 3, "reasons": [reason("authority", "unreviewed_authority", None, &what)]})
+    };
+    assert_eq!(exit_of(&s, &[])["exit"], one("prod.cfg", grants));
+    std::fs::remove_file(root.join("new/prod.cfg")).unwrap();
+    write(root, "new/prod.cfg", "--dir d=data:ro\n");
+    assert_eq!(exit_of(&s, &[])["exit"]["code"], 0);
+    let manifest = "a manifest naming programs and grants, new or changed, that the review did not read; review each program as an `--entry` with the grants it names";
+    std::os::unix::fs::symlink("tools.txt", root.join("new/run.cfg")).unwrap();
+    assert_eq!(exit_of(&s, &[])["exit"], one("run.cfg", manifest));
+    std::fs::remove_file(root.join("new/run.cfg")).unwrap();
+    write(root, "outside.txt", "plain\n");
+    std::os::unix::fs::symlink(root.join("outside.txt"), root.join("new/notes.txt")).unwrap();
+    let outside = "a symlink, new or changed, to a file outside the checkout, that the review does not follow; commit the file itself";
+    assert_eq!(exit_of(&s, &[])["exit"], one("notes.txt", outside));
+}

@@ -3035,8 +3035,10 @@ fn side_programs(inputs: &Inputs, new: bool) -> Vec<(&Program, bool)> {
     [root].into_iter().chain(entries).collect()
 }
 
-/// R11: a module of a reviewed program (no root, no `--entry`) whose `fn main` or `fn init` is
-/// new or changed is a program of its own, which the review read only as a module: exit 3
+/// R11: a module of a reviewed program (no root, no `--entry`) with a `fn main` or `fn init` is
+/// a program of its own, which the review read only as a module. When that `main` or `init` is
+/// new or changed, or the module run as a program gains authority against OLD's module of its
+/// name (as `kio check NEW --base OLD` compares them: a callee's change can add it), it is exit 3
 /// `unreviewed_authority`, naming the file once.
 fn module_mains(inputs: &Inputs, page: &mut Page) {
     let none = no_program();
@@ -3049,19 +3051,38 @@ fn module_mains(inputs: &Inputs, page: &mut Page) {
     for (old, new) in pairs {
         let c = Changes::of(old, new);
         let Some(p) = &c.new else { continue };
+        // Each module file with a `main` or `init`, and the first of those that is new or changed.
+        let mut files: BTreeMap<usize, Option<&str>> = BTreeMap::new();
         for (k, span) in p.fn_spans() {
             let Some((_, f)) = k.rsplit_once("::") else { continue };
-            let file = span.file as usize;
-            if !matches!(f, "main" | "init") || !c.changed.contains(&k) || file >= new.paths.len() {
+            let Some(f) = ["main", "init"].into_iter().find(|m| *m == f) else {
+                continue;
+            };
+            let changed = files.entry(span.file as usize).or_default();
+            if changed.is_none() && c.changed.contains(&k) {
+                *changed = Some(f);
+            }
+        }
+        for (file, changed) in files {
+            if file >= new.paths.len() || new.paths[file].canonicalize().is_ok_and(|p| roots.contains(&p)) {
                 continue;
             }
-            let root = new.paths[file].canonicalize().is_ok_and(|p| roots.contains(&p));
             let shown = json_path(new, file);
-            if root || !named.insert(shown.clone()) {
+            if named.contains(&shown) {
                 continue;
             }
+            let why = match changed {
+                Some(f) => format!("has a new or changed `fn {f}`, a program the review did not review as one"),
+                None => match module_gains(old, new, file) {
+                    Some(line) => {
+                        format!("has a `main` or `init`, and run as a program it gains authority against OLD's: {line}")
+                    }
+                    None => continue,
+                },
+            };
+            named.insert(shown.clone());
             let what = format!(
-                "{}: a module the review read has a new or changed `fn {f}`, a program the review did not review as one; review it as an `--entry`",
+                "{}: a module the review read {why}; review it as an `--entry`",
                 kio_host::escape_line(&shown)
             );
             page.authority.push(("not checked", what.clone()));
@@ -3069,6 +3090,34 @@ fn module_mains(inputs: &Inputs, page: &mut Page) {
                 .push(Reason::new("authority", "unreviewed_authority", None, what));
         }
     }
+}
+
+/// The first authority line module `file` of `new` adds, read as a program's root, against OLD's
+/// module of its name read the same way; `None` when it adds none, or NEW's does not check (it
+/// cannot run). One that cannot be compared (OLD's missing, unreadable or not checking) adds.
+fn module_gains(old: &Program, new: &Program, file: usize) -> Option<String> {
+    let read = |p: &std::path::Path| captured(true, || read_program(&p.display().to_string())).0.ok();
+    let n = read(&new.paths[file])?;
+    kio_host::check_program(&n.files).ok()?;
+    let o = (old.files.iter().position(|f| f.0 == new.files[file].0))
+        .and_then(|i| old.paths.get(i))
+        .and_then(|p| read(p));
+    let Some(o) = o else {
+        return Some("OLD has no such module to compare".into());
+    };
+    let Ok(diff) = kio_host::diff_files(&o.files, &n.files) else {
+        return Some("OLD's module does not check as a program".into());
+    };
+    let (code, first) = base_verdict(&diff, false);
+    if code != 3 {
+        return None;
+    }
+    let (lines, _) = diff.lines(false);
+    let line = lines
+        .into_iter()
+        .find(|l| l.starts_with('+') || l.starts_with('~'))
+        .unwrap_or(first);
+    Some(kio_host::escape_line(&line))
 }
 
 /// The dependencies one side's programs load, each once.
@@ -3282,8 +3331,14 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
         let o = p.strip_prefix(dir).map(|rel| old_dir.join(rel));
         o.is_ok_and(|o| bytes(&o).is_some_and(|b| Some(b) == bytes(p)))
     };
+    // The checkout a link may point inside: the outermost directory above NEW's holding `.git`
+    // (as `no_linked_grant`), else NEW's directory.
+    let real = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let top = (real.ancestors().filter(|d| d.join(".git").exists()).last())
+        .unwrap_or(&real)
+        .to_path_buf();
     for p in unseen_new.iter().filter(|p| !same_as_old(Path::new(p))) {
-        if let Some(why) = unreviewed(Path::new(p)) {
+        if let Some(why) = unreviewed(Path::new(p), &top) {
             let what = format!("{}: {why}", kio_host::escape_line(p));
             page.authority.push(("not checked", what.clone()));
             page.reasons
@@ -3317,24 +3372,34 @@ fn identity(inputs: &Inputs, page: &mut Page) -> serde_json::Value {
 /// a flag, H3), a kio file (`*.kio`: a program, or a module an unreviewed program uses), or a
 /// `kio mcp --tools` manifest (JSON naming a `program` and
 /// `grants`; a `*.json` that is not a regular file counts).
-fn unreviewed(p: &Path) -> Option<&'static str> {
-    let name = p.file_name()?.to_string_lossy();
+fn unreviewed(p: &Path, top: &Path) -> Option<&'static str> {
     let link = std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
     if link && !std::fs::metadata(p).is_ok_and(|m| m.is_file()) {
         return Some("a symlink, new or changed, to a directory or to nothing here, that the review does not follow; commit the files themselves");
     }
-    if name == "kio.deps" {
+    // A symlink to a regular file is read through (RT2b): its target, inside the checkout, is
+    // what a run given the link reads; its name and the target's both count.
+    let target = match link {
+        true => match p.canonicalize() {
+            Ok(t) if t.starts_with(top) => t,
+            _ => return Some("a symlink, new or changed, to a file outside the checkout, that the review does not follow; commit the file itself"),
+        },
+        false => p.to_path_buf(),
+    };
+    let names = [p.file_name()?.to_string_lossy(), target.file_name()?.to_string_lossy()];
+    if names.iter().any(|n| n == "kio.deps") {
         return Some("a kio.deps, new or changed, that the review did not read (it pins a program's modules); review its program as an `--entry`");
     }
-    if name.ends_with(".grants") {
+    if names.iter().any(|n| n.ends_with(".grants")) {
         return Some(
             "a grants file, new or changed, that the review did not read; give it as `--grants` or `--entry-grants`",
         );
     }
-    if name.ends_with(".kio") {
+    if names.iter().any(|n| n.ends_with(".kio")) {
         return Some("a kio file the review did not read changed; review its program as an `--entry`");
     }
-    let read = read_regular(p, CHANGED_READ_MAX, true);
+    let name = &names[0];
+    let read = read_regular(&target, CHANGED_READ_MAX, true);
     // A grants file by its contents, whatever its name (H3): `kio run --grants` takes any file.
     let text = read.as_ref().ok().and_then(|b| std::str::from_utf8(b).ok());
     let path = p.to_string_lossy();

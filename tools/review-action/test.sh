@@ -297,6 +297,10 @@ git commit -qm sub-rm
 git checkout -qb with-sub main
 git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),shop/ext"
 git commit -qm with-sub
+# A working directory that is a link to the app's: its target's submodule entries count.
+git checkout -qb store-sub with-sub
+ln -s shop store
+git add store && git commit -qm store-sub
 git checkout -q main
 
 # CASE BRANCH WANT_EXIT WANT_VERDICT [VAR=VALUE ..]: review.py at BRANCH, as action.yml runs it.
@@ -442,6 +446,8 @@ has sub-new '  fails: authority.unreviewed_authority: shop/ext: a submodule, new
 run sub-kept with-sub 0 OK RV_BASE=with-sub
 marked sub-kept no
 has sub-kept '  submodules kio cannot read: shop/ext'
+run store-sub store-sub 1 'REVIEW REQUIRED' RV_WORKDIR=store RV_PROGRAM=app.kio RV_GRANTS=app.grants
+has store-sub '  fails: authority.unreviewed_authority: shop/ext: a submodule, new or changed, that kio cannot read; commit the files themselves'
 run widen-ro widen-ro 1 'REVIEW REQUIRED'
 has widen-ro '  fails: authority.grants_widened: app.grants: + --dir orders=orders'
 marked widen-ro no
