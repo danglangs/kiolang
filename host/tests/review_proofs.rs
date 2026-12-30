@@ -837,6 +837,14 @@ fn a_change_a_clause_of_an_unproved_contract_reaches_is_not_kept() {
     let new = CIRCULAR.replace("{ cols(n) }", "{ cols(n) - 1 }");
     let row = "~ pad rests on `cols`'s contract (unknown; `pad`, which it uses, changed)";
     assert_eq!(case(CIRCULAR, &new, "pad"), (3, vec![changed("pad", row)], false));
+    // The clause helper shares its name with a struct (RT2b keys both under one name).
+    let same = format!("struct Usable {{ x: Int }}\n\n{}", CLAUSE.replace("usable", "Usable"));
+    let new = same.replace("d >= base + LO", "d > base + LO");
+    let row = "~ next_try rests on `delay`'s contract (unknown; `Usable`, which it uses, changed)";
+    assert_eq!(
+        case(&same, &new, "next_try"),
+        (3, vec![changed("next_try", row)], false)
+    );
 }
 
 #[test]
