@@ -12,7 +12,7 @@ use cap_std::ambient_authority;
 use cap_std::fs::{Dir as RealDir, OpenOptions, OpenOptionsExt};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Seek, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::RecvTimeoutError;
@@ -847,36 +847,57 @@ const RESERVED_HEADERS: [&str; 8] = [
     "keep-alive",
 ];
 
-/// Whether a connection may go to `ip`: not loopback, private, link-local, unspecified,
-/// multicast or shared (CGNAT) space. IPv4-mapped and NAT64 IPv6 addresses are judged as the IPv4
-/// address inside.
+/// IPv4 ranges that are not globally routable, beyond `Ipv4Addr`'s own checks (RFC 6890).
+const V4_NOT_PUBLIC: [(Ipv4Addr, u32); 8] = [
+    (Ipv4Addr::new(0, 0, 0, 0), 8),       // "this network", unspecified included
+    (Ipv4Addr::new(100, 64, 0, 0), 10),   // shared (CGNAT)
+    (Ipv4Addr::new(192, 0, 0, 0), 24),    // IETF protocol assignments
+    (Ipv4Addr::new(192, 0, 2, 0), 24),    // documentation
+    (Ipv4Addr::new(198, 18, 0, 0), 15),   // benchmarking
+    (Ipv4Addr::new(198, 51, 100, 0), 24), // documentation
+    (Ipv4Addr::new(203, 0, 113, 0), 24),  // documentation
+    (Ipv4Addr::new(240, 0, 0, 0), 4),     // reserved, broadcast included
+];
+
+/// IPv6 ranges that are not globally routable, or tunnels that can embed such an address
+/// (6to4, Teredo: refused outright, both deprecated).
+const V6_NOT_PUBLIC: [(Ipv6Addr, u32); 11] = [
+    (Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48), // local-use NAT64
+    (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),     // discard
+    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),    // Teredo
+    (Ipv6Addr::new(0x2001, 2, 0, 0, 0, 0, 0, 0), 48),    // benchmarking
+    (Ipv6Addr::new(0x2001, 0x10, 0, 0, 0, 0, 0, 0), 28), // ORCHID
+    (Ipv6Addr::new(0x2001, 0x20, 0, 0, 0, 0, 0, 0), 28), // ORCHIDv2
+    (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32), // documentation
+    (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),    // 6to4
+    (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),     // unique local
+    (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),    // link-local
+    (Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),    // site-local (deprecated)
+];
+
+/// Whether a connection may go to `ip`: not loopback, private, link-local, multicast, or in a
+/// range above. IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible (`::/96`, so `::` and `::1` too)
+/// and NAT64 (`64:ff9b::/96`) addresses are judged as the IPv4 address inside.
 fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            let o = v4.octets();
+            let in_range = |&(p, len): &(Ipv4Addr, u32)| (v4.to_bits() ^ p.to_bits()) >> (32 - len) == 0;
             !(v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
-                || v4.is_unspecified()
                 || v4.is_multicast()
-                || v4.is_broadcast()
-                || o[0] == 0
-                || (o[0] == 100 && o[1] & 0xc0 == 64))
+                || V4_NOT_PUBLIC.iter().any(in_range))
         }
         IpAddr::V6(v6) => {
-            let s = v6.segments();
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_public(v4.into());
             }
-            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-                let [a, b] = [s[6].to_be_bytes(), s[7].to_be_bytes()];
-                return is_public(Ipv4Addr::new(a[0], a[1], b[0], b[1]).into());
+            let s = v6.segments();
+            if s[..6] == [0; 6] || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                return is_public(Ipv4Addr::from_bits(v6.to_bits() as u32).into());
             }
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || s[0] & 0xfe00 == 0xfc00 // unique local
-                || s[0] & 0xffc0 == 0xfe80) // link-local
+            let in_range = |&(p, len): &(Ipv6Addr, u32)| (v6.to_bits() ^ p.to_bits()) >> (128 - len) == 0;
+            !(v6.is_multicast() || V6_NOT_PUBLIC.iter().any(in_range))
         }
     }
 }
@@ -5274,5 +5295,75 @@ mod tests {
         assert!(SecretValue::new(String::new()).is_err());
         assert!(SecretValue::new("v".repeat(HEADER_MAX + 1)).is_err());
         assert!(SecretValue::new("v".repeat(HEADER_MAX)).is_ok());
+    }
+
+    /// H107: one address of every range that is not public, real public addresses, and the
+    /// IPv4 inside `::ffff:`, `::` and `64:ff9b::` judged; 6to4 and Teredo are refused whole.
+    #[test]
+    fn special_purpose_addresses_are_not_public() {
+        let public = |s: &str| is_public(s.parse().unwrap());
+        for a in [
+            "0.1.2.3",
+            "10.0.0.1",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.1.1",
+            "172.16.0.1",
+            "192.0.0.8",
+            "192.0.2.1",
+            "192.168.1.1",
+            "198.18.0.1",
+            "198.19.255.255",
+            "198.51.100.7",
+            "203.0.113.9",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+        ] {
+            assert!(!public(a), "{a}");
+        }
+        for a in [
+            "::",
+            "::1",
+            "::10.0.0.1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::192.168.0.1",
+            "64:ff9b:1::808:808",
+            "100::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:1f::1",
+            "2001:20::1",
+            "2001:2f::1",
+            "2001:db8::1",
+            "fc00::1",
+            "fd00::1",
+            "fe80::1",
+            "fec0::1",
+            "feff::1",
+            "ff02::1",
+            "2002:808:808::1",                      // 6to4 of 8.8.8.8
+            "2001:0:4136:e378:8000:63bf:f7f7:f7f7", // Teredo, client 8.8.8.8
+        ] {
+            assert!(!public(a), "{a}");
+        }
+        for a in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "93.184.215.14",
+            "192.0.3.1",
+            "198.20.0.1",
+            "223.255.255.255",
+            "::8.8.8.8",
+            "::ffff:8.8.8.8",
+            "64:ff9b::8.8.8.8",
+            "2001:30::1",
+            "2001:4860:4860::8888",
+            "2003::1",
+            "2606:4700:4700::1111",
+            "2a00:1450:4001::1",
+        ] {
+            assert!(public(a), "{a}");
+        }
     }
 }
