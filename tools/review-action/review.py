@@ -211,18 +211,21 @@ def read_policy(path, rev):
     """PATH as it is at REV (the base), so a pull request cannot loosen its own policy: `key =
     value` lines, `allow = KIND, ..` (repeatable), `fuel_growth = PERCENT`, `memory_growth =
     PERCENT`, `approve_by_label = KIND ..`, `never_approve = KIND ..` and `approvers = LOGIN ..`
-    (RV8b; repeatable), `unreviewed_ok = GLOB ..` (RT2c; repeatable); `#` comments. Returns (allow,
-    limits, note, label, approvers, ok), LABEL the kinds a label may approve, APPROVERS the logins
-    whose label may (None: anyone with write access), OK the globs of paths no job needs to review."""
+    (RV8b; repeatable), `unreviewed_ok = GLOB ..` (RT2c; repeatable), `envelope = FLAG ..` (RV8c;
+    repeatable, kio reads them); `#` comments. Returns (allow, limits, note, label, approvers, ok,
+    never, text), LABEL the kinds a label may approve, APPROVERS the logins whose label may (None:
+    anyone with write access), OK the globs of paths no job needs to review, NEVER the kinds no label
+    or envelope approves, TEXT the file's bytes at the base (None: no policy there), for `kio review
+    --envelope`."""
     allow, limits, label, never, approvers, ok = set(), {}, None, set(), None, []
     every = EXIT3 | GROWTH_KINDS | {UNREVIEWED}
     if not path:
-        return allow, limits, None, every, None, ok
+        return allow, limits, None, every, None, ok, never, None
     if safe_rel(path) != path:
         raise Stop(f"policy `{path}`: want a path relative to the repository root")
     r = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True)
     if r.returncode != 0:
-        return allow, limits, f"policy {path} is not in the base; the defaults apply until it is merged", every, None, ok
+        return allow, limits, f"policy {path} is not in the base; the defaults apply until it is merged", every, None, ok, never, None
     lines = r.stdout.decode("utf-8", errors="replace").splitlines()
     for n, line in enumerate(lines, 1):
         line = line.split("#", 1)[0].strip()
@@ -277,14 +280,17 @@ def read_policy(path, rev):
             if bad or not globs:
                 raise Stop(f"{where}: unreviewed_ok wants globs of repository paths such as `*.md` or `docs/**`, got `{clean(value)}`")
             ok += [g for g in globs if g not in ok]
+        elif key == "envelope":
+            if not value:
+                raise Stop(f"{where}: envelope wants a grant, such as `--dir data=data:ro`")
         else:
-            raise Stop(f"{where}: unknown key `{key}`; one of allow, fuel_growth, memory_growth, approve_by_label, never_approve, approvers, unreviewed_ok")
+            raise Stop(f"{where}: unknown key `{key}`; one of allow, fuel_growth, memory_growth, approve_by_label, never_approve, approvers, unreviewed_ok, envelope")
     if limits and "tests.removed" in allow:
         # A growth limit covers tests on both sides; a renamed test is removed and added.
         raise Stop(f"policy {path}: a growth limit with `allow = tests.removed` is void (rename a test and it is not compared); drop one")
     if label and label & never:
         raise Stop(f"policy {path}: {', '.join(sorted(label & never))} in both approve_by_label and never_approve; drop one")
-    return allow, limits, None, (every if label is None else label) - never, approvers, ok
+    return allow, limits, None, (every if label is None else label) - never, approvers, ok, never, r.stdout
 
 
 # --- the summary, from the json ---------------------------------------------------------------
@@ -897,7 +903,8 @@ def grant_line(d, kind, what):
 
 
 def verdict(d, code, allow, limits):
-    """(verdict, why lines, ok, failing), FAILING the (kind, what) of each reason that fails."""
+    """(verdict, why lines, ok, failing), FAILING the (kind, what, inside) of each reason that fails,
+    INSIDE the envelope lines kio says cover it (RV8c), else None."""
     if code not in (0, 1, 3):
         raise Stop(f"kio review exited {code}: not an exit code a review gives (0, 1 or 3)")
     reasons = (d.get("exit") or {}).get("reasons")
@@ -910,10 +917,10 @@ def verdict(d, code, allow, limits):
         why.append(f"{tag}: {clean(kind)}: {clean(r.get('what'))}")
         why += grant_line(d, kind, r.get("what"))
         if tag == "fails":
-            failing.append((kind, str(r.get("what"))))
+            failing.append((kind, str(r.get("what")), envelope_lines(r.get("inside_envelope"))))
     _, over = resources(d, limits)
     why += [f"fails: {o}" for o in over]
-    failing += [(f"resources.{o.split()[1]}", o) for o in over]
+    failing += [(f"resources.{o.split()[1]}", o, None) for o in over]
     if code == 1:
         return "FAILED", why, False, failing
     if failing:
@@ -921,12 +928,21 @@ def verdict(d, code, allow, limits):
     return "OK", why, True, failing
 
 
-def approval_items(failing, label):
+def envelope_lines(v):
+    """A reason's `inside_envelope` (RV8c): its line numbers, or None for null, absent or any
+    other shape."""
+    ok = isinstance(v, list) and v and all(type(n) is int and n > 0 for n in v)
+    return sorted(set(v)) if ok else None
+
+
+def approval_items(failing, label, never):
     """verdict.json's items (RV8b): one per grant name, so a grant added in code and the grants-file
     line granting it are one item, keyed `grant NAME` (after an entry's prefix); any other reason is
-    an item of its own. Approvable when a label may approve every kind in it (LABEL)."""
+    an item of its own. Approvable when a label may approve every kind in it (LABEL). Inside the
+    envelope (RV8c, `inside_envelope`: the policy lines) only when every reason in it is and no kind
+    in it is in NEVER."""
     items = {}
-    for kind, what in failing:
+    for kind, what, inside in failing:
         key = f"{kind}: {what}"
         if kind == "authority.added":
             m = re.match(r"(.*?)\+ ([A-Za-z_][A-Za-z0-9_]*): ", what)
@@ -934,12 +950,20 @@ def approval_items(failing, label):
         elif kind == "authority.grants_widened":
             m = re.match(r"(.*?)\S+: \+ (--[a-z-]+) ([A-Za-z_][A-Za-z0-9_]*)(=| |$)", what)
             key = f"{m.group(1)}grant {m.group(3)}" if m and m.group(2) in GRANT_FLAGS else key
-        it = items.setdefault(clean(key), {"kind": [], "what": [], "approvable": True})
+        it = items.setdefault(clean(key), {"kind": [], "what": [], "approvable": True, "inside": set()})
         it["kind"].append(kind)
         it["what"].append(clean(what))
         it["approvable"] = it["approvable"] and kind in label
-    return [{"key": k, "kind": ", ".join(x["kind"]), "what": "; ".join(x["what"]), "approvable": x["approvable"]}
+        ok = it["inside"] is not None and inside and kind not in never
+        it["inside"] = it["inside"] | set(inside) if ok else None
+    return [{"key": k, "kind": ", ".join(x["kind"]), "what": "; ".join(x["what"]), "approvable": x["approvable"],
+             "inside_envelope": sorted(x["inside"]) if x["inside"] else None}
             for k, x in items.items()]
+
+
+def policy_lines(ns):
+    """`policy line 3` or `policy lines 3, 5`."""
+    return f"policy line{'s' if len(ns) > 1 else ''} {', '.join(map(str, ns))}"
 
 
 def workdir(wd):
@@ -982,7 +1006,7 @@ def main():
     mode = env.get("RV_REVIEW_REQUIRED") or "fail"
     if mode not in ("fail", "pass"):
         raise Stop(f"review-required `{clean(mode)}`: want fail or pass")
-    allow, limits, note, label, approvers, ok_globs = read_policy(env.get("RV_POLICY", ""), base)
+    allow, limits, note, label, approvers, ok_globs, never, policy = read_policy(env.get("RV_POLICY", ""), base)
     head = git("rev-parse", "--verify", "HEAD^{commit}").strip()
     # RT2c: what this job reviews, for the workflows' check that every changed file has a job: the
     # program's directory, which kio walks for unseen files (symlinks resolved; "" the root).
@@ -1010,6 +1034,12 @@ def main():
         argv += ["--test-grants", env["RV_TESTS"]]
     if solver:
         argv += ["--solver", solver]
+    if policy is not None:
+        # RV8c: kio decides which reasons the base's envelope covers.
+        envelope = os.path.join(out_dir, "policy-base")
+        with open(envelope, "wb") as f:
+            f.write(policy)
+        argv += ["--envelope", envelope]
     argv += shlex.split(env.get("RV_ARGS", ""))
 
     # One run: the json on stdout, the page to review.txt (RV3).
@@ -1047,9 +1077,12 @@ def main():
         tag = "allowed by policy" if kind in allow else "fails"
         why.append(f"{tag}: {kind}: {what}")
         if tag == "fails":
-            failing.append((kind, what))
+            failing.append((kind, what, None))
             if v == "OK":
                 v, ok, code = "REVIEW REQUIRED", False, 3
+    # RV8c: kio-review-status.yml approves an item inside the envelope without a label.
+    items = approval_items(failing, label, never) if v == "REVIEW REQUIRED" and mode == "pass" else []
+    why += [f"approved: inside the envelope ({policy_lines(i['inside_envelope'])}): {i['key']}" for i in items if i["inside_envelope"]]
     if note:
         why.append(note)
     finish(out_dir, summary(v, why, d, limits, env.get("RV_ARTIFACT") or "kio-review", links_removed, subs), v, code)
@@ -1058,7 +1091,6 @@ def main():
     # RV8b: kio-review-status.yml decides a REVIEW REQUIRED. It uses this file only when head_sha
     # and base_sha are the pull request's, as the API gives them.
     word = {"OK": "ok", "REVIEW REQUIRED": "review_required", "FAILED": "failed"}[v]
-    items = approval_items(failing, label) if v == "REVIEW REQUIRED" else []
     with open(os.path.join(out_dir, "verdict.json"), "w", encoding="utf-8") as f:
         json.dump({"verdict": word, "head_sha": head, "base_sha": base, "items": items, "approvers": approvers}, f)
     return 1 if v == "FAILED" else 0

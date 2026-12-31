@@ -6,12 +6,13 @@ use std::path::Path;
 
 mod api;
 mod contracts;
+mod envelope;
 mod mutant_proofs;
 mod mutants;
 mod proved;
 
 const USAGE: &str =
-    "usage: kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--seed s] [--mutants n] [--mutations file] [--solver PATH] [--json] [--json-and-page PATH] [--verbose]";
+    "usage: kio review <new.kio> --base <old.kio> [--grants file [grant flags]] [--test-grants file] [--requirements file] [--entry file [--entry-grants file [grant flags]] [--entry-test-grants file]].. [--envelope policy] [--seed s] [--mutants n] [--mutations file] [--solver PATH] [--json] [--json-and-page PATH] [--verbose]";
 
 /// The largest requirements file diffed, and the most line pairs the diff compares.
 const REQUIREMENTS_MAX: u64 = 1 << 20;
@@ -111,6 +112,8 @@ struct Inputs {
     solver: Option<prove::Solver>,
     /// `--verbose`: each proof's rlimit and each clause's fuel, and the solver's path.
     verbose: bool,
+    /// `--envelope`'s lines (RV8c).
+    envelope: Option<envelope::Envelope>,
 }
 
 /// `--requirements`' path as given, and on each side the file's path and text (`None`: absent).
@@ -398,7 +401,10 @@ pub(crate) fn review(path: &str, flags: &[&str], json: bool, verbose: bool) -> i
             return code;
         }
     };
-    let mut page = Page::default();
+    let mut page = Page {
+        envelope: inputs.envelope.clone(),
+        ..Page::default()
+    };
     let requirements = inputs.requirements.as_ref().map(requirements);
     let checks = authority(&inputs, &mut page);
     page.changed_json = match checks {
@@ -528,6 +534,9 @@ struct Reason {
     what: String,
     /// The row in plain words for the verdict line, when it differs (RV8a); not in `--json`.
     plain: Option<String>,
+    /// With `--envelope` (RV8c), on `authority.added` and `grants_widened`: the envelope lines
+    /// covering it, `None` when it is outside.
+    inside: Option<Option<Vec<usize>>>,
 }
 
 /// The sections a reason can name, in page order (dependencies are rows of Not checked).
@@ -564,6 +573,7 @@ impl Reason {
             function,
             what,
             plain: None,
+            inside: None,
         }
     }
 
@@ -580,7 +590,11 @@ impl Reason {
     }
 
     fn json(&self) -> serde_json::Value {
-        json!({"section": self.section, "kind": self.kind, "function": self.function, "what": self.what})
+        let mut v = json!({"section": self.section, "kind": self.kind, "function": self.function, "what": self.what});
+        if let Some(i) = &self.inside {
+            v["inside_envelope"] = json!(i);
+        }
+        v
     }
 }
 
@@ -637,6 +651,8 @@ struct Page {
     changed: Vec<String>,
     /// Why the review exits 1 or 3, each pushed with the row it repeats (H88).
     reasons: Vec<Reason>,
+    /// `--envelope`'s lines (RV8c).
+    envelope: Option<envelope::Envelope>,
 }
 
 impl Page {
@@ -667,6 +683,7 @@ fn labelled(label: &'static str, lines: &[String]) -> Vec<Row> {
 fn inputs(path: &str, flags: &[&str], verbose: bool) -> Result<Inputs, i32> {
     let (mut base, mut grants, mut test_grants, mut requirements) = (None, None, None, None);
     let (mut seed, mut mutants, mut mutations, mut solver) = (None, None, None, None);
+    let mut envelope = None;
     let mut extra: Vec<String> = Vec::new();
     let mut entries: Vec<Given> = Vec::new();
     // Where a grant flag goes while grant flags follow `--grants` (false) or an
@@ -730,6 +747,7 @@ fn inputs(path: &str, flags: &[&str], verbose: bool) -> Result<Inputs, i32> {
             "--mutants" => &mut mutants,
             "--mutations" => &mut mutations,
             "--solver" => &mut solver,
+            "--envelope" => &mut envelope,
             _ => return Err(fail(USAGE.into())),
         };
         if slot.replace(pair[1]).is_some() {
@@ -768,6 +786,7 @@ fn inputs(path: &str, flags: &[&str], verbose: bool) -> Result<Inputs, i32> {
         Some(Ok(s)) => Some(s),
         Some(Err(e)) => return Err(error("solver", &format!("{e}\n  hint: {}", prove::FIND_HINT))),
     };
+    let envelope = envelope.map(envelope::read).transpose()?;
     let new = (path.to_string(), read_program(path)?);
     let (old_prog, old_absent) = read_old(base, &new.1)?;
     let old = (base.to_string(), old_prog);
@@ -842,6 +861,7 @@ fn inputs(path: &str, flags: &[&str], verbose: bool) -> Result<Inputs, i32> {
         deps_files: Default::default(),
         solver,
         verbose,
+        envelope,
     };
     for (i, new) in [false, true].into_iter().enumerate() {
         inputs.deps_files[i] = deps_files(&inputs, new)?;
@@ -1482,7 +1502,9 @@ fn entry_authority(
                     .or_else(|| lines.iter().find(|l| !l.is_empty()).cloned())
                     .unwrap_or_else(|| "authority added".into());
                 let what = format!("{prefix}{what}");
-                page.reasons.push(Reason::new("authority", "added", None, what));
+                let mut r = Reason::new("authority", "added", None, what);
+                r.inside = (page.envelope.as_ref()).map(|e| e.added(old, new, grants.map(|(g, b)| (g, b)), extra));
+                page.reasons.push(r);
             }
             let gained: Vec<_> = (gained.iter())
                 .map(|(g, m, fs, param, used)| json!({"grant": g, "method": m, "functions": fs, "param": param, "use": used}))
@@ -1532,8 +1554,9 @@ fn entry_authority(
                 };
                 if let Some(l) = widened {
                     let what = format!("{prefix}{rel}: {l}");
-                    page.reasons
-                        .push(Reason::new("authority", "grants_widened", None, what));
+                    let mut r = Reason::new("authority", "grants_widened", None, what);
+                    r.inside = (page.envelope.as_ref()).map(|e| e.widened(&v, (g, bytes)));
+                    page.reasons.push(r);
                 }
                 // A side that does not parse gives no diff: `not_compared` names it (RV6); it may
                 // hide a widening, so it is a reason (RV7).
@@ -1674,11 +1697,6 @@ fn widens(l: &str) -> bool {
 /// `--json`'s value. A file that does not parse is named; its binding error is above (NEW) or it
 /// is the base's (OLD).
 fn grants_diff(new: (&String, &Vec<u8>), old: Option<&(String, Vec<u8>)>) -> (Vec<String>, serde_json::Value) {
-    let parse = |(g, bytes): (&String, &Vec<u8>)| {
-        let text = std::str::from_utf8(bytes).ok()?;
-        let (flags, _) = captured(true, || grants_flags(text, g, &[]));
-        Some(flags.ok()?.chunks(2).map(|p| p.join(" ")).collect::<Vec<String>>())
-    };
     let old = old.map(|(g, b)| (g, b));
     let Some(old) = old else {
         // The binds line shows the grants; what else the file sets (limits, `--audit`, `--listen`)
@@ -1686,7 +1704,7 @@ fn grants_diff(new: (&String, &Vec<u8>), old: Option<&(String, Vec<u8>)>) -> (Ve
         let mut lines = vec!["new file".to_string()];
         let other = |f: &String| !GRANT_FLAGS.iter().any(|g| f.split(' ').next() == Some(g));
         lines.extend(
-            parse(new)
+            pairs(new)
                 .unwrap_or_default()
                 .iter()
                 .filter(|f| other(f))
@@ -1697,7 +1715,7 @@ fn grants_diff(new: (&String, &Vec<u8>), old: Option<&(String, Vec<u8>)>) -> (Ve
             json!("new file"),
         );
     };
-    let (Some(n), Some(mut o)) = (parse(new), parse(old)) else {
+    let (Some(n), Some(mut o)) = (pairs(new), pairs(old)) else {
         let line = "a side's file does not parse; not compared";
         return (vec![line.into()], json!(null));
     };
@@ -1714,6 +1732,14 @@ fn grants_diff(new: (&String, &Vec<u8>), old: Option<&(String, Vec<u8>)>) -> (Ve
         lines.push("unchanged".into());
     }
     (lines.iter().map(|l| kio_host::escape_line(l)).collect(), v)
+}
+
+/// The flags of grants file `g`, read once as `bytes`, each `--flag value`; `None` when it does
+/// not parse.
+fn pairs((g, bytes): (&String, &Vec<u8>)) -> Option<Vec<String>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let (flags, _) = captured(true, || grants_flags(text, g, &[]));
+    Some(flags.ok()?.chunks(2).map(|p| p.join(" ")).collect())
 }
 
 /// What the grants file `g`, read once as `bytes`, binds, for a file that bound (R1a5): one item

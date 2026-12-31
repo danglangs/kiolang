@@ -476,6 +476,10 @@ fn generate(z3: Option<&str>) -> Surface {
             ("rv/data/a", "a"),
             ("rv/out/.keep", ""),
             ("rv/g.grants", "--dir d=data:ro\n--dir out=out\n"),
+            (
+                "rv/envelope.policy",
+                "envelope = --dir *=data\nenvelope = --dir *=out\n",
+            ),
         ],
     );
     // `kio deps pin` adds helper under `# helper: declared by util`.
@@ -637,6 +641,13 @@ fn generate(z3: Option<&str>) -> Surface {
         "--json",
     ];
     json(&rv, "review", &[&review[..], &["--solver", z3]].concat(), &mut s);
+    // RV8c: `exit.reasons[].inside_envelope`.
+    json(
+        &rv,
+        "review",
+        &[&review[..], &["--solver", z3, "--envelope", "envelope.policy"]].concat(),
+        &mut s,
+    );
     // No solver on PATH: `contracts.not_run`.
     json(&rv, "review", &review, &mut s);
     // A solver that is not there: the error object.

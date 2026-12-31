@@ -104,6 +104,11 @@ printf 'approvers = alice evil@example.com\n' >policies/approvers-bad.policy
 printf 'unreviewed_ok = *.md, docs/**\nunreviewed_ok = *.md **/*.txt\n' >policies/unreviewed-ok.policy
 printf 'unreviewed_ok = docs/\n' >policies/unreviewed-bad.policy
 printf 'never_approve = coverage.unreviewed_path\n' >policies/unreviewed-never.policy
+printf '# agents may add logs under audit/\nenvelope = --dir *=audit  # and beneath\n' >policies/envelope.policy
+printf 'envelope = --dir *=audit:ro\n' >policies/envelope-ro.policy
+printf 'envelope = --dir *=audit\nnever_approve = authority.grants_widened\n' >policies/envelope-never.policy
+printf 'envelope = --secret *=env:KEY\n' >policies/envelope-bad.policy
+printf 'envelope =\n' >policies/envelope-empty.policy
 git add -A && git commit -qm base
 
 # Case branches, each one commit on main.
@@ -540,7 +545,7 @@ cmp -s "$work/grant.md" "$work/rr-fail.md" || { echo "FAIL rr-fail: summary diff
 run rr-pass grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass
 grep -qx 'verdict=REVIEW REQUIRED' "$work/rr-pass.output" || { echo "FAIL rr-pass: GITHUB_OUTPUT"; fail=1; }
 vj rr-pass 'v["verdict"] == "review_required" and v["head_sha"] == h and v["base_sha"] == "'"$(git rev-parse main)"'"'
-vj rr-pass 'v["items"] == [{"key": "grant audit", "kind": "authority.added, authority.grants_widened", "what": "+ audit: Dir (write); app.grants: + --dir audit=audit", "approvable": True}]'
+vj rr-pass 'v["items"] == [{"key": "grant audit", "kind": "authority.added, authority.grants_widened", "what": "+ audit: Dir (write); app.grants: + --dir audit=audit", "approvable": True, "inside_envelope": None}]'
 run rr-never grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/never.policy
 vj rr-never '[i["approvable"] for i in v["items"]] == [False]'
 vj rr-pass 'v["approvers"] is None'
@@ -551,7 +556,7 @@ has approvers-bad 'policy policies/approvers-bad.policy:1: approvers wants GitHu
 run rr-label grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/label.policy
 vj rr-label '[i["approvable"] for i in v["items"]] == [False]'
 run rr-fuel grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/fuel.policy
-vj rr-fuel 'v["items"] == [{"key": "resources.fuel_growth: policy fuel_growth 10%: main_writes_what_is_kept +12.91%", "kind": "resources.fuel_growth", "what": "policy fuel_growth 10%: main_writes_what_is_kept +12.91%", "approvable": True}]'
+vj rr-fuel 'v["items"] == [{"key": "resources.fuel_growth: policy fuel_growth 10%: main_writes_what_is_kept +12.91%", "kind": "resources.fuel_growth", "what": "policy fuel_growth 10%: main_writes_what_is_kept +12.91%", "approvable": True, "inside_envelope": None}]'
 run rr-ok rewrite 0 OK RV_REVIEW_REQUIRED=pass
 vj rr-ok 'v["verdict"] == "ok" and v["items"] == [] and v["head_sha"] == h'
 run rr-bug bug 1 FAILED RV_REVIEW_REQUIRED=pass
@@ -565,6 +570,21 @@ run label-exit1 grant 1 FAILED RV_REVIEW_REQUIRED=pass RV_POLICY=policies/label-
 has label-exit1 'contracts.refuted is a failure (kio exits 1); a label cannot approve it'
 run label-both grant 1 FAILED RV_REVIEW_REQUIRED=pass RV_POLICY=policies/label-both.policy
 has label-both 'authority.added in both approve_by_label and never_approve; drop one'
+# RV8c: the base's policy goes to kio as --envelope; an item is inside when both of its reasons are,
+# and a never_approve kind is never inside. The summary says which items are approved by it.
+run rr-envelope grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/envelope.policy
+vj rr-envelope '[i["inside_envelope"] for i in v["items"]] == [[2]]'
+has rr-envelope '  approved: inside the envelope (policy line 2): grant audit'
+run rr-envelope-ro grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/envelope-ro.policy
+vj rr-envelope-ro '[i["inside_envelope"] for i in v["items"]] == [None]'
+run rr-envelope-never grant 0 'REVIEW REQUIRED' RV_REVIEW_REQUIRED=pass RV_POLICY=policies/envelope-never.policy
+vj rr-envelope-never '[(i["inside_envelope"], i["approvable"]) for i in v["items"]] == [(None, False)]'
+run rr-envelope-fail grant 1 'REVIEW REQUIRED' RV_POLICY=policies/envelope.policy
+grep -q 'inside the envelope' "$work/rr-envelope-fail.md" && { echo "FAIL rr-envelope-fail: approved under review-required: fail"; fail=1; }
+run envelope-bad grant 1 FAILED RV_REVIEW_REQUIRED=pass RV_POLICY=policies/envelope-bad.policy
+has envelope-bad 'envelope `--secret *=env:KEY`: `--secret` cannot be in an envelope'
+run envelope-empty grant 1 FAILED RV_POLICY=policies/envelope-empty.policy
+has envelope-empty 'policy policies/envelope-empty.policy:1: envelope wants a grant'
 # RT2c: coverage.json in either mode: the working directory, files read outside it, the policy's
 # unreviewed_ok globs, and whether a label may approve a file no job reviews.
 cj() {
@@ -1580,6 +1600,36 @@ for c in "s/$head/$other/" "s/$basesha/$other/" 's/"\*\.md"/"a**"/' 's/"shop"/".
     sed "$c" "$st/art/kio-review/coverage.json" >"$st/x" && mv "$st/x" "$st/art/kio-review/coverage.json"
     n=$((n + 1))
     status "coverage-$n" 1 failure 'not evaluated: kio-review: coverage.json is not what review.py writes'
+done
+verdict "$rr"
+# RV8c: an item inside the envelope is approved without a label; any other still waits for one; a
+# never_approve item (review.py leaves it outside) fails; .github/ and coverage items are never.
+inside=${item%\}}', "inside_envelope": [2, 5]}'
+other_item='{"key": "grant x", "kind": "authority.added", "what": "+ x: Dir (read)", "approvable": true, "inside_envelope": null}'
+env_rr() { verdict '{"verdict": "review_required", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": '"$1"', "approvers": null}'; }
+pr '[]'
+env_rr "[$inside]"
+status envelope 0 success '#7: approved: inside the envelope (policy lines 2, 5)'
+env_rr "[$inside, $other_item]"
+status envelope-mixed 0 pending '#7: waiting for approval: + x: Dir (read)'
+pr "$approved"
+printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
+status envelope-mixed-labelled 0 success '#7: approved: inside the envelope (policy lines 2, 5); approved by alice: + x: Dir (read)'
+pr '[]'
+env_rr "[$inside, ${other_item/true/false}]"
+status envelope-never 0 failure '#7: needs a policy change: + x: Dir (read)'
+env_rr "[$inside]"
+printf 'shop/app.kio\n.github/workflows/kio-review.yml\n' >"$st/files.txt"
+nfiles 2
+status envelope-github 0 failure '#7: changes .github/: a maintainer merges it by hand'
+printf 'shop/app.kio\nREADME.md\n' >"$st/files.txt"
+scov shop
+status envelope-coverage 0 pending '#7: waiting for approval: not reviewed by any job: README.md'
+printf 'shop/app.kio\n' >"$st/files.txt"
+nfiles 1
+for bad in '[]' '[0]' '"2"' '[2.5]' '[true]'; do
+    env_rr "[${item%\}}, \"inside_envelope\": $bad}]"
+    status "envelope-bad-$bad" 1 failure 'not evaluated: kio-review: verdict.json is not what review.py writes'
 done
 verdict "$rr"
 # A status the API refuses ends the job in failure.

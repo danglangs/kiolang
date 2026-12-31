@@ -5,3 +5,8 @@ fuel_growth = 10                 # a test whose fuel grows over 10% fails the st
 # A growth limit with `allow = tests.removed` is refused: a renamed test is not compared.
 # A changed file outside every job's program directory needs approval; these paths do not:
 # unreviewed_ok = *.md docs/**
+# Grants agents may add without a person (with review-required: pass and kio-review-status.yml);
+# anything outside them, a secret, or a removed limit or --audit still needs the label:
+# envelope = --dir *=data:ro
+# envelope = --http *=*.internal.example
+# envelope = --calls <= 100000

@@ -278,6 +278,7 @@ cli review --base
 cli review --entry
 cli review --entry-grants
 cli review --entry-test-grants
+cli review --envelope
 cli review --grants
 cli review --json
 cli review --json-and-page
@@ -651,6 +652,8 @@ json review exit.code number
 json review exit.reasons array
 json review exit.reasons[] object
 json review exit.reasons[].function null|string
+json review exit.reasons[].inside_envelope array
+json review exit.reasons[].inside_envelope[] number
 json review exit.reasons[].kind string
 json review exit.reasons[].section string
 json review exit.reasons[].what string

@@ -9,7 +9,8 @@
 # A pull request that changes .github/ is never approved. A changed file outside every job's program
 # directory (each artifact's coverage.json) and the policy's `unreviewed_ok` needs approval
 # too. The status is the commit's, so every open pull request at that commit is evaluated and the
-# worst result is set.
+# worst result is set. An item inside the policy's envelope (RV8c: kio says which `envelope =`
+# lines cover it) is approved without the label; the others still need it.
 name: kio review status
 on:
   workflow_run:
@@ -128,9 +129,12 @@ jobs:
               d = tempfile.mkdtemp(dir=env.get("RUNNER_TEMP"))
               gh("run", "download", run, "--repo", repo, "--name", name, "--dir", d)
               v = read(d, name, "verdict.json", " (kio-review.yml wants review-required: pass)")
-              item = lambda i: (isinstance(i, dict) and set(i) == {"key", "kind", "what", "approvable"}
+              # inside_envelope (RV8c): the policy lines covering the item, or null; absent from an older review.py.
+              inside = lambda x: x is None or (isinstance(x, list) and 0 < len(x) <= MAX_ITEMS
+                                               and all(type(n) is int and 0 < n < 10**7 for n in x))
+              item = lambda i: (isinstance(i, dict) and set(i) - {"inside_envelope"} == {"key", "kind", "what", "approvable"}
                                 and all(isinstance(i[k], str) and len(i[k]) <= MAX_FIELD for k in ("key", "kind", "what"))
-                                and isinstance(i["approvable"], bool))
+                                and isinstance(i["approvable"], bool) and inside(i.get("inside_envelope")))
               logins = lambda a: a is None or (isinstance(a, list) and len(a) <= MAX_ITEMS
                                                 and all(isinstance(x, str) and re.fullmatch(r"[a-z0-9-]{1,39}", x) for x in a))
               if not (isinstance(v, dict) and set(v) == {"verdict", "head_sha", "base_sha", "items", "approvers"}
@@ -219,6 +223,13 @@ jobs:
               items += [i for v in verdicts for i in v["items"]]
               if not items:
                   return "success", "OK", url
+              # RV8c: inside the envelope is approved without a label (review.py leaves it null for a
+              # never_approve kind; a coverage item has none).
+              lines_in = sorted({n for i in items for n in i.get("inside_envelope") or []})
+              enveloped = f"approved: inside the envelope (policy line{'s' if len(lines_in) > 1 else ''} {', '.join(map(str, lines_in))})"
+              items = [i for i in items if not i.get("inside_envelope")]
+              if not items:
+                  return "success", enveloped, url
               more = lambda xs: f" and {len(xs) - 1} more" if len(xs) > 1 else ""
               never = [i for i in items if not i["approvable"]]
               if never:
@@ -255,7 +266,8 @@ jobs:
               if perm not in ("admin", "maintain", "write"):
                   print(f"label by {login} ({plain(perm, 20)}): no write access; ignored")
                   return "pending", wait, url
-              return "success", f"approved by {login}: " + "; ".join(i["what"] for i in items), url
+              by = f"approved by {login}: " + "; ".join(i["what"] for i in items)
+              return "success", f"{enveloped}; {by}" if lines_in else by, url
 
           head = env.get("HEAD_SHA", "")
           try:

@@ -469,6 +469,12 @@ impl Origin {
         }
     }
 
+    /// Each origin as `(https, host, port)`, the host as granted (an IPv6 literal in brackets),
+    /// the port after the scheme's default: what `kio review --envelope` compares (RV8c).
+    pub fn sites(&self) -> Vec<(bool, &str, u16)> {
+        self.sites.iter().map(|s| (s.https, s.host.as_str(), s.port)).collect()
+    }
+
     /// The origins as `kio check --grants` lists them: `https://a.example:443, https://b.example:443`.
     pub fn labels(&self) -> String {
         self.sites.iter().map(Site::label).collect::<Vec<_>>().join(", ")

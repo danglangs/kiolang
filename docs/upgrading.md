@@ -21,8 +21,11 @@ A **break**: a program that checked stops checking; the same program, input and 
 ## Unreleased
 
 - A granted `Http` name that resolves only to a special-purpose address (documentation, benchmarking, reserved `240.0.0.0/4`, IETF `192.0.0.0/24`; any IPv6 address outside global unicast `2000::/3`, IPv6 documentation, ORCHID, 6to4, Teredo, or `::a.b.c.d` holding a private IPv4) is now `Err(HttpErr::Denied)`, as a private one already was (H107). `--http` of an IP literal is unchanged.
+- The review Action (RV8c): policy key `envelope = FLAG NAME=VALUE` (repeatable): an approval item wholly inside it is approved by `kio-review-status.yml` without the label (`approved: inside the envelope (policy line N)`). New `kio review --envelope FILE`, which review.py passes the base's policy. Update the action and the status workflow together: an older status workflow refuses a `verdict.json` with `inside_envelope`.
 
 Breaking [lang] for a module that gives one name to two kinds of top-level item (`struct Usable` and `fn Usable`, or an enum, or a const): it no longer checks, `` `Usable` is already declared as a struct at app.kio:1`` at the second (L68). Rename one; items of different modules may still share a name. `for f in *.kio; do grep -oE '^(pub +)?(fn|struct|enum|const) +[A-Za-z_][A-Za-z0-9_]*' "$f" | awk '{print $NF}' | sort | uniq -d | sed "s|^|$f: |"; done`
+
+Scripts: with `--envelope`, `kio review --json`'s `exit.reasons` of kind `authority.added` and `authority.grants_widened` gain `inside_envelope` (line numbers, or `null`); `verdict.json` items gain `inside_envelope` (RV8c). `grep -rn 'verdict.json\|exit.reasons' .github tools`
 
 ## 0.1.45
 
