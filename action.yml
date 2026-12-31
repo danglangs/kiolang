@@ -17,7 +17,7 @@ inputs:
     required: false
     default: ''
   working-directory:
-    description: Where kio runs, relative to the repository root (no `..`), so paths in grants files resolve as in a local run. `program`, `grants` and `tests` are relative to it.
+    description: Where kio runs, relative to the repository root (no `..`, no symlink on the path), so paths in grants files resolve as in a local run. `program`, `grants` and `tests` are relative to it.
     required: false
     default: ''
   program:

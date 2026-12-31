@@ -302,7 +302,7 @@ git commit -qm sub-rm
 git checkout -qb with-sub main
 git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),shop/ext"
 git commit -qm with-sub
-# A working directory that is a link to the app's: its target's submodule entries count.
+# RT3b: a working directory that is a link to the app's, or a program through one: FAILED.
 git checkout -qb store-sub with-sub
 ln -s shop store
 git add store && git commit -qm store-sub
@@ -451,8 +451,10 @@ has sub-new '  fails: authority.unreviewed_authority: shop/ext: a submodule, new
 run sub-kept with-sub 0 OK RV_BASE=with-sub
 marked sub-kept no
 has sub-kept '  submodules kio cannot read: shop/ext'
-run store-sub store-sub 1 'REVIEW REQUIRED' RV_WORKDIR=store RV_PROGRAM=app.kio RV_GRANTS=app.grants
-has store-sub '  fails: authority.unreviewed_authority: shop/ext: a submodule, new or changed, that kio cannot read; commit the files themselves'
+run store-sub store-sub 1 FAILED RV_WORKDIR=store RV_PROGRAM=app.kio RV_GRANTS=app.grants
+has store-sub 'working-directory `store`: `store` is a symlink; name the directory itself'
+run store-prog store-sub 1 FAILED RV_PROGRAM=store/app.kio RV_GRANTS=store/app.grants
+has store-prog 'program `store/app.kio`: its directory goes through a symlink, `store`; name the directory itself'
 run widen-ro widen-ro 1 'REVIEW REQUIRED'
 has widen-ro '  fails: authority.grants_widened: app.grants: + --dir orders=orders'
 marked widen-ro no
@@ -898,11 +900,20 @@ has workdir '  fails: authority.added: + audit: Dir (write)'
 has workdir '  + audit: Dir (write) at app.kio:11'
 has workdir '  app.grants: + --dir audit=audit'
 cj workdir 'c["working_directory"] == "shop" and c["files"] == ["lib/fmt.kio"]'
-# RT2c: a symlinked working-directory covers the directory kio reads, and its `..` paths from there.
+# RT3b: a symlinked app directory is refused, at the working-directory or under it; a link to a
+# directory holding one is too.
 mkdir -p "$repo/apps"
 ln -sfn ../shop "$repo/apps/shop"
-run workdir-link grant 1 'REVIEW REQUIRED' RV_WORKDIR=apps/shop RV_PROGRAM=app.kio RV_GRANTS=app.grants
-cj workdir-link 'c["working_directory"] == "shop" and c["files"] == ["lib/fmt.kio"]'
+run workdir-link grant 1 FAILED RV_WORKDIR=apps/shop RV_PROGRAM=app.kio RV_GRANTS=app.grants
+has workdir-link 'working-directory `apps/shop`: `apps/shop` is a symlink; name the directory itself'
+[ -e "$work/out-workdir-link/coverage.json" ] && { echo "FAIL workdir-link: wrote coverage.json"; fail=1; }
+run workdir-link-prog grant 1 FAILED RV_WORKDIR=apps RV_PROGRAM=shop/app.kio RV_GRANTS=shop/app.grants
+has workdir-link-prog 'program `shop/app.kio`: its directory goes through a symlink, `apps/shop`; name the directory itself'
+mv "$repo/apps" "$repo/apps-real"
+ln -s apps-real "$repo/apps"
+run workdir-link-parent grant 1 FAILED RV_WORKDIR=apps/shop RV_PROGRAM=app.kio RV_GRANTS=app.grants
+has workdir-link-parent 'working-directory `apps/shop`: `apps` is a symlink; name the directory itself'
+rm -rf "$repo/apps" "$repo/apps-real"
 # A nested program under a working-directory covers the program's directory only; a grants file at
 # the job's root is a file read outside it.
 mkdir -p "$repo/app/src"
@@ -977,16 +988,20 @@ case "$*" in
 "api --paginate repos/o/r/actions/runs/1/artifacts?per_page=100 "*) cat "$STUB/arts.tsv" ;;
 "api --paginate repos/o/r/actions/runs/1/jobs?per_page=100 "*) cat "$STUB/jobs.tsv" ;;
 "api repos/o/r/pulls?state=open&head="*) cat "$STUB/prs.json" ;;
-"api repos/o/r/pulls/7") printf '{"changed_files": %s, "base": {"sha": "%s"}}\n' "$(cat "$STUB/changed" 2>/dev/null || rows | wc -l)" "$BASE" ;;
-"api --paginate repos/o/r/pulls/7/files?per_page=100 --jq .[] | [.filename, .previous_filename] | tojson") rows ;;
-"api --paginate repos/o/r/issues/7/comments "*) cat "$STUB/ids.txt" ;;
+"api repos/o/r/pulls/"[0-9]*)
+    n=${2##*/}
+    printf '{"changed_files": %s, "base": {"sha": "%s"}}\n' "$(cat "$STUB/changed" 2>/dev/null || rows | wc -l)" "$(cat "$STUB/base-$n" 2>/dev/null || echo "$BASE")" ;;
+"api --paginate repos/o/r/pulls/"*"/files?per_page=100 --jq .[] | [.filename, .previous_filename] | tojson") rows ;;
+"api --paginate repos/o/r/issues/"*"/comments "*)
+    n=${3#repos/o/r/issues/}; n=${n%/comments}
+    if [ -e "$STUB/ids-$n.txt" ]; then cat "$STUB/ids-$n.txt"; else cat "$STUB/ids.txt"; fi ;;
 "api --method "*)
     # GitHub refuses a comment over 65,536 characters (of the body, not its JSON's bytes);
     # failonce fails the next post.
     if [ -e "$STUB/failonce" ] || ! python3 -I -c 'import json, sys; sys.exit(len(json.load(open("body.json"))["body"]) > 65536)'; then
         rm -f "$STUB/failonce"; exit 1
     fi
-    echo "$3 $4" >"$STUB/method"; cp body.json "$STUB/posted.json" ;;
+    echo "$3 $4" >>"$STUB/method"; cp body.json "$STUB/posted.json"; cp body.json "$STUB/posted-$(echo "$4" | tr / _).json" ;;
 *) echo "stub gh: $*" >&2; exit 1 ;;
 esac
 EOF
@@ -1016,7 +1031,7 @@ cov() {
 comment() {
     local name=$1 want=$2 code=0 d
     shift 2
-    rm -f "$stub/log" "$stub/method" "$stub/posted.json"
+    rm -f "$stub/log" "$stub/method" "$stub/posted.json" "$stub"/posted-*.json
     if [ ! -e "$stub/nocov" ]; then
         for d in "$stub"/art/*/; do
             if [ -d "$d" ] && [ ! -e "$d/coverage.json" ]; then cov "$d"; fi
@@ -1064,6 +1079,55 @@ printf '' >"$stub/ids.txt"
 : >"$stub/arts.tsv"
 comment no-listed 1
 posted no-listed "No review summary for $sha."
+
+# RT3b: two open pull requests at the head (one branch, two bases): the summary goes on the one
+# whose base is the artifacts' base_sha, the other's comment untouched; with none or both
+# matching, or no artifact, every one's comment is replaced and the job fails.
+# twoprs BASE7 BASE8: pull requests 7 and 8 at the head, with comments 777 and 888.
+twoprs() {
+    printf '[{"number": 7, "head": {"sha": "%s", "ref": "topic", "repo": {"full_name": "fork/r"}}, "base": {"sha": "%s"}}, {"number": 8, "head": {"sha": "%s", "ref": "topic", "repo": {"full_name": "fork/r"}}, "base": {"sha": "%s"}}]\n' \
+        $sha "$1" $sha "$2" >"$stub/prs.json"
+    echo "$1" >"$stub/base-7"
+    echo "$2" >"$stub/base-8"
+}
+# replaced NAME ID TEXT: comment ID now holds TEXT.
+replaced() {
+    python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["body"])' "$stub/posted-repos_o_r_issues_comments_$2.json" 2>/dev/null |
+        grep -F -- "$3" >/dev/null || { echo "FAIL comment $1: comment $2 does not say: $3"; fail=1; }
+}
+obase=00112233445566778899aabbccddeeff00112233
+printf '777\n' >"$stub/ids-7.txt"
+printf '888\n' >"$stub/ids-8.txt"
+mkdir -p "$stub/art/kio-review"
+cp "$work/hide.md" "$stub/art/kio-review/summary.md"
+printf 'kio-review\t2000\n' >"$stub/arts.tsv"
+twoprs $cbase $obase
+comment two-prs 0
+replaced two-prs 777 "**kio review** of $sha"
+replaced two-prs 777 "### Kio review: OK"
+grep -q 888 "$stub/method" && { echo "FAIL comment two-prs: #8's comment changed"; fail=1; }
+twoprs $obase $cbase
+comment two-prs-8 0
+replaced two-prs-8 888 "### Kio review: OK"
+grep -q 777 "$stub/method" && { echo "FAIL comment two-prs-8: #7's comment changed"; fail=1; }
+n=0
+for b in "$obase $obase" "$cbase $cbase"; do
+    n=$((n + 1))
+    twoprs $b
+    comment "two-prs-none$n" 1
+    for id in 777 888; do replaced "two-prs-none$n" $id "no review summary for $sha: 2 open pull requests share this head"; done
+done
+touch "$stub/nocov"
+rm -f "$stub/art/kio-review/coverage.json"
+twoprs $cbase $obase
+comment two-prs-nocov 1
+for id in 777 888; do replaced two-prs-nocov $id "no review summary for $sha: 2 open pull requests share this head"; done
+rm -f "$stub/nocov"
+: >"$stub/arts.tsv"
+comment two-prs-no-artifact 1
+for id in 777 888; do replaced two-prs-no-artifact $id "No review summary for $sha."; done
+rm -rf "$stub/art" "$stub"/ids-*.txt "$stub"/base-*
+printf '[{"number": 7, "head": {"sha": "%s", "ref": "topic", "repo": {"full_name": "fork/r"}}}]\n' $sha >"$stub/prs.json"
 
 # RV5 (2): every kio-review* artifact of a matrix run, each labelled: an OK with nothing to read
 # on one line, the others in full (not OK first); other names, too many artifacts, or too many
@@ -1316,6 +1380,7 @@ case "$*" in
 "api --paginate repos/o/r/actions/runs?event=pull_request&head_sha=$HEAD&per_page=100 "*) cat "$STUB/runs.txt" ;;
 "api --paginate repos/o/r/actions/runs/99/artifacts?per_page=100 "*) cat "$STUB/arts.tsv" ;;
 "api --paginate repos/o/r/issues/7/events "*) cat "$STUB/events.tsv" ;;
+"api --paginate repos/o/r/issues/7/timeline?per_page=100 "*) [ -e "$STUB/timeline.tsv" ] || exit 1; cat "$STUB/timeline.tsv" ;;
 "api repos/o/r/collaborators/"*"/permission")
     u=${2#repos/o/r/collaborators/}; u=${u%/permission}
     [ -e "$STUB/perm/$u" ] || exit 1
@@ -1384,6 +1449,8 @@ printf 'shop/app.kio\n' >"$st/files.txt"
 printf 'carol\ncarol\n' >"$st/commits.txt"
 printf 'kio-review\t300\n' >"$st/arts.tsv"
 : >"$st/events.tsv"
+# timeline.tsv: the head-change rows of issues/7/timeline (EVENT, SHA, TIME); the head pushed at 09:50.
+printf 'committed\t%s\t2026-12-29T09:50:00Z\n' $head >"$st/timeline.tsv"
 for u in alice carol dave; do echo write >"$st/perm/$u"; done
 echo read >"$st/perm/mallory"
 verdict '{"verdict": "ok", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": [], "approvers": null}'
@@ -1422,6 +1489,29 @@ printf 'alice\t2026-12-29T10:01:00Z\n' >"$st/events.tsv"
 status during-run 0 pending '#7: waiting for approval:'
 printf 'alice\t2026-12-29T10:02:00Z\n' >"$st/events.tsv"
 status same-second 0 pending '#7: waiting for approval:'
+# RT3b: and only after the head's last change (the timeline): a force-push back to this head after
+# its review, a later committer date, a restored branch; a timeline without this head, or unread.
+said() { grep -qF -- "$2" "$work/s-$1.out" || { echo "FAIL status $1: no output line with: $2"; fail=1; }; }
+printf 'committed\t%s\t2026-12-29T09:50:00Z\nhead_ref_force_pushed\t%s\t2026-12-29T10:04:00Z\nhead_ref_force_pushed\t%s\t2026-12-29T10:06:00Z\n' $head $other $head >"$st/timeline.tsv"
+printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
+status force-pushed 0 pending '#7: waiting for approval:'
+said force-pushed "is not after the head's last change (2026-12-29T10:06:00+00:00); ignored"
+printf 'alice\t2026-12-29T10:07:00Z\n' >"$st/events.tsv"
+status force-pushed-later 0 success '#7: approved by alice:'
+printf 'committed\t%s\t2026-12-29T10:06:00Z\n' $head >"$st/timeline.tsv"
+printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
+status committed-later 0 pending '#7: waiting for approval:'
+said committed-later "is not after the head's last change"
+printf 'committed\t%s\t2026-12-29T09:50:00Z\nhead_ref_restored\t\t2026-12-29T10:06:00Z\n' $head >"$st/timeline.tsv"
+status restored 0 pending '#7: waiting for approval:'
+printf 'committed\t%s\t2026-12-29T09:50:00Z\n' $other >"$st/timeline.tsv"
+status timeline-no-head 0 pending '#7: waiting for approval:'
+said timeline-no-head 'the timeline does not show how the head got here; label ignored'
+printf 'committed\t%s\t2026-12-29 09:50\n' $head >"$st/timeline.tsv"
+status timeline-bad-time 1 failure "not evaluated: the pull request's timeline has a time that is not one"
+rm "$st/timeline.tsv"
+status timeline-unread 1 failure 'not evaluated: CalledProcessError'
+printf 'committed\t%s\t2026-12-29T09:50:00Z\n' $head >"$st/timeline.tsv"
 # Removed: the events still show alice's label, the pull request no longer has it.
 printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
 pr '[{"name": "other"}]'

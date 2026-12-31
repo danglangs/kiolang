@@ -2,7 +2,8 @@
 # request's head, for branch protection to require. With `review-required: pass` in kio-review.yml,
 # a REVIEW REQUIRED passes the review job and this status stays `pending` until someone with write
 # access who wrote none of the pull request's commits (and is in the policy's `approvers`, when
-# set) adds the label `kio-review: approved` after the review of that head and base finished; OK is `success`, FAILED and anything this workflow
+# set) adds the label `kio-review: approved` after the review of that head and base finished and
+# after the head last changed (the pull request's timeline); OK is `success`, FAILED and anything this workflow
 # cannot read are `failure`. It runs from the default branch and never checks out or runs the pull
 # request's code. A pull request can change the review workflow, so it can write anything into the
 # artifacts: they are untrusted text, and the head, base, labels and permissions come from the API.
@@ -166,6 +167,27 @@ jobs:
                   return False
               return not all(any(g.fullmatch(path) for g in c["unreviewed_ok"]) for c in covers)
 
+          def head_changed(n, sha):
+              """RT3b: when the pull request's head last changed, from its issue timeline: the latest
+              `head_ref_force_pushed` or `head_ref_restored` (GitHub's time) and `committed` (the
+              commit's committer date: git's, set by whoever made the commit). None when the timeline
+              shows neither a `committed` event for SHA nor a force-push to it. A plain push has no
+              event of GitHub's time; it starts a review of the new head, which the label must follow."""
+              rows = [r.split("\t") for r in lines(f"repos/{repo}/issues/{n}/timeline?per_page=100",
+                      '.[] | select(.event == "committed" or .event == "head_ref_force_pushed" or .event == "head_ref_restored")'
+                      ' | [.event, (.sha // .commit_id // ""), (if .event == "committed" then .committer.date else .created_at end // "")] | @tsv')]
+              if any(len(r) != 3 for r in rows):
+                  raise Bad("the pull request's timeline is not what GitHub gives")
+              try:
+                  times = [when(t) for _, _, t in rows]
+              except ValueError:
+                  times = [None]
+              if any(t is None or t.tzinfo is None for t in times):
+                  raise Bad("the pull request's timeline has a time that is not one")
+              if not any(s == sha and e in ("committed", "head_ref_force_pushed") for e, s, _ in rows):
+                  return None
+              return max(times)
+
           def evaluate(pr):
               """(state, description, url) for the pull request at its head and base."""
               n, sha, base = pr["number"], pr["head"]["sha"], pr["base"]["sha"]
@@ -249,6 +271,13 @@ jobs:
                   return "pending", wait, url
               if when(at) <= when(run["updated_at"]):
                   print(f"label by {login} at {plain(at, 30)} is not after this head's review finished; ignored")
+                  return "pending", wait, url
+              changed = head_changed(n, sha)
+              if changed is None:
+                  print("the timeline does not show how the head got here; label ignored")
+                  return "pending", wait, url
+              if when(at) <= changed:
+                  print(f"label by {login} at {plain(at, 30)} is not after the head's last change ({changed.isoformat()}); ignored")
                   return "pending", wait, url
               if pr["commits"] > 250:  # pulls/N/commits lists at most 250
                   print("over 250 commits: their authors cannot all be listed; label ignored")

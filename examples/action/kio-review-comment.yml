@@ -4,7 +4,10 @@
 # A pull request can change the review workflow, so it can write anything into the artifacts:
 # they are untrusted text, the pull request is found from the event, and a pull request that
 # changes .github/ gets no summary. A changed file outside every job's program directory (each
-# artifact's coverage.json) and the policy's `unreviewed_ok` is listed, REVIEW REQUIRED.
+# artifact's coverage.json) and the policy's `unreviewed_ok` is listed, REVIEW REQUIRED. When
+# several open pull requests share the head, the summary goes on the one whose base is the
+# artifacts' `base_sha`; with no single such one, every one's comment says there is no summary
+# and the job fails, so no older comment stands for this head.
 name: kio review comment
 on:
   workflow_run:
@@ -79,20 +82,19 @@ jobs:
           prs = [p for p in json.loads(gh("api", f"repos/{repo}/pulls?state=open&head={head}").stdout)
                  if p["head"]["sha"] == sha and (p["head"].get("repo") or {}).get("full_name") == env["HEAD_REPO"]
                  and p["head"]["ref"] == env["HEAD_BRANCH"]]
-          if len(prs) != 1:
-              print(f"no single open pull request at {sha} from {env['HEAD_REPO']}:{env['HEAD_BRANCH']}; nothing posted")
+          if not prs:
+              print(f"no open pull request at {sha} from {env['HEAD_REPO']}:{env['HEAD_BRANCH']}; nothing posted")
               sys.exit(0)
-          pr = prs[0]["number"]
 
-          def put(body):
+          def put(n, body):
               with open("body.json", "w") as f:
                   json.dump({"body": body}, f)
-              ids = gh("api", "--paginate", f"repos/{repo}/issues/{pr}/comments", "--jq",
+              ids = gh("api", "--paginate", f"repos/{repo}/issues/{n}/comments", "--jq",
                        f'.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("{MARKER}"))) | .id').stdout.split()
               if ids:
                   gh("api", "--method", "PATCH", f"repos/{repo}/issues/comments/{ids[0]}", "--input", "body.json")
               else:
-                  gh("api", "--method", "POST", f"repos/{repo}/issues/{pr}/comments", "--input", "body.json")
+                  gh("api", "--method", "POST", f"repos/{repo}/issues/{n}/comments", "--input", "body.json")
 
           def post(text):
               head = f"{MARKER}\n**kio review** of {sha} ([run]({env['RUN_URL']}), {env['CONCLUSION']})\n\n"
@@ -100,11 +102,83 @@ jobs:
               if len(body) > 60000:  # a comment holds 65,536
                   body = head + "The summary is too long for a comment; the run has it."
               try:
-                  put(body)
+                  put(pr, body)
               except subprocess.CalledProcessError:
                   # Never leave an older comment standing as if it were this commit's.
-                  put(f"{MARKER}\nsummary could not be posted for {sha}")
+                  put(pr, f"{MARKER}\nsummary could not be posted for {sha}")
                   sys.exit(f"summary could not be posted for {sha}")
+
+          def refuse(text):
+              """TEXT in place of the comment on every open pull request at this head, and a failed job:
+              no older comment stands as if it were this commit's."""
+              for p in prs:
+                  try:
+                      put(p["number"], f"{MARKER}\n{text}")
+                  except subprocess.CalledProcessError:
+                      print(f"#{p['number']}: the comment could not be replaced", file=sys.stderr)
+              sys.exit(text)
+
+          # Every artifact of the run named kio-review or kio-review-*: one per job in a matrix
+          # (the action's artifact-name input). Each is untrusted: names checked, count and size
+          # capped, only summary.md read, and only up to a cap.
+          ART = re.compile(r"kio-review(-[A-Za-z0-9_.-]{1,79})?")
+          MAX_ARTIFACTS, MAX_BYTES, BODY = 30, 50 * 1024 * 1024, 55000
+          raw = []  # each artifact's coverage.json as parsed, or None
+
+          def summary_of(name):
+              d = tempfile.mkdtemp(dir=env.get("RUNNER_TEMP"))
+              gh("run", "download", env["RUN_ID"], "--repo", repo, "--name", name, "--dir", d)
+              p = os.path.join(d, "summary.md")
+              if not stat.S_ISREG(os.lstat(p).st_mode):
+                  raise OSError(f"{name}: summary.md is not a regular file")
+              c = os.path.join(d, "coverage.json")
+              try:
+                  if not stat.S_ISREG(os.lstat(c).st_mode):
+                      raise OSError
+                  with open(c, "rb") as f:
+                      raw.append(json.loads(f.read(256 * 1024 + 1).decode("utf-8")))
+              except (OSError, ValueError, RecursionError):
+                  raw.append(None)
+              # BODY characters are at most 4 * BODY bytes: read that much and more, so a longer
+              # summary is longer than BODY characters and block() cuts it with CUT.
+              with open(p, "rb") as f:
+                  return safe(f.read(4 * BODY + 4).decode("utf-8", errors="replace"))
+
+          def artifacts():
+              """The run's summaries by artifact name, and its jobs (raises OSError or CalledProcessError)."""
+              if not re.fullmatch(r"[0-9]+", env["RUN_ID"]):
+                  raise OSError("run id is not a number")
+              sizes = {}
+              for row in gh("api", "--paginate", f"repos/{repo}/actions/runs/{env['RUN_ID']}/artifacts?per_page=100", "--jq",
+                            ".artifacts[] | select(.expired | not) | [.name, .size_in_bytes] | @tsv").stdout.splitlines():
+                  name, _, size = row.partition("\t")
+                  if ART.fullmatch(name) and size.isdigit():
+                      sizes[name] = max(sizes.get(name, 0), int(size))
+              if not sizes:
+                  raise OSError("no kio-review artifact")
+              if len(sizes) > MAX_ARTIFACTS or sum(sizes.values()) > MAX_BYTES:
+                  raise OSError(f"{len(sizes)} kio-review artifacts, {sum(sizes.values())} bytes: over {MAX_ARTIFACTS} or {MAX_BYTES}")
+              texts = {n: summary_of(n) for n in sorted(sizes)}
+              # The run's jobs, so a job that uploaded nothing (cancelled, killed) is named.
+              jobs = [(r.split("\t") + ["", ""])[:3] for r in gh("api", "--paginate", f"repos/{repo}/actions/runs/{env['RUN_ID']}/jobs?per_page=100", "--jq",
+                                                                  '.jobs[] | [.name, (.conclusion // .status // "unknown"), .html_url] | @tsv').stdout.splitlines()]
+              return texts, jobs
+
+          # RT3b: several open pull requests at this head (one branch, several bases): the one whose
+          # base is the review's (every artifact's coverage.json names one base_sha), else none.
+          run = None
+          if len(prs) > 1:
+              try:
+                  run = artifacts()
+              except (OSError, subprocess.CalledProcessError) as e:
+                  print(f"no review summary: {e}", file=sys.stderr)
+                  refuse(f"No review summary for {sha}.")
+              bases = {c["base_sha"] if isinstance(c, dict) and isinstance(c.get("base_sha"), str) else None for c in raw}
+              match = [p for p in prs if bases == {(p.get("base") or {}).get("sha")}]
+              if len(match) != 1:
+                  refuse(f"no review summary for {sha}: {len(prs)} open pull requests share this head")
+              prs = match
+          pr = prs[0]["number"]
 
           # A pull request that changes .github/ can change what the review ran: show no summary.
           # The files, one JSON row each (a rename: both names; a tab or newline in a name is itself);
@@ -122,11 +196,6 @@ jobs:
               post("This pull request changes .github/ (or more files than the API lists); no review summary shown.")
               sys.exit(0)
 
-          # Every artifact of the run named kio-review or kio-review-*: one per job in a matrix
-          # (the action's artifact-name input). Each is untrusted: names checked, count and size
-          # capped, only summary.md read, and only up to a cap.
-          ART = re.compile(r"kio-review(-[A-Za-z0-9_.-]{1,79})?")
-          MAX_ARTIFACTS, MAX_BYTES, BODY = 30, 50 * 1024 * 1024, 55000
           COLLAPSIBLE = "### Kio review: OK\n<!-- kio-review: collapsible -->\n"
           CUT = "\n.. cut here (the artifact has it all)"
 
@@ -145,16 +214,8 @@ jobs:
                       out.append("".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in seg) + ("" if last else "/"))
               return re.compile("".join(out))
 
-          def coverage_of(d):
-              """The artifact's coverage.json (RT2c) for this head and base, or None: it then covers nothing."""
-              p = os.path.join(d, "coverage.json")
-              try:
-                  if not stat.S_ISREG(os.lstat(p).st_mode):
-                      return None
-                  with open(p, "rb") as f:
-                      c = json.loads(f.read(256 * 1024 + 1).decode("utf-8"))
-              except (OSError, ValueError, RecursionError):
-                  return None
+          def coverage_of(c):
+              """An artifact's coverage.json (RT2c) for this head and base, or None: it then covers nothing."""
               paths = lambda a: isinstance(a, list) and len(a) <= 500 and all(isinstance(x, str) and PATH.fullmatch(x) for x in a)
               if not (isinstance(c, dict) and c.get("head_sha") == sha and c.get("base_sha") == base
                       and isinstance(c.get("working_directory"), str) and (c["working_directory"] == "" or PATH.fullmatch(c["working_directory"]))
@@ -164,40 +225,12 @@ jobs:
                   return None
               return {"dir": c["working_directory"], "files": set(c["files"]), "ok": [glob_re(g) for g in c["unreviewed_ok"]]}
 
-          covers = []
-
-          def summary_of(name):
-              d = tempfile.mkdtemp(dir=env.get("RUNNER_TEMP"))
-              gh("run", "download", env["RUN_ID"], "--repo", repo, "--name", name, "--dir", d)
-              p = os.path.join(d, "summary.md")
-              if not stat.S_ISREG(os.lstat(p).st_mode):
-                  raise OSError(f"{name}: summary.md is not a regular file")
-              covers.append(coverage_of(d))
-              # BODY characters are at most 4 * BODY bytes: read that much and more, so a longer
-              # summary is longer than BODY characters and block() cuts it with CUT.
-              with open(p, "rb") as f:
-                  return safe(f.read(4 * BODY + 4).decode("utf-8", errors="replace"))
-
           try:
-              if not re.fullmatch(r"[0-9]+", env["RUN_ID"]):
-                  raise OSError("run id is not a number")
-              sizes = {}
-              for row in gh("api", "--paginate", f"repos/{repo}/actions/runs/{env['RUN_ID']}/artifacts?per_page=100", "--jq",
-                            ".artifacts[] | select(.expired | not) | [.name, .size_in_bytes] | @tsv").stdout.splitlines():
-                  name, _, size = row.partition("\t")
-                  if ART.fullmatch(name) and size.isdigit():
-                      sizes[name] = max(sizes.get(name, 0), int(size))
-              if not sizes:
-                  raise OSError("no kio-review artifact")
-              if len(sizes) > MAX_ARTIFACTS or sum(sizes.values()) > MAX_BYTES:
-                  raise OSError(f"{len(sizes)} kio-review artifacts, {sum(sizes.values())} bytes: over {MAX_ARTIFACTS} or {MAX_BYTES}")
-              texts = {n: summary_of(n) for n in sorted(sizes)}
-              # The run's jobs, so a job that uploaded nothing (cancelled, killed) is named.
-              jobs = [(r.split("\t") + ["", ""])[:3] for r in gh("api", "--paginate", f"repos/{repo}/actions/runs/{env['RUN_ID']}/jobs?per_page=100", "--jq",
-                                                                  '.jobs[] | [.name, (.conclusion // .status // "unknown"), .html_url] | @tsv').stdout.splitlines()]
+              texts, jobs = run or artifacts()
           except (OSError, subprocess.CalledProcessError) as e:
               post(f"No review summary for {sha}.")
               sys.exit(f"no review summary: {e}")
+          covers = [coverage_of(c) for c in raw]
 
           def label(n):
               return n[len("kio-review-"):] if n != "kio-review" else n

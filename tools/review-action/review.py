@@ -972,9 +972,18 @@ def policy_lines(ns):
     return f"policy line{'s' if len(ns) > 1 else ''} {', '.join(map(str, ns))}"
 
 
+def link_in(path):
+    """The first prefix of the repository path PATH that is a symlink, or None."""
+    parts = [x for x in path.split("/") if x not in ("", ".")]
+    for i in range(1, len(parts) + 1):
+        if os.path.islink("/".join(parts[:i])):
+            return "/".join(parts[:i])
+    return None
+
+
 def workdir(wd):
     """The working-directory input as a repository path ('' for the root): relative, no `..`,
-    a directory inside the checkout (symlinks resolved)."""
+    a directory inside the checkout, through no symlink (RT3b: the directory reviewed is the one named)."""
     if wd in ("", "."):
         return ""
     if wd.startswith("/") or ".." in wd.split("/") or safe_rel(wd) is None:
@@ -983,6 +992,9 @@ def workdir(wd):
     real = os.path.realpath(wd)
     if not os.path.isdir(wd) or not real.startswith(root + os.sep):
         raise Stop(f"working-directory `{clean(wd)}`: not a directory inside the checkout")
+    link = link_in(wd)
+    if link:
+        raise Stop(f"working-directory `{clean(wd)}`: `{clean(link)}` is a symlink; name the directory itself")
     return posixpath.normpath(wd)
 
 
@@ -1004,6 +1016,9 @@ def main():
         where = f"working-directory {wd}" if wd else "the repository root"
         raise Stop(f"program `{clean(program)}`: not a file under the checkout (a path relative to {where})")
     repo_program = posixpath.join(wd, program)
+    link = link_in(posixpath.dirname(repo_program))
+    if link:
+        raise Stop(f"program `{clean(program)}`: its directory goes through a symlink, `{clean(link)}`; name the directory itself")
     if env.get("RV_GRANT_ARGS") and not env.get("RV_GRANTS"):
         raise Stop("grant-args: set grants too (they follow --grants)")
     if not env.get("RV_BASE"):
@@ -1015,18 +1030,16 @@ def main():
     allow, limits, note, label, approvers, ok_globs, never, policy = read_policy(env.get("RV_POLICY", ""), base)
     head = git("rev-parse", "--verify", "HEAD^{commit}").strip()
     # RT2c: what this job reviews, for the workflows' check that every changed file has a job: the
-    # program's directory, which kio walks for unseen files (symlinks resolved; "" the root).
+    # program's directory, which kio walks for unseen files, as given (no symlink on it; "" the root).
     root = os.path.realpath(".")
-    covered = os.path.relpath(os.path.realpath(posixpath.dirname(repo_program) or "."), root)
+    covered = posixpath.normpath(posixpath.dirname(repo_program) or ".")
     covered = "" if covered == "." else covered
     old_root = os.path.join(out_dir, "base")
     links = write_old(base, repo_program, old_root)
     # Removed: no symlink or file at its place now (an empty directory a submodule leaves, R13).
     links_removed = [x for x in links if not (os.path.islink(x) or os.path.isfile(x))]
-    # The directory's tree as git holds it: through a linked working directory, the target's.
-    real = os.path.relpath(os.path.realpath(posixpath.dirname(repo_program) or "."), os.path.realpath("."))
-    sub_root = "" if real == "." else real.replace(os.sep, "/")
-    old_subs, new_subs = gitlinks(base, sub_root), gitlinks("HEAD", sub_root)
+    # The directory's tree as git holds it.
+    old_subs, new_subs = gitlinks(base, covered), gitlinks("HEAD", covered)
     subs = sorted({x for x, _ in old_subs + new_subs})
     subs_new = [x for x, sha in new_subs if (x, sha) not in old_subs]
 
