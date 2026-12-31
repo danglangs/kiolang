@@ -3,7 +3,8 @@
 # a REVIEW REQUIRED passes the review job and this status stays `pending` until someone with write
 # access who wrote none of the pull request's commits (and is in the policy's `approvers`, when
 # set) adds the label `kio-review: approved` after the review of that head and base finished and
-# after the head last changed (the pull request's timeline); OK is `success`, FAILED and anything this workflow
+# after the head last changed (the pull request's timeline) and after kio-review-comment.yml's
+# comment for that head and base was last written (every such comment names both); OK is `success`, FAILED and anything this workflow
 # cannot read are `failure`. It runs from the default branch and never checks out or runs the pull
 # request's code. A pull request can change the review workflow, so it can write anything into the
 # artifacts: they are untrusted text, and the head, base, labels and permissions come from the API.
@@ -190,21 +191,22 @@ jobs:
               return max(times)
 
           def comment_at(n, sha, base):
-              """When the kio review comment was last written, if it is of SHA against BASE; else None."""
+              """When the kio review comments were last written, if every one is of SHA against BASE; else None."""
               rows = lines(f"repos/{repo}/issues/{n}/comments?per_page=100",
-                           f'.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("{MARKER}\\n"))) | [.updated_at, (.body | split("\\n"))[1]] | tojson')
-              if not rows:
-                  return None
-              at, line = json.loads(rows[0])
-              if not isinstance(line, str) or not line.startswith(f"**kio review** of {sha} against {base} ("):
-                  return None
-              try:
-                  t = when(at)
-              except (AttributeError, TypeError, ValueError):
-                  raise Bad("the review comment's time is not one") from None
-              if t.tzinfo is None:
-                  raise Bad("the review comment's time is not one")
-              return t
+                           f'.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("{MARKER}"))) | [.updated_at, ((.body | split("\\n"))[1] // "")] | tojson')
+              times = []
+              for r in rows:
+                  at, line = json.loads(r)
+                  if not isinstance(line, str) or not line.startswith(f"**kio review** of {sha} against {base} ("):
+                      return None
+                  try:
+                      t = when(at)
+                  except (AttributeError, TypeError, ValueError):
+                      raise Bad("the review comment's time is not one") from None
+                  if t.tzinfo is None:
+                      raise Bad("the review comment's time is not one")
+                  times.append(t)
+              return max(times) if times else None
 
           def evaluate(pr):
               """(state, description, url) for the pull request at its head and base."""
@@ -298,7 +300,7 @@ jobs:
                   print(f"label by {login} at {plain(at, 30)} is not after the head's last change ({changed.isoformat()}); ignored")
                   return "pending", wait, url
               # RT3b: the label follows the summary of this head and base the approver could read:
-              # kio-review-comment.yml's comment (the first, which it updates), last written before it.
+              # kio-review-comment.yml's comments (each one it updates), every one of this head and base, last written before it.
               posted = comment_at(n, sha, base)
               if posted is None or when(at) <= posted:
                   print(f"label by {login} at {plain(at, 30)}: label before the review comment for this head was posted; ignored")

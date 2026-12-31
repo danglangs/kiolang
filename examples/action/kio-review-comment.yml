@@ -1,4 +1,4 @@
-# .github/workflows/kio-review-comment.yml (optional): posts kio-review.yml's summary on the pull
+# .github/workflows/kio-review-comment.yml (needed for a label to approve, kio-review-status.yml): posts kio-review.yml's summary on the pull
 # request, from each kio-review* artifact of the run (one per job in a matrix). It runs from the
 # default branch after the review finishes and never checks out or runs the pull request's code.
 # A pull request can change the review workflow, so it can write anything into the artifacts:
@@ -16,6 +16,10 @@ on:
 permissions:
   actions: read
   pull-requests: write
+# One run at a time per head branch, in order, so two runs cannot each post a comment.
+concurrency:
+  group: kio-review-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
 jobs:
   comment:
     if: >-
@@ -92,11 +96,12 @@ jobs:
           def put(n, body):
               with open("body.json", "w") as f:
                   json.dump({"body": body}, f)
-              ids = gh("api", "--paginate", f"repos/{repo}/issues/{n}/comments", "--jq",
+              # Every marker comment (two runs may each have posted one): none stands for another head.
+              ids = gh("api", "--paginate", f"repos/{repo}/issues/{n}/comments?per_page=100", "--jq",
                        f'.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("{MARKER}"))) | .id').stdout.split()
-              if ids:
-                  gh("api", "--method", "PATCH", f"repos/{repo}/issues/comments/{ids[0]}", "--input", "body.json")
-              else:
+              for i in ids:
+                  gh("api", "--method", "PATCH", f"repos/{repo}/issues/comments/{i}", "--input", "body.json")
+              if not ids:
                   gh("api", "--method", "POST", f"repos/{repo}/issues/{n}/comments", "--input", "body.json")
 
           def post(n, base, text):

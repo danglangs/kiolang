@@ -996,8 +996,8 @@ for p in sys.argv[1:]:
     n=${2##*/}
     printf '{"changed_files": %s, "base": {"sha": "%s"}}\n' "$(cat "$STUB/changed" 2>/dev/null || rows | wc -l)" "$(cat "$STUB/base-$n" 2>/dev/null || echo "$BASE")" ;;
 "api --paginate repos/o/r/pulls/"*"/files?per_page=100 --jq .[] | [.filename, .previous_filename] | tojson") rows ;;
-"api --paginate repos/o/r/issues/"*"/comments "*)
-    n=${3#repos/o/r/issues/}; n=${n%/comments}
+"api --paginate repos/o/r/issues/"*"/comments?per_page=100 "*)
+    n=${3#repos/o/r/issues/}; n=${n%%/*}
     if [ -e "$STUB/ids-$n.txt" ]; then cat "$STUB/ids-$n.txt"; else cat "$STUB/ids.txt"; fi ;;
 "api --method "*)
     # GitHub refuses a comment over 65,536 characters (of the body, not its JSON's bytes);
@@ -1071,6 +1071,14 @@ comment other-base 1
 posted other-base "no review summary for $sha against this base (00112233445566778899aabbccddeeff00112233)"
 grep -q 'Kio review: OK' "$stub/posted.json" && { echo "FAIL comment other-base: the summary posted"; fail=1; }
 onepr
+# Two marker comments (two runs each posted one): both updated, none posted.
+printf '555\n556\n' >"$stub/ids.txt"
+comment two-comments 0
+for id in 555 556; do
+    grep -qx "PATCH repos/o/r/issues/comments/$id" "$stub/method" || { echo "FAIL comment two-comments: $id not updated"; fail=1; }
+done
+grep -q POST "$stub/method" && { echo "FAIL comment two-comments: posted a third"; fail=1; }
+: >"$stub/ids.txt"
 printf 'shop/app.kio\n.github/workflows/kio-review.yml\n' >"$stub/files.txt"
 comment github 0
 posted github 'This pull request changes .github/'
@@ -1567,6 +1575,22 @@ status comment-other-base 0 pending '#7: waiting for approval:'
 status no-comment 0 pending '#7: waiting for approval:'
 rm "$st/comments.txt"
 status comment-unread 1 failure 'not evaluated: CalledProcessError'
+# Two marker comments: one of another head ignores the label; both current, the later write counts.
+rcomment '' $other
+cp "$st/comments.txt" "$st/x"
+rcomment
+cat "$st/x" >>"$st/comments.txt"
+status comments-one-stale 0 pending '#7: waiting for approval:'
+said comments-one-stale 'label before the review comment for this head was posted'
+rcomment 2026-12-29T10:06:00Z
+cp "$st/comments.txt" "$st/x"
+rcomment
+cat "$st/x" >>"$st/comments.txt"
+status comments-later-write 0 pending '#7: waiting for approval:'
+printf 'alice\t2026-12-29T10:07:00Z\n' >"$st/events.tsv"
+status comments-both 0 success '#7: approved by alice:'
+printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
+rm -f "$st/x"
 rcomment
 # Removed: the events still show alice's label, the pull request no longer has it.
 printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
