@@ -11,6 +11,13 @@ use std::process::Command;
 /// chunk is what used to change startup's fuel (+208 for 32 bytes, P12).
 const PADS: [usize; 8] = [0, 8, 16, 32, 128, 256, 4096, 8160];
 
+/// The rustc beside the cargo that built this test. tools/test.sh runs test binaries without
+/// cargo, so without `RUSTUP_TOOLCHAIN`: the rustup proxy would then pick each crate's
+/// toolchain by its directory, and a registry crate would get the default toolchain (H108).
+fn rustc() -> PathBuf {
+    Path::new(env!("CARGO")).with_file_name(format!("rustc{}", std::env::consts::EXE_SUFFIX))
+}
+
 /// runtime.wasm built as codegen/build.rs builds it, with `pad` bytes more static data.
 fn runtime(dir: &Path, pad: usize) -> PathBuf {
     let ok = Command::new(env!("CARGO"))
@@ -32,6 +39,7 @@ fn runtime(dir: &Path, pad: usize) -> PathBuf {
             "-Clink-arg=--initial-heap=131072\u{1f}-Clink-arg=--growable-table",
         )
         .env("KIO_RT_PAD", pad.to_string())
+        .env("RUSTC", rustc())
         .status()
         .unwrap()
         .success();
@@ -49,9 +57,14 @@ fn empty_fuel() -> u64 {
 
 #[test]
 fn the_empty_programs_fuel_does_not_move_with_the_runtimes_static_data() {
-    // Keyed by toolchain: a warm target cloned from another toolchain's build must not hand the
-    // nested build artifacts from a different rustc.
-    let toolchain = std::env::var("RUSTUP_TOOLCHAIN").unwrap_or_default();
+    // Keyed by toolchain (the directory holding `bin/rustc`), however the test is run.
+    let rustc = rustc();
+    let toolchain = rustc
+        .ancestors()
+        .nth(2)
+        .and_then(Path::file_name)
+        .unwrap()
+        .to_string_lossy();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("startup-layout-{toolchain}"));
     let (mut fuel, mut last) = (Vec::new(), 0);
     for pad in PADS {
