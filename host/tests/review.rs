@@ -2013,7 +2013,9 @@ fn fakes_on_the_page() {
         {"grant": "look", "path": look}, {"grant": "dest", "path": sep}
     ]);
     assert_eq!(v["tests"]["fakes"], fakes);
-    assert_eq!(v["not_checked"]["fakes"], fakes);
+    let mut rows = fakes.as_array().unwrap().clone();
+    rows.iter_mut().for_each(|r| r["entry"] = serde_json::json!(null));
+    assert_eq!(v["not_checked"]["fakes"], serde_json::json!(rows));
     assert_eq!(
         v["identity"]["test_fakes"],
         serde_json::json!([
@@ -3769,6 +3771,36 @@ fn entry_test_grants_refuse_a_writable_dir() {
             "--entry-test-grants new/w.grants: `--dir scratch=scratch` would carry OLD's test writes into NEW's"
         ),
         "{err}"
+    );
+}
+
+/// RT3a: `not_checked.fakes` holds every tests' grants file's fakes, an entry's with its name.
+#[test]
+fn an_entrys_fakes_are_in_the_json() {
+    let t = across();
+    write(
+        t.path(),
+        "new/digest-test.grants",
+        "--value day=2026-11-20\n--http feed=fake:new/feed.http\n",
+    );
+    let args = [&ACROSS[..], &["--mutants", "0", "--json"]].concat();
+    let (_, out, err) = review_in(t.path(), &args, false);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {err}"));
+    assert_eq!(
+        v["not_checked"]["fakes"],
+        serde_json::json!([
+            {"entry": null, "grant": "src", "path": "new/feed.http"},
+            {"entry": "digest.kio", "grant": "feed", "path": "new/feed.http"}
+        ])
+    );
+    let changed =
+        |e: serde_json::Value| serde_json::json!({"entry": e, "path": "new/feed.http", "added": 3, "removed": 0});
+    assert_eq!(
+        v["not_checked"]["fakes_changed"],
+        serde_json::json!([
+            changed(serde_json::json!(null)),
+            changed(serde_json::json!("digest.kio"))
+        ])
     );
 }
 

@@ -108,21 +108,22 @@ fn span_json(src: &[(String, String)], span: lang::Span) -> serde_json::Value {
     json!({"file": name, "line": line, "col": col})
 }
 
-/// What changed under function `g` (an instance by its generic function): `g` itself, or the
-/// first function it may run or constant or type those use whose tokens changed (RT1b).
-pub(super) type Touched<'a> = &'a dyn Fn(&str) -> Option<String>;
+/// What changed under function `g` (an instance by its generic function) for the proof of `k`,
+/// as `touched(k, g)`: `g` itself, or the first function it may run or constant or type those use
+/// whose tokens changed (RT1b); also under `k` when `g` can be passed a function value (RT3a).
+pub(super) type Touched<'a> = &'a dyn Fn(&str, &str) -> Option<String>;
 
 /// RT1b: the first contract `x` stands on, its own or one it rests on, whose proof is not
-/// `proved` here and under which something changed (`touched`): a proof resting on it is not
-/// kept. Its name, status and what changed.
-fn changed_unproved<'a>(x: &'a proofs::Assumed, touched: Touched) -> Option<(&'a str, Status, String)> {
+/// `proved` here and under which something changed (`touched`, for function `k`'s proof): a
+/// proof resting on it is not kept. Its name, status and what changed.
+fn changed_unproved<'a>(k: &str, x: &'a proofs::Assumed, touched: Touched) -> Option<(&'a str, Status, String)> {
     if x.kind != "contract" {
         return None;
     }
     let own = (x.name.as_str(), x.status.unwrap_or(Status::Unknown));
     (std::iter::once(own).chain(x.rests.iter().map(|(g, s)| (g.as_str(), *s))))
         .filter(|(_, s)| *s != Status::Proved)
-        .find_map(|(g, s)| touched(g).map(|c| (g, s, c)))
+        .find_map(|(g, s)| touched(k, g).map(|c| (g, s, c)))
 }
 
 /// RT2a (H4): the contracts with no proof here that a claim's proved lines rest on, each once
@@ -252,7 +253,7 @@ pub(super) fn compare(
                     if status(d) == Status::Proved
                         && hashes(d) == hashes(ls)
                         && (d.iter().filter(|l| l.status == Status::Proved).flat_map(|l| &l.assumes))
-                            .any(|x| changed_unproved(x, touched).is_some()) =>
+                            .any(|x| changed_unproved(k, x, touched).is_some()) =>
                 {
                     all_kept = false;
                 }
@@ -397,7 +398,7 @@ pub(super) fn compare(
             // it changed: the proof stands on a claim nothing checked. Its own reason, beside
             // `assumes` or `assumes_weaker`, so a policy allowing those does not pass it; even
             // where the wall cap stopped the callee.
-            let on_changed = changed_unproved(x, touched).map(|(g, st, c)| {
+            let on_changed = changed_unproved(k, x, touched).map(|(g, st, c)| {
                 let what = match c == generic_of(g) {
                     true => "its body changed".to_string(),
                     false => format!("`{c}`, which it uses, changed"),
@@ -550,7 +551,7 @@ mod tests {
     fn a_proof_the_wall_cap_stopped_is_not_compared_and_not_lost() {
         let (old, new) = (side(Status::Proved, false), side(Status::Unknown, true));
         let mut out = Compared::default();
-        compare("", None, Some(&old), &new, &BTreeSet::new(), &|_| None, &mut out);
+        compare("", None, Some(&old), &new, &BTreeSet::new(), &|_, _| None, &mut out);
         assert!(out.reasons.is_empty());
         assert_eq!(
             out.rows,
@@ -563,7 +564,7 @@ mod tests {
         // The same `unknown` from the `rlimit` is lost.
         let new = side(Status::Unknown, false);
         let mut out = Compared::default();
-        compare("", None, Some(&old), &new, &BTreeSet::new(), &|_| None, &mut out);
+        compare("", None, Some(&old), &new, &BTreeSet::new(), &|_, _| None, &mut out);
         assert_eq!(out.reasons.len(), 1);
         assert_eq!(out.reasons[0].kind, "proof_lost");
         assert_eq!(out.reasons[0].what, out.rows[0].1);

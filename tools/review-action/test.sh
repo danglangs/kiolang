@@ -653,8 +653,10 @@ nc["deps"] = [
     {"entry": "worker.kio", "name": "util", "old": None, "new": h, "api": None, "via": "web"},
     {"entry": None, "name": "gone", "old": h, "new": None, "api": None},
 ]
-nc["fakes"] = [{"grant": "hook", "path": "hook.http"}, {"grant": "kv", "contended": 3}]
-nc["fakes_changed"] = [{"path": "hook.http", "added": 3, "removed": 0}]
+nc["fakes"] = [{"grant": "hook", "path": "hook.http"}, {"grant": "kv", "contended": 3},
+               {"entry": "worker.kio", "grant": "feed", "path": "feed.http"}]
+nc["fakes_changed"] = [{"path": "hook.http", "added": 3, "removed": 0},
+                       {"entry": "worker.kio", "path": "feed.http", "added": 1, "removed": 2}]
 d["contracts"] = None
 json.dump(d, open(sys.argv[2] + "/rows.json", "w"))
 bad = json.loads(json.dumps(d))
@@ -679,6 +681,19 @@ has rows '  worker.kio: dependency util (via web) added: its code is not shown'
 has rows '  dependency gone removed: its code is not shown'
 has rows "  hook: Http: tests ran against hook.http, not a server; the real endpoint's answers are untested"
 has rows '  fake hook.http changed (+3 -0 lines)'
+has rows "  worker.kio: feed: Http: tests ran against feed.http, not a server; the real endpoint's answers are untested"
+has rows '  worker.kio: fake feed.http changed (+1 -2 lines)'
+# RT3a: an assumption with no status (an opaque call) prints none.
+python3 -I - "$work" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1] + "/rows.json"))
+d["contracts"] = {"functions": [], "kept": [], "proof_changes": [
+    {"function": "width", "program": None, "change": "assumes", "kind": "opaque", "name": "rule", "status": None}]}
+json.dump(d, open(sys.argv[1] + "/opaque.json", "w"))
+EOF
+run opaque rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/opaque.json"
+has opaque '  new assumption: width assumes `rule`'"'"'s opaque'
+hasnt opaque 'None'
 has rows ', no contracts; the full page and json are in the kio-review artifact'
 # RT1d: invisible characters in quoted text are replaced and combining marks capped at 2 in a
 # row; repeated limit lines collapse to one, `--host` and `--ws-origin` lines never; a flood of

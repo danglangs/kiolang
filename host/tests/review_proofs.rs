@@ -853,6 +853,56 @@ fn a_change_a_clause_of_an_unproved_contract_reaches_is_not_kept() {
     );
 }
 
+/// RT3a: `width` proved through `grow`'s contract (unknown: it calls a function value), which
+/// is passed a `Rule` built by an opaque call: the function in its field is under the assumption.
+const RULE: &str = "struct Rule { grow: fn(Int) -> Int }
+
+fn one_more(n: Int) -> Int { n + 1 }
+
+fn rule() -> Rule { Rule { grow: one_more } }
+
+fn two(n: Int) -> Int { n + 2 }
+
+#[ensures(result > n)]
+fn grow(r: Rule, n: Int) -> Int { let g = r.grow; g(n) }
+
+#[requires(n >= 0 && n < 1000)]
+#[ensures(result > n)]
+fn width(n: Int) -> Int { grow(rule(), n) }
+
+fn main() -> Int { width(3) }
+
+#[test]
+fn t() { assert(grow(Rule { grow: two }, 5) == 7, \"g\"); }
+";
+
+#[test]
+fn a_function_value_passed_to_an_unproved_contract_is_under_it() {
+    let Some(z3) = z3() else { return };
+    let changed = |f: &str, row: &str| ("assumes_changed".to_string(), f.to_string(), row.to_string());
+    let case = |old: &str, new: &str, f: &str| {
+        let (code, rs, kept) = changed_case(old, new, &z3, f);
+        let rs: Vec<_> = rs.into_iter().filter(|r| r.0 == "assumes_changed").collect();
+        (code, rs, kept)
+    };
+    let new = RULE.replace("{ n + 1 }", "{ n }");
+    let row = "~ width rests on `grow`'s contract (unknown; `one_more`, which it uses, changed)";
+    assert_eq!(case(RULE, &new, "width"), (3, vec![changed("width", row)], false));
+    // Control: nothing `width` reaches changed.
+    let new = RULE.replace("{ width(3) }", "{ width(4) }");
+    assert_eq!(changed_case(RULE, &new, &z3, "width"), (0, vec![], true));
+    // The caller is passed the `Rule` itself: the function may come from anywhere, so any
+    // change counts.
+    let old = RULE
+        .replace(
+            "fn width(n: Int) -> Int { grow(rule(), n) }",
+            "fn width(r: Rule, n: Int) -> Int { grow(r, n) }",
+        )
+        .replace("{ width(3) }", "{ width(rule(), 3) }");
+    let new = old.replace("{ n + 1 }", "{ n }");
+    assert_eq!(case(&old, &new, "width"), (3, vec![changed("width", row)], false));
+}
+
 #[test]
 fn a_proof_resting_on_an_unproved_contract_names_it() {
     // RT2a (H4): `rests_on` on a claim proved again or newly proved, for the summary.

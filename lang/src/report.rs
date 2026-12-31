@@ -559,6 +559,33 @@ pub fn items_used<'a>(p: &Program, funcs: impl IntoIterator<Item = &'a String>) 
     out
 }
 
+/// RT3a: whether a call to function `key` can pass it a function value: a parameter's type
+/// holds a function type, directly or in a struct's field, an enum's payload or an element, or
+/// is a type parameter, which an instance may fix to one.
+pub fn takes_fn(p: &Program, key: &str) -> bool {
+    let mut seen = HashSet::new();
+    (p.sigs.get(key)).is_some_and(|s| s.params.iter().any(|t| holds_fn(p, t, true, &mut seen)))
+}
+
+/// Whether a value of `ty` can hold a function. In a field or payload (`top` false), a type
+/// parameter is the type's own, so its type arguments say.
+fn holds_fn<'a>(p: &'a Program, ty: &'a Ty, top: bool, seen: &mut HashSet<&'a str>) -> bool {
+    let mut walk = |t| holds_fn(p, t, top, seen);
+    match ty {
+        Ty::Fn(..) => true,
+        Ty::Param(_) => top,
+        Ty::Option(t) | Ty::List(t) => walk(t),
+        Ty::Result(t, e) | Ty::Map(t, e) | Ty::HashMap(t, e) => walk(t) || walk(e),
+        Ty::Struct(_, args) | Ty::Enum(_, args) if args.iter().any(&mut walk) => true,
+        Ty::Struct(k, _) | Ty::Enum(k, _) => {
+            let fields = p.fields.get(k).into_iter().flatten().map(|(_, t)| t);
+            let payloads = p.variants.get(k).into_iter().flatten().flat_map(|(_, ts)| ts);
+            seen.insert(k) && fields.chain(payloads).any(|t| holds_fn(p, t, false, seen))
+        }
+        _ => false,
+    }
+}
+
 /// Each comparison and logical operator in function `key`'s body (`<`, `<=`, `>`, `>=`, `==`,
 /// `!=`, `&&`, `||`): the span of its left operand, of its right, and the operator.
 pub fn operators(p: &Program, key: &str) -> Vec<(crate::Span, crate::Span, &'static str)> {

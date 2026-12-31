@@ -556,7 +556,9 @@ def contracts(d):
         elif kind == "not_compared":
             out.append(f"not compared: {f}: {clean(ch.get('what'))}: {clean(ch.get('reason') or '')}")
         elif kind == "assumes":
-            out.append(f"new assumption: {f} assumes `{clean(ch.get('name'))}`'s {clean(ch.get('kind'))} ({clean(ch.get('status'))})")
+            # An opaque call has no status: none is printed.
+            st = f" ({clean(ch['status'])})" if ch.get("status") is not None else ""
+            out.append(f"new assumption: {f} assumes `{clean(ch.get('name'))}`'s {clean(ch.get('kind'))}{st}")
         elif kind == "assumes_weaker":
             out.append(f"weaker assumption: {f} assumes `{clean(ch.get('name'))}`'s {clean(ch.get('kind'))}, now {clean(ch.get('status'))}")
         elif kind == "assumes_changed":
@@ -717,10 +719,12 @@ def not_checked(d):
         via = f" (via {clean(dep['via'])})" if dep.get("via") else ""
         out.append(f"{p}dependency {clean(dep['name'])}{via} {what}: its code is not shown")
     for f in nc.get("fakes") or []:
+        p = f"{clean(f['entry'])}: " if f.get("entry") else ""
         if "path" in f:  # a `{grant, contended}` row is a test store, on the grants line
-            out.append(f"{clean(f['grant'])}: Http: tests ran against {clean(f['path'])}, not a server; the real endpoint's answers are untested")
+            out.append(f"{p}{clean(f['grant'])}: Http: tests ran against {clean(f['path'])}, not a server; the real endpoint's answers are untested")
     for f in nc.get("fakes_changed") or []:
-        out.append(f"fake {clean(f['path'])} changed (+{clean(f.get('added'))} -{clean(f.get('removed'))} lines)")
+        p = f"{clean(f['entry'])}: " if f.get("entry") else ""
+        out.append(f"{p}fake {clean(f['path'])} changed (+{clean(f.get('added'))} -{clean(f.get('removed'))} lines)")
     req = d.get("requirements")
     if req and req.get("diff"):
         out.append(f"requirements {clean(req.get('new') or req.get('old'))}: what the change claims")

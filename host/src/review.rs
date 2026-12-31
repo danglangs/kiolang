@@ -2942,8 +2942,14 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
             seen.push(change);
         }
     }
-    let mut fakes_changed = Vec::new();
+    let (mut fakes, mut fakes_changed) = (Vec::new(), Vec::new());
     for (prefix, t) in test_grants(inputs) {
+        // RT3a: every tests' grants file's fakes, an entry's with its name.
+        let entry = prefix.strip_suffix(": ");
+        for mut row in fakes_json(t).as_array().cloned().unwrap_or_default() {
+            row["entry"] = json!(entry);
+            fakes.push(row);
+        }
         for (i, (n, f)) in t.fakes.iter().enumerate() {
             page.unchecked(format!(
                 "{prefix}{}: Http: tests ran against {}, not a server; the real endpoint's answers are untested",
@@ -2955,12 +2961,12 @@ fn not_checked(inputs: &Inputs, page: &mut Page) {
             if let Some((added, removed)) = fake_change(t, f).filter(|_| first) {
                 let what = format!("{added} -{removed} lines");
                 page.unchecked(format!("{prefix}fake {} changed (+{what})", ascii(f)));
-                fakes_changed.push(json!({"path": f, "added": added, "removed": removed}));
+                fakes_changed.push(json!({"entry": entry, "path": f, "added": added, "removed": removed}));
             }
         }
     }
     page.unchecked(SAME_AUTHOR.into());
-    page.not_checked_json = json!({"methods": rows, "deps": dep_rows, "fakes": fakes_json(&inputs.test), "fakes_changed": fakes_changed, "author": SAME_AUTHOR});
+    page.not_checked_json = json!({"methods": rows, "deps": dep_rows, "fakes": fakes, "fakes_changed": fakes_changed, "author": SAME_AUTHOR});
 }
 
 /// The blind spots `main` reaches, per capability parameter: (grant, type, methods, what the host

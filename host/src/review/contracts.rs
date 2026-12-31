@@ -121,14 +121,23 @@ pub(super) fn section(
                 // a clause calls, or the function being proved, counts.
                 let changed = &changes[i].changed;
                 let under = std::cell::RefCell::new(BTreeMap::new());
-                let touched = |g: &str| -> Option<String> {
-                    let g = g.split('<').next().unwrap_or(g);
-                    (under.borrow_mut().entry(g.to_string()))
+                // RT3a: when `g` can be passed a function value, that value comes from what the
+                // proved function `k` reaches; when `k` can be passed one too, from anywhere: any
+                // change counts.
+                let touched = |k: &str, g: &str| -> Option<String> {
+                    let generic = |f: &str| f.split('<').next().unwrap_or(f).to_string();
+                    let (k, g) = (generic(k), generic(g));
+                    let roots = match lang::takes_fn(p, &g) {
+                        true if lang::takes_fn(p, &k) => return changed.first().cloned(),
+                        true => vec![g, k],
+                        false => vec![g],
+                    };
+                    (under.borrow_mut().entry(roots.clone()))
                         .or_insert_with(|| {
-                            let fs = lang::reachable_with_contracts(p, [g]);
+                            let fs = lang::reachable_with_contracts(p, roots.iter().map(String::as_str));
                             let used = lang::items_used(p, &fs);
                             let first = |k: &&String| changed.contains(*k);
-                            (changed.contains(g).then(|| g.to_string()))
+                            (changed.contains(&roots[0]).then(|| roots[0].clone()))
                                 .or_else(|| fs.iter().chain(&used).find(first).cloned())
                         })
                         .clone()
