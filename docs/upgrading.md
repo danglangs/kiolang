@@ -20,6 +20,10 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
+None yet.
+
+## 0.1.46
+
 - A granted `Http` name that resolves only to a special-purpose address (documentation, benchmarking, reserved `240.0.0.0/4`, IETF `192.0.0.0/24`; any IPv6 address outside global unicast `2000::/3`, IPv6 documentation, ORCHID, 6to4, Teredo, or `::a.b.c.d` holding a private IPv4) is now `Err(HttpErr::Denied)`, as a private one already was (H107). `--http` of an IP literal is unchanged.
 - The review Action (RV8c): policy key `envelope = FLAG NAME=VALUE` (repeatable): an approval item wholly inside it is approved by `kio-review-status.yml` without the label (`approved: inside the envelope (policy line N)`). New `kio review --envelope FILE`, which review.py passes the base's policy. Update the action and the status workflow together: an older status workflow refuses a `verdict.json` with `inside_envelope`.
 - The review Action (RT3b): update the action and the two workflows together. The comment workflow posts only on open pull requests whose base is the one the review used (its header now reads `**kio review** of HEAD against BASE`); with none, including an artifact from an older action without coverage.json, or over 100 at the head, it replaces every one's comment with `no review summary for SHA ..` and fails (with several at the head it exited 0 and posted nothing). The status workflow ignores a label not later than the head's last change, read from the pull request's timeline (`failure` when the timeline cannot be read), or not later than the last write of a kio review comment naming this head and base (so a label needs the comment workflow too). A `working-directory` that is or goes through a symlink, or a `program` whose directory does, is now FAILED (it reviewed the target); `coverage.json`'s `working_directory` is the path as given. `grep -n 'working-directory\|program:' .github/workflows/*.yml`

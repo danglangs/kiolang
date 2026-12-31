@@ -98,14 +98,14 @@ The kio review Action runs on every pull request and posts the summary as a comm
 ```yaml
 - uses: danglangs/kiolang@<commit sha> # pin a release by its commit
   with:
-    kio-version: v0.1.45
+    kio-version: v0.1.46
     kio-sha256: <the release's kio-x86_64-unknown-linux-musl.tar.gz.sha256>
     program: app.kio
     grants: app.grants
     review-required: pass # with the status workflow below
 ```
 
-With the status workflow, a REVIEW REQUIRED waits for a person: the pull request's `kio review` status stays pending until someone with write access who did not write the change adds the label `kio-review: approved` after the review finished, and a new push needs the label again. A change to `.github/` is never approved this way.
+With the status workflow, a REVIEW REQUIRED waits for a person: the pull request's `kio review` status stays pending until someone with write access who did not write the change adds the label `kio-review: approved` after the review finished, and a new push needs the label again. The base branch's policy may set an envelope (`envelope = --dir *=data`, `envelope = --http *=*.internal.example`): a new grant wholly inside it is approved without a person. A change to `.github/` is never approved either way.
 
 Full workflow, the comment and status workflows: [examples/action](examples/action), [guide](docs/guide.md#reviewing-in-ci). In use on [kio-web](https://github.com/danglangs/kio-web/pulls?q=is%3Apr), 18 apps reviewed per pull request.
 
@@ -145,7 +145,7 @@ Agents write kio from its reference: Haiku, Sonnet and Opus pass 42-43 of 45 bac
 
 ## Roadmap
 
-- **New in v0.1.45:** a REVIEW REQUIRED change can be approved on the pull request, by a label from someone who did not write it; a second red-team round closed eight more gaps in what kio review reads and compares, and changed files no review job covers now need approval.
+- **New in v0.1.46:** REVIEW REQUIRED items inside limits the base policy sets (an `envelope`: these directories, these hosts) are approved without a person; a third red-team round closed three more gaps; a program's file name must end in `.kio`, and a module may not give one name to a function and a type.
 - **Being evaluated:** outside developers reviewing real changes. So far, with agents as reviewers, no wrong change was merged ([evidence](docs/evidence.md)).
 - **Next:** a review page a newcomer reads without help; concurrency in the language only when apps outgrow parallel requests and worker processes. Where work stands: [status](docs/status.md).
 
