@@ -83,7 +83,8 @@ fn line(value: &str, cwd: &Path) -> Result<Line, String> {
     match flag {
         "--dir" | "--kv" | "--db" => {
             let s = need("PATH")?;
-            let (p, ro) = s.strip_suffix(":ro").map_or((s, false), |p| (p, true));
+            // As the host splits it: `:ro` alone is a path.
+            let (p, ro) = kio_host::kv::split_spec(s);
             if p.is_empty() {
                 return Err(format!("expected `{flag} {name}=PATH`"));
             }
@@ -104,8 +105,10 @@ fn line(value: &str, cwd: &Path) -> Result<Line, String> {
                 };
                 let origin = Origin::parse(&plain)?;
                 let (https, h, port) = origin.sites()[0];
-                if sub && (h.starts_with('[') || h.parse::<std::net::IpAddr>().is_ok()) {
-                    return Err("`*.` before an IP address".into());
+                // `*.` takes DNS labels: never an IP address's (`*.254`, `*.0.0.1`).
+                let last = h.rsplit('.').next().unwrap_or_default();
+                if sub && (h.starts_with('[') || last.bytes().all(|b| b.is_ascii_digit())) {
+                    return Err("`*.` before an IP address or a number".into());
                 }
                 sites.push((https, h.to_ascii_lowercase(), port, sub));
             }
@@ -181,7 +184,7 @@ impl Envelope {
         };
         let inside = |l: &Line| match l {
             Line::Path(f, n, at, ro) if *f == flag && named(n, name) => spec.is_some_and(|s| {
-                let (p, g_ro) = s.strip_suffix(":ro").map_or((s, false), |p| (p, true));
+                let (p, g_ro) = kio_host::kv::split_spec(s);
                 (g_ro || !ro) && normal(&cwd.join(p)).starts_with(at) && !through_link(Path::new(p), &cwd)
             }),
             Line::Http(n, sites) if flag == "--http" && named(n, name) => {
@@ -189,11 +192,12 @@ impl Envelope {
                     return false;
                 };
                 o.sites().iter().all(|&(https, host, port)| {
+                    let ip = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok();
                     let host = host.to_ascii_lowercase();
                     sites.iter().any(|(s, h, p, sub)| {
                         let under = host.strip_suffix(h.as_str()).and_then(|x| x.strip_suffix('.'));
                         let labels = under.is_some_and(|x| !x.split('.').any(str::is_empty));
-                        *s == https && *p == port && if *sub { labels } else { host == *h }
+                        *s == https && *p == port && if *sub { labels && !ip } else { host == *h }
                     })
                 })
             }
@@ -223,7 +227,8 @@ impl Envelope {
 
     /// `authority.added` (RV8c): inside when every grant of NEW's `main` whose use changed from
     /// OLD's (new, retyped, or a function's methods or bindings on it) is granted only by flags
-    /// inside: the grants file's with `extra` after it, as `bind` binds them.
+    /// inside: the grants file's and `extra`'s (the command line's), both, though one replaces
+    /// the other when it runs: the file is what deploys.
     pub(super) fn added(
         &self,
         old: &Program,
@@ -233,7 +238,7 @@ impl Envelope {
     ) -> Option<Vec<usize>> {
         let (g, bytes) = grants?;
         let mut flags = captured(true, || {
-            grants_flags(std::str::from_utf8(bytes).unwrap_or_default(), g, extra)
+            grants_flags(std::str::from_utf8(bytes).unwrap_or_default(), g, &[])
         })
         .0
         .ok()?;

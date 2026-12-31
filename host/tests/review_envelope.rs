@@ -15,11 +15,17 @@ const SECRET: &str =
 
 /// A checkout at `root` (the working directory): `old/` and `new/` with a program and grants
 /// file each, `data/sub`, `data2`, `other`, and the policy.
-fn review(
+fn review(root: &Path, old: (&str, &str), new: (&str, &str), policy: Option<&str>) -> (i32, serde_json::Value, String) {
+    review_with(root, old, new, policy, &[])
+}
+
+/// `review`, with grant flags given after `--grants`.
+fn review_with(
     root: &Path,
     (old, og): (&str, &str),
     (new, ng): (&str, &str),
     policy: Option<&str>,
+    extra: &[&str],
 ) -> (i32, serde_json::Value, String) {
     for d in ["old", "new", "tmp", "data/sub", "data2", "other"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
@@ -35,8 +41,9 @@ fn review(
         "old/app.kio",
         "--grants",
         "new/app.grants",
-        "--json",
     ];
+    args.extend(extra);
+    args.push("--json");
     if let Some(p) = policy {
         std::fs::write(root.join("policy"), p).unwrap();
         args.extend(["--envelope", "policy"]);
@@ -92,6 +99,8 @@ fn rv8c_dir_paths() {
     let ro = "envelope = --dir *=data:ro\nenvelope = --dir w=data/sub:ro\n";
     assert_eq!(added("data/sub", ro), both(serde_json::json!(null)));
     assert_eq!(added("data/sub:ro", ro), both(serde_json::json!([1, 2])));
+    // `:ro` alone is a path to the host, read-write (`./:ro`), on `--kv` and `--db` too.
+    assert_eq!(added(":ro", "envelope = --dir *=.:ro\n"), both(serde_json::json!(null)));
     // A name other than the grant's covers nothing; no envelope line approves nothing.
     assert_eq!(
         added("data/sub", "envelope = --dir x=data\n"),
@@ -128,6 +137,48 @@ fn rv8c_dir_through_a_symlink() {
     };
     assert_eq!(added("../ext/sub"), both(serde_json::json!([1])));
     assert_eq!(added("../ext/link"), both(serde_json::json!(null)));
+}
+
+/// A `--kv` or `--db` grant `NAME=:ro` is a writable store at `./:ro`: outside a `:ro` line.
+#[test]
+fn rv8c_store_named_ro() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    for (flag, ty, call) in [
+        ("--kv", "Kv", "s.get(\"a\")"),
+        ("--db", "Db", "s.query(\"select 1\", [])"),
+    ] {
+        let new = format!(
+            "fn main(d: Dir, s: {ty}) -> Result<(), IoErr> {{ let _ = d.read(\"a\")?; let _ = {call}; Ok(()) }}\n"
+        );
+        let g = format!("--dir d=data\n{flag} s=:ro\n");
+        let policy = format!("envelope = --dir *=data\nenvelope = {flag} *=.:ro\n");
+        let (code, v, err) = review(root, (DIR, "--dir d=data\n"), (&new, &g), Some(&policy));
+        assert_eq!(code, 3, "{v}{err}");
+        assert_eq!(inside(&v), both(serde_json::json!(null)), "{flag}");
+    }
+}
+
+/// A grant given on the command line too (`grant-args`) is inside only when the grants file's
+/// line, which deploys, is inside as well.
+#[test]
+fn rv8c_command_line_grant() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let g = "--dir d=data:ro\n--dir w=other\n";
+    let (code, v, err) = review_with(
+        root,
+        (DIRS, g),
+        (
+            DIRS.replace("w.read", "w.create(\"x\", \"\".to_bytes())?; let _ = w.read")
+                .as_str(),
+            g,
+        ),
+        Some("envelope = --dir *=data\n"),
+        &["--dir", "w=data/sub"],
+    );
+    assert_eq!(code, 3, "{v}{err}");
+    assert_eq!(inside(&v), vec![("added".to_string(), serde_json::json!(null))]);
 }
 
 /// `--http NAME=*.HOST`: one or more whole labels before HOST, the scheme and port equal.
@@ -218,6 +269,8 @@ fn rv8c_never_inside_and_malformed() {
         ("--dir *", "expected `--dir *=PATH`"),
         ("--calls 5", "expected `--calls <= N`"),
         ("--http *=*.1.2.3.4", "`*.` before an IP address"),
+        ("--http *=*.254", "`*.` before an IP address or a number"),
+        ("--http *=http://*.0.0.1:8080", "`*.` before an IP address or a number"),
         ("--http *=ftp://a.example", "unknown scheme"),
     ] {
         let policy = format!("# head\nenvelope = {line}\n");
