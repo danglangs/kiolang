@@ -112,7 +112,7 @@ jobs:
     # shortlinks and filedrop under the candidate and the previous release, interleaved on this
     # one runner; fails on a regression (a steady row's median req/s under 0.90x or p99 over 1.25x
     # the previous's) and on an inconclusive run (the old kio itself not steady: re-run). Stores on
-    # tmpfs (REL10): the runner's disk made the write rows unsteady. The step's
+    # tmpfs (REL11): the runner's disk made the write rows unsteady. The step's
     # `verdict` output (pass, regression, inconclusive, error) tells publish which.
     needs: build
     runs-on: ubuntu-latest
