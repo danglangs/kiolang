@@ -272,6 +272,7 @@ fn rv8c_never_inside_and_malformed() {
         ("--http *=*.254", "`*.` before an IP address or a number"),
         ("--http *=http://*.0.0.1:8080", "`*.` before an IP address or a number"),
         ("--http *=ftp://a.example", "unknown scheme"),
+        ("--dir *=:ro", "write `--dir *=.:ro`"),
     ] {
         let policy = format!("# head\nenvelope = {line}\n");
         let (code, v, err) = review(root, (DIR, "--dir d=data\n"), (DIR, "--dir d=data\n"), Some(&policy));

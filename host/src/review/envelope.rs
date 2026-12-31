@@ -83,6 +83,11 @@ fn line(value: &str, cwd: &Path) -> Result<Line, String> {
     match flag {
         "--dir" | "--kv" | "--db" => {
             let s = need("PATH")?;
+            if s.starts_with(":ro") {
+                return Err(format!(
+                    "a path starting `:ro` reads two ways; write `{flag} {name}=.:ro` for this directory, read-only"
+                ));
+            }
             // As the host splits it: `:ro` alone is a path.
             let (p, ro) = kio_host::kv::split_spec(s);
             if p.is_empty() {
