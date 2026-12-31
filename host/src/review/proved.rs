@@ -111,12 +111,17 @@ fn span_json(src: &[(String, String)], span: lang::Span) -> serde_json::Value {
 /// What changed under function `g` (an instance by its generic function) for the proof of `k`,
 /// as `touched(k, g)`: `g` itself, or the first function it may run or constant or type those use
 /// whose tokens changed (RT1b); also under `k` when `g` can be passed a function value (RT3a).
-pub(super) type Touched<'a> = &'a dyn Fn(&str, &str) -> Option<String>;
+/// `true` beside it when both can be passed one, so any change but a test's counts.
+pub(super) type Touched<'a> = &'a dyn Fn(&str, &str) -> Option<(String, bool)>;
 
 /// RT1b: the first contract `x` stands on, its own or one it rests on, whose proof is not
 /// `proved` here and under which something changed (`touched`, for function `k`'s proof): a
-/// proof resting on it is not kept. Its name, status and what changed.
-fn changed_unproved<'a>(k: &str, x: &'a proofs::Assumed, touched: Touched) -> Option<(&'a str, Status, String)> {
+/// proof resting on it is not kept. Its name, status and what changed (as `touched`).
+fn changed_unproved<'a>(
+    k: &str,
+    x: &'a proofs::Assumed,
+    touched: Touched,
+) -> Option<(&'a str, Status, (String, bool))> {
     if x.kind != "contract" {
         return None;
     }
@@ -398,10 +403,14 @@ pub(super) fn compare(
             // it changed: the proof stands on a claim nothing checked. Its own reason, beside
             // `assumes` or `assumes_weaker`, so a policy allowing those does not pass it; even
             // where the wall cap stopped the callee.
-            let on_changed = changed_unproved(k, x, touched).map(|(g, st, c)| {
-                let what = match c == generic_of(g) {
-                    true => "its body changed".to_string(),
-                    false => format!("`{c}`, which it uses, changed"),
+            let on_changed = changed_unproved(k, x, touched).map(|(g, st, (c, any))| {
+                let what = match (any, c == generic_of(g)) {
+                    (true, _) => format!(
+                        "`{}` and `{k}` can be passed a function value: `{c}` changed",
+                        generic_of(g)
+                    ),
+                    (false, true) => "its body changed".to_string(),
+                    (false, false) => format!("`{c}`, which it uses, changed"),
                 };
                 let line = if g == x.name {
                     format!("~ {f} rests on `{g}`'s contract ({}; {what})", st.word())
@@ -409,7 +418,7 @@ pub(super) fn compare(
                     let w = st.word();
                     format!("~ {f} assumes {a}, which rests on `{g}`'s contract ({w}; {what})")
                 };
-                (line, "assumes_changed", g, Some(st), Some(c))
+                (line, "assumes_changed", g, Some(st), Some((c, any)))
             });
             let mut rows = Vec::new();
             match before {
@@ -441,7 +450,8 @@ pub(super) fn compare(
                 out.rows.push(("not checked", line));
                 out.changes
                     .push(json!({"function": f, "program": entry, "change": c, "kind": x.kind,
-                    "name": name, "status": st.map(Status::word), "span": at, "touched": under}));
+                    "name": name, "status": st.map(Status::word), "span": at,
+                    "touched": under.as_ref().map(|u| &u.0), "fn_value": under.map(|u| u.1)}));
             }
         }
         // A proof resting on a contract refuted here is not shown `kept`.

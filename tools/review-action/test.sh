@@ -688,12 +688,15 @@ python3 -I - "$work" <<'EOF'
 import json, sys
 d = json.load(open(sys.argv[1] + "/rows.json"))
 d["contracts"] = {"functions": [], "kept": [], "proof_changes": [
-    {"function": "width", "program": None, "change": "assumes", "kind": "opaque", "name": "rule", "status": None}]}
+    {"function": "width", "program": None, "change": "assumes", "kind": "opaque", "name": "rule", "status": None},
+    {"function": "width", "program": None, "change": "assumes_changed", "kind": "contract", "name": "grow",
+     "status": "unknown", "touched": "one_more", "fn_value": True}]}
 json.dump(d, open(sys.argv[1] + "/opaque.json", "w"))
 EOF
 run opaque rewrite 0 OK RV_KIO="$work/json-kio" FAKE_JSON="$work/opaque.json"
 has opaque '  new assumption: width assumes `rule`'"'"'s opaque'
 hasnt opaque 'None'
+has opaque '  rests on changed code: width rests on `grow`'"'"'s contract (unknown; `grow` and `width` can be passed a function value: `one_more` changed)'
 has rows ', no contracts; the full page and json are in the kio-review artifact'
 # RT1d: invisible characters in quoted text are replaced and combining marks capped at 2 in a
 # row; repeated limit lines collapse to one, `--host` and `--ws-origin` lines never; a flood of

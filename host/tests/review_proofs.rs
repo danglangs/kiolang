@@ -900,7 +900,20 @@ fn a_function_value_passed_to_an_unproved_contract_is_under_it() {
         )
         .replace("{ width(3) }", "{ width(rule(), 3) }");
     let new = old.replace("{ n + 1 }", "{ n }");
+    let row = "~ width rests on `grow`'s contract (unknown; `grow` and `width` can be passed a function value: `one_more` changed)";
     assert_eq!(case(&old, &new, "width"), (3, vec![changed("width", row)], false));
+    let v = exit(&Sides::new(&old, &new), &z3);
+    let c = (v["contracts"]["proof_changes"].as_array().unwrap().iter())
+        .find(|c| c["change"] == "assumes_changed")
+        .unwrap();
+    assert_eq!(
+        (&c["touched"], &c["fn_value"]),
+        (&"one_more".into(), &true.into()),
+        "{v}"
+    );
+    // A change only in a test does not count there.
+    let new = old.replace("\"g\"); }", "\"grows\"); }");
+    assert_eq!(changed_case(&old, &new, &z3, "width"), (0, vec![], true));
 }
 
 #[test]

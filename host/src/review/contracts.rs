@@ -123,12 +123,15 @@ pub(super) fn section(
                 let under = std::cell::RefCell::new(BTreeMap::new());
                 // RT3a: when `g` can be passed a function value, that value comes from what the
                 // proved function `k` reaches; when `k` can be passed one too, from anywhere: any
-                // change counts.
-                let touched = |k: &str, g: &str| -> Option<String> {
+                // change but a test's counts.
+                let tests: BTreeSet<String> = p.tests().into_iter().map(|t| t.name).collect();
+                let touched = |k: &str, g: &str| -> Option<(String, bool)> {
                     let generic = |f: &str| f.split('<').next().unwrap_or(f).to_string();
                     let (k, g) = (generic(k), generic(g));
                     let roots = match lang::takes_fn(p, &g) {
-                        true if lang::takes_fn(p, &k) => return changed.first().cloned(),
+                        true if lang::takes_fn(p, &k) => {
+                            return changed.iter().find(|c| !tests.contains(*c)).map(|c| (c.clone(), true));
+                        }
                         true => vec![g, k],
                         false => vec![g],
                     };
@@ -141,6 +144,7 @@ pub(super) fn section(
                                 .or_else(|| fs.iter().chain(&used).find(first).cloned())
                         })
                         .clone()
+                        .map(|c| (c, false))
                 };
                 proved::compare(&prefix, s.entry, o.as_ref(), &n, changed, &touched, &mut compared);
                 Some((solver, n))

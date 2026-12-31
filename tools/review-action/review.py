@@ -564,6 +564,8 @@ def contracts(d):
         elif kind == "assumes_changed":
             name, under = ch.get("name"), ch.get("touched")
             what = "its body changed" if not under or under == str(name).split("<")[0] else f"`{clean(under)}`, which it uses, changed"
+            if ch.get("fn_value"):  # RT3a: both can be passed a function value, so any change counts
+                what = f"`{clean(str(name).split('<')[0])}` and `{f}` can be passed a function value: `{clean(under)}` changed"
             out.append(f"rests on changed code: {f} rests on `{clean(name)}`'s contract ({clean(ch.get('status'))}; {what})")
     for (f, _), (whats, callees) in kept.items():
         callees = ", ".join(f"`{x}`" for x in sorted(callees))
