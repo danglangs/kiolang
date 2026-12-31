@@ -48,6 +48,7 @@ jobs:
           env = os.environ
           repo = env["REPO"]
           LABEL = "kio-review: approved"
+          MARKER = "<!-- kio-review -->"  # kio-review-comment.yml's comment
           WORKFLOW = ".github/workflows/kio-review.yml"
           WAIT = "waiting for kio review of the current head and base"
           SHA = re.compile(r"[0-9a-f]{40}")
@@ -188,6 +189,23 @@ jobs:
                   return None
               return max(times)
 
+          def comment_at(n, sha, base):
+              """When the kio review comment was last written, if it is of SHA against BASE; else None."""
+              rows = lines(f"repos/{repo}/issues/{n}/comments?per_page=100",
+                           f'.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("{MARKER}\\n"))) | [.updated_at, (.body | split("\\n"))[1]] | tojson')
+              if not rows:
+                  return None
+              at, line = json.loads(rows[0])
+              if not isinstance(line, str) or not line.startswith(f"**kio review** of {sha} against {base} ("):
+                  return None
+              try:
+                  t = when(at)
+              except (AttributeError, TypeError, ValueError):
+                  raise Bad("the review comment's time is not one") from None
+              if t.tzinfo is None:
+                  raise Bad("the review comment's time is not one")
+              return t
+
           def evaluate(pr):
               """(state, description, url) for the pull request at its head and base."""
               n, sha, base = pr["number"], pr["head"]["sha"], pr["base"]["sha"]
@@ -278,6 +296,12 @@ jobs:
                   return "pending", wait, url
               if when(at) <= changed:
                   print(f"label by {login} at {plain(at, 30)} is not after the head's last change ({changed.isoformat()}); ignored")
+                  return "pending", wait, url
+              # RT3b: the label follows the summary of this head and base the approver could read:
+              # kio-review-comment.yml's comment (the first, which it updates), last written before it.
+              posted = comment_at(n, sha, base)
+              if posted is None or when(at) <= posted:
+                  print(f"label by {login} at {plain(at, 30)}: label before the review comment for this head was posted; ignored")
                   return "pending", wait, url
               if pr["commits"] > 250:  # pulls/N/commits lists at most 250
                   print("over 250 commits: their authors cannot all be listed; label ignored")

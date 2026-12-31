@@ -987,7 +987,11 @@ case "$*" in
     cp "$STUB/art/$name/"* "$d"/ ;;
 "api --paginate repos/o/r/actions/runs/1/artifacts?per_page=100 "*) cat "$STUB/arts.tsv" ;;
 "api --paginate repos/o/r/actions/runs/1/jobs?per_page=100 "*) cat "$STUB/jobs.tsv" ;;
-"api repos/o/r/pulls?state=open&head="*) cat "$STUB/prs.json" ;;
+"api --paginate repos/o/r/pulls?state=open&head=fork%3Atopic&per_page=100 --jq .[] | tojson")
+    # The pages: prs.json, and any pulls JSON files after it.
+    python3 -I -c 'import json, os, sys
+for p in sys.argv[1:]:
+    for x in json.load(open(p)) if os.path.exists(p) else []: print(json.dumps(x))' "$STUB/prs.json" "$STUB"/prs-page*.json ;;
 "api repos/o/r/pulls/"[0-9]*)
     n=${2##*/}
     printf '{"changed_files": %s, "base": {"sha": "%s"}}\n' "$(cat "$STUB/changed" 2>/dev/null || rows | wc -l)" "$(cat "$STUB/base-$n" 2>/dev/null || echo "$BASE")" ;;
@@ -1049,7 +1053,8 @@ posted() {
     python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["body"])' "$stub/posted.json" 2>/dev/null |
         grep -F -- "$2" >/dev/null || { echo "FAIL comment $1: no posted line with: $2"; fail=1; }
 }
-printf '[{"number": 7, "head": {"sha": "%s", "ref": "topic", "repo": {"full_name": "fork/r"}}}]\n' $sha >"$stub/prs.json"
+onepr() { printf '[{"number": 7, "head": {"sha": "%s", "ref": "topic", "repo": {"full_name": "fork/r"}}, "base": {"sha": "%s"}}]\n' $sha "${1:-$cbase}" >"$stub/prs.json"; }
+onepr
 printf 'shop/app.kio\n' >"$stub/files.txt"
 : >"$stub/ids.txt"
 mkdir -p "$stub/art/kio-review"
@@ -1057,9 +1062,15 @@ cp "$work/hide.md" "$stub/art/kio-review/summary.md"
 printf 'kio-review\t2000\n' >"$stub/arts.tsv"
 printf 'review\tsuccess\n' >"$stub/jobs.tsv"
 comment post 0
-posted post "**kio review** of $sha"
+posted post "**kio review** of $sha against $cbase"
 posted post "### Kio review: OK"
 grep -qx 'POST repos/o/r/issues/7/comments' "$stub/method" || { echo "FAIL comment post: not a POST"; fail=1; }
+# RT3b: one pull request whose base is not the one reviewed: its comment says so, and the job fails.
+onepr 00112233445566778899aabbccddeeff00112233
+comment other-base 1
+posted other-base "no review summary for $sha against this base (00112233445566778899aabbccddeeff00112233)"
+grep -q 'Kio review: OK' "$stub/posted.json" && { echo "FAIL comment other-base: the summary posted"; fail=1; }
+onepr
 printf 'shop/app.kio\n.github/workflows/kio-review.yml\n' >"$stub/files.txt"
 comment github 0
 posted github 'This pull request changes .github/'
@@ -1110,13 +1121,34 @@ twoprs $obase $cbase
 comment two-prs-8 0
 replaced two-prs-8 888 "### Kio review: OK"
 grep -q 777 "$stub/method" && { echo "FAIL comment two-prs-8: #7's comment changed"; fail=1; }
-n=0
-for b in "$obase $obase" "$cbase $cbase"; do
-    n=$((n + 1))
-    twoprs $b
-    comment "two-prs-none$n" 1
-    for id in 777 888; do replaced "two-prs-none$n" $id "no review summary for $sha: 2 open pull requests share this head"; done
-done
+twoprs $obase $obase
+comment two-prs-none 1
+for id in 777 888; do replaced two-prs-none $id "no review summary for $sha: 2 open pull requests share this head"; done
+# Both at the reviewed base: the review holds for each.
+twoprs $cbase $cbase
+comment two-prs-both 0
+for id in 777 888; do replaced two-prs-both $id "**kio review** of $sha against $cbase"; replaced two-prs-both $id "### Kio review: OK"; done
+# Every page of open pull requests: #7, the one at the reviewed base, last of 31.
+twoprs $obase $obase
+python3 -I - "$stub/prs-page2.json" $sha $cbase $obase <<'PY'
+import json, sys
+pr = lambda n, b: {"number": n, "head": {"sha": sys.argv[2], "ref": "topic", "repo": {"full_name": "fork/r"}}, "base": {"sha": b}}
+json.dump([pr(n, sys.argv[4]) for n in range(9, 38)] + [pr(7, sys.argv[3])], open(sys.argv[1], "w"))
+PY
+python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); json.dump([p for p in d if p["number"] == 8], open(sys.argv[1], "w"))' "$stub/prs.json"
+echo $cbase >"$stub/base-7"
+comment paged 0
+replaced paged 777 "### Kio review: OK"
+[ "$(wc -l <"$stub/method")" -eq 1 ] || { echo "FAIL comment paged: $(wc -l <"$stub/method") comments changed"; fail=1; }
+# Over 100 open pull requests at the head: every one replaced, the job fails.
+python3 -I - "$stub/prs-page3.json" $sha $obase <<'PY'
+import json, sys
+json.dump([{"number": n, "head": {"sha": sys.argv[2], "ref": "topic", "repo": {"full_name": "fork/r"}}, "base": {"sha": sys.argv[3]}} for n in range(100, 171)], open(sys.argv[1], "w"))
+PY
+comment too-many-prs 1
+replaced too-many-prs 777 "102 open pull requests share this head (over 100)"
+[ "$(wc -l <"$stub/method")" -eq 102 ] || { echo "FAIL comment too-many-prs: $(wc -l <"$stub/method") comments changed"; fail=1; }
+rm -f "$stub"/prs-page*.json
 touch "$stub/nocov"
 rm -f "$stub/art/kio-review/coverage.json"
 twoprs $cbase $obase
@@ -1126,8 +1158,8 @@ rm -f "$stub/nocov"
 : >"$stub/arts.tsv"
 comment two-prs-no-artifact 1
 for id in 777 888; do replaced two-prs-no-artifact $id "No review summary for $sha."; done
-rm -rf "$stub/art" "$stub"/ids-*.txt "$stub"/base-*
-printf '[{"number": 7, "head": {"sha": "%s", "ref": "topic", "repo": {"full_name": "fork/r"}}}]\n' $sha >"$stub/prs.json"
+rm -rf "$stub/art" "$stub"/ids-*.txt "$stub"/base-* "$stub"/prs-page*.json
+onepr
 
 # RV5 (2): every kio-review* artifact of a matrix run, each labelled: an OK with nothing to read
 # on one line, the others in full (not OK first); other names, too many artifacts, or too many
@@ -1281,14 +1313,14 @@ posted unreviewed-ok 'not reviewed by any job: sub/x.md'
 printf 'README.md\nshop/app.kio\n' >"$stub/files.txt"
 comment all-ok 0
 notposted all-ok 'REVIEW REQUIRED'
-# coverage.json for another head, or none: that job covers nothing.
+# coverage.json for another head: that job covers nothing; none (an older action): no summary (RT3b).
 cov "$stub/art/kio-review" "" '[]' '[]' 1111111111111111111111111111111111111111
 comment other-head 0
 posted other-head 'not reviewed by any job: shop/app.kio'
 rm "$stub/art/kio-review/coverage.json"
 touch "$stub/nocov"
-comment no-coverage 0
-posted no-coverage 'not reviewed by any job: README.md'
+comment no-coverage 1
+posted no-coverage "no review summary for $sha against this base"
 rm -f "$stub/nocov"
 # 25 files: 20 listed, then the count; fewer listed than changed_files: no summary.
 cov "$stub/art/kio-review" shop
@@ -1381,6 +1413,7 @@ case "$*" in
 "api --paginate repos/o/r/actions/runs/99/artifacts?per_page=100 "*) cat "$STUB/arts.tsv" ;;
 "api --paginate repos/o/r/issues/7/events "*) cat "$STUB/events.tsv" ;;
 "api --paginate repos/o/r/issues/7/timeline?per_page=100 "*) [ -e "$STUB/timeline.tsv" ] || exit 1; cat "$STUB/timeline.tsv" ;;
+"api --paginate repos/o/r/issues/7/comments?per_page=100 "*) [ -e "$STUB/comments.txt" ] || exit 1; cat "$STUB/comments.txt" ;;
 "api repos/o/r/collaborators/"*"/permission")
     u=${2#repos/o/r/collaborators/}; u=${u%/permission}
     [ -e "$STUB/perm/$u" ] || exit 1
@@ -1451,6 +1484,10 @@ printf 'kio-review\t300\n' >"$st/arts.tsv"
 : >"$st/events.tsv"
 # timeline.tsv: the head-change rows of issues/7/timeline (EVENT, SHA, TIME); the head pushed at 09:50.
 printf 'committed\t%s\t2026-12-29T09:50:00Z\n' $head >"$st/timeline.tsv"
+# comments.txt: the kio review comment as the jq gives it ([updated_at, its second line]); written at 10:03.
+# rcomment [TIME] [HEAD] [BASE]
+rcomment() { printf '["%s", "**kio review** of %s against %s ([run](https://example.invalid/run), success)"]\n' "${1:-2026-12-29T10:03:00Z}" "${2:-$head}" "${3:-$basesha}" >"$st/comments.txt"; }
+rcomment
 for u in alice carol dave; do echo write >"$st/perm/$u"; done
 echo read >"$st/perm/mallory"
 verdict '{"verdict": "ok", "head_sha": "'$head'", "base_sha": "'$basesha'", "items": [], "approvers": null}'
@@ -1512,6 +1549,25 @@ status timeline-bad-time 1 failure "not evaluated: the pull request's timeline h
 rm "$st/timeline.tsv"
 status timeline-unread 1 failure 'not evaluated: CalledProcessError'
 printf 'committed\t%s\t2026-12-29T09:50:00Z\n' $head >"$st/timeline.tsv"
+# RT3b: and only after the review comment for this head and base was last written; a comment of
+# another head or base, or none, ignores the label; one that cannot be read is failure.
+printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
+rcomment 2026-12-29T10:06:00Z
+status before-comment 0 pending '#7: waiting for approval:'
+said before-comment 'label before the review comment for this head was posted; ignored'
+printf 'alice\t2026-12-29T10:07:00Z\n' >"$st/events.tsv"
+status after-comment 0 success '#7: approved by alice:'
+printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
+rcomment '' $other
+status comment-other-head 0 pending '#7: waiting for approval:'
+said comment-other-head 'label before the review comment for this head was posted'
+rcomment '' $head $other
+status comment-other-base 0 pending '#7: waiting for approval:'
+: >"$st/comments.txt"
+status no-comment 0 pending '#7: waiting for approval:'
+rm "$st/comments.txt"
+status comment-unread 1 failure 'not evaluated: CalledProcessError'
+rcomment
 # Removed: the events still show alice's label, the pull request no longer has it.
 printf 'alice\t2026-12-29T10:05:00Z\n' >"$st/events.tsv"
 pr '[{"name": "other"}]'

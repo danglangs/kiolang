@@ -4,10 +4,10 @@
 # A pull request can change the review workflow, so it can write anything into the artifacts:
 # they are untrusted text, the pull request is found from the event, and a pull request that
 # changes .github/ gets no summary. A changed file outside every job's program directory (each
-# artifact's coverage.json) and the policy's `unreviewed_ok` is listed, REVIEW REQUIRED. When
-# several open pull requests share the head, the summary goes on the one whose base is the
-# artifacts' `base_sha`; with no single such one, every one's comment says there is no summary
-# and the job fails, so no older comment stands for this head.
+# artifact's coverage.json) and the policy's `unreviewed_ok` is listed, REVIEW REQUIRED. The
+# summary goes on each open pull request at the head whose base is the artifacts' `base_sha`
+# (the header names both); when none is, every one's comment says there is no summary and the
+# job fails, so no older comment stands for this head.
 name: kio review comment
 on:
   workflow_run:
@@ -79,8 +79,11 @@ jobs:
           # The pull request, from the event (never the artifact): open, at the reviewed commit,
           # from that repository and branch.
           head = urllib.parse.quote(f"{env['HEAD_OWNER']}:{env['HEAD_BRANCH']}", safe="")
-          prs = [p for p in json.loads(gh("api", f"repos/{repo}/pulls?state=open&head={head}").stdout)
-                 if p["head"]["sha"] == sha and (p["head"].get("repo") or {}).get("full_name") == env["HEAD_REPO"]
+          # Every page (one open pull request per base, so as many as the repository has branches).
+          MAX_PRS = 100
+          prs = [json.loads(r) for r in gh("api", "--paginate", f"repos/{repo}/pulls?state=open&head={head}&per_page=100",
+                                           "--jq", ".[] | tojson").stdout.split("\n") if r]
+          prs = [p for p in prs if p["head"]["sha"] == sha and (p["head"].get("repo") or {}).get("full_name") == env["HEAD_REPO"]
                  and p["head"]["ref"] == env["HEAD_BRANCH"]]
           if not prs:
               print(f"no open pull request at {sha} from {env['HEAD_REPO']}:{env['HEAD_BRANCH']}; nothing posted")
@@ -96,17 +99,22 @@ jobs:
               else:
                   gh("api", "--method", "POST", f"repos/{repo}/issues/{n}/comments", "--input", "body.json")
 
-          def post(text):
-              head = f"{MARKER}\n**kio review** of {sha} ([run]({env['RUN_URL']}), {env['CONCLUSION']})\n\n"
+          def post(n, base, text):
+              """TEXT as N's comment; an error, or None."""
+              head = f"{MARKER}\n**kio review** of {sha} against {base} ([run]({env['RUN_URL']}), {env['CONCLUSION']})\n\n"
               body = head + text
               if len(body) > 60000:  # a comment holds 65,536
                   body = head + "The summary is too long for a comment; the run has it."
               try:
-                  put(pr, body)
+                  put(n, body)
               except subprocess.CalledProcessError:
                   # Never leave an older comment standing as if it were this commit's.
-                  put(pr, f"{MARKER}\nsummary could not be posted for {sha}")
-                  sys.exit(f"summary could not be posted for {sha}")
+                  try:
+                      put(n, f"{MARKER}\nsummary could not be posted for {sha}")
+                  except subprocess.CalledProcessError:
+                      pass
+                  return f"#{n}: summary could not be posted for {sha}"
+              return None
 
           def refuse(text):
               """TEXT in place of the comment on every open pull request at this head, and a failed job:
@@ -164,38 +172,6 @@ jobs:
                                                                   '.jobs[] | [.name, (.conclusion // .status // "unknown"), .html_url] | @tsv').stdout.splitlines()]
               return texts, jobs
 
-          # RT3b: several open pull requests at this head (one branch, several bases): the one whose
-          # base is the review's (every artifact's coverage.json names one base_sha), else none.
-          run = None
-          if len(prs) > 1:
-              try:
-                  run = artifacts()
-              except (OSError, subprocess.CalledProcessError) as e:
-                  print(f"no review summary: {e}", file=sys.stderr)
-                  refuse(f"No review summary for {sha}.")
-              bases = {c["base_sha"] if isinstance(c, dict) and isinstance(c.get("base_sha"), str) else None for c in raw}
-              match = [p for p in prs if bases == {(p.get("base") or {}).get("sha")}]
-              if len(match) != 1:
-                  refuse(f"no review summary for {sha}: {len(prs)} open pull requests share this head")
-              prs = match
-          pr = prs[0]["number"]
-
-          # A pull request that changes .github/ can change what the review ran: show no summary.
-          # The files, one JSON row each (a rename: both names; a tab or newline in a name is itself);
-          # the API lists at most 3000, so every one listed, or no summary.
-          info = json.loads(gh("api", f"repos/{repo}/pulls/{pr}").stdout)
-          changed, base = info["changed_files"], info["base"]["sha"]
-          rows = gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/files?per_page=100", "--jq",
-                    '.[] | [.filename, .previous_filename] | tojson').stdout.split("\n")
-          rows = [r for r in rows if r]  # split on newline only: tojson leaves U+0085 and U+2028 raw
-          try:
-              files = sorted({f for r in rows for f in json.loads(r) if isinstance(f, str) and f})
-          except ValueError:
-              files = None
-          if files is None or changed > 3000 or len(rows) != changed or any(f.startswith(".github/") for f in files):
-              post("This pull request changes .github/ (or more files than the API lists); no review summary shown.")
-              sys.exit(0)
-
           COLLAPSIBLE = "### Kio review: OK\n<!-- kio-review: collapsible -->\n"
           CUT = "\n.. cut here (the artifact has it all)"
 
@@ -214,8 +190,8 @@ jobs:
                       out.append("".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in seg) + ("" if last else "/"))
               return re.compile("".join(out))
 
-          def coverage_of(c):
-              """An artifact's coverage.json (RT2c) for this head and base, or None: it then covers nothing."""
+          def coverage_of(c, base):
+              """An artifact's coverage.json (RT2c) for this head and BASE, or None: it then covers nothing."""
               paths = lambda a: isinstance(a, list) and len(a) <= 500 and all(isinstance(x, str) and PATH.fullmatch(x) for x in a)
               if not (isinstance(c, dict) and c.get("head_sha") == sha and c.get("base_sha") == base
                       and isinstance(c.get("working_directory"), str) and (c["working_directory"] == "" or PATH.fullmatch(c["working_directory"]))
@@ -226,11 +202,10 @@ jobs:
               return {"dir": c["working_directory"], "files": set(c["files"]), "ok": [glob_re(g) for g in c["unreviewed_ok"]]}
 
           try:
-              texts, jobs = run or artifacts()
+              texts, jobs = artifacts()
           except (OSError, subprocess.CalledProcessError) as e:
-              post(f"No review summary for {sha}.")
-              sys.exit(f"no review summary: {e}")
-          covers = [coverage_of(c) for c in raw]
+              print(f"no review summary: {e}", file=sys.stderr)
+              refuse(f"No review summary for {sha}.")
 
           def label(n):
               return n[len("kio-review-"):] if n != "kio-review" else n
@@ -277,41 +252,76 @@ jobs:
                   text = text[: max(cap, 0)] + CUT
               return f"{head}\n\n{f}text\n{text}\n{f}"
 
-          # RT2c: a changed file under no job's program directory, read by no job, and not one every
-          # job's policy lets pass (`unreviewed_ok`): nobody reviewed it. Listed first; nothing collapses.
-          def reviewed(path):
+          def comment(n, base):
+              """The summary as N's comment, against BASE; an error, or None."""
+              # A pull request that changes .github/ can change what the review ran: show no summary.
+              # The files, one JSON row each (a rename: both names; a tab or newline in a name is itself);
+              # the API lists at most 3000, so every one listed, or no summary.
+              info = json.loads(gh("api", f"repos/{repo}/pulls/{n}").stdout)
+              if info["base"]["sha"] != base:
+                  return post(n, base, "The base moved while this ran; no review summary shown.") or f"#{n}: the base moved"
+              changed = info["changed_files"]
+              rows = gh("api", "--paginate", f"repos/{repo}/pulls/{n}/files?per_page=100", "--jq",
+                        '.[] | [.filename, .previous_filename] | tojson').stdout.split("\n")
+              rows = [r for r in rows if r]  # split on newline only: tojson leaves U+0085 and U+2028 raw
+              try:
+                  files = sorted({f for r in rows for f in json.loads(r) if isinstance(f, str) and f})
+              except ValueError:
+                  files = None
+              if files is None or changed > 3000 or len(rows) != changed or any(f.startswith(".github/") for f in files):
+                  return post(n, base, "This pull request changes .github/ (or more files than the API lists); no review summary shown.")
+
+              # RT2c: a changed file under no job's program directory, read by no job, and not one every
+              # job's policy lets pass (`unreviewed_ok`): nobody reviewed it. Listed first; nothing collapses.
+              covers = [coverage_of(c, base) for c in raw]
               cs = [c for c in covers if c]
-              if any(c["dir"] == "" or path.startswith(c["dir"] + "/") or path in c["files"] for c in cs):
-                  return True
-              return len(cs) == len(covers) and all(any(g.fullmatch(path) for g in c["ok"]) for c in cs)
 
-          unreviewed = [f for f in files if not reviewed(f)]
-          top = []
-          if unreviewed:
-              shown = [safe(f"not reviewed by any job: {f}") for f in unreviewed[:20]]
-              shown += [f"and {len(unreviewed) - 20} more"] if len(unreviewed) > 20 else []
-              top = [block("### Kio review: REVIEW REQUIRED\n\nChanged files no review job covers (add a job for them, or list them in the policy's `unreviewed_ok`):",
-                           "\n".join(shown), 5000)]
+              def reviewed(path):
+                  if any(c["dir"] == "" or path.startswith(c["dir"] + "/") or path in c["files"] for c in cs):
+                      return True
+                  return len(cs) == len(covers) and all(any(g.fullmatch(path) for g in c["ok"]) for c in cs)
 
-          if len(texts) == 1 and len(jobs) <= 1:
-              post("\n\n".join(top + [block("The review job's summary, as text:", next(iter(texts.values())), BODY - 200 - sum(len(x) + 2 for x in top))]))
-              sys.exit(0)
-          # Several jobs, each labelled: OK ones with nothing to read on one line, the others in
-          # full, those not OK first in the budget.
-          ok = [n for n, t in texts.items() if plain(t) and not unreviewed]
-          bad = [n for n, t in texts.items() if n not in ok and not t.startswith("### Kio review: OK\n")]
-          okfull = [n for n in texts if n not in ok and n not in bad]
-          # An OK app links its job summary (the run's page when the API gave no job).
-          ok_link = {n: link.get(n, env["RUN_URL"]) for n in ok}
-          lines = top + ([f"OK: {', '.join(f'[`{label(n)}`]({ok_link[n]})' for n in ok)}"] if ok else []) + missing
-          heads = {n: f"**`{label(n)}`**, the review job's summary, as text:" for n in bad + okfull}
-          left = BODY - sum(len(x) + 2 for x in lines) - sum(len(h) + 2 * len(fence(texts[n])) + len(CUT) + 16 for n, h in heads.items())
-          caps = {}
-          for group in (bad, okfull):
-              for i, n in enumerate(group):
-                  caps[n] = min(len(texts[n]), max(left, 0) // (len(group) - i))
-                  left -= caps[n]
-          post("\n\n".join(lines + [block(heads[n], texts[n], caps[n]) for n in bad + okfull]))
+              unreviewed = [f for f in files if not reviewed(f)]
+              top = []
+              if unreviewed:
+                  shown = [safe(f"not reviewed by any job: {f}") for f in unreviewed[:20]]
+                  shown += [f"and {len(unreviewed) - 20} more"] if len(unreviewed) > 20 else []
+                  top = [block("### Kio review: REVIEW REQUIRED\n\nChanged files no review job covers (add a job for them, or list them in the policy's `unreviewed_ok`):",
+                               "\n".join(shown), 5000)]
+
+              if len(texts) == 1 and len(jobs) <= 1:
+                  return post(n, base, "\n\n".join(top + [block("The review job's summary, as text:", next(iter(texts.values())), BODY - 200 - sum(len(x) + 2 for x in top))]))
+              # Several jobs, each labelled: OK ones with nothing to read on one line, the others in
+              # full, those not OK first in the budget.
+              ok = [k for k, t in texts.items() if plain(t) and not unreviewed]
+              bad = [k for k, t in texts.items() if k not in ok and not t.startswith("### Kio review: OK\n")]
+              okfull = [k for k in texts if k not in ok and k not in bad]
+              # An OK app links its job summary (the run's page when the API gave no job).
+              ok_link = {k: link.get(k, env["RUN_URL"]) for k in ok}
+              lines = top + ([f"OK: {', '.join(f'[`{label(k)}`]({ok_link[k]})' for k in ok)}"] if ok else []) + missing
+              heads = {k: f"**`{label(k)}`**, the review job's summary, as text:" for k in bad + okfull}
+              left = BODY - sum(len(x) + 2 for x in lines) - sum(len(h) + 2 * len(fence(texts[k])) + len(CUT) + 16 for k, h in heads.items())
+              caps = {}
+              for group in (bad, okfull):
+                  for i, k in enumerate(group):
+                      caps[k] = min(len(texts[k]), max(left, 0) // (len(group) - i))
+                      left -= caps[k]
+              return post(n, base, "\n\n".join(lines + [block(heads[k], texts[k], caps[k]) for k in bad + okfull]))
+
+          # RT3b: the review is of one base, every artifact's coverage.json names it (one without,
+          # from an older action, names none). It goes on each open pull request at this head with
+          # that base; with none, or too many pull requests to list, every one's comment says so.
+          if len(prs) > MAX_PRS:
+              refuse(f"no review summary for {sha}: {len(prs)} open pull requests share this head (over {MAX_PRS})")
+          bases = {c["base_sha"] if isinstance(c, dict) and isinstance(c.get("base_sha"), str) else None for c in raw}
+          match = [p for p in prs if bases == {(p.get("base") or {}).get("sha")}]
+          if not match and len(prs) == 1:
+              refuse(f"no review summary for {sha} against this base ({(prs[0].get('base') or {}).get('sha')}): the run reviewed another")
+          if not match:
+              refuse(f"no review summary for {sha}: {len(prs)} open pull requests share this head")
+          errors = [e for e in (comment(p["number"], p["base"]["sha"]) for p in match) if e]
           if missing:
-              sys.exit("jobs without a summary: " + ", ".join(missing))
+              errors.append("jobs without a summary: " + ", ".join(missing))
+          if errors:
+              sys.exit("; ".join(errors))
           EOF
