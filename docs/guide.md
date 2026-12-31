@@ -25,6 +25,8 @@ examples/fx/report.kio:10:21: error: no grant for `fx: Http`
   hint: grant it: `--http fx=host`
 ```
 
+A program's file name ends in `.kio`: `kio run`, `check`, `test`, `review` (NEW, `--base`, each `--entry`) and a `kio mcp` tool refuse any other, exit 2, `app.txt: a kio program's file name ends in .kio`, hint `rename it app.kio`. A program kio would run is one the review and its tooling recognise by name. A module `kio.deps` names may have any name.
+
 `kio check` and `--base` without installing kio: the [playground](../site/playground.html) runs the same checker in a browser, on one file; nothing runs.
 
 ## Dependencies

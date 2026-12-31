@@ -25,6 +25,8 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 Breaking [lang] for a module that gives one name to two kinds of top-level item (`struct Usable` and `fn Usable`, or an enum, or a const): it no longer checks, `` `Usable` is already declared as a struct at app.kio:1`` at the second (L68). Rename one; items of different modules may still share a name. `for f in *.kio; do grep -oE '^(pub +)?(fn|struct|enum|const) +[A-Za-z_][A-Za-z0-9_]*' "$f" | awk '{print $NF}' | sort | uniq -d | sed "s|^|$f: |"; done`
 
+Breaking [cli] for a script that runs a program whose file name does not end in `.kio` (`app`, `app.txt`, `App.KIO`): `kio run`, `kio check`, `kio test`, `kio review` (NEW, `--base`, each `--entry`) and a `kio mcp` tool's `program` refuse it before reading it, exit 2, `app.txt: a kio program's file name ends in .kio`, hint `rename it app.kio` (RT3c). A program kio would run must be one the review and its tooling recognise as a program by name. Rename the file; a module `kio.deps` names keeps any name. `grep -rnE 'kio +(run|check|test|review) ' --include='*.sh' --include='*.yml' . | grep -vE '(run|check|test|review) +[^ ]+\.kio'; grep -rn '"program"' --include='*.json' . | grep -v '\.kio"'`
+
 Scripts: with `--envelope`, `kio review --json`'s `exit.reasons` of kind `authority.added` and `authority.grants_widened` gain `inside_envelope` (line numbers, or `null`); `verdict.json` items gain `inside_envelope` (RV8c). `grep -rn 'verdict.json\|exit.reasons' .github tools`
 
 ## 0.1.45

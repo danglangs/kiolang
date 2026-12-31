@@ -225,14 +225,44 @@ impl Program {
 /// name, the module: from the path `kio.deps` beside the root gives, if it lists NAME, else
 /// `NAME.kio` beside the root. This is operator input, read by the host like the root; the program
 /// never sees the filesystem.
+/// `path`'s file name must end in `.kio` (RT3c).
 fn read_program(path: &str) -> Result<Program, i32> {
+    program_name(path)?;
+    read_root(path)
+}
+
+/// `read_program` without the file name check: a module read as a program's root, whose file
+/// `kio.deps` may name anything.
+fn read_root(path: &str) -> Result<Program, i32> {
     let (root, root_id) = kio_host::read_source(path.as_ref()).map_err(|e| fail(cannot_read(path, &e)))?;
-    with_modules(path, root, root_id)
+    load_modules(path, root, root_id)
+}
+
+/// A program path whose file name does not end in `.kio` is refused, exit 2 (RT3c): what kio
+/// runs is what a review and its tooling recognise as a program by name.
+fn program_name(path: &str) -> Result<(), i32> {
+    let p = std::path::Path::new(path);
+    if p.file_name().is_some_and(|n| n.as_encoded_bytes().ends_with(b".kio")) {
+        return Ok(());
+    }
+    let stem = p.file_stem().map_or("prog".into(), |s| s.to_string_lossy());
+    Err(fail(format!(
+        "{}: a kio program's file name ends in .kio\n  hint: rename it {}.kio",
+        kio_host::escape_line(path),
+        kio_host::escape_line(&stem)
+    )))
 }
 
 /// The program whose root, read from `path` (`root_id` its identity), is `root`: its modules
-/// loaded as `read_program` loads them, breadth-first from the root.
+/// loaded as `read_program` loads them, breadth-first from the root. `path`'s file name must end
+/// in `.kio`, as `read_program` requires.
 fn with_modules(path: &str, root: String, root_id: FileId) -> Result<Program, i32> {
+    program_name(path)?;
+    load_modules(path, root, root_id)
+}
+
+/// `with_modules` without the file name check.
+fn load_modules(path: &str, root: String, root_id: FileId) -> Result<Program, i32> {
     let read = kio_host::read_source;
     let dir = std::path::Path::new(path).parent().unwrap_or(".".as_ref());
     let (listed, pins) = deps::read(dir)?;

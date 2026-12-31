@@ -3122,7 +3122,7 @@ fn module_mains(inputs: &Inputs, page: &mut Page) {
 /// module of its name read the same way; `None` when it adds none, or NEW's does not check (it
 /// cannot run). One that cannot be compared (OLD's missing, unreadable or not checking) adds.
 fn module_gains(old: &Program, new: &Program, file: usize) -> Option<String> {
-    let read = |p: &std::path::Path| captured(true, || read_program(&p.display().to_string())).0.ok();
+    let read = |p: &std::path::Path| captured(true, || read_root(&p.display().to_string())).0.ok();
     let n = read(&new.paths[file])?;
     kio_host::check_program(&n.files).ok()?;
     let o = (old.files.iter().position(|f| f.0 == new.files[file].0))
