@@ -30,13 +30,13 @@ jobs:
           fetch-depth: 0 # the base's files are read from git
           persist-credentials: false
       # Pin the action by commit SHA to trust only what you reviewed. The comment and status
-      # workflows need v0.1.45 or later (coverage.json).
-      - uses: danglangs/kiolang@367ebde2cbb6ed26b8206e484e62725d3b4a99d7 # v0.1.45
+      # workflows need v0.1.46 or later.
+      - uses: danglangs/kiolang@aaf143e48954896742c8ee221ee651cd55b21a88 # v0.1.46
         with:
-          kio-version: v0.1.45
+          kio-version: v0.1.46
           # The release's kio-x86_64-unknown-linux-musl.tar.gz.sha256, so the archive is checked
           # against what you pinned, not only against a file from the same release.
-          kio-sha256: d53b01cf666b50d07c41c5347a9338b317699dabf80c65a08eb3f4ef89a540da # v0.1.45, kio-x86_64-unknown-linux-musl.tar.gz
+          kio-sha256: db867287944876bafb53f3ef34c5f6ca61d13d21b7b1ba31de42dc3d523c4e03 # v0.1.46, kio-x86_64-unknown-linux-musl.tar.gz
           program: app.kio
           grants: app.grants
           # Every other program with a main is an entry with its grants file; one the review
