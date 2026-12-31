@@ -89,6 +89,7 @@ Everything else is rejected with a message that names the kio alternative, for e
 - **Comments:** `//` only.
 - **Reserved words.** All Rust keywords not used by kio are reserved and cannot be names.
 - **Type names start uppercase.** `struct Point`, `enum Status`. A lowercase name before `::` is a module, as in `web::text`.
+- **One name, one top-level item.** Within one module, every `fn`, `struct`, `enum` and `const` has its own name (Go's rule): `struct Usable` beside `fn Usable` is refused at the second, "`Usable` is already declared as a struct at app.kio:1", hint "rename one of them: a function and a type in one module cannot share a name" (L68). Items of different modules may share one (`a::Usable`, `b::Usable`), as may a `mod` and an item (`mod feed;` beside `fn feed`); type parameters and locals keep their own scopes.
 - **Function values.** A function's name not followed by `(` is a value of type `fn(T, ..) -> R` (`fn(T)` returns `()`), usable wherever a type is: parameters, returns, locals, fields, payloads, `List` and `Option` elements. `f(x)` calls a local or parameter `f` of `fn` type; a local hides a function of the same name, as in Rust. `(e)(x)` calls any expression of `fn` type, as in `(r.handler)(req)`. Functions have no equality and are not `Map` keys; `main` is not a value. One prints as `<fn name>`.
 
   ```

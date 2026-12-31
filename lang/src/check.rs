@@ -2977,6 +2977,79 @@ fn check_consts(
     out
 }
 
+/// L68: an error at `item`'s name if another kind of item of its module, in `named`, has it (Go's
+/// rule: one name, one top-level item). Two items of one kind are left to their own checks
+/// (`duplicate function`, `duplicate type`, ..). `mod m;` is not an item of the module: `m::x`
+/// is a path, so `fn m` beside it is not ambiguous.
+fn shared_name(item: &Item, named: &mut HashMap<String, (&'static str, Span)>, files: &[(&str, &str)]) -> Option<Diag> {
+    let (kind, name, span): (&'static str, &str, Span) = match item {
+        Item::Fn(f) => ("function", &f.name, f.span),
+        Item::Struct(s) => ("struct", &s.name, s.span),
+        Item::Enum(e) => ("enum", &e.name, e.span),
+        Item::Const(c) => ("constant", &c.name, c.span),
+        Item::Mod(..) => return None,
+    };
+    let Some(&(first, at)) = named.get(name) else {
+        named.insert(name.to_string(), (kind, span));
+        return None;
+    };
+    if first == kind {
+        return None;
+    }
+    let (file, src) = files[span.file as usize];
+    let file = if file.ends_with(".kio") {
+        file.to_string()
+    } else {
+        format!("{file}.kio")
+    };
+    let (line, _) = crate::line_col(src, at.start);
+    let article = |k: &str| if k == "enum" { "an" } else { "a" };
+    let msg = format!(
+        "`{name}` is already declared as {} {first} at {file}:{line}",
+        article(first)
+    );
+    let category = |k: &'static str| match k {
+        "struct" | "enum" => "type",
+        k => k,
+    };
+    let order = ["function", "type", "constant"];
+    let (mut a, mut b) = (category(first), category(kind));
+    if order.iter().position(|o| *o == a) > order.iter().position(|o| *o == b) {
+        (a, b) = (b, a);
+    }
+    let both = if a == b {
+        format!("two {a}s")
+    } else {
+        format!("a {a} and a {b}")
+    };
+    let hint = format!("rename one of them: {both} in one module cannot share a name");
+    Some(err(name_span(src, span, name), msg, Some(&hint)))
+}
+
+/// The span of `name` after its keyword in item `span` of `src`: the item's span if not found.
+fn name_span(src: &str, span: Span, name: &str) -> Span {
+    let text = &src[span.start..span.end.min(src.len())];
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(i) = text[from..].find(name).map(|i| i + from) {
+        let before = text[..i].trim_end();
+        let keyword = ["fn", "struct", "enum", "const"].iter().any(|k| {
+            before.strip_suffix(k).is_some_and(|rest| !rest.ends_with(ident)) && before.len() < text[..i].len()
+        });
+        let after = text[i + name.len()..].chars().next();
+        if keyword && !after.is_some_and(ident) {
+            let start = span.start + i;
+            return Span {
+                start,
+                end: start + name.len(),
+                ..span
+            };
+        }
+        from = i + name.len();
+    }
+    span
+}
+
 fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result<Program, Vec<Diag>> {
     let names: Vec<&str> = files.iter().map(|(n, _)| n.strip_suffix(".kio").unwrap_or(n)).collect();
     let mut parsed = Vec::new();
@@ -3011,6 +3084,7 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
     }
     for (i, items) in parsed.into_iter().enumerate() {
         let module = if i == 0 { "" } else { names[i] };
+        let mut named: HashMap<String, (&'static str, Span)> = HashMap::new();
         for item in items {
             let declared = match &item {
                 Item::Struct(s) => Some((s.name.as_str(), s.span)),
@@ -3028,6 +3102,10 @@ fn check_all(files: &[(&str, &str)], caps: &CapTable, need_main: bool) -> Result
                 fixed[..1].make_ascii_uppercase();
                 let msg = format!("type names start with an uppercase letter: `{name}`");
                 diags.push(err(span, msg, Some(&format!("rename it `{fixed}`"))));
+                continue;
+            }
+            if let Some(d) = shared_name(&item, &mut named, files) {
+                diags.push(d);
                 continue;
             }
             match item {

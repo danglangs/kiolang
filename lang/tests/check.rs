@@ -1,6 +1,6 @@
 use common::caps;
 use lang::check::closest;
-use lang::{check, CapTable};
+use lang::{check, check_files, CapTable};
 
 mod common;
 
@@ -364,7 +364,10 @@ fn accepts_enums() {
 #[test]
 fn enum_declaration_errors() {
     let (msg, at) = reject("enum A { X } struct A {} fn main() {}");
-    assert_eq!((msg.as_str(), at.as_str()), ("duplicate type `A`", "struct A {}"));
+    assert_eq!(
+        (msg.as_str(), at.as_str()),
+        ("`A` is already declared as an enum at main.kio:1", "A")
+    );
     let (msg, _) = reject("enum A { X } enum A { Y } fn main() {}");
     assert_eq!(msg, "duplicate type `A`");
     let (msg, at) = reject("enum A { X, X(Int) } fn main() {}");
@@ -686,7 +689,6 @@ fn hints_for_duplicates() {
         "fn f(a: Int, a: Int) {} fn main() {}",
         "struct A { x: Int, x: Int } fn main() {}",
         "enum A { X, X } fn main() {}",
-        "struct A {} enum A {} fn main() {}",
     ] {
         assert_eq!(hint(src), "rename one of them", "{src}");
     }
@@ -2645,4 +2647,50 @@ fn or_and_or_else_l52() {
         hint(src),
         "`Result<Int, Str>.or_else` is declared as `or_else(fn(Str) -> Result<Int, F>) -> Result<Int, F>`"
     );
+}
+
+/// L68: one name, one top-level item per module.
+#[test]
+fn one_name_one_item() {
+    let fn_type = "rename one of them: a function and a type in one module cannot share a name";
+    for (src, msg, h) in [
+        (
+            "struct Usable {}\nfn Usable() {} fn main() {}",
+            "`Usable` is already declared as a struct at main.kio:1",
+            fn_type,
+        ),
+        (
+            "fn E() {} enum E { X } fn main() {}",
+            "`E` is already declared as a function at main.kio:1",
+            fn_type,
+        ),
+        (
+            "const N: Int = 1;\n\nfn N() {} fn main() {}",
+            "`N` is already declared as a constant at main.kio:1",
+            "rename one of them: a function and a constant in one module cannot share a name",
+        ),
+        (
+            "const P: Int = 1; struct P {} fn main() {}",
+            "`P` is already declared as a constant at main.kio:1",
+            "rename one of them: a type and a constant in one module cannot share a name",
+        ),
+        (
+            "enum A { X }\nstruct A {} fn main() {}",
+            "`A` is already declared as an enum at main.kio:1",
+            "rename one of them: two types in one module cannot share a name",
+        ),
+    ] {
+        let diags = check(src, &CapTable::default()).expect_err(src);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        let d = &diags[0];
+        let name = msg[1..].split('`').next().unwrap();
+        assert_eq!((d.msg.as_str(), &src[d.span.start..d.span.end]), (msg, name), "{src}");
+        assert_eq!(d.hint.as_deref(), Some(h), "{src}");
+    }
+    // Each module has its own names; locals and type parameters keep their scopes.
+    let root = "mod a; mod b; fn Usable() -> Int { a::Usable { x: 1 }.x + b::Usable() } fn main() {}";
+    let a = "pub struct Usable { x: Int }";
+    let b = "pub fn Usable() -> Int { 2 }";
+    check_files(&[("main", root), ("a", a), ("b", b)], &CapTable::default()).expect("modules share a name");
+    ok("struct S {} fn f<T>(t: T) -> T { let f = 1; let S = 2; t } fn T() {} fn main() {}");
 }

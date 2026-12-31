@@ -5787,14 +5787,21 @@ fn rt2b_an_unseen_file_replaced_by_a_directory_is_removed() {
     assert_eq!(v["identity"]["unseen_removed"], serde_json::json!([gone]), "{out}");
 }
 
-/// RT2b (R14): a function and a struct may share a name; the function's text is still compared,
-/// so its changed body is `changed`, the test that runs it is a changed test, and it is mutated.
+/// RT2b (R14): a function and a struct of another module may share a name (L68: not of one
+/// module); the function's text is still compared, so its changed body is `changed`, the test
+/// that runs it is a changed test, and it is mutated.
 #[test]
 fn rt2b_a_function_named_like_a_type_is_compared() {
-    let old = "struct Rec { n: Int }\n\nfn Rec(n: Int) -> Rec { Rec { n: n } }\n\nfn main() -> Int { Rec(1).n }\n\n#[test]\nfn t() { assert_eq(Rec(2).n, 2); }\n";
+    let old = "mod recs;\n\nfn Rec(n: Int) -> recs::Rec { recs::Rec { n: n } }\n\nfn main() -> Int { Rec(1).n }\n\n#[test]\nfn t() { assert_eq(Rec(2).n, 2); }\n";
+    let recs = "pub struct Rec { n: Int }\n";
+    let sides = |new: &str, new_recs: &str| {
+        let s = Sides::new(old, new);
+        write(s.dir.path(), "old/recs.kio", recs);
+        write(s.dir.path(), "new/recs.kio", new_recs);
+        s
+    };
     let new = old.replace("Rec { n: n }", "Rec { n: if n > 5 { 0 } else { n } }");
-    let s = Sides::new(old, &new);
-    let (code, out, err) = s.review(&["--json"]);
+    let (code, out, err) = sides(&new, recs).review(&["--json"]);
     assert_eq!(code, 0, "{out}{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     let changed: Vec<_> = (v["changed"].as_array().unwrap().iter())
@@ -5805,10 +5812,8 @@ fn rt2b_a_function_named_like_a_type_is_compared() {
     let rows = v["tests"]["mutants"]["rows"].as_array().unwrap();
     assert!(rows.iter().any(|r| r["function"] == "Rec"), "{out}");
     // The struct alone changed: the key still changes.
-    let new = old
-        .replace("{ n: Int }", "{ n: Int, m: Int }")
-        .replace("Rec { n: n }", "Rec { n: n, m: 0 }");
-    let (_, out, _) = Sides::new(old, &new).review(&["--json"]);
+    let new = old.replace("Rec { n: n }", "Rec { n: n, m: 0 }");
+    let (_, out, _) = sides(&new, "pub struct Rec { n: Int, m: Int }\n").review(&["--json"]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["tests"]["changed_detail"][0]["name"], "t", "{out}");
 }

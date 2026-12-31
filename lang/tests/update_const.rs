@@ -230,15 +230,15 @@ fn constant_errors() {
     let rename = Some("rename one of them");
     rejected(
         "const f: Int = 1; fn f() {} fn main() {}",
-        "the name `f` is already used by a function",
-        "const f: Int = 1;",
-        rename,
+        "`f` is already declared as a constant at main.kio:1",
+        "f",
+        Some("rename one of them: a function and a constant in one module cannot share a name"),
     );
     rejected(
         "struct P { x: Int } const P: Int = 1; fn main() {}",
-        "the name `P` is already used by a type",
-        "const P: Int = 1;",
-        rename,
+        "`P` is already declared as a struct at main.kio:1",
+        "P",
+        Some("rename one of them: a type and a constant in one module cannot share a name"),
     );
     rejected(
         "const A: Int = 1; const A: Int = 2; fn main() {}",
