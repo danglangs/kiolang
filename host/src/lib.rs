@@ -859,25 +859,22 @@ const V4_NOT_PUBLIC: [(Ipv4Addr, u32); 8] = [
     (Ipv4Addr::new(240, 0, 0, 0), 4),     // reserved, broadcast included
 ];
 
-/// IPv6 ranges that are not globally routable, or tunnels that can embed such an address
-/// (6to4, Teredo: refused outright, both deprecated).
-const V6_NOT_PUBLIC: [(Ipv6Addr, u32); 11] = [
-    (Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48), // local-use NAT64
-    (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),     // discard
-    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),    // Teredo
-    (Ipv6Addr::new(0x2001, 2, 0, 0, 0, 0, 0, 0), 48),    // benchmarking
-    (Ipv6Addr::new(0x2001, 0x10, 0, 0, 0, 0, 0, 0), 28), // ORCHID
-    (Ipv6Addr::new(0x2001, 0x20, 0, 0, 0, 0, 0, 0), 28), // ORCHIDv2
+/// Ranges inside global unicast (`2000::/3`) that are not globally routable, or tunnels that can
+/// embed such an address (6to4, Teredo: refused outright, both deprecated).
+const V6_NOT_PUBLIC: [(Ipv6Addr, u32); 7] = [
+    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),     // Teredo
+    (Ipv6Addr::new(0x2001, 2, 0, 0, 0, 0, 0, 0), 48),     // benchmarking
+    (Ipv6Addr::new(0x2001, 0x10, 0, 0, 0, 0, 0, 0), 28),  // ORCHID
+    (Ipv6Addr::new(0x2001, 0x20, 0, 0, 0, 0, 0, 0), 28),  // ORCHIDv2
     (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32), // documentation
-    (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),    // 6to4
-    (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),     // unique local
-    (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),    // link-local
-    (Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),    // site-local (deprecated)
+    (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),     // 6to4
+    (Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20),     // documentation
 ];
 
 /// Whether a connection may go to `ip`: not loopback, private, link-local, multicast, or in a
 /// range above. IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible (`::/96`, so `::` and `::1` too)
-/// and NAT64 (`64:ff9b::/96`) addresses are judged as the IPv4 address inside.
+/// and NAT64 (`64:ff9b::/96`) addresses are judged as the IPv4 address inside; any other IPv6
+/// address outside global unicast (`2000::/3`) is not public.
 fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -897,7 +894,7 @@ fn is_public(ip: IpAddr) -> bool {
                 return is_public(Ipv4Addr::from_bits(v6.to_bits() as u32).into());
             }
             let in_range = |&(p, len): &(Ipv6Addr, u32)| (v6.to_bits() ^ p.to_bits()) >> (128 - len) == 0;
-            !(v6.is_multicast() || V6_NOT_PUBLIC.iter().any(in_range))
+            v6.segments()[0] & 0xe000 == 0x2000 && !V6_NOT_PUBLIC.iter().any(in_range)
         }
     }
 }
@@ -5344,6 +5341,15 @@ mod tests {
             "ff02::1",
             "2002:808:808::1",                      // 6to4 of 8.8.8.8
             "2001:0:4136:e378:8000:63bf:f7f7:f7f7", // Teredo, client 8.8.8.8
+            "3fff::1",
+            "3fff:fff::1",
+            "5f00::1",
+            "100:0:0:1::1",
+            "1::1",
+            "400::1",
+            "fe00::1",
+            "::ffff:0:a00:1", // IPv4-translated, 10.0.0.1
+            "64:ff9b:2::1",
         ] {
             assert!(!public(a), "{a}");
         }
@@ -5364,6 +5370,23 @@ mod tests {
             "2a00:1450:4001::1",
         ] {
             assert!(public(a), "{a}");
+        }
+    }
+
+    /// H107 review: every range has a length the shift can take and a prefix masked to it.
+    #[test]
+    fn address_tables_are_masked() {
+        for (p, len) in V4_NOT_PUBLIC {
+            assert!(
+                (1..=32).contains(&len) && p.to_bits().checked_shl(len).unwrap_or(0) == 0,
+                "{p}/{len}"
+            );
+        }
+        for (p, len) in V6_NOT_PUBLIC {
+            assert!(
+                (1..=128).contains(&len) && p.to_bits().checked_shl(len).unwrap_or(0) == 0,
+                "{p}/{len}"
+            );
         }
     }
 }

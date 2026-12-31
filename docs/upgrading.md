@@ -20,7 +20,7 @@ A **break**: a program that checked stops checking; the same program, input and 
 
 ## Unreleased
 
-- A granted `Http` name that resolves only to a special-purpose address (documentation, benchmarking, reserved `240.0.0.0/4`, IETF `192.0.0.0/24`; IPv6 site-local, discard, documentation, ORCHID, local-use NAT64, 6to4, Teredo, or `::a.b.c.d` holding a private IPv4) is now `Err(HttpErr::Denied)`, as a private one already was (H107). `--http` of an IP literal is unchanged.
+- A granted `Http` name that resolves only to a special-purpose address (documentation, benchmarking, reserved `240.0.0.0/4`, IETF `192.0.0.0/24`; any IPv6 address outside global unicast `2000::/3`, IPv6 documentation, ORCHID, 6to4, Teredo, or `::a.b.c.d` holding a private IPv4) is now `Err(HttpErr::Denied)`, as a private one already was (H107). `--http` of an IP literal is unchanged.
 
 Breaking [lang] for a module that gives one name to two kinds of top-level item (`struct Usable` and `fn Usable`, or an enum, or a const): it no longer checks, `` `Usable` is already declared as a struct at app.kio:1`` at the second (L68). Rename one; items of different modules may still share a name. `for f in *.kio; do grep -oE '^(pub +)?(fn|struct|enum|const) +[A-Za-z_][A-Za-z0-9_]*' "$f" | awk '{print $NF}' | sort | uniq -d | sed "s|^|$f: |"; done`
 
