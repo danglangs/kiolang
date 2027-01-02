@@ -13,6 +13,8 @@
 # too. The status is the commit's, so every open pull request at that commit is evaluated and the
 # worst result is set. An item inside the policy's envelope (RV8c: kio says which `envelope =`
 # lines cover it) is approved without the label; the others still need it.
+# On a public repository GitHub blocks pull_request_target by default: allow it for this workflow
+# with an Actions policy (Settings, Actions, Policies), or label events never start it.
 name: kio review status
 on:
   workflow_run:
